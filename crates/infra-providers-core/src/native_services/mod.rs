@@ -1,6 +1,7 @@
 //! The compiled-in implementations of declared services whose upstream wire is not OpenAI or
 //! Cohere shaped (design §7.4.2). A built-in spec names one in `[services.*] native`.
 
+mod aiml_images;
 mod azure_speech;
 mod black_forest_labs_images;
 mod cloudflare_run;
@@ -32,6 +33,8 @@ mod mistral_moderations;
 mod mistral_tts;
 mod nvidia_nim_rerank;
 mod openrouter_images;
+mod perplexity_search;
+mod recraft_image_edit;
 mod rerank_wire;
 mod runwayml_images;
 mod soniox_transcription;
@@ -43,6 +46,7 @@ mod typesafe_decisions;
 mod video_wire;
 mod volcengine_video;
 mod xai_batches;
+mod xai_search;
 mod xai_video;
 
 use image_fields::ImageFields;
@@ -51,6 +55,7 @@ use json_search::{GetSearch, JsonSearch};
 use crate::services::ServiceRegistry;
 use crate::spec::SpecService;
 
+static AIML_IMAGES: aiml_images::AimlImages = aiml_images::AimlImages;
 static CLOUDFLARE_DECISIONS: cloudflare_run::CloudflareRun =
     cloudflare_run::CloudflareRun(SpecService::Decisions);
 static CLOUDFLARE_EXTRACTION: cloudflare_run::CloudflareRun =
@@ -59,6 +64,8 @@ static DATABRICKS_DECISIONS: databricks_decisions::DatabricksDecisions =
     databricks_decisions::DatabricksDecisions;
 static BLACK_FOREST_LABS_IMAGES: black_forest_labs_images::BlackForestLabsImages =
     black_forest_labs_images::BlackForestLabsImages;
+static BLACK_FOREST_LABS_IMAGE_EDIT: black_forest_labs_images::BlackForestLabsImageEdit =
+    black_forest_labs_images::BlackForestLabsImageEdit;
 static DATAFORSEO_SEARCH: dataforseo_search::DataforseoSearch = dataforseo_search::DataforseoSearch;
 static AZURE_SPEECH: azure_speech::AzureSpeech = azure_speech::AzureSpeech;
 static DEEPGRAM_TRANSCRIPTION: deepgram_transcription::DeepgramTranscription =
@@ -69,6 +76,7 @@ static ELEVENLABS_TRANSCRIPTION: elevenlabs_transcription::ElevenLabsTranscripti
 static DEEPSEEK_SEARCH: deepseek_search::DeepseekSearch = deepseek_search::DeepseekSearch;
 static DUCKDUCKGO_SEARCH: duckduckgo_search::DuckDuckGoSearch = duckduckgo_search::DuckDuckGoSearch;
 static FAL_AI_IMAGES: fal_ai_images::FalAiImages = fal_ai_images::FalAiImages;
+static FAL_AI_IMAGE_EDIT: fal_ai_images::FalAiImageEdit = fal_ai_images::FalAiImageEdit;
 static FIREWORKS_RERANK: fireworks_rerank::FireworksRerank = fireworks_rerank::FireworksRerank;
 static GOOGLE_PSE_SEARCH: google_pse_search::GooglePseSearch = google_pse_search::GooglePseSearch;
 static MISTRAL_BATCHES: mistral_batches::MistralBatches = mistral_batches::MistralBatches;
@@ -78,14 +86,21 @@ static HUGGINGFACE_RERANK: huggingface_rerank::HuggingfaceRerank =
 static MISTRAL_MODERATIONS: mistral_moderations::MistralModerations =
     mistral_moderations::MistralModerations;
 static MISTRAL_TTS: mistral_tts::MistralTts = mistral_tts::MistralTts;
+static PERPLEXITY_SEARCH: perplexity_search::PerplexitySearch = perplexity_search::PerplexitySearch;
+static RECRAFT_IMAGE_EDIT: recraft_image_edit::RecraftImageEdit =
+    recraft_image_edit::RecraftImageEdit;
 static RUNWAYML_IMAGES: runwayml_images::RunwaymlImages = runwayml_images::RunwaymlImages;
+static RUNWAYML_TTS: runwayml_images::RunwaymlTts = runwayml_images::RunwaymlTts;
 static SONIOX_TRANSCRIPTION: soniox_transcription::SonioxTranscription =
     soniox_transcription::SonioxTranscription;
 static STABILITY_IMAGES: stability_images::StabilityImages = stability_images::StabilityImages;
+static STABILITY_IMAGE_EDIT: stability_images::StabilityImageEdit =
+    stability_images::StabilityImageEdit;
 static TOPAZ_VARIATIONS: topaz_variations::TopazVariations = topaz_variations::TopazVariations;
 static TYPESAFE_DECISIONS: typesafe_decisions::TypesafeDecisions =
     typesafe_decisions::TypesafeDecisions;
 static XAI_BATCHES: xai_batches::XaiBatches = xai_batches::XaiBatches;
+static XAI_SEARCH: xai_search::XaiSearch = xai_search::XaiSearch;
 static VOYAGE_RERANK: list_rerank::ListRerank = list_rerank::ListRerank {
     top: "top_k",
     results: "/data",
@@ -121,6 +136,11 @@ static COMETAPI_IMAGES: ImageFields = ImageFields {
 static MODELSCOPE_IMAGES: ImageFields = ImageFields {
     service: SpecService::ImagesGenerate,
     fields: &["n", "size", "response_format", "user"],
+};
+/// Xinference takes `n`, `response_format` and `size` ([协调方按推荐裁定 2026-12-07：ruling 189]).
+static XINFERENCE_IMAGES: ImageFields = ImageFields {
+    service: SpecService::ImagesGenerate,
+    fields: &["n", "response_format", "size"],
 };
 static EDENAI_IMAGES: ImageFields = ImageFields {
     service: SpecService::ImagesGenerate,
@@ -344,8 +364,10 @@ static APISERPENT_SEARCH: GetSearch = GetSearch(JsonSearch {
 });
 
 pub static SERVICE_IMPLS: ServiceRegistry = phf::phf_map! {
+    "aiml_images" => &AIML_IMAGES,
     "azure_speech" => &AZURE_SPEECH,
     "black_forest_labs_images" => &BLACK_FOREST_LABS_IMAGES,
+    "black_forest_labs_image_edit" => &BLACK_FOREST_LABS_IMAGE_EDIT,
     "cloudflare_decisions" => &CLOUDFLARE_DECISIONS,
     "cloudflare_extraction" => &CLOUDFLARE_EXTRACTION,
     "databricks_decisions" => &DATABRICKS_DECISIONS,
@@ -356,6 +378,7 @@ pub static SERVICE_IMPLS: ServiceRegistry = phf::phf_map! {
     "elevenlabs_speech" => &ELEVENLABS_SPEECH,
     "elevenlabs_transcription" => &ELEVENLABS_TRANSCRIPTION,
     "fal_ai_images" => &FAL_AI_IMAGES,
+    "fal_ai_image_edit" => &FAL_AI_IMAGE_EDIT,
     "fireworks_ai_rerank" => &FIREWORKS_RERANK,
     "google_pse_search" => &GOOGLE_PSE_SEARCH,
     "deepinfra_rerank" => &DEEPINFRA_RERANK,
@@ -363,12 +386,17 @@ pub static SERVICE_IMPLS: ServiceRegistry = phf::phf_map! {
     "mistral_batches" => &MISTRAL_BATCHES,
     "mistral_moderations" => &MISTRAL_MODERATIONS,
     "mistral_tts" => &MISTRAL_TTS,
+    "perplexity_search" => &PERPLEXITY_SEARCH,
+    "recraft_image_edit" => &RECRAFT_IMAGE_EDIT,
     "runwayml_images" => &RUNWAYML_IMAGES,
+    "runwayml_tts" => &RUNWAYML_TTS,
     "soniox_transcription" => &SONIOX_TRANSCRIPTION,
     "stability_images" => &STABILITY_IMAGES,
+    "stability_image_edit" => &STABILITY_IMAGE_EDIT,
     "topaz_variations" => &TOPAZ_VARIATIONS,
     "typesafe_decisions" => &TYPESAFE_DECISIONS,
     "xai_batches" => &XAI_BATCHES,
+    "xai_search" => &XAI_SEARCH,
     "voyage_rerank" => &VOYAGE_RERANK,
     "infinity_rerank" => &INFINITY_RERANK,
     "xai_video" => &XAI_VIDEO,
@@ -390,6 +418,7 @@ pub static SERVICE_IMPLS: ServiceRegistry = phf::phf_map! {
     "cometapi_images" => &COMETAPI_IMAGES,
     "modelscope_images" => &MODELSCOPE_IMAGES,
     "edenai_images" => &EDENAI_IMAGES,
+    "xinference_images" => &XINFERENCE_IMAGES,
     "tavily_search" => &TAVILY_SEARCH,
     "exa_ai_search" => &EXA_AI_SEARCH,
     "firecrawl_search" => &FIRECRAWL_SEARCH,

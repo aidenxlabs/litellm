@@ -1,4 +1,4 @@
-//! The 47 alert types of appendix A.3.8 against the design tables of §8.22.2 and the P8 write-back
+//! The 50 alert types of appendix A.3.8 against the design tables of §8.22.2 and the P8 write-back
 //! under it: category, default level, dedup window, who may route each type, and which event log
 //! row stands for each type (`alert_of`).
 
@@ -22,7 +22,7 @@ const MINUTE: DedupWindow = DedupWindow::Window(Duration::from_secs(60));
 
 /// type, category, default level, dedup window, whether an org admin may route it
 /// (§8.22.2 table, the P8 Task 7 table and the org-routable list under it).
-const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 47] = [
+const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 53] = [
     (T::LlmExceptions, X, H, MINUTE, true),
     (T::LlmTooSlow, D, L, MINUTE, true),
     (T::LlmRequestsHanging, D, M, PerOperation, true),
@@ -70,6 +70,12 @@ const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 47] = [
     (T::LicenseUsageDrift, X, M, PerDay, false),
     (T::KeyRotated, X, H, Once, true),
     (T::AppendedSpecAttestationBreached, X, H, PerHour, false),
+    (T::CelExpressionRefused, D, H, PerDay, false),
+    (T::RateLimitCompensationFailed, X, M, PerHour, false),
+    (T::RatelimitDegraded, X, H, PerHour, false),
+    (T::McpServerCredentialRejected, D, M, PerDay, false),
+    (T::SandboxRunnerUnavailable, D, H, PerDay, false),
+    (T::ContractOverage, X, H, PerHour, false),
 ];
 
 fn org() -> OrgId {
@@ -111,10 +117,10 @@ fn type_of(kind: EventKind, metadata: Value) -> Option<AlertType> {
 }
 
 #[test]
-fn the_design_table_covers_each_of_the_47_types_once() {
+fn the_design_table_covers_each_of_the_53_types_once() {
     let listed: Vec<AlertType> = DESIGN.iter().map(|row| row.0).collect();
     let unique: std::collections::BTreeSet<_> = listed.iter().collect();
-    assert_eq!(unique.len(), 47);
+    assert_eq!(unique.len(), 53);
     for t in AlertType::ALL {
         assert!(
             listed.contains(&t),
@@ -134,18 +140,24 @@ fn every_type_has_the_category_default_level_and_dedup_window_the_design_table_g
 }
 
 #[test]
-fn nineteen_types_are_in_the_ops_group_and_failed_tracking_spend_is_not_one_of_them() {
+fn twenty_five_types_are_in_the_ops_group_and_failed_tracking_spend_is_not_one_of_them() {
     let ops: Vec<&str> = AlertType::ALL
         .iter()
         .filter(|t| t.is_ops())
         .map(|t| t.name())
         .collect();
-    assert_eq!(ops.len(), 19);
+    assert_eq!(ops.len(), 25);
     for named in [
         "ops_alert_channel_down",
         "license_feature_skipped",
         "license_usage_drift",
         "appended_spec_attestation_breached",
+        "cel_expression_refused",
+        "rate_limit_compensation_failed",
+        "ratelimit_degraded",
+        "mcp_server_credential_rejected",
+        "sandbox_runner_unavailable",
+        "contract_overage",
     ] {
         assert!(ops.contains(&named), "{named}");
     }
@@ -198,7 +210,7 @@ fn an_org_admin_route_for_an_org_owned_type_is_refused_globally_and_in_a_foreign
 }
 
 #[test]
-fn a_named_event_row_stands_for_each_of_the_47_types() {
+fn a_named_event_row_stands_for_each_of_the_53_types() {
     for t in AlertType::ALL {
         for kind in [
             EventKind::Alert,
@@ -229,8 +241,35 @@ fn key_lifecycle_rows_stand_for_the_four_key_alerts() {
     assert_eq!(of("revoke"), Some(AlertType::VirtualKeyDeleted));
     assert_eq!(of("claim"), Some(AlertType::KeyRotated));
     assert_eq!(of("rotation_pending"), Some(AlertType::VirtualKeyUpdated));
-    for other in ["update", "rotate", "block", ""] {
+    for other in [
+        "rotate",
+        "claim_expired",
+        "cancel_claim",
+        "grace_elapsed",
+        "block",
+        "unblock",
+        "expire",
+    ] {
         assert_eq!(of(other), Some(AlertType::VirtualKeyUpdated), "{other:?}");
+    }
+}
+
+/// Ruling 167: a key lifecycle row whose `event` is missing, not a string or not a name the key
+/// store writes is dropped like an unknown admin audit action, never sent as `virtual_key_updated`.
+#[test]
+fn a_key_lifecycle_row_with_a_missing_or_unknown_event_is_dropped() {
+    for metadata in [
+        json!({}),
+        json!({ "event": "" }),
+        json!({ "event": "update" }),
+        json!({ "event": "Create" }),
+        json!({ "event": 7 }),
+    ] {
+        assert_eq!(
+            type_of(EventKind::KeyLifecycle, metadata.clone()),
+            None,
+            "{metadata}"
+        );
     }
 }
 

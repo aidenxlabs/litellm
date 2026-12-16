@@ -1,4 +1,6 @@
 use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -7,6 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::XtaskError;
+use crate::db::{RUN_TEST_SETTINGS_FILE, TEST_SETTINGS_PATH, TestMode, TestSettings};
 use crate::gates::verdict::Verdict;
 use crate::parity::cli::{
     Args as ParityArgs, build_run_artifact, load_run_artifact, run_with_current as run_parity,
@@ -15,12 +18,12 @@ use crate::parity::gate::{ParityFinding, ParityRule, Profile, RunArtifact, passe
 use crate::parity::ledger::{Waiver, load_approvers, load_waivers};
 use crate::parity::results::{Run, SkipRow, TestOutcome, load as load_run};
 use crate::release_check::{ClientMajor, api_path_major, check_client_major};
-use crate::repo::{git_text, source_tip, tip_valid};
+use crate::replay_gate::{GateOutcome, RunArgs as ReplayGateArgs, run as run_replay_gate};
+use crate::repo::{git_text, inside_repo, source_tip, tip_valid};
 use crate::strict_scan::scan as strict_scan;
 
 pub const SKIPPED_FILE: &str = "skipped.tsv";
 pub const OPPORTUNISTIC_REASON: &str = "missing: no opportunistic sample (adr_010 §2)";
-pub const TEST_MODE_VARIABLE: &str = "LITELLM_TEST_MODE";
 const ROOT_MANIFEST: &str = "Cargo.toml";
 const CLEANUP_ATTESTATION_PATH: &str = "docs/release/cleanup-attestation.toml";
 const DESIGN_PATH: &str = "docs/superpowers/specs/2026-10-31-rust-rewrite-design.md";
@@ -35,6 +38,12 @@ const CATALOG_PATH: &str = "crates/infra-catalog/data/model_prices_and_context_w
 const SDK_LOCK_PATH: &str = "tests/test_suite/sdk/package-lock.json";
 const CONFIG_DIR: &str = "config";
 const STALE_SKIPPED_PATH: &str = "dist/test_suite/skipped.tsv";
+/// Where `e2e::replay_all` writes the replay results of a suite run (plan P12 Task 27).
+const REPLAY_RESULTS_PATH: &str = "dist/test_suite/replay_results.json";
+const REPLAY_FIXTURES_DIR: &str = "tests/test_suite/fixtures/replay";
+const REHEARSALS_DIR: &str = "docs/release/rehearsals";
+/// The copy of the replay results the strict run keeps in its run directory.
+pub const REPLAY_RESULTS_FILE: &str = "replay_results.json";
 const REFUSED_TEST_ARGS: [&str; 4] = ["--skip", "--exact", "--ignored", "--include-ignored"];
 const PYTHON_NAMES: [&str; 4] = ["python", "python3", "pip", "pip3"];
 
@@ -152,14 +161,11 @@ pub fn path_has_python(path: &OsStr) -> Option<PathBuf> {
         .map(|entry| entry.path())
 }
 
-pub fn interpreter_violation(profile: Profile, path: &OsStr) -> Option<PathBuf> {
-    (profile == Profile::Cutover)
-        .then(|| path_has_python(path))
-        .flatten()
-}
-
-pub const CARGO_STATIC: [&[&str]; 2] = [
+/// The cargo checks of the Static stage. `cargo deny` checks the dependency advisories, bans and
+/// licenses as `deny.toml` configures them (ruling 165).
+pub const CARGO_STATIC: [&[&str]; 3] = [
     &["fmt", "--all", "--", "--check"],
+    &["deny", "check", "advisories", "bans", "licenses"],
     &[
         "clippy",
         "--release",
@@ -171,7 +177,7 @@ pub const CARGO_STATIC: [&[&str]; 2] = [
     ],
 ];
 
-pub const XTASK_STATIC: [&[&str]; 7] = [
+pub const XTASK_STATIC: [&[&str]; 8] = [
     &["sqlx-prepare", "--check"],
     &["zero-python"],
     &["deps"],
@@ -179,10 +185,14 @@ pub const XTASK_STATIC: [&[&str]; 7] = [
     &["openapi-client", "--check"],
     &["release-check"],
     &["strict-scan"],
+    &["config-keys"],
 ];
 
 pub fn remove_stale_skipped(root: &Path) -> Result<bool, XtaskError> {
-    let path = root.join(STALE_SKIPPED_PATH);
+    remove_if_present(&root.join(STALE_SKIPPED_PATH))
+}
+
+fn remove_if_present(path: &Path) -> Result<bool, XtaskError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -192,11 +202,73 @@ pub fn remove_stale_skipped(root: &Path) -> Result<bool, XtaskError> {
 
 pub fn child_command(program: &str, args: &[&str], root: &Path) -> Command {
     let mut command = Command::new(program);
+    command.args(args).current_dir(root);
     command
-        .args(args)
-        .current_dir(root)
-        .env(TEST_MODE_VARIABLE, "release");
-    command
+}
+
+/// The profile directory the strict run builds into: `release` under the target directory
+/// `cargo llvm-cov show-env` names (`CARGO_LLVM_COV_TARGET_DIR`, the ordinary cargo target
+/// directory). A missing entry is an error: the run settings would land where no suite reads them.
+pub fn strict_run_profile_dir(env: &[(String, String)]) -> Result<PathBuf, XtaskError> {
+    env.iter()
+        .find(|(key, _)| key == "CARGO_LLVM_COV_TARGET_DIR")
+        .map(|(_, dir)| Path::new(dir).join("release"))
+        .ok_or_else(|| {
+            XtaskError::Release(
+                "`cargo llvm-cov show-env` names no CARGO_LLVM_COV_TARGET_DIR".to_owned(),
+            )
+        })
+}
+
+/// The settings of one strict run (ruling 248): the machine settings of [`TEST_SETTINGS_PATH`]
+/// with `mode = "release"`, so a missing live dependency fails the run instead of skipping. They
+/// are written owner-only to [`RUN_TEST_SETTINGS_FILE`] in the profile directory the run builds
+/// the suite into, where its executables look first; a run in another profile directory (the
+/// `release-fast` runs of development) never sees them and the machine file is not changed. The
+/// file is removed when the value is dropped, also when the run fails.
+#[derive(Debug)]
+pub struct RunSettings {
+    path: PathBuf,
+}
+
+impl RunSettings {
+    /// Writes the run settings for the machine settings under `root` into `profile_dir`; a
+    /// machine file that does not parse fails here, before anything runs.
+    pub fn write(root: &Path, profile_dir: &Path) -> Result<RunSettings, XtaskError> {
+        let mut settings = TestSettings::load(&root.join(TEST_SETTINGS_PATH))?;
+        settings.mode = TestMode::Release;
+        let path = profile_dir.join(RUN_TEST_SETTINGS_FILE);
+        let text = toml::to_string(&settings).map_err(|err| XtaskError::TestSettings {
+            path: path.clone(),
+            message: err.to_string(),
+        })?;
+        std::fs::create_dir_all(profile_dir)?;
+        remove_if_present(&path)?;
+        let written = RunSettings { path };
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&written.path)?
+            .write_all(text.as_bytes())?;
+        Ok(written)
+    }
+
+    /// Where the run settings are.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for RunSettings {
+    fn drop(&mut self) {
+        if let Err(err) = remove_if_present(&self.path) {
+            eprintln!(
+                "xtask release: could not remove the run settings {}: {err}",
+                self.path.display()
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,10 +289,32 @@ pub fn totals(run: &Run) -> Totals {
     }
 }
 
+/// What the replay gate measured, for the release report (plan P12 Task 9, ruling 166): the
+/// `N_min` floor (none while an input of the formula is unresolved) and the number of replay
+/// samples the gate read. Both stay none when the gate could not run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayFigures {
+    pub n_min: Option<u64>,
+    pub samples: Option<u64>,
+}
+
+/// What the stages hand to the report besides their results.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageOutputs {
+    pub open_rows: Vec<String>,
+    pub image_digests: Vec<String>,
+    pub replay: ReplayFigures,
+    /// The working tree was clean when the gate started. Only then does the report carry
+    /// `head_at_report`, the commit a cutover ratchet may use as its baseline (ruling 218).
+    pub tree_clean: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub source_tip: String,
     pub head: String,
+    /// `head` when the tree was clean at the gate start, `None` (JSON null) otherwise.
+    pub head_at_report: Option<String>,
     pub profile: Profile,
     pub started_at: String,
     pub image_digests: Vec<String>,
@@ -374,12 +468,16 @@ struct RawCleanup {
     environment: Vec<CleanupEnvironment>,
 }
 
-/// Checks the cleanup attestation: at least one entry, one entry for every name in `expected`,
-/// no duplicate or blank field, a parsable date, and zero Python leftovers everywhere.
+/// Checks the cleanup attestation: a non-empty `expected` (ruling 218: an empty list would make the
+/// check vacuous), at least one entry, one entry for every name in `expected`, no duplicate or
+/// blank field, a parsable date, and zero Python leftovers everywhere.
 pub fn check_cleanup_attestation(text: &str) -> Result<(), XtaskError> {
     let raw: RawCleanup = toml::from_str(text)
         .map_err(|err| XtaskError::Parity(format!("cleanup attestation: {err}")))?;
     let fail = |detail: String| Err(XtaskError::Parity(format!("cleanup attestation: {detail}")));
+    if raw.expected.is_empty() {
+        return fail("`expected` names no environment".to_owned());
+    }
     if raw.environment.is_empty() {
         return fail("no environment has been attested".to_owned());
     }
@@ -501,7 +599,7 @@ fn report_json(report: &Report) -> serde_json::Value {
     serde_json::json!({
         "source_tip": report.source_tip,
         "head": report.head,
-        "head_at_report": report.head,
+        "head_at_report": report.head_at_report,
         "profile": profile_name(report.profile),
         "started_at": report.started_at,
         "image_digests": report.image_digests,
@@ -594,6 +692,9 @@ pub struct Context {
     pub runs: Vec<PathBuf>,
     pub rc_report: Option<PathBuf>,
     pub images: Vec<PathBuf>,
+    /// The directory with `list.txt` and `run.txt` of the `record` mode run of the staging
+    /// rehearsal (`--rehearsal-run`), whose test ids the rehearsal record names.
+    pub rehearsal_run: Option<PathBuf>,
 }
 
 fn result(stage: Stage, ok: bool, detail: impl Into<String>) -> StageResult {
@@ -625,12 +726,15 @@ fn run_checked(stage: Stage, mut command: Command) -> StageResult {
     }
 }
 
+fn tree_dirty(root: &Path) -> Result<bool, XtaskError> {
+    Ok(!git_text(root, &["status", "--porcelain"])?
+        .trim()
+        .is_empty())
+}
+
 pub fn preconditions(ctx: &Context) -> StageResult {
     let outcome = (|| -> Result<(), XtaskError> {
-        let dirty = !git_text(&ctx.root, &["status", "--porcelain"])?
-            .trim()
-            .is_empty();
-        if dirty && ctx.profile == Profile::Cutover {
+        if tree_dirty(&ctx.root)? && ctx.profile == Profile::Cutover {
             return Err(XtaskError::Parity("the working tree is dirty".to_owned()));
         }
         // Before the host tool checks, so a pre-release or mismatched client is named on any host.
@@ -638,8 +742,10 @@ pub fn preconditions(ctx: &Context) -> StageResult {
             client_follows_admin_api(&ctx.root)?;
         }
         remove_stale_skipped(&ctx.root)?;
+        remove_if_present(&ctx.root.join(REPLAY_RESULTS_PATH))?;
         for (program, args) in [
             ("cargo", ["llvm-cov", "--version"]),
+            ("cargo", ["deny", "--version"]),
             ("rustup", ["component", "list"]),
         ] {
             let out = Command::new(program).args(args).output()?;
@@ -656,9 +762,8 @@ pub fn preconditions(ctx: &Context) -> StageResult {
                 )));
             }
         }
-        if let Some(found) =
-            std::env::var_os("PATH").and_then(|path| interpreter_violation(ctx.profile, &path))
-        {
+        // Every profile: the nightly rc refuses Python on PATH as cutover does (ruling 218).
+        if let Some(found) = std::env::var_os("PATH").and_then(|path| path_has_python(&path)) {
             return Err(XtaskError::Parity(format!(
                 "interpreter on PATH: {}",
                 found.display()
@@ -745,27 +850,40 @@ pub fn parse_show_env(text: &str) -> Result<CoverageEnv, XtaskError> {
             if key.is_empty() || key.contains(char::is_whitespace) {
                 return Err(malformed());
             }
-            Ok((key.to_owned(), shell_unquote(raw).ok_or_else(malformed)?))
+            let value = match shell_words(raw).ok_or_else(malformed)?.as_slice() {
+                [] => String::new(),
+                [value] => value.clone(),
+                _ => return Err(malformed()),
+            };
+            Ok((key.to_owned(), value))
         })
         .collect()
 }
 
-fn shell_unquote(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len());
+/// Splits text into POSIX shell words, each bare, `'...'` quoted, or `\`-escaped characters,
+/// possibly concatenated; `None` for an unterminated quote or a trailing backslash.
+fn shell_words(raw: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\'' => loop {
-                match chars.next()? {
-                    '\'' => break,
-                    inner => out.push(inner),
+            '\'' => {
+                let quoted = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        inner => quoted.push(inner),
+                    }
                 }
-            },
-            '\\' => out.push(chars.next()?),
-            other => out.push(other),
+            }
+            '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
+            space if space.is_whitespace() => words.extend(word.take()),
+            other => word.get_or_insert_with(String::new).push(other),
         }
     }
-    Some(out)
+    words.extend(word);
+    Some(words)
 }
 
 /// `profile.release` strips symbols; the instrumented build keeps them so the coverage report reads
@@ -808,25 +926,74 @@ pub fn strict_run_commands(root: &Path, env: &[(String, String)]) -> StrictRunCo
     }
 }
 
-/// The JSON summary of the profiles the strict run wrote, read under the same coverage environment.
-pub fn coverage_report_command(root: &Path, env: &[(String, String)]) -> Command {
+/// The marker of the suite's test executable among the objects `cargo llvm-cov` hands `llvm-cov`.
+const TEST_BINARY_MARKER: &str = "/deps/test_suite-";
+
+/// Merges the profiles the strict run wrote into the profile data and logs (`-v`, on stderr) the
+/// `llvm-cov export` invocation `cargo llvm-cov` runs on it, read under the same coverage
+/// environment. Its own export (stdout) is not used: see [`coverage_report_command`].
+pub fn coverage_merge_command(root: &Path, env: &[(String, String)]) -> Command {
     covered_cargo(
         root,
         env,
-        &[
-            "llvm-cov",
-            "report",
-            "--release",
-            "--json",
-            "--summary-only",
-        ],
+        &["llvm-cov", "report", "--release", "--json", "-v"],
     )
+}
+
+/// The JSON export of the merged profiles: the `llvm-cov export` invocation the merge logged, with
+/// the suite's test executable (`deps/test_suite-*`) named first among the objects (ruling 238).
+/// `cargo llvm-cov` names the objects sorted by path, and `llvm-cov` keeps only the first record
+/// of a function name, so an auxiliary binary holding an all-zero record of an inlined function
+/// would hide the test executable's counts (`tests/test_suite/fixtures/xtask/CAPTURE.md`, "The
+/// order of the objects"). It is the full export, not `--summary-only`: the per-file `segments`
+/// give the per-line data the gate counts and checks the exceptions against (rulings 218, 238).
+pub fn coverage_report_command(root: &Path, merge_log: &str) -> Result<Command, XtaskError> {
+    let (program, args) = merge_log
+        .lines()
+        .find_map(|line| {
+            let (_, logged) = line.split_once("Running `")?;
+            let mut words = shell_words(logged.trim_end().strip_suffix('`')?)?.into_iter();
+            let program = words.next()?;
+            let args: Vec<String> = words.collect();
+            (args.first().map(String::as_str) == Some("export")).then_some((program, args))
+        })
+        .ok_or_else(|| {
+            XtaskError::Release(
+                "`cargo llvm-cov report -v` logged no `llvm-cov export` invocation".to_owned(),
+            )
+        })?;
+    let (mut options, mut objects) = (Vec::new(), Vec::new());
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        if word == "-object" {
+            objects.push(rest.next().ok_or_else(|| {
+                XtaskError::Release("the logged `llvm-cov export` ends in `-object`".to_owned())
+            })?);
+        } else {
+            options.push(word.as_str());
+        }
+    }
+    let (tests, others): (Vec<&String>, Vec<&String>) = objects
+        .into_iter()
+        .partition(|object| object.contains(TEST_BINARY_MARKER));
+    let [test] = tests.as_slice() else {
+        return Err(XtaskError::Release(format!(
+            "the logged `llvm-cov export` names {} test executables `deps/test_suite-*`, expected one",
+            tests.len()
+        )));
+    };
+    let mut command = child_command(&program, &options, root);
+    for object in std::iter::once(test).chain(&others) {
+        command.arg("-object").arg(object.as_str());
+    }
+    Ok(command)
 }
 
 pub fn strict_run_stage(ctx: &Context, run_dir: &Path) -> StageResult {
     let outcome = (|| -> Result<(bool, Run), XtaskError> {
         std::fs::create_dir_all(run_dir)?;
-        let commands = strict_run_commands(&ctx.root, &coverage_env(&ctx.root)?);
+        let env = coverage_env(&ctx.root)?;
+        let commands = strict_run_commands(&ctx.root, &env);
         for (stage_step, command) in [("clean", commands.clean), ("bins", commands.bins)] {
             let outcome = run_checked(Stage::StrictRun, command);
             if !outcome.ok {
@@ -836,12 +1003,18 @@ pub fn strict_run_stage(ctx: &Context, run_dir: &Path) -> StageResult {
                 )));
             }
         }
+        let run_settings = RunSettings::write(&ctx.root, &strict_run_profile_dir(&env)?)?;
         capture(commands.list, &run_dir.join("list.txt"))?;
         let ran = capture(commands.run, &run_dir.join("run.txt"))?;
+        drop(run_settings);
         let skipped = ctx.root.join(STALE_SKIPPED_PATH);
         let skipped_target = run_dir.join(SKIPPED_FILE);
         if skipped.exists() {
             std::fs::copy(&skipped, &skipped_target)?;
+        }
+        let replay_results = ctx.root.join(REPLAY_RESULTS_PATH);
+        if replay_results.exists() {
+            std::fs::copy(&replay_results, run_dir.join(REPLAY_RESULTS_FILE))?;
         }
         let run = load_run(
             &run_dir.join("list.txt"),
@@ -868,8 +1041,17 @@ pub fn coverage_stage(ctx: &Context) -> StageResult {
     let summary = ctx.out.join("llvm_cov_summary.json");
     let outcome = (|| -> Result<bool, XtaskError> {
         std::fs::create_dir_all(&ctx.out)?;
+        let merged = coverage_merge_command(&ctx.root, &coverage_env(&ctx.root)?)
+            .stdout(Stdio::null())
+            .output()?;
+        if !merged.status.success() {
+            return Err(XtaskError::Release(format!(
+                "`cargo llvm-cov report -v` exited with {}",
+                merged.status
+            )));
+        }
         capture(
-            coverage_report_command(&ctx.root, &coverage_env(&ctx.root)?),
+            coverage_report_command(&ctx.root, &String::from_utf8_lossy(&merged.stderr))?,
             &summary,
         )
     })();
@@ -889,7 +1071,7 @@ pub fn coverage_stage(ctx: &Context) -> StageResult {
                 &ctx.root,
             ),
         ),
-        Ok(false) => result(Stage::Coverage, false, "cargo llvm-cov report failed"),
+        Ok(false) => result(Stage::Coverage, false, "llvm-cov export failed"),
         Err(err) => result(Stage::Coverage, false, err.to_string()),
     }
 }
@@ -1000,6 +1182,134 @@ pub fn bench_verdicts_stage(ctx: &Context, head: &str) -> StageResult {
         ),
     }
 }
+
+fn newest_rehearsal(root: &Path) -> Result<Option<PathBuf>, XtaskError> {
+    let dir = root.join(REHEARSALS_DIR);
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let mut records: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension() == Some(OsStr::new("toml")) && path.is_file())
+        .collect();
+    records.sort();
+    Ok(records.pop())
+}
+
+/// The arguments of the replay gate, taken from the gate run itself (ruling 163): the committed
+/// recordings, the replay results that the strict run of this gate wrote (`e2e::replay_all`), the
+/// gate's start time as `as_of`, the newest committed rehearsal record and the `record` mode run
+/// of the rehearsal given with `--rehearsal-run`. Every missing input is named, so the stage
+/// fails closed with its reason and never runs on a default.
+pub fn replay_gate_args(
+    ctx: &Context,
+    run_dir: &Path,
+    started_at: Timestamp,
+) -> Result<ReplayGateArgs, Vec<String>> {
+    let mut missing = Vec::new();
+    let results = run_dir.join(REPLAY_RESULTS_FILE);
+    if !results.is_file() {
+        missing.push(format!(
+            "no replay results of this run ({REPLAY_RESULTS_PATH} was not written by e2e::replay_all)"
+        ));
+    }
+    let rehearsal = match newest_rehearsal(&ctx.root) {
+        Ok(Some(record)) => Some(record),
+        Ok(None) => {
+            missing.push(format!("no rehearsal record under {REHEARSALS_DIR}"));
+            None
+        }
+        Err(err) => {
+            missing.push(format!("{REHEARSALS_DIR}: {err}"));
+            None
+        }
+    };
+    let record_run = ctx.rehearsal_run.clone();
+    if record_run.is_none() {
+        missing
+            .push("no record mode run of the rehearsal given (--rehearsal-run <dir>)".to_owned());
+    }
+    match (rehearsal, record_run) {
+        (Some(rehearsal), Some(record_run)) if missing.is_empty() => Ok(ReplayGateArgs {
+            record_run: Some(record_run),
+            fixtures: ctx.root.join(REPLAY_FIXTURES_DIR),
+            results,
+            as_of: started_at,
+            root: ctx.root.clone(),
+            rehearsal,
+        }),
+        _ => Err(missing),
+    }
+}
+
+/// The replay gate (adr_010, design section 13 gate 4) run in process on the inputs of
+/// [`replay_gate_args`]. A missing or unreadable input fails the stage in every profile: the gate
+/// never passes on evidence it did not read. Findings block in cutover and only report in rc, as
+/// the bench verdicts and drill records do (ruling 187).
+pub fn replay_gate_stage(
+    ctx: &Context,
+    run_dir: &Path,
+    started_at: Timestamp,
+) -> (StageResult, ReplayFigures) {
+    match replay_gate_args(ctx, run_dir, started_at) {
+        Ok(args) => replay_gate_result(ctx.profile, run_replay_gate(&args)),
+        Err(missing) => (
+            result(
+                Stage::ReplayGate,
+                false,
+                format!("missing input: {}", missing.join("; ")),
+            ),
+            ReplayFigures::default(),
+        ),
+    }
+}
+
+/// The stage result of one replay gate run under `profile`: an error fails every profile, findings
+/// fail only the cutover profile (ruling 187).
+pub fn replay_gate_result(
+    profile: Profile,
+    outcome: Result<GateOutcome, XtaskError>,
+) -> (StageResult, ReplayFigures) {
+    match outcome {
+        Ok(outcome) => {
+            let figures = ReplayFigures {
+                n_min: outcome.floor.floor(),
+                samples: Some(outcome.samples),
+            };
+            let first = outcome
+                .findings
+                .first()
+                .map_or_else(String::new, |finding| {
+                    format!(
+                        ", first: {:?} {}: {}",
+                        finding.rule, finding.subject, finding.detail
+                    )
+                });
+            (
+                result(
+                    Stage::ReplayGate,
+                    outcome.findings.is_empty() || profile == Profile::Rc,
+                    format!(
+                        "{} findings, N_min {}, {} samples{first}",
+                        outcome.findings.len(),
+                        figures
+                            .n_min
+                            .map_or_else(|| "unresolved".to_owned(), |floor| floor.to_string()),
+                        outcome.samples
+                    ),
+                ),
+                figures,
+            )
+        }
+        Err(err) => (
+            result(Stage::ReplayGate, false, err.to_string()),
+            ReplayFigures::default(),
+        ),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveDebt {
@@ -1178,7 +1488,11 @@ pub fn live_debts_stage(
 #[serde(deny_unknown_fields)]
 pub struct DrillEntry {
     pub case: String,
+    /// A committed strict-run directory (`list.txt`, `run.txt`, `report.json`) whose run shows
+    /// `case` passed (ruling 218).
     pub artifact: String,
+    /// The sha256 of the artifact's `run.txt`.
+    pub sha256: String,
 }
 
 /// One committed drill record, `docs/release/drills/<date>.toml`.
@@ -1210,13 +1524,15 @@ fn drill_error(message: impl std::fmt::Display) -> XtaskError {
     XtaskError::Drill(message.to_string())
 }
 
-fn artifact_is_inside(root: &Path, artifact: &str) -> bool {
-    let path = Path::new(artifact);
-    path.is_relative()
-        && !path
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
-        && root.join(path).is_file()
+/// The files a drill artifact holds: the libtest list and run output and the run's report, whose
+/// `source_tip` the run is checked against.
+const DRILL_RUN_FILES: [&str; 3] = ["list.txt", "run.txt", "report.json"];
+
+fn is_run_directory(root: &Path, artifact: &str) -> bool {
+    inside_repo(artifact)
+        && DRILL_RUN_FILES
+            .iter()
+            .all(|name| root.join(artifact).join(name).is_file())
 }
 
 fn load_drill_record(root: &Path, path: &Path) -> Result<DrillRecord, XtaskError> {
@@ -1237,12 +1553,23 @@ fn load_drill_record(root: &Path, path: &Path) -> Result<DrillRecord, XtaskError
         )));
     }
     for entry in &record.drills {
-        if !artifact_is_inside(root, &entry.artifact) {
+        if !is_run_directory(root, &entry.artifact) {
             return Err(drill_error(format!(
-                "{}: artifact `{}` of `{}` is not an existing file inside the repository",
+                "{}: artifact `{}` of `{}` is not a strict-run directory inside the repository \
+                 (list.txt, run.txt, report.json)",
                 path.display(),
                 entry.artifact,
                 entry.case
+            )));
+        }
+        let digest = sha256_hex(&std::fs::read(root.join(&entry.artifact).join("run.txt"))?);
+        if digest != entry.sha256 {
+            return Err(drill_error(format!(
+                "{}: artifact `{}` of `{}` has the run.txt sha256 {digest}, the record says {}",
+                path.display(),
+                entry.artifact,
+                entry.case,
+                entry.sha256
             )));
         }
     }
@@ -1251,7 +1578,9 @@ fn load_drill_record(root: &Path, path: &Path) -> Result<DrillRecord, XtaskError
 
 /// Loads every record of `docs/release/drills`, ignores the ones whose source tip is not valid for
 /// `head`, and lists the cases of `docs/parity/required_drills.toml` that no valid record covers.
-/// A malformed record, or one whose artifact is missing, is an error and never silently skipped.
+/// A case is covered only when its run directory shows it passed on a source tip valid for `head`.
+/// A malformed record, one whose artifact is missing or digest differs, or one whose run does not
+/// show its case passed, is an error and never silently skipped.
 pub fn check_drill_records(root: &Path, head: &str) -> Result<DrillCoverage, XtaskError> {
     let required: RequiredDrills =
         toml::from_str(&std::fs::read_to_string(root.join(REQUIRED_DRILLS_PATH))?)
@@ -1275,10 +1604,23 @@ pub fn check_drill_records(root: &Path, head: &str) -> Result<DrillCoverage, Xta
     let mut stale_records = 0;
     for path in &paths {
         let record = load_drill_record(root, path)?;
-        if tip_valid(root, &record.source_tip, head)? {
-            covered.extend(record.drills.into_iter().map(|entry| entry.case));
-        } else {
+        if !tip_valid(root, &record.source_tip, head)? {
             stale_records += 1;
+            continue;
+        }
+        for entry in record.drills {
+            let run = load_run_artifact(root, &root.join(&entry.artifact), head)?;
+            if !passed_in(&run.run, &entry.case) {
+                return Err(drill_error(format!(
+                    "{}: the run `{}` does not show `{}` passed",
+                    path.display(),
+                    entry.artifact,
+                    entry.case
+                )));
+            }
+            if run.tip_valid {
+                covered.insert(entry.case);
+            }
         }
     }
     Ok(DrillCoverage {
@@ -1318,7 +1660,20 @@ pub fn drill_records_stage(ctx: &Context, head: &str) -> StageResult {
     }
 }
 
+/// The zero-Python scan of every runtime image tar given with `--images`. Without an image the
+/// stage fails in every profile (ruling 164): neither profile is a development profile, so a run
+/// that scanned no image never reports the runtime image as free of Python.
 pub fn image_scan_stage(ctx: &Context) -> (StageResult, Vec<String>) {
+    if ctx.images.is_empty() {
+        return (
+            result(
+                Stage::ImageScan,
+                false,
+                "no image tar given (--images): the runtime image was not scanned",
+            ),
+            Vec::new(),
+        );
+    }
     let digests: Vec<String> = ctx
         .images
         .iter()
@@ -1354,33 +1709,44 @@ pub fn image_scan_stage(ctx: &Context) -> (StageResult, Vec<String>) {
     )
 }
 
+/// The waivers of `docs/parity/waivers.toml` as the report lists them, each with its approver
+/// (plan P12 Task 9, ruling 166).
+fn waiver_lines(root: &Path) -> Result<Vec<String>, XtaskError> {
+    let approvers = load_approvers(&root.join(APPROVERS_PATH), false)?;
+    Ok(load_waivers(&root.join(WAIVERS_PATH), &approvers)?
+        .into_iter()
+        .map(|waiver| format!("{} approved by {}", waiver.row, waiver.approver))
+        .collect())
+}
+
 pub fn assemble_report(
     ctx: &Context,
     started_at: Timestamp,
     stages: Vec<StageResult>,
     run: &Run,
-    open_rows: Vec<String>,
-    image_digests: Vec<String>,
+    outputs: StageOutputs,
     cutover: Option<Cutover>,
 ) -> Result<Report, XtaskError> {
+    let head = git_text(&ctx.root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
     Ok(Report {
         source_tip: source_tip(&ctx.root)?,
-        head: git_text(&ctx.root, &["rev-parse", "HEAD"])?
-            .trim()
-            .to_owned(),
+        head_at_report: outputs.tree_clean.then(|| head.clone()),
+        head,
         profile: ctx.profile,
         started_at: started_at.to_string(),
-        image_digests,
+        image_digests: outputs.image_digests,
         config_sha256: file_digests(&ctx.root.join(CONFIG_DIR))?,
         sdk_locks: sdk_lock_versions(&std::fs::read_to_string(ctx.root.join(SDK_LOCK_PATH))?)?,
         catalog_sha256: sha256_hex(&std::fs::read(ctx.root.join(CATALOG_PATH))?),
         stages,
         totals: totals(run),
         skipped: run.skipped.clone(),
-        waivers: Vec::new(),
-        n_min: None,
-        replay_samples: None,
-        open_rows,
+        waivers: waiver_lines(&ctx.root)?,
+        n_min: outputs.replay.n_min,
+        replay_samples: outputs.replay.samples,
+        open_rows: outputs.open_rows,
         cutover,
     })
 }
@@ -1394,8 +1760,10 @@ pub fn run_gate(ctx: &Context) -> Result<Vec<StageResult>, XtaskError> {
         .trim()
         .to_owned();
     let mut stages = Vec::new();
-    let mut open_rows = Vec::new();
-    let mut digests = Vec::new();
+    let mut outputs = StageOutputs {
+        tree_clean: !tree_dirty(&ctx.root)?,
+        ..StageOutputs::default()
+    };
     for stage in plan(ctx.profile) {
         let outcome = match stage {
             Stage::Preconditions => preconditions(ctx),
@@ -1405,20 +1773,21 @@ pub fn run_gate(ctx: &Context) -> Result<Vec<StageResult>, XtaskError> {
             Stage::Coverage => coverage_stage(ctx),
             Stage::Parity => {
                 let (outcome, open) = parity_stage(ctx, &run_dir, started_at, &head);
-                open_rows = open;
+                outputs.open_rows = open;
                 outcome
             }
             Stage::StrictScan => strict_scan_stage(ctx),
-            Stage::ReplayGate => run_checked(
-                Stage::ReplayGate,
-                child_command(&xtask_exe()?.to_string_lossy(), &["replay-gate"], &ctx.root),
-            ),
+            Stage::ReplayGate => {
+                let (outcome, figures) = replay_gate_stage(ctx, &run_dir, started_at);
+                outputs.replay = figures;
+                outcome
+            }
             Stage::BenchVerdicts => bench_verdicts_stage(ctx, &head),
             Stage::DrillRecords => drill_records_stage(ctx, &head),
             Stage::LiveDebts => live_debts_stage(ctx, &run_dir, started_at, &head),
             Stage::ImageScan => {
                 let (outcome, found) = image_scan_stage(ctx);
-                digests = found;
+                outputs.image_digests = found;
                 outcome
             }
             Stage::Report => {
@@ -1433,14 +1802,13 @@ pub fn run_gate(ctx: &Context) -> Result<Vec<StageResult>, XtaskError> {
                 )?;
                 let (version_ga, problems) = cutover_inputs(ctx);
                 let state = (ctx.profile == Profile::Cutover)
-                    .then(|| cutover(&stages, &open_rows, version_ga));
+                    .then(|| cutover(&stages, &outputs.open_rows, version_ga));
                 let report = assemble_report(
                     ctx,
                     started_at,
                     stages.clone(),
                     &run,
-                    open_rows.clone(),
-                    digests.clone(),
+                    outputs.clone(),
                     state,
                 )?;
                 write_report(&report, &run_dir)?;

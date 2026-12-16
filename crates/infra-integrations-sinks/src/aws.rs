@@ -146,7 +146,9 @@ pub(crate) async fn signed_send(
             SystemTime::from(cx.now),
         )
         .await
-        .map_err(|_| permanent("signing_failed"))?;
+        .map_err(|e| {
+            litellm_ports::cause::unexpected("aws_sink", &e, permanent("signing_failed"))
+        })?;
     let answer = cx
         .egress
         .send(request)

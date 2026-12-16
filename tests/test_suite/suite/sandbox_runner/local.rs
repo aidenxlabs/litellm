@@ -352,6 +352,8 @@ async fn oversized_frame_is_rejected_and_closes_the_session() {
         "params": { "name": "echo", "arguments": { "text": "x".repeat(100_000) } } });
     let refused = rig.bridge(id2, &key2, Some(&session2), &big_request).await;
     assert_eq!(refused.status(), 413);
+    let body: serde_json::Value = serde_json::from_str(&refused.text().await.unwrap()).unwrap();
+    assert_eq!(body["error"], "frame_too_large");
     rig.stop().await;
 }
 

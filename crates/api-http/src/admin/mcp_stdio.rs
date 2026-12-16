@@ -18,7 +18,7 @@ use litellm_domain::sandbox::wire::WireSpec;
 use serde_json::{Map, Value, json};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IdempotencyKey, Page, json_body};
 use super::{created, no_content, ok, path_id, query_param, shape};
 
 pub fn specs_router<Au, S>(auth: Au, service: Arc<S>, edge: crate::session::PublicEdge) -> Router
@@ -87,6 +87,10 @@ impl From<StdioSpecError> for AdminError {
                 "spec_version_conflict",
                 "another version of this spec was created at the same time",
             ),
+            StdioSpecError::InvalidIdempotencyKey => {
+                AdminError::bad_request("`Idempotency-Key` must be 1 to 255 visible ASCII bytes")
+            }
+            StdioSpecError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             StdioSpecError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -160,13 +164,14 @@ fn spec_of_body(mut body: Map<String, Value>) -> Result<WireSpec, AdminError> {
 async fn create_spec<Au: AdminAuthority, S: StdioSpecFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
     let body: Map<String, Value> = json_body(&parts.headers, body).await?;
     let stored = st
         .service
-        .create(&caller.actor, spec_of_body(body)?)
+        .create(&caller.actor, spec_of_body(body)?, idem.0.as_deref())
         .await?;
     Ok(created(&spec_json(&stored)?))
 }
@@ -210,8 +215,11 @@ async fn list_instances<Au: AdminAuthority, S: SandboxInstanceFlows>(
     RawQuery(query): RawQuery,
 ) -> Result<Response, AdminError> {
     let org: Option<OrgId> = query_param(&query, "org_id")?;
-    let rows = st.service.list(&caller.actor, org).await?;
-    Ok(page.reply(rows, |row| row.instance_id.to_string(), instance_json))
+    let rows = st
+        .service
+        .list(&caller.actor, org, page.after()?, page.fetch())
+        .await?;
+    Ok(page.reply_fetched(rows, |row| row.instance_id.to_string(), instance_json))
 }
 
 async fn recycle_instance<Au: AdminAuthority, S: SandboxInstanceFlows>(

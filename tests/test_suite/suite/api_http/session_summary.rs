@@ -295,3 +295,35 @@ async fn redis_miss_with_default_fallback_is_404_and_fallback_port_is_consulted(
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_unreadable_summary_store_is_503_and_the_fallback_is_not_asked() {
+    bounded(async {
+        let site = Site::open("http_sess_down", Setup::default(), 100).await;
+        let logs = litellm_test_suite::spans::LogCapture::install();
+        let key = site.key().to_owned();
+        site.rig
+            .sessions_store
+            .down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let (status, headers, body) = read(&site, Some(&key), "sess-down").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+        let body = json_of(&body);
+        assert_eq!(body["error"]["code"], "session_summary_unavailable");
+        assert_eq!(body["error"]["type"], "server_error");
+        assert_eq!(
+            site.rig
+                .session_fallback
+                .asked
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a store that cannot answer is not a miss"
+        );
+        let logged = logs.text();
+        assert!(logged.contains("session_summary_read_failed"), "{logged}");
+        site.close().await;
+    })
+    .await;
+}

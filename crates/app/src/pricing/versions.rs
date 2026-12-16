@@ -13,6 +13,7 @@ use litellm_ports::pricing_admin::PriceOverrideRepo;
 use moka::future::Cache;
 
 use crate::config::{Snapshot, VersionedPrices, versioned_prices};
+use crate::providers::aliases::AliasTable;
 
 /// How many versions the cache keeps: an operation is recorded under one version, and few
 /// versions are in use at a time.
@@ -52,6 +53,8 @@ pub struct StoredPriceBook<K, O> {
     catalog: K,
     overrides: O,
     cache: Cache<PriceVersion, Arc<VersionedPrices>>,
+    /// The provider names catalog rows are read under, as the reloader reads them.
+    aliases: AliasTable,
 }
 
 impl<K: CatalogStore, O: PriceOverrideRepo> StoredPriceBook<K, O> {
@@ -63,7 +66,15 @@ impl<K: CatalogStore, O: PriceOverrideRepo> StoredPriceBook<K, O> {
                 .max_capacity(CACHED_VERSIONS)
                 .time_to_live(CACHE_TTL)
                 .build(),
+            aliases: AliasTable::default(),
         }
+    }
+
+    /// Reads a version's catalog rows under the provider ids deployments carry
+    /// (`Reloader::with_aliases`), so a recorded version prices as the snapshot did.
+    pub fn with_aliases(mut self, aliases: AliasTable) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     async fn load(&self, version: PriceVersion) -> Result<Arc<VersionedPrices>, PriceBookError> {
@@ -82,7 +93,7 @@ impl<K: CatalogStore, O: PriceOverrideRepo> StoredPriceBook<K, O> {
             .map_err(|error| unreadable(error.to_string()))?
             .ok_or(PriceBookError::Missing(version))?;
         Ok(Arc::new(versioned_prices(
-            document,
+            crate::catalog::provider_named(document, &self.aliases),
             version.overrides.0,
             &Some(content),
         )))

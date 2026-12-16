@@ -3,8 +3,8 @@ use std::sync::OnceLock;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use litellm_util::jws::{
-    Algorithm, Jws, JwsError, KeyRefusal, KeySet, MAX_TOKEN_BYTES, MIN_RSA_BITS, SignError,
-    SigningKey, sign_compact, unverified_payload,
+    Algorithm, Jws, JwsError, KeyRefusal, KeySet, MAX_RSA_BITS, MAX_TOKEN_BYTES, MIN_RSA_BITS,
+    SignError, SigningKey, sign_compact, unverified_payload,
 };
 use rsa::traits::PublicKeyParts;
 use serde_json::{Map, Value, json};
@@ -21,9 +21,9 @@ fn p256_key(seed: u8) -> SigningKey {
     SigningKey::P256(p256::ecdsa::SigningKey::from_bytes(&[seed; 32].into()).unwrap())
 }
 
-fn rsa_key() -> &'static rsa::RsaPrivateKey {
-    static KEY: OnceLock<rsa::RsaPrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap())
+fn rsa_key() -> &'static rsa::PrivateKey {
+    static KEY: OnceLock<rsa::PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap())
 }
 
 fn jwk(key: &SigningKey, kid: &str) -> Value {
@@ -33,7 +33,7 @@ fn jwk(key: &SigningKey, kid: &str) -> Value {
             "x": b64(k.verifying_key().as_bytes()),
         }),
         SigningKey::P256(k) => {
-            let point = k.verifying_key().to_encoded_point(false);
+            let point = k.verifying_key().to_sec1_point(false);
             json!({
                 "kty": "EC", "crv": "P-256", "kid": kid,
                 "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
@@ -41,7 +41,7 @@ fn jwk(key: &SigningKey, kid: &str) -> Value {
         }
         SigningKey::Rsa(k) => json!({
             "kty": "RSA", "kid": kid,
-            "n": b64(&k.n().to_bytes_be()), "e": b64(&k.e().to_bytes_be()),
+            "n": b64(&k.n_bytes()), "e": b64(&k.e_bytes()),
         }),
     }
 }
@@ -235,7 +235,7 @@ fn tampered_payload_and_truncated_signature_fail() {
 
 #[test]
 fn rsa_below_2048_bits_neither_signs_nor_verifies() {
-    let weak = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 1024).unwrap();
+    let weak = rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).unwrap();
     assert_eq!(
         sign_compact(&SigningKey::Rsa(weak.clone()), None, &claims()),
         Err(SignError::WeakKey)
@@ -244,6 +244,71 @@ fn rsa_below_2048_bits_neither_signs_nor_verifies() {
     assert!(key_set(std::slice::from_ref(&weak_jwk)).is_none());
     let strong = jwk(&SigningKey::Rsa(rsa_key().clone()), "s");
     assert!(key_set(&[weak_jwk, strong]).is_some());
+}
+
+#[test]
+fn eddsa_uses_verify_strict_and_rsa_min_2048() {
+    // The identity point is a small-order (weak) Ed25519 key. With R = identity and s = 0 the
+    // equation [s]B = R + [k]A holds for every message, so a non-strict check accepts this
+    // forged signature; only `verify_strict` refuses a small-order key or R.
+    let mut identity = [0_u8; 32];
+    identity[0] = 1;
+    let weak = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
+    assert!(weak.is_weak());
+    let header = json!({"alg": "EdDSA", "kid": "weak"});
+    let payload = json!({"sub": "admin"});
+    let input = format!(
+        "{}.{}",
+        b64(header.to_string().as_bytes()),
+        b64(payload.to_string().as_bytes())
+    );
+    let mut signature = [0_u8; 64];
+    signature[..32].copy_from_slice(&identity);
+    let forged_signature = ed25519_dalek::Signature::from_bytes(&signature);
+    assert!(
+        ed25519_dalek::Verifier::verify(&weak, input.as_bytes(), &forged_signature).is_ok(),
+        "the forgery must pass a non-strict check, or this case proves nothing"
+    );
+    assert!(
+        weak.verify_strict(input.as_bytes(), &forged_signature)
+            .is_err()
+    );
+    let weak_set = key_set(&[json!({
+        "kty": "OKP", "crv": "Ed25519", "kid": "weak", "x": b64(&identity),
+    })])
+    .unwrap();
+    assert!(weak_set.has_key_for(Algorithm::EdDsa, Some("weak")));
+    let token = format!("{input}.{}", b64(&signature));
+    assert_eq!(
+        Jws::parse(&token).unwrap().verify(&weak_set),
+        Err(JwsError::Signature)
+    );
+    let genuine = ed_key(6);
+    let genuine_token = sign_compact(&genuine, Some("g"), &claims()).unwrap();
+    let genuine_set = key_set(&[jwk(&genuine, "g")]).unwrap();
+    assert_eq!(
+        Jws::parse(&genuine_token).unwrap().verify(&genuine_set),
+        Ok(())
+    );
+
+    assert_eq!(MIN_RSA_BITS, 2048);
+    assert_eq!(
+        KeySet::parse_reporting(&jwks_of(&[rsa_jwk_of_bits(MIN_RSA_BITS - 1, "short")])).err(),
+        Some(vec![KeyRefusal::RsaTooSmall])
+    );
+    let (at_minimum, refused) =
+        KeySet::parse_reporting(&jwks_of(&[rsa_jwk_of_bits(MIN_RSA_BITS, "min")])).unwrap();
+    assert!(refused.is_empty());
+    assert!(at_minimum.has_key_for(Algorithm::Rs256, Some("min")));
+    let short = rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).unwrap();
+    assert_eq!(
+        sign_compact(&SigningKey::Rsa(short), None, &claims()),
+        Err(SignError::WeakKey)
+    );
+    let strong = SigningKey::Rsa(rsa_key().clone());
+    let rs256 = sign_compact(&strong, Some("s"), &claims()).unwrap();
+    let strong_set = key_set(&[jwk(&strong, "s")]).unwrap();
+    assert_eq!(Jws::parse(&rs256).unwrap().verify(&strong_set), Ok(()));
 }
 
 #[test]
@@ -268,7 +333,7 @@ fn signing_key_debug_prints_no_key_material() {
 
 #[test]
 fn signing_key_from_pem_reads_every_family_and_encoding() {
-    use ed25519_dalek::pkcs8::EncodePrivateKey;
+    use ed25519_dalek::pkcs8::EncodePrivateKey as _;
     use rsa::pkcs1::EncodeRsaPrivateKey;
 
     let lf = rsa::pkcs8::LineEnding::LF;
@@ -348,7 +413,7 @@ fn jwks_of(keys: &[Value]) -> Vec<u8> {
 #[test]
 fn a_jwk_set_names_why_each_weak_or_off_list_key_was_refused() {
     let weak = jwk(
-        &SigningKey::Rsa(rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 1024).unwrap()),
+        &SigningKey::Rsa(rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).unwrap()),
         "weak",
     );
     let p521 = json!({
@@ -390,4 +455,54 @@ fn the_rsa_minimum_is_one_value_and_a_2048_bit_jwk_is_accepted() {
     let strong = jwk(&SigningKey::Rsa(rsa_key().clone()), "s");
     let (_, refused) = KeySet::parse_reporting(&jwks_of(&[strong])).unwrap();
     assert!(refused.is_empty());
+}
+
+/// A JWK whose modulus has exactly `bits` bits (all ones, so odd and above the exponent); the
+/// size bound reads only the modulus width, no prime is needed to pin it.
+fn rsa_jwk_of_bits(bits: usize, kid: &str) -> Value {
+    let mut modulus = vec![0xff_u8; bits.div_ceil(8)];
+    if !bits.is_multiple_of(8) {
+        modulus[0] = 0xff >> (8 - bits % 8);
+    }
+    json!({"kty": "RSA", "kid": kid, "n": b64(&modulus), "e": b64(&[1, 0, 1])})
+}
+
+#[test]
+fn the_rsa_maximum_is_4096_bits_and_a_larger_jwk_is_not_usable() {
+    assert_eq!(MAX_RSA_BITS, 4096);
+    let (keys, refused) =
+        KeySet::parse_reporting(&jwks_of(&[rsa_jwk_of_bits(4096, "max")])).unwrap();
+    assert!(refused.is_empty());
+    assert!(keys.has_key_for(Algorithm::Rs256, Some("max")));
+    for bits in [4097, 8192] {
+        assert_eq!(
+            KeySet::parse_reporting(&jwks_of(&[rsa_jwk_of_bits(bits, "big")])).err(),
+            Some(vec![KeyRefusal::NotUsable]),
+            "{bits}"
+        );
+    }
+}
+
+#[test]
+fn a_pem_rsa_key_above_4096_bits_is_refused() {
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+
+    let big = rsa::PrivateKey::new(&mut getrandom::SysRng, MAX_RSA_BITS + 64).unwrap();
+    let pkcs8 = big.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let pkcs1 = big.to_pkcs1_pem(LineEnding::LF).unwrap();
+    assert!(SigningKey::from_pem(&pkcs8).is_none());
+    assert!(SigningKey::from_pem(&pkcs1).is_none());
+    assert_eq!(
+        litellm_util::envelope::EnvelopeKey::from_pem(&pkcs8).err(),
+        Some(litellm_util::envelope::EnvelopeError::BadKey)
+    );
+    let public = big
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    assert_eq!(
+        litellm_util::envelope::seal(&public, b"aad", &[]).err(),
+        Some(litellm_util::envelope::EnvelopeError::BadKey)
+    );
 }

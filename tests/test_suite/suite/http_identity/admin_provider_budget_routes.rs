@@ -138,6 +138,38 @@ async fn platform_admin_creates_reads_updates_and_deletes_a_global_provider_budg
     assert_eq!(read(&rig, &admin, &uri).await.0, StatusCode::NOT_FOUND);
 }
 
+/// A retried create under its `Idempotency-Key` answers the first budget with 201 instead of the
+/// `duplicate` 409, and writes nothing; another body under the key is 422 (design §8.11).
+#[tokio::test]
+async fn provider_budget_create_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = AdminRig::new("provider_budget_idempotent").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let post = |body: Value| {
+        admin
+            .write(Method::POST, BUDGETS)
+            .header("idempotency-key", "pb-1")
+            .json(&body)
+            .send(&rig.app)
+    };
+    let body = json!({"provider": "openai", "budget_limit": "100", "time_period": "30d"});
+    let first = post(body.clone()).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let first = body_json_or_null(first).await;
+    let replay = post(body).await;
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    assert_eq!(body_json_or_null(replay).await, first);
+    let other =
+        post(json!({"provider": "anthropic", "budget_limit": "1", "time_period": "1d"})).await;
+    assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        code(&body_json_or_null(other).await),
+        "idempotency_mismatch"
+    );
+    let (_, listed) = read(&rig, &admin, BUDGETS).await;
+    assert_eq!(ids(&listed).len(), 1, "the replay wrote nothing");
+}
+
 #[tokio::test]
 async fn provider_budget_validation_refuses_bad_provider_limit_period_and_unknown_org() {
     let rig = AdminRig::new("provider_budget_validation").await;

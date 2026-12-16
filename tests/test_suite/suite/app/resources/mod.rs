@@ -214,14 +214,30 @@ pub(super) fn service_of(
     deleters: Deleters,
     cfg: ResourcesConfig,
 ) -> ManagedResourceService {
+    service_over(rig, &rig.stack.pools, deleters, cfg)
+}
+
+/// [`service_of`] with its store on `pools` (pools a case may close).
+pub(super) fn service_over(
+    rig: &Rig,
+    pools: &litellm_infra_postgres::pools::PgPools,
+    deleters: Deleters,
+    cfg: ResourcesConfig,
+) -> ManagedResourceService {
+    let repo: Arc<dyn ResourceRepo> = Arc::new(
+        litellm_infra_postgres::resources::PgResourceRepo::new(pools),
+    );
     ManagedResourceService::new(
-        Arc::clone(&rig.resources_repo) as Arc<dyn ResourceRepo>,
+        repo,
         Arc::clone(&rig.bindings_sealer),
         rig.svc.snapshot.clone(),
         Arc::clone(&rig.svc.clock),
         Arc::new(UlidGen),
         deleters,
         cfg,
+        Arc::new(litellm_infra_postgres::resources::PgVectorStoreGrants::new(
+            pools,
+        )),
     )
 }
 
@@ -280,3 +296,5 @@ impl World {
 pub(super) fn unknown_id() -> ManagedId {
     ManagedId::generate("file", Ulid::new()).unwrap()
 }
+
+mod files_edges;

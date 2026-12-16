@@ -74,11 +74,7 @@ fn telemetry_lens_and_moyai_have_no_routes_tables_or_jobs() {
         .filter(|line| line.to_ascii_uppercase().contains("CREATE TABLE"))
         .collect();
     assert!(tables.len() > 50, "the scan found {} tables", tables.len());
-    for table in [
-        "telemetry_reports",
-        "connected_apps",
-        "connected_app_nonces",
-    ] {
+    for table in ["connected_apps", "connected_app_nonces"] {
         assert!(
             !schema.contains(table),
             "{table} is not applicable and has no table"
@@ -86,12 +82,26 @@ fn telemetry_lens_and_moyai_have_no_routes_tables_or_jobs() {
     }
 
     let lines = source_lines();
-    for name in [
-        "telemetry_reports",
-        "connected_apps",
-        "connected_app_nonces",
-        "moyai",
-    ] {
+    // Ruling 130: `telemetry_reports` is built (§8.23.12) and only its retention reads it; the
+    // production and routing of reports stay not applicable (§16.1 #3).
+    let retention_only = [
+        "telemetry_reports.rs",
+        "platform_retention.rs",
+        "lib.rs",
+        "startup.rs",
+    ];
+    let outside: Vec<_> = lines
+        .iter()
+        .filter(|(file, line)| {
+            line.contains("telemetry_reports")
+                && !retention_only.iter().any(|name| file.ends_with(name))
+        })
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "telemetry_reports is read only by its retention: {outside:?}"
+    );
+    for name in ["connected_apps", "connected_app_nonces", "moyai"] {
         let found: Vec<_> = lines
             .iter()
             .filter(|(file, line)| {

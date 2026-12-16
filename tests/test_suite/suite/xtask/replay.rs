@@ -1,3 +1,4 @@
+use ::xtask::XtaskError;
 use ::xtask::replay::{ImportArgs, Rule, View, exit_code, import, replace_ids, scan, scan_bytes};
 use bytes::Bytes;
 use litellm_domain::ids::{DeploymentId, RequestId};
@@ -210,7 +211,12 @@ fn import_refuses_names_that_escape_the_layout() {
             mode: "stream".to_owned(),
             out: batch.join("out"),
         };
-        assert!(import(&args).is_err(), "{provider:?}");
+        let err = import(&args).unwrap_err();
+        let expected = format!("provider `{provider}` is not a plain directory name");
+        assert!(
+            matches!(&err, XtaskError::Replay(message) if *message == expected),
+            "{provider:?}: {err:?}"
+        );
     }
 }
 
@@ -421,21 +427,17 @@ fn high_entropy_exemption_is_limited_to_opaque_values(
     assert_eq!(found, rules);
 }
 
+/// The `xtask` binary built before the suite (`cargo build --profile release-fast -p xtask`),
+/// refused as stale when a source of a crate it links, `Cargo.toml` or `Cargo.lock` is newer.
 fn xtask_binary() -> std::path::PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
-    let binary = profile_dir.join("xtask");
-    // Built with the profile and into the target directory of this test executable, so the
-    // binary returned below is the one this command produced.
-    let profile = profile_dir.file_name().unwrap().to_str().unwrap();
-    let target_dir = profile_dir.parent().unwrap();
-    let built = std::process::Command::new("cargo")
-        .args(["build", "--profile", profile, "-p", "xtask", "--target-dir"])
-        .arg(target_dir)
-        .status()
-        .unwrap();
-    assert!(built.success());
-    binary
+    let sources = litellm_test_suite::server::linked_source_dirs("xtask").unwrap();
+    litellm_test_suite::server::prebuilt_binary(
+        "xtask",
+        "xtask",
+        &sources,
+        &["Cargo.toml", "Cargo.lock"],
+    )
+    .unwrap()
 }
 
 #[test]

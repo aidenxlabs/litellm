@@ -23,7 +23,10 @@ use crate::jobs::fence;
 /// `terminal_at` follows the partial index `billing_operations_terminal`, so `LIMIT` stops at
 /// the last eligible row instead of sorting every final operation (E-T12-1);
 /// it deletes their reservations and rows and writes one archive row (`request_month` = the
-/// request ULID's UTC month, D23) and one tombstone each. Returns how many moved.
+/// request ULID's UTC month, D23) and one tombstone each, with the tombstone's per-account split:
+/// every deleted reservation row as it stood (account, amount, settled or released, settled amount),
+/// so each budget account still reconciles against its operations across the archive fence
+/// (ruling 213, §8.7.1). Returns how many moved.
 pub(super) async fn archive_batch(
     pool: &PgPool,
     lease: &LeaderLease,
@@ -61,7 +64,8 @@ pub(super) async fn archive_batch(
                 FOR UPDATE OF o SKIP LOCKED),
            released AS (
              DELETE FROM budget_reservations r USING picked p
-              WHERE r.operation_id = p.id),
+              WHERE r.operation_id = p.id
+             RETURNING r.operation_id, r.account_id, r.amount, r.state, r.settled_amount),
            moved AS (
              DELETE FROM billing_operations o USING picked p
               WHERE o.id = p.id
@@ -83,7 +87,11 @@ pub(super) async fn archive_batch(
            tombstoned AS (
              INSERT INTO billing_operation_tombstones
                (operation_id, request_month, final_state, settled_amount)
-             SELECT id, request_month, state, settled_amount FROM moved)
+             SELECT id, request_month, state, settled_amount FROM moved),
+           split AS (
+             INSERT INTO billing_operation_tombstone_accounts
+               (operation_id, account_id, amount, state, settled_amount)
+             SELECT operation_id, account_id, amount, state, settled_amount FROM released)
            SELECT count(*) AS "archived!" FROM archived"#,
         older_than_us,
         i64::from(limit)
@@ -106,8 +114,10 @@ pub(super) async fn archive_batch(
 /// the locks were taken: an account with a held reservation stays (its operation settles or
 /// releases it exactly once through the billing state machine, which touches the account again).
 /// The rest go with their settled and released reservation rows, which are bookkeeping of the
-/// operations (`billing_operations`, `spend_events` and the audit log reference no account and stay,
-/// as for `archive_batch`). An account an administrator adjusted keeps its `budget_adjustments`
+/// operations, and with the per-account split rows the archive kept of them
+/// (`billing_operation_tombstone_accounts`, ruling 213: nothing is left to reconcile against an
+/// account that no longer exists); `billing_operations`, `spend_events`, the tombstones and the
+/// audit log reference no account and stay. An account an administrator adjusted keeps its `budget_adjustments`
 /// rows, the credit record, and is not reclaimed. Returns how many accounts were deleted.
 pub(super) async fn reclaim_idle_sessions(
     pool: &PgPool,
@@ -158,6 +168,9 @@ pub(super) async fn reclaim_idle_sessions(
                 AND NOT EXISTS (SELECT 1 FROM budget_adjustments j WHERE j.account_id = i.id)),
            released AS (
              DELETE FROM budget_reservations r USING idle WHERE r.account_id = idle.id),
+           unsplit AS (
+             DELETE FROM billing_operation_tombstone_accounts t USING idle
+              WHERE t.account_id = idle.id),
            gone AS (
              DELETE FROM budget_accounts a USING idle WHERE a.id = idle.id RETURNING a.id)
            SELECT count(*) AS "deleted!" FROM gone"#,

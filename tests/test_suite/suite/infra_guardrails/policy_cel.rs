@@ -75,13 +75,42 @@ fn a_condition_that_gives_no_boolean_or_fails_has_no_verdict() {
     );
     assert_eq!(
         eval(&runner, "undeclared_name == 1"),
-        Err(CelFailure::Execution)
+        Err(CelFailure::Refused)
     );
     assert_eq!(
         eval(&runner, "model.matches('(')"),
         Err(CelFailure::Execution),
         "an invalid regular expression is a failure, not false"
     );
+}
+
+#[test]
+fn a_condition_follows_the_cel_specification() {
+    let runner = runner();
+    for (program, expected) in [
+        ("size('héllo') == 5", true),
+        ("matches(model, '^gpt-')", true),
+        ("tags.exists(t, t == 'prod' || int(t) > 0)", true),
+    ] {
+        assert_eq!(eval(&runner, program), Ok(expected), "{program}");
+    }
+    for program in [
+        "tags.contains('prod')",
+        "model.exists(c, true)",
+        "model && true",
+        "{'a': 1, 'a': 2}.a == 1",
+        "request.missing == 'x' || true",
+        "request.missing == 'x' && false",
+        "!(request.missing == 'x' && false)",
+        "tags.exists(t, int(t) > 0 || t == 'eu')",
+        "tags.all(t, int(t) > 0 && false)",
+    ] {
+        assert_eq!(
+            eval(&runner, program),
+            Err(CelFailure::Execution),
+            "{program}"
+        );
+    }
 }
 
 #[test]
@@ -136,7 +165,10 @@ fn malformed_source_is_a_parse_failure_and_never_a_crash() {
         assert!(
             matches!(
                 outcome,
-                Err(CelFailure::Parse | CelFailure::Execution | CelFailure::NotBoolean)
+                Err(CelFailure::Parse
+                    | CelFailure::Refused
+                    | CelFailure::Execution
+                    | CelFailure::NotBoolean)
             ),
             "{source:?} gave {outcome:?}"
         );
@@ -154,6 +186,23 @@ fn malformed_source_is_a_parse_failure_and_never_a_crash() {
         Ok(true),
         "the runner still works"
     );
+}
+
+#[test]
+fn a_stored_condition_the_write_checks_refuse_is_never_run() {
+    let runner = runner();
+    for program in [
+        "secret == 'x'",
+        "shell('ls') == ''",
+        "tags.all(a, tags.all(b, tags.all(c, a == c || b == c)))",
+        &format!("{}1{}", "[".repeat(40), "]".repeat(40)),
+    ] {
+        assert_eq!(
+            eval(&runner, program),
+            Err(CelFailure::Refused),
+            "{program}"
+        );
+    }
 }
 
 fn panicking_parser(_: &str) -> Result<Parsed, ParseRefused> {

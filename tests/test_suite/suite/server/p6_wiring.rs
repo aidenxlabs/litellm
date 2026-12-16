@@ -20,7 +20,6 @@ use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::server::ServerProcess;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use ulid::Ulid;
 
@@ -38,7 +37,7 @@ pub(crate) fn with_master_key(fx: &Fixture) -> toml::Table {
     set(
         &mut config,
         "auth.master_key",
-        toml::Value::String(MASTER.to_owned()),
+        toml::Value::String(fx.secret_file("litellm_master_key", MASTER)),
     );
     set(&mut config, "auth.break_glass", toml::Value::Boolean(true));
     config
@@ -126,8 +125,8 @@ pub(crate) fn untrusted_license() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_steps_include_license_evaluation_in_order() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_steps");
     let server = fx.spawn("server_p6_steps", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -151,8 +150,8 @@ async fn startup_steps_include_license_evaluation_in_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn license_evaluation_publishes_into_the_runtime_handle() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_evaluates");
     let server = fx.spawn("server_p6_evaluates", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -166,8 +165,8 @@ async fn license_evaluation_publishes_into_the_runtime_handle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn license_failure_only_warns_and_ready_stays_true() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_license_rejected");
     let dir = litellm_test_suite::dist_dir("server_p6_license_rejected_file").unwrap();
     let file = dir.join("license.json");
@@ -204,8 +203,8 @@ async fn license_failure_only_warns_and_ready_stays_true() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn one_time_license_import_is_deduplicated() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let db = TestDb::fresh("server_p6_license_import").unwrap();
     let pools = PgPools::connect(&PoolsConfig {
         url: SecretValue::new(db.url()),
@@ -284,8 +283,8 @@ async fn one_time_license_import_is_deduplicated() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn bad_trusted_proxy_config_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_bad_proxy");
     let mut config = fx.config();
     set(
@@ -306,8 +305,8 @@ async fn bad_trusted_proxy_config_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn session_and_license_sections_are_checked_offline() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_sections");
     let check = |case: &str, path: &str, value: toml::Value| {
         let mut config = fx.config();
@@ -413,8 +412,8 @@ async fn wait_for_leader(pool: &sqlx::PgPool, job: &str) -> sqlx::types::Uuid {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn p6_jobs_are_elected_on_every_role() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_jobs");
     let data_plane = fx.spawn(
         "server_p6_jobs_data",
@@ -452,8 +451,8 @@ async fn p6_jobs_are_elected_on_every_role() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_surfaces_absent_on_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_surfaces");
     let data_plane = fx.spawn(
         "server_p6_surfaces_data",
@@ -489,8 +488,8 @@ async fn admin_surfaces_absent_on_data_plane() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn invitation_creation_is_mounted_now_that_a_mail_channel_delivers() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p6_invitations");
     let server = fx.spawn("server_p6_invitations", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();

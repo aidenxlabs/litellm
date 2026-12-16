@@ -4,7 +4,7 @@ use litellm_cli::cmd::agents::integration_key_name;
 use litellm_cli::store::{CredentialStore, FileStore, SavedKey};
 use litellm_util::secret::SecretValue;
 
-use super::{Home, run_cli, stderr, stdout};
+use super::{Home, run_cli_with_key, stderr, stdout};
 use crate::client::fixture::{Reply, Script};
 
 const KEY: &str = "sk-integration-key-999";
@@ -44,10 +44,11 @@ async fn injected_env_has_base_url_and_token_but_args_do_not() {
         )
         .unwrap();
     let path = fake_agent(&home, "claude", 3);
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["claude", "--", "--print", "hello"],
     )
@@ -83,9 +84,17 @@ async fn reuses_the_integration_key_instead_of_creating_a_new_one_each_run() {
     .await;
     let home = Home::new("cli_agents_reuse");
     let path = fake_agent(&home, "claude", 0);
-    let env = [("LITELLM_API_KEY", "admin-key"), ("PATH", path.as_str())];
+    let env = [("PATH", path.as_str())];
     for _ in 0..2 {
-        let output = run_cli(&home, script.url().as_str(), &env, None, &["claude"]).await;
+        let output = run_cli_with_key(
+            &home,
+            script.url().as_str(),
+            "admin-key",
+            &env,
+            None,
+            &["claude"],
+        )
+        .await;
         assert!(output.status.success(), "{}", stderr(&output));
         assert!(stdout(&output).contains(&format!("TOKEN={KEY}")));
     }
@@ -134,10 +143,11 @@ async fn a_saved_key_near_expiry_is_issued_again_through_the_cli_key_route() {
         )
         .unwrap();
     let path = fake_agent(&home, "claude", 0);
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["claude"],
     )
@@ -173,10 +183,11 @@ async fn exit_status_of_the_child_is_propagated() {
     save_integration_key(&home);
     for code in [0, 1, 7, 42] {
         let path = fake_agent(&home, "claude", code);
-        let output = run_cli(
+        let output = run_cli_with_key(
             &home,
             script.url().as_str(),
-            &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+            "admin-key",
+            &[("PATH", &path)],
             None,
             &["claude"],
         )
@@ -190,10 +201,11 @@ async fn exit_status_of_the_child_is_propagated() {
         "#!/bin/sh\nkill -KILL $$\n",
     )
     .unwrap();
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["claude"],
     )
@@ -228,12 +240,15 @@ async fn temporary_entries_are_cleaned_on_child_exit_and_on_signal() {
     let home = Home::new("cli_agents_cleanup");
     save_integration_key(&home);
     let path = fake_agent(&home, "claude", 0);
+    // The key file the runs authenticate with exists before the snapshot: it is the test's own.
+    home.api_key_file("admin-key");
     let before = tree(&home.root, "agent.pid");
 
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["claude"],
     )
@@ -255,12 +270,8 @@ async fn temporary_entries_are_cleaned_on_child_exit_and_on_signal() {
         ),
     )
     .unwrap();
-    let mut launcher = tokio::process::Command::new(super::cli_binary())
-        .env_clear()
+    let mut launcher = super::cli_command(&home, Some("admin-key"))
         .env("PATH", &path)
-        .env("HOME", home.home())
-        .env("LITELLM_CONFIG_DIR", home.config_dir())
-        .env("LITELLM_API_KEY", "admin-key")
         .args([
             "--base-url",
             script.url().as_str(),
@@ -375,10 +386,11 @@ async fn opencode_gets_the_openai_variables_and_an_inline_provider_without_the_k
         "opencode",
         "printf 'BASE=%s\\nKEY=%s\\nCONFIG=%s\\n' \"$OPENAI_BASE_URL\" \"$OPENAI_API_KEY\" \"$OPENCODE_CONFIG_CONTENT\"\nfor a in \"$@\"; do printf 'ARG=%s\\n' \"$a\"; done",
     );
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["opencode", "--", "run", "hello"],
     )
@@ -423,11 +435,11 @@ async fn opencode_keeps_a_config_the_caller_already_set() {
         "opencode",
         "printf 'CONFIG=%s\\n' \"$OPENCODE_CONFIG_CONTENT\"",
     );
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("OPENCODE_CONFIG_CONTENT", "{\"mine\":true}"),
         ],
@@ -453,10 +465,11 @@ async fn opencode_starts_without_a_model_list_when_the_gateway_refuses_the_listi
         "opencode",
         "printf 'KEY=%s\\nCONFIG=%s\\n' \"$OPENAI_API_KEY\" \"$OPENCODE_CONFIG_CONTENT\"",
     );
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["opencode"],
     )
@@ -492,11 +505,11 @@ async fn pi_models_json_references_the_key_by_variable_not_value() {
     )
     .unwrap();
     let path = script_agent(&home, "pi", &copy_models_json_body(&home));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -559,11 +572,11 @@ async fn pi_entry_is_taken_out_after_the_run_and_the_rest_of_the_file_stays() {
     .unwrap();
     std::fs::write(pi_dir(&home).join("models.json"), original.to_string()).unwrap();
     let path = script_agent(&home, "pi", &copy_models_json_body(&home));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -587,11 +600,11 @@ async fn pi_models_json_made_by_the_run_is_removed_after_it() {
     let home = Home::new("cli_agents_pi_created");
     save_key_of(&home, "pi");
     let path = script_agent(&home, "pi", &copy_models_json_body(&home));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -616,11 +629,11 @@ async fn pi_refuses_a_models_json_that_is_not_an_object_and_does_not_start() {
     std::fs::write(pi_dir(&home).join("models.json"), "[1, 2]").unwrap();
     let marker = home.root.join("started");
     let path = script_agent(&home, "pi", &format!("touch '{}'", marker.display()));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -646,11 +659,11 @@ async fn pi_does_not_start_when_the_key_has_no_models() {
     save_key_of(&home, "pi");
     let marker = home.root.join("started");
     let path = script_agent(&home, "pi", &format!("touch '{}'", marker.display()));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -674,11 +687,19 @@ async fn codex_gets_the_stop_hook_unless_its_config_declares_hooks() {
         "codex",
         "for a in \"$@\"; do printf 'ARG=%s\\n' \"$a\"; done",
     );
-    let env = [("LITELLM_API_KEY", "admin-key"), ("PATH", path.as_str())];
+    let env = [("PATH", path.as_str())];
     let expected =
         "hooks.Stop=[{hooks=[{type=\"command\",command=\"litellm statusline --codex-hook\"}]}]";
 
-    let output = run_cli(&home, script.url().as_str(), &env, None, &["codex"]).await;
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        "admin-key",
+        &env,
+        None,
+        &["codex"],
+    )
+    .await;
     assert!(output.status.success(), "{}", stderr(&output));
     let args: Vec<String> = stdout(&output)
         .lines()
@@ -690,7 +711,15 @@ async fn codex_gets_the_stop_hook_unless_its_config_declares_hooks() {
     let config = home.home().join(".codex").join("config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, "[hooks]\n").unwrap();
-    let output = run_cli(&home, script.url().as_str(), &env, None, &["codex"]).await;
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        "admin-key",
+        &env,
+        None,
+        &["codex"],
+    )
+    .await;
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
         !stdout(&output).contains("hooks.Stop"),
@@ -715,12 +744,8 @@ async fn sigterm_reaches_the_agent_and_the_launcher_waits_for_its_exit_status() 
             pid = pid_file.display()
         ),
     );
-    let mut launcher = tokio::process::Command::new(super::cli_binary())
-        .env_clear()
+    let mut launcher = super::cli_command(&home, Some("admin-key"))
         .env("PATH", &path)
-        .env("HOME", home.home())
-        .env("LITELLM_CONFIG_DIR", home.config_dir())
-        .env("LITELLM_API_KEY", "admin-key")
         .args([
             "--base-url",
             script.url().as_str(),
@@ -781,10 +806,11 @@ async fn opencode_config_leaves_out_ids_that_opencode_would_substitute() {
         "opencode",
         "printf 'CONFIG=%s\\n' \"$OPENCODE_CONFIG_CONTENT\"",
     );
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", "admin-key"), ("PATH", &path)],
+        "admin-key",
+        &[("PATH", &path)],
         None,
         &["opencode"],
     )
@@ -815,11 +841,11 @@ async fn pi_models_json_leaves_out_ids_that_are_not_plain_tokens() {
     std::fs::create_dir_all(pi_dir(&home)).unwrap();
     let path = script_agent(&home, "pi", &copy_models_json_body(&home));
     std::fs::write(pi_dir(&home).join("models.json"), "{}").unwrap();
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -850,11 +876,11 @@ async fn pi_does_not_start_when_every_listed_id_is_left_out() {
     save_key_of(&home, "pi");
     let marker = home.root.join("started");
     let path = script_agent(&home, "pi", &format!("touch '{}'", marker.display()));
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
+        "admin-key",
         &[
-            ("LITELLM_API_KEY", "admin-key"),
             ("PATH", &path),
             ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
         ],
@@ -864,4 +890,88 @@ async fn pi_does_not_start_when_every_listed_id_is_left_out() {
     .await;
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn opencode_lists_empty_variants_for_a_model_that_takes_no_effort() {
+    let script = gateway_listing(
+        r#"{"object":"list","data":[{"id":"plain-chat","object":"model","x_litellm":{"mode":"chat","supported_reasoning_efforts":[]}}]}"#,
+        200,
+    )
+    .await;
+    let home = Home::new("cli_agents_opencode_no_efforts");
+    save_key_of(&home, "opencode");
+    let path = script_agent(
+        &home,
+        "opencode",
+        "printf 'CONFIG=%s\\n' \"$OPENCODE_CONFIG_CONTENT\"",
+    );
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        "admin-key",
+        &[("PATH", &path)],
+        None,
+        &["opencode"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let config: serde_json::Value =
+        serde_json::from_str(line(&stdout(&output), "CONFIG=")).unwrap();
+    let entry = &config["provider"]["litellm"]["models"]["plain-chat"];
+    assert_eq!(entry["variants"], serde_json::json!({}));
+    assert!(entry.get("reasoning").is_none(), "{entry}");
+    assert!(entry.get("reasoning_options").is_none(), "{entry}");
+}
+
+#[tokio::test]
+async fn pi_entry_changed_or_made_unreadable_during_the_run_is_reported_and_left() {
+    for (case, body, notice, left) in [
+        (
+            "cli_agents_pi_changed_during_run",
+            "printf '{\"providers\":{\"litellm\":{\"baseUrl\":\"https://mine.example.test/v1\"}}}' > \"$PI_CODING_AGENT_DIR/models.json\"",
+            "kept the `litellm` provider of pi's models.json",
+            true,
+        ),
+        (
+            "cli_agents_pi_unreadable_after_run",
+            "rm \"$PI_CODING_AGENT_DIR/models.json\" && mkdir \"$PI_CODING_AGENT_DIR/models.json\"",
+            "could not restore pi's models.json",
+            false,
+        ),
+    ] {
+        let script = gateway_listing(MODELS, 200).await;
+        let home = Home::new(case);
+        save_key_of(&home, "pi");
+        std::fs::create_dir_all(pi_dir(&home)).unwrap();
+        let path = script_agent(&home, "pi", body);
+        let output = run_cli_with_key(
+            &home,
+            script.url().as_str(),
+            "admin-key",
+            &[
+                ("PATH", &path),
+                ("PI_CODING_AGENT_DIR", pi_dir(&home).to_str().unwrap()),
+            ],
+            None,
+            &["pi"],
+        )
+        .await;
+        assert!(output.status.success(), "{case}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains(notice),
+            "{case}: {}",
+            stderr(&output)
+        );
+        let models_json = pi_dir(&home).join("models.json");
+        if left {
+            let text = std::fs::read_to_string(&models_json).unwrap();
+            assert!(
+                text.contains("https://mine.example.test/v1"),
+                "{case}: {text}"
+            );
+        } else {
+            assert!(models_json.is_dir(), "{case}: the directory is left alone");
+        }
+    }
 }

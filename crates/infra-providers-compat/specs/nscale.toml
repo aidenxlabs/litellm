@@ -1,5 +1,7 @@
 # Nscale (plan P5 Task 29, batch C6). Evidence: https://docs.nscale.com/api-reference/inference/create-chat-completion.md and create-image.md (OpenAPI pages, server https://inference.api.nscale.com, POST /v1/chat/completions and /v1/images/generations, HTTP bearer auth, checked 2026-11-15, doc, not recorded). The guide pages under docs.nscale.com/docs sit behind an access code and were not read. The reference (litellm/llms/nscale) names the same base with /v1.
 # The chat page documents both max_tokens and max_completion_tokens without saying which one is the cap, max_tokens is kept (reference) and the other renamed to it, and does not say the cap is enforced. tool_choice is documented as auto and none only (required is not supported), so only those two strings are accepted and the object form is refused. Usage is a required object of the three token counts, streamed usage comes with stream_options.include_usage. The image page documents model, prompt, size and n, answers created and data[].b64_json with no usage, so the images are metered by count. It lists errors 400, 401, 404, 429, 500, 502 and 503 and never says a request was not processed: nothing settles at zero on a status.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://docs.nscale.com/api-reference/inference/create-chat-completion.md (served as create-a-chat-completion.md). Conclusion: no public evidence (2026-12-11). max_tokens is listed as "deprecated: true default: null" and max_completion_tokens as "default: null", neither with a description. output_cap_enforced stays false (矩阵未核实).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.nscale.com/api-reference/inference/create-a-chat-completion.md lists max_tokens as "deprecated: true default: null" and max_completion_tokens as "default: null", so the chat cap is sent as max_completion_tokens (the field above saying max_tokens is kept is superseded). No description of enforcement: output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "nscale"
 display_name = "Nscale"
@@ -24,13 +26,13 @@ stream = true
 stream_usage = "stream_options"
 
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "response_format", "seed", "logprobs", "top_logprobs", "logit_bias", "presence_penalty",
   "frequency_penalty", "reasoning_effort",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [params.chat.allowed_values]
 tool_choice = ["auto", "none"]

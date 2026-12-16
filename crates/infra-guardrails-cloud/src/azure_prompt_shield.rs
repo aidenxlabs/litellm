@@ -61,7 +61,6 @@ struct Config {
 
 struct Settings {
     base: Url,
-    tier: CostTier,
     max_chunk_chars: usize,
     max_calls: usize,
 }
@@ -75,7 +74,6 @@ fn settings(cfg: &ResolvedGuardrail) -> Result<Settings, ConfigError> {
     }
     Ok(Settings {
         base: checked_base(&wire.api_base, wire.allow_insecure_http)?,
-        tier: wire.cost_tier,
         max_chunk_chars,
         max_calls: max_calls(wire.max_calls_per_request)?,
     })

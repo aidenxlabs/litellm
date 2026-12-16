@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use ::xtask::XtaskError;
 use ::xtask::openapi_client::{DEFAULT_SPEC, OPS_FILE, render, run};
 use litellm_test_suite::{dist_dir, workspace_root};
 use serde_json::json;
@@ -58,10 +59,26 @@ fn generation_is_deterministic_and_ordered_by_path_then_method() {
 fn an_operation_without_an_id_or_a_repeated_id_is_refused() {
     let mut missing = spec(false);
     missing["paths"]["/admin/v1/things"]["get"] = json!({});
-    assert!(render(&missing).is_err());
+    let err = render(&missing).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Release(message)
+                if message == "openapi-client: get /admin/v1/things has no operationId"
+        ),
+        "{err:?}"
+    );
     let mut repeated = spec(false);
     repeated["paths"]["/admin/v1/things"]["post"] = json!({"operationId": "things_list"});
-    assert!(render(&repeated).is_err());
+    let err = render(&repeated).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Release(message)
+                if message == "openapi-client: operationId `things_list` is used twice"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -128,6 +145,119 @@ fn generated_types_need_only_serde_and_ignore_unknown_fields() {
         text,
         ::xtask::openapi_client::render_types(&schema_spec()).unwrap()
     );
+}
+
+fn secret_spec(extra: Option<(&str, serde_json::Value)>) -> serde_json::Value {
+    let mut spec = json!({
+        "openapi": "3.1.0",
+        "paths": {},
+        "components": {"schemas": {
+            "SecretBody": {
+                "type": "object",
+                "required": ["password", "payload", "values"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "password": {"type": "string", "format": "password", "description": "d"},
+                    "maybe": {"type": ["string", "null"], "format": "password"},
+                    "payload": {"type": "object", "format": "password"},
+                    "patch": {"type": ["object", "null"], "format": "password"},
+                    "values": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string", "format": "password"},
+                        "propertyNames": {"type": "string"}
+                    }
+                }
+            }
+        }}
+    });
+    if let Some((field, schema)) = extra {
+        spec["components"]["schemas"]["SecretBody"]["properties"][field] = schema;
+    }
+    spec
+}
+
+/// The type of `field` in the generated text, without whitespace (rustfmt may wrap a long type).
+fn field_type(text: &str, field: &str) -> String {
+    // rustfmt ends a wrapped generic argument list with a comma; that comma is not the type.
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace(",>", ">");
+    let start = compact.find(&format!("pub{field}:")).unwrap() + field.len() + 4;
+    let mut depth = 0;
+    let (end, _) = compact[start..]
+        .char_indices()
+        .find(|&(_, c)| {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            c == ',' && depth == 0
+        })
+        .unwrap();
+    compact[start..start + end].to_owned()
+}
+
+// User ruling 155: every `format: password` field is held as the client's redacting `Secret`, a
+// nullable one as `Option<Secret>`, a map's values (not its names) as `Secret`, and an unmarked
+// field stays a plain `String`.
+#[test]
+fn password_format_fields_generate_the_redacting_secret_type() {
+    let text = ::xtask::openapi_client::render_types(&secret_spec(None)).unwrap();
+    assert_eq!(
+        field_type(&text, "name"),
+        "::std::option::Option<::std::string::String>"
+    );
+    assert_eq!(field_type(&text, "password"), "crate::Secret");
+    assert_eq!(
+        field_type(&text, "maybe"),
+        "::std::option::Option<crate::Secret>"
+    );
+    assert_eq!(
+        field_type(&text, "payload"),
+        "crate::Secret<::serde_json::Map<::std::string::String,::serde_json::Value>>"
+    );
+    assert_eq!(
+        field_type(&text, "patch"),
+        "::std::option::Option<crate::Secret<::serde_json::Map<::std::string::String,::serde_json::Value>>>"
+    );
+    assert_eq!(
+        field_type(&text, "values"),
+        "::std::collections::HashMap<::std::string::String,crate::Secret>"
+    );
+}
+
+// A secret mark typify would not convert (another member beside the type, or a JSON type with no
+// client Secret type) fails the generation instead of producing a plain field.
+#[test]
+fn a_password_format_the_client_cannot_map_is_refused() {
+    for (field, schema) in [
+        (
+            "bounded",
+            json!({"type": "string", "format": "password", "minLength": 8}),
+        ),
+        (
+            "listed",
+            json!({"type": "string", "format": "password", "enum": ["a"]}),
+        ),
+        ("number", json!({"type": "integer", "format": "password"})),
+        (
+            "array",
+            json!({"type": "array", "format": "password", "items": {"type": "string"}}),
+        ),
+        ("untyped", json!({"format": "password"})),
+        (
+            "union",
+            json!({"type": ["string", "integer"], "format": "password"}),
+        ),
+    ] {
+        let error = ::xtask::openapi_client::render_types(&secret_spec(Some((field, schema))))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("format: password"), "{field}: {error}");
+    }
 }
 
 #[test]

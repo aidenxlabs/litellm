@@ -4,12 +4,15 @@
 //! one upstream exchange. Streaming is not offered: a streaming call is refused before anything is
 //! sent. Usage is the gateway's estimate, none of these upstreams reports token counts.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use http::header::{ACCEPT, CONTENT_TYPE};
+use futures_util::stream::{self, BoxStream};
+use http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{
@@ -19,7 +22,10 @@ use litellm_domain::cost::bound::{
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::{Usage, UsageSource};
-use litellm_infra_http::{HttpClients, OutboundResponse, TlsProfile, TrustRoots, UrlPolicy};
+use litellm_infra_http::{
+    HttpClients, HttpError, OutboundResponse, TlsProfile, TrustRoots, UrlPolicy,
+};
+use litellm_infra_providers_core::bound::embeddings_bound;
 use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by};
 use litellm_infra_providers_core::error::{classify, transport_error};
 use litellm_infra_providers_core::retry_after::retry_after;
@@ -27,11 +33,11 @@ use litellm_infra_providers_core::transport::{PodRoute, Transport};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
-    DeploymentView, FrozenBody, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol,
-    ProtocolSet, Provider, ProviderId, ProviderPorts, ResolvedCredentials, UpstreamError,
-    upstream_model_of,
+    DeploymentView, EmbeddingsProvider, FrozenBody, FrozenRequest, Outcome, ParamMatrix,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, ResolvedCredentials,
+    UpstreamError, upstream_model_of,
 };
-use litellm_protocol::{Extra, Nullable, chat, completions};
+use litellm_protocol::{Extra, Nullable, chat, completions, embeddings};
 use litellm_util::secret::SecretValue;
 use serde_json::Value;
 use url::Url;
@@ -49,6 +55,8 @@ pub const PARAM_DEFAULT_MAX_TOKENS: &str = "default_max_tokens";
 const REASONING: &str = "reasoning";
 const OBJECT_COMPLETION: &str = "chat.completion";
 const OBJECT_TEXT: &str = "text_completion";
+const OBJECT_EMBEDDING: &str = "embedding";
+const OBJECT_LIST: &str = "list";
 const ASSISTANT: &str = "assistant";
 const GATEWAY_LEVEL: [&str; 5] = [
     "stream_options",
@@ -319,6 +327,39 @@ impl Rest {
         signing: Option<Signing>,
         max_bytes: usize,
     ) -> Result<Bytes, UpstreamError> {
+        let response = self.open_signed(attempt, request, signing).await?;
+        response
+            .bytes_limited(max_bytes)
+            .await
+            .map_err(|err| UpstreamError {
+                sent: true,
+                ..transport_error(&err)
+            })
+    }
+
+    /// The body of a 2xx response to `request` as it arrives, at most `max_bytes` of it (design
+    /// §7.3.5, [协调方按推荐裁定 2026-12-08：ruling 224]): nothing is held whole. A declared length
+    /// past the cap is refused before a byte is relayed; a body that runs past it ends with a
+    /// `BodyTooLarge` failure at the chunk that crosses it, so the client never reads more than the
+    /// cap. Only the opening (status and headers) is bound by the attempt's window.
+    pub async fn open_capped(
+        &self,
+        attempt: &Attempt<'_>,
+        request: Request,
+        max_bytes: usize,
+    ) -> Result<BoxStream<'static, Result<Bytes, UpstreamError>>, UpstreamError> {
+        let response =
+            complete_by(self.open_signed(attempt, request, None), attempt.deadline()).await?;
+        capped_body(response, max_bytes)
+    }
+
+    /// The 2xx response to `request` with its body unread (`send_signed` without the read).
+    async fn open_signed(
+        &self,
+        attempt: &Attempt<'_>,
+        request: Request,
+        signing: Option<Signing>,
+    ) -> Result<OutboundResponse, UpstreamError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(content_type) = request.content_type {
@@ -370,14 +411,7 @@ impl Rest {
             transport = transport.with_tls(TlsProfile::ExtraRoots(Arc::clone(roots)));
         }
         let sent = transport.send(outgoing, &attempt.timeouts).await?;
-        let response = self.success(sent.response).await?;
-        response
-            .bytes_limited(max_bytes)
-            .await
-            .map_err(|err| UpstreamError {
-                sent: true,
-                ..transport_error(&err)
-            })
+        self.success(sent.response).await
     }
 
     /// `send` within the attempt's window.
@@ -468,6 +502,24 @@ pub struct Job<'a> {
     pub sampling: Sampling<'a>,
 }
 
+/// One embeddings call to answer ([协调方按推荐裁定 2026-12-07：ruling 153]): the texts of the
+/// request and the parameters the backend declares for the model, already past the support
+/// check; a parameter the deployment's policy dropped is absent here.
+pub struct EmbedJob<'a> {
+    pub model: &'a str,
+    pub texts: Vec<&'a str>,
+    pub dimensions: Option<u32>,
+    pub base64: bool,
+    pub extra: Extra,
+}
+
+/// What a backend answered for an embeddings call: one vector per text, in the texts' order, and
+/// the input tokens when the upstream reports them.
+pub struct Embedded {
+    pub vectors: Vec<embeddings::Vector>,
+    pub prompt_tokens: Option<u64>,
+}
+
 /// How one prompt becomes one upstream exchange.
 pub trait Backend: Send + Sync {
     fn id(&self) -> &'static str;
@@ -530,6 +582,86 @@ pub trait Backend: Send + Sync {
         attempt: &'a Attempt<'a>,
         job: Job<'a>,
     ) -> BoxFuture<'a, Result<Generation, UpstreamError>>;
+
+    /// Embeddings are served (`embed`).
+    fn serves_embeddings(&self) -> bool {
+        false
+    }
+
+    /// The parameters an embeddings call to `model` may carry: the OpenAI `dimensions` and
+    /// `encoding_format` and the vendor keys the backend reads (user ruling 122). Any other one
+    /// is refused or dropped by the deployment's policy.
+    fn embedding_params(&self, _model: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The most texts one embeddings call may carry, `None` when the upstream names no limit.
+    fn embedding_batch(&self, _model: &str) -> Option<usize> {
+        None
+    }
+
+    /// The vectors of the upstream, within `attempt.deadline()`.
+    fn embed<'a>(
+        &'a self,
+        _rest: &'a Rest,
+        _attempt: &'a Attempt<'a>,
+        _job: EmbedJob<'a>,
+    ) -> BoxFuture<'a, Result<Embedded, UpstreamError>> {
+        Box::pin(std::future::ready(Err(unexpressible(
+            self.id(),
+            "embeddings",
+        ))))
+    }
+}
+
+/// Every vector of an embeddings answer as floats, one per text: a count other than `count`,
+/// an empty vector or anything but numbers is a malformed answer.
+pub fn float_vectors(raw: &Value, count: usize) -> Result<Vec<embeddings::Vector>, UpstreamError> {
+    let vectors: Vec<Vec<f64>> = serde_json::from_value(raw.clone()).map_err(|_| malformed())?;
+    if vectors.len() != count || vectors.iter().any(Vec::is_empty) {
+        return Err(malformed());
+    }
+    Ok(vectors
+        .into_iter()
+        .map(embeddings::Vector::Floats)
+        .collect())
+}
+
+/// The vectors of an OpenAI shaped `data[]`, ordered by their `index`, one per text.
+pub fn openai_vectors(
+    data: &[Value],
+    count: usize,
+) -> Result<Vec<embeddings::Vector>, UpstreamError> {
+    if data.len() != count {
+        return Err(malformed());
+    }
+    let mut ordered: Vec<Option<embeddings::Vector>> = vec![None; count];
+    for (position, item) in data.iter().enumerate() {
+        let index = match item.get("index") {
+            None => position,
+            Some(index) => index
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or_else(malformed)?,
+        };
+        let vector = match item.get("embedding") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                embeddings::Vector::Base64(text.clone())
+            }
+            Some(raw @ Value::Array(_)) => float_vectors(&Value::Array(vec![raw.clone()]), 1)?
+                .pop()
+                .ok_or_else(malformed)?,
+            _ => return Err(malformed()),
+        };
+        let slot = ordered.get_mut(index).ok_or_else(malformed)?;
+        if slot.replace(vector).is_some() {
+            return Err(malformed());
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|slot| slot.ok_or_else(malformed))
+        .collect()
 }
 
 /// Chat and text completion over one `Backend`.
@@ -639,7 +771,10 @@ impl PromptAdapter {
                 .backend
                 .serves_completions()
                 .then(|| Arc::clone(&adapter) as Arc<dyn CompletionProvider>),
-            embeddings: None,
+            embeddings: adapter
+                .backend
+                .serves_embeddings()
+                .then(|| Arc::clone(&adapter) as Arc<dyn EmbeddingsProvider>),
             count_tokens: None,
             models: None,
             families: litellm_ports::provider::FamilyPorts::default(),
@@ -803,6 +938,106 @@ impl PromptAdapter {
             usage,
         ))
     }
+
+    /// An embeddings call: the texts and the parameters the backend declares for the model, the
+    /// upstream's vectors and, when it reports them, its input tokens (else the gateway's
+    /// estimate). Token input and a batch over the backend's limit are refused before sending.
+    async fn embed_call(
+        &self,
+        call: Call<'_, embeddings::Request>,
+    ) -> Result<(embeddings::Response, Usage), UpstreamError> {
+        let id = self.backend.id();
+        let d = call.deployment;
+        let model = upstream_model_of(d.row, d.captured_model);
+        let request = &call.request;
+        let declared = self.backend.embedding_params(&model);
+        let params = present_params(
+            &[
+                ("encoding_format", request.encoding_format.is_some()),
+                ("dimensions", request.dimensions.is_some()),
+            ],
+            &request.extra,
+            None,
+        );
+        let names: Vec<&str> = params.iter().map(String::as_str).collect();
+        let matrix = ParamMatrix {
+            supported: declared.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        matrix
+            .check(&names, d.row.params.unsupported_params)
+            .map_err(|_| unexpressible(id, "embedding_parameter"))?;
+        let texts: Vec<&str> = match &request.input {
+            embeddings::Input::Text(text) => vec![text.as_str()],
+            embeddings::Input::Texts(texts) => texts.iter().map(String::as_str).collect(),
+            embeddings::Input::Tokens(_) | embeddings::Input::TokenArrays(_) => {
+                return Err(unexpressible(id, "embedding_token_input"));
+            }
+        };
+        let over = self
+            .backend
+            .embedding_batch(&model)
+            .is_some_and(|max| texts.len() > max);
+        if texts.is_empty() || over {
+            return Err(unexpressible(id, "embedding_batch_size"));
+        }
+        let count = texts.len();
+        let job = EmbedJob {
+            model: &model,
+            texts,
+            dimensions: request
+                .dimensions
+                .filter(|_| declared.contains(&"dimensions")),
+            base64: request.encoding_format == Some(embeddings::EncodingFormat::Base64)
+                && declared.contains(&"encoding_format"),
+            extra: request
+                .extra
+                .iter()
+                .filter(|(name, _)| declared.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        };
+        let attempt = Attempt::of(&call);
+        let attempt = Attempt {
+            trust_roots: self.backend.trust_roots(attempt.deployment)?,
+            ..attempt
+        };
+        let embedded = self.backend.embed(&self.rest, &attempt, job).await?;
+        if embedded.vectors.len() != count {
+            return Err(malformed());
+        }
+        let data = embedded
+            .vectors
+            .into_iter()
+            .zip(0u32..)
+            .map(|(embedding, index)| embeddings::Embedding {
+                object: OBJECT_EMBEDDING.to_owned(),
+                index,
+                embedding,
+                extra: Extra::new(),
+            })
+            .collect();
+        let usage = match embedded.prompt_tokens {
+            Some(tokens) => Usage {
+                input_uncached: tokens,
+                requests: 1,
+                usage_source: UsageSource::Upstream,
+                ..Usage::default()
+            },
+            None => Usage::estimated(),
+        };
+        let response = embeddings::Response {
+            object: OBJECT_LIST.to_owned(),
+            data,
+            model: model.into_owned(),
+            usage: embeddings::Usage {
+                prompt_tokens: embedded.prompt_tokens,
+                total_tokens: embedded.prompt_tokens,
+                extra: Extra::new(),
+            },
+            extra: Extra::new(),
+        };
+        Ok((response, usage))
+    }
 }
 
 /// Facts of one response.
@@ -909,6 +1144,61 @@ fn usage_of(generation: &Generation) -> (Usage, Option<chat::Usage>) {
 }
 
 /// The JSON of a response body.
+/// A body past `max` bytes, read after the request was sent.
+fn too_large(max: usize) -> UpstreamError {
+    UpstreamError {
+        sent: true,
+        ..transport_error(&HttpError::BodyTooLarge { max })
+    }
+}
+
+/// The chunks of `response` in arrival order while their total stays within `max`. A declared
+/// `Content-Length` past `max` is refused up front; otherwise the chunk that crosses `max` is
+/// replaced by a `BodyTooLarge` failure and the stream ends there, as it does after a transport
+/// failure mid-body.
+fn capped_body(
+    response: OutboundResponse,
+    max: usize,
+) -> Result<BoxStream<'static, Result<Bytes, UpstreamError>>, UpstreamError> {
+    let declared = response
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared.is_some_and(|len| u64::try_from(max).is_ok_and(|max| len > max)) {
+        tracing::warn!(max, "native_download_declared_past_cap");
+        return Err(too_large(max));
+    }
+    let chunks = response.into_stream().boxed();
+    let capped = stream::unfold(
+        (chunks, 0usize, false),
+        move |(mut chunks, read, ended)| async move {
+            if ended {
+                return None;
+            }
+            match chunks.next().await? {
+                Ok(chunk) => {
+                    let total = read.saturating_add(chunk.len());
+                    if total > max {
+                        tracing::warn!(max, "native_download_past_cap");
+                        Some((Err(too_large(max)), (chunks, total, true)))
+                    } else {
+                        Some((Ok(chunk), (chunks, total, false)))
+                    }
+                }
+                Err(err) => Some((
+                    Err(UpstreamError {
+                        sent: true,
+                        ..transport_error(&err)
+                    }),
+                    (chunks, read, true),
+                )),
+            }
+        },
+    );
+    Ok(capped.boxed())
+}
+
 pub fn json_of(bytes: &[u8]) -> Result<Value, UpstreamError> {
     serde_json::from_slice(bytes).map_err(|_| malformed())
 }
@@ -920,6 +1210,20 @@ impl Provider for PromptAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(self.backend.id().to_owned())
+    }
+
+    /// An embeddings call takes the keys the backend declares for the model (user ruling 122);
+    /// the other protocols take the names of the parameter matrix.
+    fn accepted_extra(&self, protocol: Protocol, d: &DeploymentView<'_>) -> BTreeSet<String> {
+        match protocol {
+            Protocol::Embeddings => self
+                .backend
+                .embedding_params(&upstream_model_of(d.row, d.captured_model))
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            _ => self.capabilities(d).params.supported,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
@@ -937,6 +1241,11 @@ impl Provider for PromptAdapter {
             chat.with(Protocol::TextCompletion)
         } else {
             chat
+        };
+        let native = if self.backend.serves_embeddings() {
+            native.with(Protocol::Embeddings)
+        } else {
+            native
         };
         Capabilities {
             native,
@@ -965,6 +1274,15 @@ impl CompletionProvider for PromptAdapter {
         call: Call<'a, completions::Request>,
     ) -> CallResult<'a, completions::Response, completions::Chunk> {
         Box::pin(self.complete_call(call))
+    }
+}
+
+impl EmbeddingsProvider for PromptAdapter {
+    fn embed<'a>(
+        &'a self,
+        call: Call<'a, embeddings::Request>,
+    ) -> BoxFuture<'a, Result<(embeddings::Response, Usage), UpstreamError>> {
+        Box::pin(self.embed_call(call))
     }
 }
 
@@ -1028,6 +1346,11 @@ impl CostBoundProvider for PromptAdapter {
         let prices = &entry.lowered.prices;
         let adjustments = &entry.lowered.adjustments;
         // Ruling 118: the token prices before any cap, input or protocol check.
+        if let FrozenBody::Embeddings(body) = &req.body {
+            let billed = BilledUnits::of(&Usage::estimated()).input_tokens();
+            require_prices(prices, adjustments, &billed, &ctx)?;
+            return embeddings_bound(&entry, body, &ctx);
+        }
         let billed = BilledUnits::of(&Usage::estimated())
             .input_tokens()
             .output_tokens();

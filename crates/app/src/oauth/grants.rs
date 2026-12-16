@@ -20,12 +20,13 @@ use litellm_domain::mcp::session::RouteScope;
 use litellm_domain::oauth::grant::{GrantKind, GrantRow, RefreshOutcome, access_ttl, refresh_ttl};
 use litellm_domain::oauth::scope::{OAuthScope, audience_ok};
 use litellm_ports::clock::{Clock, IdGen, SecretRng};
+use litellm_ports::keys::{KeyError, KeyKind, KeyOrigin, KeyOwner, KeyRepo, KeyWrite, NewKey};
 pub use litellm_ports::oauth::GrantSummary;
 use litellm_ports::oauth::{
     AccessClaims, AccessTokenSigner, AccessTokenVerifier, GrantAdminRepo, GrantRecord, GrantRepo,
     OAuthStoreError, VerifiedAccess, VerifyError,
 };
-use litellm_ports::tenancy::Actor;
+use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, TenancyError, TenancyRepo};
 use litellm_util::secret::SecretValue;
 use url::Url;
 
@@ -33,12 +34,13 @@ use super::envelope::{BridgeEnvelopes, EnvelopeKind, EnvelopeRefusal, Opened};
 use super::registration::ClientRecord;
 use super::{OAuthConfig, OAuthError, random_token, sha256};
 use crate::admin::failure::AdminFailure;
+use crate::admin::keys::{gateway_lifetime, render_issued};
 use crate::admin::scope::permit;
 use crate::admin::tenancy::audit_entry;
 use crate::auth::{ApiCredentials, AuthError, Credentials, Selected, Selection};
-use crate::platform::acting_user;
 use crate::identity::api_auth::{AdminTokens, GrantedMcp};
 use crate::mcp::session::{Admission, McpAdmission};
+use crate::platform::acting_user;
 
 /// What a grant is created for.
 #[derive(Debug, Clone)]
@@ -91,6 +93,172 @@ pub fn scope_text(scopes: &BTreeSet<OAuthScope>) -> String {
         .join(" ")
 }
 
+/// A freshly issued `oauth_session` key: the one value that carries its plaintext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionKey {
+    pub key: ApiKeyId,
+    pub secret: SecretValue,
+    pub expires_at: Timestamp,
+}
+
+/// Issues the proxy API credential of a grant family (design §8.10.12, ruling 262): an
+/// `oauth_session` key of the grant's user and team that dies with the family.
+pub trait OAuthSessionKeys: Send + Sync {
+    /// A key for `grant` that lives no longer than `not_after`; the family's earlier keys are
+    /// revoked by the same write.
+    fn issue<'a>(
+        &'a self,
+        grant: &'a GrantRecord,
+        not_after: Timestamp,
+    ) -> BoxFuture<'a, Result<SessionKey, OAuthError>>;
+}
+
+/// [`OAuthSessionKeys`] over the key store. The key holds the key scopes of the grant's OAuth
+/// scopes (`litellm:llm` is `inference`), lives `[keys] cli_login_ttl` (the CLI token lifetime,
+/// §8.10.12) at most, or the key lifetime cap of a member's key of its team when that is shorter
+/// (§8.11.3, ruling 262), is named after the client and is audited as the user's own issue. The
+/// store re-checks that the user is active and still a member of the team, and that the family
+/// stands.
+pub struct GrantSessionKeys<K, R, T> {
+    repo: K,
+    tenancy: T,
+    rng: R,
+    ids: Arc<dyn IdGen>,
+    clock: Arc<dyn Clock>,
+    ttl: Duration,
+    max_duration: Option<Duration>,
+}
+
+impl<K: KeyRepo, R: SecretRng, T: TenancyRepo> GrantSessionKeys<K, R, T> {
+    pub fn new(
+        repo: K,
+        tenancy: T,
+        rng: R,
+        ids: Arc<dyn IdGen>,
+        clock: Arc<dyn Clock>,
+        ttl: Duration,
+    ) -> GrantSessionKeys<K, R, T> {
+        GrantSessionKeys {
+            repo,
+            tenancy,
+            rng,
+            ids,
+            clock,
+            ttl,
+            max_duration: None,
+        }
+    }
+
+    /// Caps the key's lifetime by `[keys] max_duration` too (ruling 262); `None` is no platform
+    /// cap.
+    pub fn with_max_duration(mut self, max: Option<Duration>) -> Self {
+        self.max_duration = max;
+        self
+    }
+
+    async fn issue_key(
+        &self,
+        grant: &GrantRecord,
+        not_after: Timestamp,
+    ) -> Result<SessionKey, OAuthError> {
+        let now = self.clock.now();
+        let ttl = gateway_lifetime(&self.tenancy, self.max_duration, self.ttl, grant.team)
+            .await
+            .map_err(|error| match error {
+                TenancyError::NotFound => {
+                    tracing::info!(event = "oauth_session_key_refused", grant = %grant.id, team = %grant.team, %error);
+                    OAuthError::invalid_grant("the grant cannot hold a key")
+                }
+                error => {
+                    tracing::error!(%error, grant = %grant.id, "oauth_session_key_lifetime_unreadable");
+                    OAuthError::unavailable()
+                }
+            })?;
+        let lifetime =
+            jiff::SignedDuration::try_from(ttl).map_err(|_| OAuthError::server_error())?;
+        let expires_at = now
+            .checked_add(lifetime)
+            .map_err(|_| OAuthError::server_error())?
+            .min(not_after);
+        let scopes = gateway_token_key_scopes(&grant.scopes);
+        if expires_at <= now || scopes.is_empty() {
+            return Err(OAuthError::invalid_grant("the grant cannot hold a key"));
+        }
+        let (secret, issued) = render_issued(&self.rng).map_err(|error| {
+            tracing::error!(%error, "oauth_session_key_render_failed");
+            OAuthError::server_error()
+        })?;
+        let id = ApiKeyId::new(self.ids.ulid());
+        let key = NewKey {
+            id,
+            team: grant.team,
+            project: None,
+            owner: KeyOwner::User(grant.user),
+            name: format!("oauth:{}", grant.client),
+            scopes,
+            allowed_models: Vec::new(),
+            allowed_prompts: Vec::new(),
+            allowed_search_tools: Vec::new(),
+            policies: Vec::new(),
+            allowed_tags: Vec::new(),
+            default_tags: Vec::new(),
+            limit_policy: None,
+            expires_at: Some(expires_at),
+            rotation_interval: None,
+            allowed_cidrs: None,
+            allowed_routes: None,
+            agent: None,
+            allowed_cache_controls: None,
+            enforced_params: Vec::new(),
+            kind: KeyKind::OAuthSession(grant.id),
+            origin: KeyOrigin::Manual,
+        };
+        let write = KeyWrite {
+            audit: AuditEntry {
+                id: EventId::new(self.ids.ulid()),
+                actor_kind: AuditActorKind::User,
+                actor_id: grant.user.to_string(),
+                jwt_subject: None,
+            },
+            event: EventId::new(self.ids.ulid()),
+            now,
+        };
+        let replaced = self
+            .repo
+            .issue_grant_key(&write, &key, &issued)
+            .await
+            .map_err(|error| match error {
+                KeyError::NotFound | KeyError::OwnerUnavailable | KeyError::Forbidden => {
+                    tracing::info!(event = "oauth_session_key_refused", grant = %grant.id, user = %grant.user, %error);
+                    OAuthError::invalid_grant("the grant cannot hold a key")
+                }
+                error => {
+                    tracing::error!(%error, grant = %grant.id, "oauth_session_key_issue_failed");
+                    OAuthError::unavailable()
+                }
+            })?;
+        tracing::info!(
+            event = "oauth_session_key_issued", key = %id, prefix = %issued.prefix, grant = %grant.id,
+            user = %grant.user, team = %grant.team, replaced = replaced.len()
+        );
+        Ok(SessionKey {
+            key: id,
+            secret,
+            expires_at,
+        })
+    }
+}
+
+impl<K: KeyRepo, R: SecretRng, T: TenancyRepo> OAuthSessionKeys for GrantSessionKeys<K, R, T> {
+    fn issue<'a>(
+        &'a self,
+        grant: &'a GrantRecord,
+        not_after: Timestamp,
+    ) -> BoxFuture<'a, Result<SessionKey, OAuthError>> {
+        Box::pin(self.issue_key(grant, not_after))
+    }
+}
+
 pub struct GrantService<G> {
     grants: G,
     signer: Arc<dyn AccessTokenSigner>,
@@ -98,6 +266,8 @@ pub struct GrantService<G> {
     clock: Arc<dyn Clock>,
     rng: Arc<dyn SecretRng>,
     ids: Arc<dyn IdGen>,
+    /// The issuer of proxy API keys; without one a proxy API grant gets no credential.
+    session_keys: Option<Arc<dyn OAuthSessionKeys>>,
 }
 
 impl<G: GrantRepo> GrantService<G> {
@@ -116,7 +286,14 @@ impl<G: GrantRepo> GrantService<G> {
             clock,
             rng,
             ids,
+            session_keys: None,
         }
+    }
+
+    /// Serves proxy API grants with keys from `keys` (ruling 262).
+    pub fn with_session_keys(mut self, keys: Arc<dyn OAuthSessionKeys>) -> GrantService<G> {
+        self.session_keys = Some(keys);
+        self
     }
 
     /// Creates the family and returns its first access and refresh token.
@@ -150,7 +327,23 @@ impl<G: GrantRepo> GrantService<G> {
             OAuthError::unavailable()
         })?;
         tracing::info!(event = "oauth_grant_issued", grant = %id, user = %record.user, client = %record.client, kind = record.kind.name());
-        self.tokens(&record, &new.client.wire_id, refresh)
+        let issued = self.tokens(&record, &new.client.wire_id, refresh).await;
+        self.revoke_unheld(id, issued).await
+    }
+
+    /// A family whose new refresh token could not be handed out (its proxy API key was refused or
+    /// failed) is held by nobody: it is revoked rather than left standing.
+    async fn revoke_unheld(
+        &self,
+        family: OAuthGrantId,
+        issued: Result<IssuedTokens, OAuthError>,
+    ) -> Result<IssuedTokens, OAuthError> {
+        if issued.is_err()
+            && let Err(error) = self.grants.revoke_family(family).await
+        {
+            tracing::error!(%error, grant = %family, "oauth_grant_not_revoked_after_failed_issue");
+        }
+        issued
     }
 
     /// Rotates the refresh token of the family it belongs to. A token that is retired, unknown to
@@ -189,7 +382,10 @@ impl<G: GrantRepo> GrantService<G> {
                 OAuthError::unavailable()
             })?;
         match outcome {
-            RefreshOutcome::Rotated => self.tokens(&record, &client.wire_id, next),
+            RefreshOutcome::Rotated => {
+                let issued = self.tokens(&record, &client.wire_id, next).await;
+                self.revoke_unheld(record.id, issued).await
+            }
             RefreshOutcome::ReuseDetected => {
                 tracing::warn!(event = "oauth_refresh_reuse_revoked_family", grant = %record.id, user = %record.user);
                 Err(OAuthError::invalid_grant("the refresh token is not valid"))
@@ -198,12 +394,18 @@ impl<G: GrantRepo> GrantService<G> {
         }
     }
 
-    fn tokens(
+    /// The credentials of a family that just got the refresh token `refresh`: a signed access
+    /// token, or for a proxy API family an `oauth_session` key in its place (the family's earlier
+    /// key is revoked), which lives no longer than the family's refresh lifetime from now.
+    async fn tokens(
         &self,
         record: &GrantRecord,
         client_wire_id: &str,
         refresh: SecretValue,
     ) -> Result<IssuedTokens, OAuthError> {
+        if record.kind == GrantKind::ProxyApi {
+            return self.session_key_tokens(record, refresh).await;
+        }
         let ttl = access_ttl(record.kind);
         let access = self
             .signer
@@ -224,6 +426,32 @@ impl<G: GrantRepo> GrantService<G> {
             access_token: access,
             refresh_token: refresh,
             expires_in: ttl,
+            scope: scope_text(&record.scopes),
+            grant: record.id,
+        })
+    }
+
+    async fn session_key_tokens(
+        &self,
+        record: &GrantRecord,
+        refresh: SecretValue,
+    ) -> Result<IssuedTokens, OAuthError> {
+        let Some(keys) = &self.session_keys else {
+            tracing::error!(grant = %record.id, "oauth_proxy_api_keys_unconfigured");
+            return Err(OAuthError::server_error());
+        };
+        let now = self.clock.now();
+        let lifetime = jiff::SignedDuration::try_from(refresh_ttl(record.kind))
+            .map_err(|_| OAuthError::server_error())?;
+        let not_after = now
+            .checked_add(lifetime)
+            .map_err(|_| OAuthError::server_error())?;
+        let key = keys.issue(record, not_after).await?;
+        let expires_in = key.expires_at.duration_since(now).unsigned_abs();
+        Ok(IssuedTokens {
+            access_token: key.secret,
+            refresh_token: refresh,
+            expires_in,
             scope: scope_text(&record.scopes),
             grant: record.id,
         })
@@ -404,11 +632,11 @@ impl<G: GrantRepo + GrantAdminRepo + 'static> OAuthClientFlows for OAuthClientAd
         actor: &Actor,
         user: Option<UserId>,
     ) -> Result<Vec<GrantSummary>, AdminFailure> {
-        let owner = user
-            .or_else(|| acting_user(actor))
-            .ok_or_else(|| AdminFailure::InvalidRequest {
-                reason: "`user` is required for a caller without a user".to_owned(),
-            })?;
+        let owner =
+            user.or_else(|| acting_user(actor))
+                .ok_or_else(|| AdminFailure::InvalidRequest {
+                    reason: "`user` is required for a caller without a user".to_owned(),
+                })?;
         permit(
             actor,
             &Action::Read(AdminResource::OauthClients),
@@ -534,7 +762,10 @@ impl<G: GrantRepo> GatewayAdmission<G> {
             return Err(AuthError::Forbidden);
         }
         let entity = match record.key {
-            Some(key) => Selected::Key(key),
+            Some(key) => Selected::Key {
+                key,
+                jwt_subject: None,
+            },
             None => Selected::User {
                 user: record.user,
                 team: Some(record.team),

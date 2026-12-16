@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::McpPrincipal;
-use super::authz::{McpAuthorizer, McpRequest};
+use super::authz::{McpAuthorizer, McpDenied, McpRequest};
 use super::bridge::{
     self, LoopConfig, LoopEvent, ModelReply, RoundFailure, RoundModel, RoundUsage, StopReason,
     run_loop_observed, usage_breakdown,
@@ -43,6 +43,9 @@ use crate::inference::{
 use crate::subcall::internal_inbound;
 
 const ROUTE: &str = "/internal/mcp-tool-loop";
+/// How many frames of a streamed loop may wait for a slow client. A tool event that finds the
+/// backlog full is refused: the client is treated as gone and the loop stops (ruling 145).
+pub const LOOP_BACKLOG: usize = 32;
 
 /// The wire shape of an endpoint the tool loop serves: how the request body becomes the loop's
 /// chat-style messages, how a round is written for the endpoint and its answer read back, and how
@@ -200,6 +203,7 @@ impl<A: ApiAuthentication + 'static, E: LoopWire> PipelineRoundModel<A, E> {
             guarded: self.client.is_some(),
             run_gateway_plugins: true,
             job_budget: None,
+            deadline: None,
         };
         let CallResponse { body, .. } = self
             .pipeline
@@ -650,14 +654,16 @@ fn event_detail(event: &LoopEvent) -> Value {
 /// The MCP side of the tool loop: who the caller is for MCP, the tools it can see and the one way
 /// a tool is called. The server wires the real catalog, authorizer and call pipeline behind it.
 pub trait BridgeMcp: Send + Sync {
-    /// The caller of `principal` as an MCP caller over the whole gateway.
+    /// The caller of `principal` as an MCP caller over the whole gateway. A refusal keeps its
+    /// reason, so authorization data that is unavailable is not answered as a client fault
+    /// (ruling 146 C3).
     fn principal<'a>(
         &'a self,
         principal: Arc<Principal>,
         ctx: &'a RequestContext,
         headers: http::HeaderMap,
         consumed: HashSet<http::HeaderName>,
-    ) -> BoxFuture<'a, Result<McpPrincipal, AccessDenied>>;
+    ) -> BoxFuture<'a, Result<McpPrincipal, McpDenied>>;
 
     fn tools<'a>(
         &'a self,
@@ -673,10 +679,6 @@ pub trait BridgeMcp: Send + Sync {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<ToolCallOutcome, McpCallError>>;
 }
-
-/// The caller may not reach the MCP gateway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AccessDenied;
 
 /// [`BridgeMcp`] over the catalog, the tool call pipeline and the authorizer of the gateway.
 pub struct McpBridge<C, I, R> {
@@ -711,7 +713,7 @@ where
         ctx: &'a RequestContext,
         headers: http::HeaderMap,
         consumed: HashSet<http::HeaderName>,
-    ) -> BoxFuture<'a, Result<McpPrincipal, AccessDenied>> {
+    ) -> BoxFuture<'a, Result<McpPrincipal, McpDenied>> {
         Box::pin(async move {
             let request = McpRequest {
                 ctx,
@@ -721,11 +723,7 @@ where
                 end_user: None,
                 jwt_client_id: None,
             };
-            let access = self
-                .authorizer
-                .effective(&principal, &request)
-                .await
-                .map_err(|_| AccessDenied)?;
+            let access = self.authorizer.effective(&principal, &request).await?;
             Ok(McpPrincipal {
                 principal,
                 access,
@@ -849,8 +847,29 @@ enum Message {
     Failed(AppError),
 }
 
+/// Sends the closing `message` of a streamed loop: at once when there is room, otherwise it waits
+/// at most `stall` (design §8.3: 客户端写阻塞超过 `stream_write_timeout` 视为客户端已离开) and
+/// gives up as soon as the client is gone.
+async fn close_with(
+    tx: &mpsc::Sender<Message>,
+    gone: &CancellationToken,
+    stall: std::time::Duration,
+    message: Message,
+) {
+    tokio::select! {
+        biased;
+        sent = tx.send(message) => {
+            if sent.is_err() {
+                gone.cancel();
+            }
+        }
+        () = gone.cancelled() => {}
+        () = tokio::time::sleep(stall) => gone.cancel(),
+    }
+}
+
 /// The frames of a streamed loop: `first` is the one that decided the stream would start.
-fn frames_of<E: LoopWire>(first: Message, rx: mpsc::UnboundedReceiver<Message>) -> ClientStream {
+fn frames_of<E: LoopWire>(first: Message, rx: mpsc::Receiver<Message>) -> ClientStream {
     futures_util::stream::unfold((Some(first), rx), |(pending, mut rx)| async move {
         let message = match pending {
             Some(message) => message,
@@ -932,7 +951,15 @@ impl<A: ApiAuthentication + 'static> ToolLoopService<A> {
             .mcp
             .principal(Arc::clone(&principal), &inbound.ctx, headers, consumed)
             .await
-            .map_err(|_| invalid("the MCP tools are not available to this caller"))?;
+            .map_err(|denied| match denied {
+                // The authorizer logged the cause (`mcp_permission_read_failed`).
+                McpDenied::Unavailable => {
+                    AppError::Internal("the MCP authorization data is unavailable")
+                }
+                McpDenied::UnknownScope | McpDenied::Client(_) | McpDenied::UnknownAgent => {
+                    invalid("the MCP tools are not available to this caller")
+                }
+            })?;
         let request_tools = body
             .get("tools")
             .and_then(Value::as_array)
@@ -1057,6 +1084,7 @@ impl<A: ApiAuthentication + 'static> ToolLoopService<A> {
                 group: self.group_of(principal, model),
                 controls: &controls,
                 model: Some(model),
+                route: Some(inbound.ctx.route.as_str()),
             })
             .await
     }
@@ -1112,7 +1140,8 @@ impl<A: ApiAuthentication + 'static> ToolLoopService<A> {
             }
             return Ok(ToolLoopReply::Complete(response));
         }
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let (tx, mut rx) = mpsc::channel::<Message>(LOOP_BACKLOG);
+        let stall = self.services.cfg.stream_write_timeout;
         let log = crate::request_log::RequestLogContext::current();
         if let Some(log) = &log {
             log.set_stream(true);
@@ -1125,11 +1154,24 @@ impl<A: ApiAuthentication + 'static> ToolLoopService<A> {
             async move {
                 let work = async {
                     let (events, gone, named) = (tx.clone(), cancel.clone(), ident.clone());
+                    // The loop reports its events synchronously, so a full backlog cannot wait:
+                    // it is refused, and the client counts as gone (the loop stops at its next
+                    // check and settles what it ran).
                     let mut observe = move |event: LoopEvent| {
-                        if let Some(frame) = E::event_frame(&named, &event)
-                            && events.send(Message::Frame(frame)).is_err()
-                        {
-                            gone.cancel();
+                        let Some(frame) = E::event_frame(&named, &event) else {
+                            return;
+                        };
+                        match events.try_send(Message::Frame(frame)) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                tracing::warn!(
+                                    event = "tool_loop_client_backlog_full",
+                                    backlog = LOOP_BACKLOG,
+                                    "the client of a streamed tool loop fell behind; the loop stops"
+                                );
+                                gone.cancel();
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => gone.cancel(),
                         }
                     };
                     match worker
@@ -1149,18 +1191,19 @@ impl<A: ApiAuthentication + 'static> ToolLoopService<A> {
                                 None => Ok(()),
                             };
                             match kept {
-                                Ok(()) => E::closing(&finished, &ident, include_usage)
-                                    .into_iter()
-                                    .for_each(|frame| {
-                                        tx.send(Message::Frame(frame)).ok();
-                                    }),
+                                Ok(()) => {
+                                    for frame in E::closing(&finished, &ident, include_usage) {
+                                        close_with(&tx, &cancel, stall, Message::Frame(frame))
+                                            .await;
+                                    }
+                                }
                                 Err(error) => {
-                                    tx.send(Message::Failed(error)).ok();
+                                    close_with(&tx, &cancel, stall, Message::Failed(error)).await;
                                 }
                             }
                         }
                         Err(error) => {
-                            tx.send(Message::Failed(error)).ok();
+                            close_with(&tx, &cancel, stall, Message::Failed(error)).await;
                         }
                     }
                 };

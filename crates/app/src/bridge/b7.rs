@@ -1917,12 +1917,8 @@ fn responses_item(
             unrepresentable(rec, "function_call_output")?;
             Ok(Vec::new())
         }
-        responses::Item::Other(raw) => {
-            let kind = serde_json::from_str::<Value>(raw.get()).ok();
-            unrepresentable(
-                rec,
-                kind.as_ref().and_then(type_name).unwrap_or("output_item"),
-            )?;
+        responses::Item::Other(other) => {
+            unrepresentable(rec, &other.kind)?;
             Ok(Vec::new())
         }
     }

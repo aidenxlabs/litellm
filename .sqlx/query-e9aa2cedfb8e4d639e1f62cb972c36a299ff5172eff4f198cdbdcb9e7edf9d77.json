@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "dedup_key",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "event_dedup",
+            "name": "dedup_key"
+          }
+        }
       }
     ],
     "parameters": {

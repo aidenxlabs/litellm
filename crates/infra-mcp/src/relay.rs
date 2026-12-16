@@ -93,7 +93,10 @@ where
             match self.sessions.touch(sid, self.idle_ttl).await {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(RelayError::NotHeld),
-                Err(_) => Err(RelayError::Unavailable),
+                Err(error) => {
+                    tracing::warn!(%error, "mcp_legacy_keep_alive_failed");
+                    Err(RelayError::Unavailable)
+                }
             }
         })
     }
@@ -117,7 +120,9 @@ where
                 .sessions
                 .load(sid)
                 .await
-                .map_err(|_| RelayError::Unavailable)?
+                .map_err(|e| {
+                    litellm_ports::cause::transient("mcp_relay", &e, RelayError::Unavailable)
+                })?
                 .ok_or(RelayError::NotHeld)?;
             if record.transport != DownstreamTransport::LegacySse
                 || record.owner_fp != sender.owner
@@ -127,10 +132,9 @@ where
                 return Err(RelayError::NotHeld);
             }
             let holder = record.stream_owner.ok_or(RelayError::NotHeld)?;
-            self.sessions
-                .touch(sid, self.idle_ttl)
-                .await
-                .map_err(|_| RelayError::Unavailable)?;
+            self.sessions.touch(sid, self.idle_ttl).await.map_err(|e| {
+                litellm_ports::cause::transient("mcp_relay", &e, RelayError::Unavailable)
+            })?;
             self.bus
                 .publish_instance(
                     &holder,
@@ -141,7 +145,9 @@ where
                     },
                 )
                 .await
-                .map_err(|_| RelayError::Unavailable)
+                .map_err(|e| {
+                    litellm_ports::cause::transient("mcp_relay", &e, RelayError::Unavailable)
+                })
         })
     }
 }

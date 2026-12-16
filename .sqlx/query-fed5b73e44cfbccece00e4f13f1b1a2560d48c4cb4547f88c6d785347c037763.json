@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision, published_revision, attempted_at IS NULL AS \"idle!\"\n               FROM autorouter_baseline_comparisons WHERE scope = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "published_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "published_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "idle!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "fed5b73e44cfbccece00e4f13f1b1a2560d48c4cb4547f88c6d785347c037763"
+}

@@ -270,6 +270,7 @@ async fn produce(family: Family, row: &DeploymentRow, base: &Url, request: &Valu
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

@@ -37,7 +37,8 @@ impl StdioSpecRepo for Specs {
         &self,
         _: &AuditEntry,
         _: &NewStdioSpec,
-    ) -> Result<StoredStdioSpec, StdioSpecRepoError> {
+        _: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<litellm_ports::idempotency::Guarded<StoredStdioSpec>, StdioSpecRepoError> {
         Err(StdioSpecRepoError::Db("read only".to_owned()))
     }
 
@@ -494,4 +495,17 @@ async fn a_platform_server_is_accounted_to_the_callers_organization() {
         resolve(&s, &credential, &ctx(nobody)).await.unwrap_err(),
         StdioInputError::Missing
     );
+}
+
+#[test]
+fn caller_scope_debug_never_shows_the_session_or_header_values() {
+    let scope = caller(
+        None,
+        Some("gateway-session-handle-canary"),
+        &[("x-tenant", "header-value-canary")],
+    );
+    let shown = format!("{scope:?}");
+    assert!(!shown.contains("gateway-session-handle-canary"), "{shown}");
+    assert!(!shown.contains("header-value-canary"), "{shown}");
+    assert!(shown.contains("x-tenant"), "{shown}");
 }

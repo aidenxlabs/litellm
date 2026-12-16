@@ -22,7 +22,9 @@ use serde_json::{Map, Value, json};
 use ulid::Ulid;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::{created, ok, parsed, path_id, query_param};
 use crate::session::PublicEdge;
 
@@ -109,10 +111,11 @@ async fn list_overrides<Au: AdminAuthority, P: PricingFlows>(
     })))
 }
 
-#[utoipa::path(post, path = "/admin/v1/price-overrides", tag = "pricing", operation_id = "price_overrides_create", request_body = CreateOverrideBody, responses((status = 201, description = "`{key, revision}`: the revision the entry was published in", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/price-overrides", tag = "pricing", operation_id = "price_overrides_create", request_body = CreateOverrideBody, params(("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers the first revision")), responses((status = 201, description = "`{key, revision}`: the revision the entry was published in", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch or validation_failed", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn create_override<Au: AdminAuthority, P: PricingFlows>(
     State(st): State<Group<Au, P>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -124,7 +127,7 @@ async fn create_override<Au: AdminAuthority, P: PricingFlows>(
         .transpose()?;
     let revision = st
         .service
-        .create_override(&caller.actor, org, &body.key, body.price)
+        .create_override(&caller.actor, org, &body.key, body.price, idem.0.as_deref())
         .await?;
     Ok(created(&json!({"key": body.key, "revision": revision})))
 }
@@ -267,10 +270,11 @@ async fn read_adjustment<Au: AdminAuthority, P: PricingFlows>(
     Ok(with_etag(ok(&adjustment_json(&row)), row.version))
 }
 
-#[utoipa::path(post, path = "/admin/v1/cost-adjustments", tag = "pricing", operation_id = "cost_adjustments_create", request_body = CreateAdjustmentBody, responses((status = 201, description = "The adjustment; ETag is its version", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/cost-adjustments", tag = "pricing", operation_id = "cost_adjustments_create", request_body = CreateAdjustmentBody, params(("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers the first adjustment")), responses((status = 201, description = "The adjustment; ETag is its version", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch or validation_failed", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn create_adjustment<Au: AdminAuthority, P: PricingFlows>(
     State(st): State<Group<Au, P>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -301,7 +305,10 @@ async fn create_adjustment<Au: AdminAuthority, P: PricingFlows>(
             .map(|raw| timestamp(raw, "effective_to"))
             .transpose()?,
     };
-    let row = st.service.create_adjustment(&caller.actor, draft).await?;
+    let row = st
+        .service
+        .create_adjustment(&caller.actor, draft, idem.0.as_deref())
+        .await?;
     Ok(with_etag(created(&adjustment_json(&row)), row.version))
 }
 

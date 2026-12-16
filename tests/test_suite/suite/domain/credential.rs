@@ -3,7 +3,8 @@ use std::str::FromStr;
 use litellm_domain::UnknownVariant;
 use litellm_domain::credential::{
     AzureCloud, CredentialError, CredentialKind, CredentialPayload, WorkloadProvider,
-    credential_aad, parse_payload, validate_keypair_pem, validate_scope,
+    check_webhook_origin, credential_aad, parse_payload, validate_allowed_origins,
+    validate_keypair_pem, validate_scope,
 };
 use litellm_domain::ids::{CredentialId, OrgId, UserId};
 use litellm_domain::scope::ConfigScope;
@@ -143,43 +144,91 @@ fn secret_ref_parses_into_expected_variants() {
 
 #[test]
 fn secret_ref_rejects_malformed() {
+    let shape = |backend, reason| SecretRefError::Shape { backend, reason };
+    let env = shape("env", "variable must match [A-Z_][A-Z0-9_]*");
+    let empty_id = shape("aws-sm", "empty secret id");
+    let aws_kms = shape("aws-kms", "ciphertext must be base64");
+    let gcp_sm = shape("gcp-sm", "expected projects/<p>/secrets/<s>[/versions/<v>]");
+    let gcp_kms_b64 = shape("gcp-kms", "ciphertext must be base64");
+    let gcp_kms = shape(
+        "gcp-kms",
+        "expected projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>",
+    );
+    let azure = shape("azure-kv", "expected <vault>/<name>[/<version>]");
+    let vault_field = shape("vault", "missing #<field>");
+    let vault_path = shape("vault", "expected <mount>/<path>");
+    let cyberark = shape("cyberark", "expected <account>/<kind>/<id>");
     let malformed = [
-        "secret://",
-        "secret://env",
-        "secret://env/",
-        "secret://env/lower",
-        "secret://env/1ABC",
-        "secret://aws-sm/",
-        "secret://aws-sm/id#",
-        "secret://aws-sm/id?foo=bar",
-        "secret://aws-sm/id?version_stage=",
-        "secret://aws-sm/#key",
-        "secret://aws-kms/",
-        "secret://aws-kms/not base64!",
-        "secret://gcp-sm/projects/p/secrets",
-        "secret://gcp-sm/projects//secrets/s",
-        "secret://gcp-sm/projects/p/keys/s",
-        "secret://gcp-sm/projects/p/secrets/s/versions",
-        "secret://gcp-sm/projects/p/secrets/s/versions/1/extra",
-        "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k",
-        "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k#",
-        "secret://gcp-kms/projects/p/locations/l/keyRings/r#Q2lw",
-        "secret://gcp-kms/projects/p/locations/l/keyRings/r/other/k#Q2lw",
-        "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k#not base64!",
-        "secret://azure-kv/onlyvault",
-        "secret://azure-kv/vault//v",
-        "secret://azure-kv/vault/name/ver/extra",
-        "secret://vault/kv/path",
-        "secret://vault/kv#field",
-        "secret://vault/kv/path#",
-        "secret://vault//path#f",
-        "secret://cyberark/a/b",
-        "secret://cyberark/a/b/",
-        "secret://cyberark//b/c",
+        ("secret://", SecretRefError::UnknownBackend),
+        ("secret://env", env.clone()),
+        ("secret://env/", env.clone()),
+        ("secret://env/lower", env.clone()),
+        ("secret://env/1ABC", env),
+        ("secret://aws-sm/", empty_id.clone()),
+        ("secret://aws-sm/id#", shape("aws-sm", "empty json key")),
+        (
+            "secret://aws-sm/id?foo=bar",
+            shape("aws-sm", "query must be version_stage=<stage>"),
+        ),
+        (
+            "secret://aws-sm/id?version_stage=",
+            shape("aws-sm", "invalid version_stage"),
+        ),
+        ("secret://aws-sm/#key", empty_id),
+        ("secret://aws-kms/", aws_kms.clone()),
+        ("secret://aws-kms/not base64!", aws_kms),
+        ("secret://gcp-sm/projects/p/secrets", gcp_sm.clone()),
+        (
+            "secret://gcp-sm/projects//secrets/s",
+            shape("gcp-sm", "empty path segment"),
+        ),
+        ("secret://gcp-sm/projects/p/keys/s", gcp_sm.clone()),
+        (
+            "secret://gcp-sm/projects/p/secrets/s/versions",
+            gcp_sm.clone(),
+        ),
+        (
+            "secret://gcp-sm/projects/p/secrets/s/versions/1/extra",
+            gcp_sm,
+        ),
+        (
+            "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k",
+            shape("gcp-kms", "missing #<ciphertext>"),
+        ),
+        (
+            "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k#",
+            gcp_kms_b64.clone(),
+        ),
+        (
+            "secret://gcp-kms/projects/p/locations/l/keyRings/r#Q2lw",
+            gcp_kms.clone(),
+        ),
+        (
+            "secret://gcp-kms/projects/p/locations/l/keyRings/r/other/k#Q2lw",
+            gcp_kms,
+        ),
+        (
+            "secret://gcp-kms/projects/p/locations/l/keyRings/r/cryptoKeys/k#not base64!",
+            gcp_kms_b64,
+        ),
+        ("secret://azure-kv/onlyvault", azure.clone()),
+        (
+            "secret://azure-kv/vault//v",
+            shape("azure-kv", "empty path segment"),
+        ),
+        ("secret://azure-kv/vault/name/ver/extra", azure),
+        ("secret://vault/kv/path", vault_field.clone()),
+        ("secret://vault/kv#field", vault_path.clone()),
+        ("secret://vault/kv/path#", vault_field),
+        ("secret://vault//path#f", vault_path),
+        ("secret://cyberark/a/b", cyberark.clone()),
+        ("secret://cyberark/a/b/", cyberark.clone()),
+        ("secret://cyberark//b/c", cyberark),
     ];
-    for text in malformed {
-        assert!(
-            SecretRef::from_str(text).is_err(),
+    for (text, expected) in malformed {
+        assert_eq!(
+            SecretRef::from_str(text),
+            Err(expected),
             "{text} must be rejected"
         );
     }
@@ -232,6 +281,7 @@ fn credential_kind_names_round_trip_and_serde() {
         "identity_secret",
         "saml_sp_keypair",
         "oauth_private_key",
+        "webhook_url",
     ];
     assert_eq!(CredentialKind::ALL.len(), names.len());
     for (kind, name) in CredentialKind::ALL.iter().zip(names) {
@@ -251,7 +301,7 @@ fn credential_kind_names_round_trip_and_serde() {
     assert!(serde_json::from_str::<CredentialKind>("\"nope\"").is_err());
 }
 
-const MINIMAL: [(CredentialKind, &str); 16] = [
+const MINIMAL: [(CredentialKind, &str); 17] = [
     (CredentialKind::ApiKey, r#"{"api_key":"sk-inline-1"}"#),
     (
         CredentialKind::Aws,
@@ -303,6 +353,10 @@ const MINIMAL: [(CredentialKind, &str); 16] = [
     (
         CredentialKind::OauthPrivateKey,
         r#"{"private_key_pem":"opk-1","key_id":"k1"}"#,
+    ),
+    (
+        CredentialKind::WebhookUrl,
+        r#"{"url":"https://hooks.slack.com/services/T0/B0/whk-1"}"#,
     ),
 ];
 
@@ -365,6 +419,7 @@ fn each_kind_parses_minimal_payload() {
                     CredentialPayload::OauthPrivateKey(_),
                     CredentialKind::OauthPrivateKey
                 )
+                | (CredentialPayload::WebhookUrl(_), CredentialKind::WebhookUrl)
         );
         assert!(
             matches_kind,
@@ -706,6 +761,59 @@ fn urls_with_userinfo_query_or_fragment_are_rejected_without_echo() {
 }
 
 #[test]
+fn webhook_url_is_https_without_userinfo_or_fragment_and_on_an_allowed_origin() {
+    for bad in [
+        "http://hooks.slack.com/services/T0/B0/x",
+        "https://u:p@hooks.slack.com/services/T0/B0/x",
+        "https://hooks.slack.com/services/T0/B0/x#frag",
+        "not a url",
+    ] {
+        let json = format!(r#"{{"url":"{bad}"}}"#);
+        assert_eq!(
+            parse(CredentialKind::WebhookUrl, &json).unwrap_err(),
+            CredentialError::InvalidWebhookUrl,
+            "{bad}"
+        );
+    }
+    // A Teams workflow URL signs in its query: the query is kept.
+    let teams = parse(
+        CredentialKind::WebhookUrl,
+        r#"{"url":"https://prod.westus.logic.azure.com/workflows/w/triggers/manual/paths/invoke?api-version=1&sig=s"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        check_webhook_origin(&teams, &[".logic.azure.com".to_owned()]),
+        Ok(())
+    );
+    let slack = parse(
+        CredentialKind::WebhookUrl,
+        r#"{"url":"https://hooks.slack.com/services/T0/B0/x"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        check_webhook_origin(&slack, &["https://hooks.slack.com".to_owned()]),
+        Ok(())
+    );
+    assert_eq!(
+        check_webhook_origin(&slack, &["https://evil.example".to_owned()]),
+        Err(CredentialError::WebhookUrlOriginNotAllowed)
+    );
+    assert_eq!(
+        validate_allowed_origins(CredentialKind::WebhookUrl, &[]),
+        Err(CredentialError::OriginsRequired)
+    );
+    let internal = parse(
+        CredentialKind::WebhookUrl,
+        r#"{"url":"https://10.0.0.5/services/T0/B0/x"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        validate_scope(&internal, &org(), None),
+        Err(CredentialError::InternalAddress { field: "url" })
+    );
+}
+
+#[test]
 fn payload_debug_never_contains_planted_secrets() {
     let secrets = [
         "sk-inline-1",
@@ -718,6 +826,7 @@ fn payload_debug_never_contains_planted_secrets() {
         "tok-1",
         "ids-1",
         "opk-1",
+        "whk-1",
     ];
     for (kind, json) in MINIMAL {
         let debug = format!("{:?}", parse(kind, json).unwrap());
@@ -772,6 +881,36 @@ fn org_scope_rejects_internal_ip_literals_in_every_url_field() {
 }
 
 #[test]
+fn org_scope_rejects_an_internal_gdch_token_uri_inside_the_service_account_file() {
+    let gdch = |token_uri: &str| {
+        let file = serde_json::json!({ "token_uri": token_uri, "private_key": "k" }).to_string();
+        let json = serde_json::json!({ "service_account_json": file, "audience": "aud" });
+        parse(CredentialKind::GdchServiceAccount, &json.to_string()).unwrap()
+    };
+    for internal in [
+        "https://127.0.0.1/authenticate",
+        "https://10.0.0.5/authenticate",
+        "https://localhost/authenticate",
+    ] {
+        let p = gdch(internal);
+        assert_eq!(
+            validate_scope(&p, &org(), None),
+            Err(CredentialError::InternalAddress { field: "token_uri" }),
+            "{internal}"
+        );
+        assert_eq!(
+            validate_scope(&p, &ConfigScope::Global, None),
+            Ok(()),
+            "{internal}"
+        );
+    }
+    assert_eq!(
+        validate_scope(&gdch("https://token.acme.test/authenticate"), &org(), None),
+        Ok(())
+    );
+}
+
+#[test]
 fn unknown_backend_name_is_never_echoed() {
     for text in [
         "secret://sk-live-abc",
@@ -794,7 +933,13 @@ fn unknown_backend_name_is_never_echoed() {
 
 #[test]
 fn aws_sm_rejects_fragment_inside_version_stage() {
-    assert!(SecretRef::from_str("secret://aws-sm/id?version_stage=a#b").is_err());
+    assert_eq!(
+        SecretRef::from_str("secret://aws-sm/id?version_stage=a#b"),
+        Err(SecretRefError::Shape {
+            backend: "aws-sm",
+            reason: "invalid version_stage",
+        })
+    );
 }
 
 #[test]
@@ -895,12 +1040,12 @@ const CHAIN: &str = "-----BEGIN CERTIFICATE-----\nMAMCAQA=\n-----END CERTIFICATE
 
 fn rsa_pem(bits: usize) -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits).unwrap();
+    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits).unwrap();
     key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string()
 }
 
 fn p256_key() -> p256::SecretKey {
-    p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
 }
 
 fn pkcs8_pem(key: &impl p256::pkcs8::EncodePrivateKey) -> String {
@@ -919,7 +1064,7 @@ fn invalid(reason: &'static str) -> Result<(), CredentialError> {
 
 #[test]
 fn sp_keypair_accepts_rsa_2048_and_nist_p256_p384() {
-    let p384 = p384::SecretKey::random(&mut p384::elliptic_curve::rand_core::OsRng);
+    let p384 = <p384::SecretKey as p384::elliptic_curve::Generate>::generate();
     for pem in [rsa_pem(2048), pkcs8_pem(&p256_key()), pkcs8_pem(&p384)] {
         assert_eq!(validate_keypair_pem(&pem, CHAIN), Ok(()));
         let payload = parse(CredentialKind::SamlSpKeypair, &keypair_json(&pem, CHAIN)).unwrap();
@@ -930,7 +1075,7 @@ fn sp_keypair_accepts_rsa_2048_and_nist_p256_p384() {
 
 #[test]
 fn sp_keypair_rejects_weak_and_malformed_keys_through_parse_payload() {
-    let p521 = p521::SecretKey::random(&mut p521::elliptic_curve::rand_core::OsRng);
+    let p521 = <p521::SecretKey as p521::elliptic_curve::Generate>::generate();
     let public = {
         use p256::pkcs8::EncodePublicKey;
         p256_key()
@@ -1243,4 +1388,42 @@ fn an_azure_principal_naming_any_other_cloud_or_an_authority_url_is_refused() {
         azure_cloud_of(&json),
         Err(CredentialError::Json(_))
     ));
+}
+
+#[test]
+fn a_webhook_url_held_as_a_reference_is_accepted_unread() {
+    let payload = parse(
+        CredentialKind::WebhookUrl,
+        r#"{"url":"secret://env/SLACK_WEBHOOK_URL"}"#,
+    )
+    .unwrap();
+    assert!(matches!(payload, CredentialPayload::WebhookUrl(_)));
+}
+
+/// RFC 8410 section 10.3: the example Ed25519 private key.
+const ED25519_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n";
+
+/// A PKCS#8 RSA key whose nine integers are all zero: well-formed DER, a modulus of no bits.
+const ZERO_MODULUS_RSA_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMDECAQAwDQYJKoZIhvcNAQEBBQAEHTAbAgEAAgEAAgEAAgEAAgEAAgEAAgEAAgEA\nAgEA\n-----END PRIVATE KEY-----\n";
+
+#[test]
+fn sp_keypair_refuses_other_algorithms_empty_moduli_and_malformed_certificate_chains() {
+    let strong = pkcs8_pem(&p256_key());
+    let not_a_sequence = "-----BEGIN CERTIFICATE-----\nAgEA\n-----END CERTIFICATE-----\n";
+    let trailing = format!("{CHAIN}trailing text");
+    let cases = [
+        (ED25519_PEM, CHAIN, "unsupported_algorithm"),
+        (ZERO_MODULUS_RSA_PEM, CHAIN, "rsa_too_small"),
+        (strong.as_str(), not_a_sequence, "bad_certificate"),
+        (strong.as_str(), trailing.as_str(), "bad_certificate"),
+    ];
+    for (key, chain, reason) in cases {
+        assert_eq!(
+            validate_keypair_pem(key, chain),
+            invalid(reason),
+            "{reason}"
+        );
+        let parsed = parse(CredentialKind::SamlSpKeypair, &keypair_json(key, chain));
+        assert_eq!(parsed.map(|_| ()), invalid(reason), "{reason}");
+    }
 }

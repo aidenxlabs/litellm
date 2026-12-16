@@ -7,8 +7,10 @@ use std::time::Duration;
 use litellm_domain::ids::{DeploymentId, UserId};
 use litellm_domain::router::ContinuityDomain;
 use litellm_domain::router::affinity::{AffinityKey, AffinityMode};
+use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::AffinityPolicy;
 use litellm_ports::health::HealthStore;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use super::fixture::{World, ask, credential_row, routing};
@@ -66,7 +68,18 @@ async fn affinity_target_cooling_updates_mapping() {
         assert_eq!(fx.route(&request).await.unwrap().deployment.id, first);
 
         fx.cool(first, 30_000).await;
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let fx_ref = &fx;
+        wait::until(
+            "the router's health view to see the cooldown",
+            Duration::from_secs(10),
+            move || async move {
+                matches!(
+                    fx_ref.view.state(&fx_ref.key(first)).await,
+                    HealthState::CoolingDown { .. }
+                )
+            },
+        )
+        .await;
         let moved = fx.route(&request).await.unwrap();
 
         assert_eq!((moved.deployment.id, moved.affinity_hit), (second, false));
@@ -202,7 +215,18 @@ async fn a_continuation_routes_normally_when_the_parents_deployment_is_cooling()
         let other = w.deployment(g, "openai");
         let fx = w.start("router_origin_cooling").await;
         fx.cool(origin, 30_000).await;
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let fx_ref = &fx;
+        wait::until(
+            "the router's health view to see the cooldown",
+            Duration::from_secs(10),
+            move || async move {
+                matches!(
+                    fx_ref.view.state(&fx_ref.key(origin)).await,
+                    HealthState::CoolingDown { .. }
+                )
+            },
+        )
+        .await;
 
         let mut request = ask(g);
         request.origin = Some(origin);

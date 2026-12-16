@@ -48,7 +48,7 @@ use rust_decimal::Decimal;
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
-pub(crate) use provider::{credential, equip};
+pub(crate) use provider::{credential, equip, price_for_providers};
 pub(crate) use ws::{WsUpstream, sockets_for};
 
 use super::admission::e2e::Setup;
@@ -384,8 +384,9 @@ pub(crate) fn wire(rig: &Rig, anonymous_per_minute: u64) -> Wiring {
         snapshot: services.snapshot.clone(),
         clock: Arc::clone(&services.clock),
         ids: Arc::clone(&services.ids),
-        gate: Arc::new(litellm_app::passthrough::AnonymousThrottle::new(
+        gate: Arc::new(litellm_app::ops::edge::IpThrottle::new(
             rig.limiter(),
+            litellm_app::ops::edge::IpCounter::Passthrough,
             anonymous_per_minute,
         )),
         table: Arc::clone(&table),

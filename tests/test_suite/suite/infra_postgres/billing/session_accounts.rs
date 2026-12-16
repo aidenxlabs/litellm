@@ -10,6 +10,7 @@ use litellm_domain::billing::SettlementBasis;
 use litellm_domain::ids::{InstanceId, OperationId, UserId};
 use litellm_domain::limits::account::AccountKey;
 use litellm_domain::limits::{Budget, BudgetPeriod, LimitScope, ScopeKind};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_ports::billing::{
     AdmissionBatch, BillingError, BillingRepo, BudgetScope, SessionBudgetReclaim,
@@ -72,7 +73,7 @@ fn call(l: &Ledger, session: &str, bound: &str) -> AdmissionBatch {
 async fn settle(l: &Ledger, op: OperationId, amount: &str) {
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -141,8 +142,8 @@ async fn reclaim(l: &Ledger, lease: &LeaderLease) -> u64 {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn idle_session_account_is_deleted_once_with_its_settled_reservations() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_idle", 2).await;
         let (lock, lease, _) = leases(&l).await;
@@ -199,9 +200,85 @@ async fn idle_session_account_is_deleted_once_with_its_settled_reservations() {
     .await;
 }
 
+/// Ruling 213: an archived operation's per-account split row on a reclaimed session account goes
+/// with the account (nothing is left to reconcile against it); its tombstone and the split row on
+/// the team account stay.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
+async fn reclaimed_session_account_takes_its_archived_split_rows_with_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let l = Ledger::open("billing_session_reclaim_split", 2).await;
+        let (lock, lease, _) = leases(&l).await;
+        settled_call(&l, "s1", "0.10", "0.05").await;
+        // An operation of the session the archive already moved: its tombstone with one split row
+        // per account it reserved on, as `archive_batch` writes them.
+        let archived = to_uuid(Ulid::new());
+        sqlx::query!(
+            "WITH t AS (
+               INSERT INTO billing_operation_tombstones
+                 (operation_id, request_month, final_state, settled_amount)
+               VALUES ($1, date_trunc('month', now())::date, 'settled', 0.03)
+               RETURNING operation_id)
+             INSERT INTO billing_operation_tombstone_accounts
+               (operation_id, account_id, amount, state, settled_amount)
+             SELECT t.operation_id, a.id, 0.10, 'settled', 0.03
+               FROM t, budget_accounts a
+              WHERE (a.scope_kind = 'agent_session' AND a.scope_id = $2)
+                 OR a.scope_kind = 'team'",
+            archived,
+            scope_id(&l, "s1")
+        )
+        .execute(&l.pool)
+        .await
+        .unwrap();
+        let split = |kind: &'static str| {
+            let pool = l.pool.clone();
+            async move {
+                sqlx::query_scalar!(
+                    r#"SELECT count(*) AS "n!" FROM billing_operation_tombstone_accounts t
+                         JOIN budget_accounts a ON a.id = t.account_id
+                        WHERE t.operation_id = $1 AND a.scope_kind = $2"#,
+                    archived,
+                    kind
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!((split("agent_session").await, split("team").await), (1, 1));
+
+        idle_for(&l, "s1", 2).await;
+        assert_eq!(reclaim(&l, &lease).await, 1);
+        assert_eq!(session_account(&l, "s1").await, None);
+        let left = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM billing_operation_tombstone_accounts
+                WHERE operation_id = $1"#,
+            archived
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 1, "only the team account's split row is left");
+        assert_eq!(split("team").await, 1);
+        let tombstones = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM billing_operation_tombstones WHERE operation_id = $1"#,
+            archived
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(tombstones, 1, "the tombstone stays");
+        lock.release(&lease).await.unwrap();
+        lock.close().await;
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn activity_within_the_ttl_keeps_the_account() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_activity", 2).await;
         let (lock, lease, _) = leases(&l).await;
@@ -226,8 +303,8 @@ async fn activity_within_the_ttl_keeps_the_account() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn account_an_administrator_adjusted_keeps_its_credit_record() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_adjusted", 2).await;
         let (lock, lease, _) = leases(&l).await;
@@ -266,8 +343,8 @@ async fn account_an_administrator_adjusted_keeps_its_credit_record() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn account_with_a_held_reservation_is_kept_until_it_settles() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_held", 2).await;
         let (lock, lease, _) = leases(&l).await;
@@ -296,8 +373,8 @@ async fn account_with_a_held_reservation_is_kept_until_it_settles() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn account_locked_by_a_call_is_skipped_and_reclaimed_later() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_locked", 2).await;
         let (lock, lease, _) = leases(&l).await;
@@ -324,8 +401,8 @@ async fn account_locked_by_a_call_is_skipped_and_reclaimed_later() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn stale_lease_reclaims_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_fenced", 2).await;
         let (lock, lease, stale) = leases(&l).await;
@@ -366,8 +443,8 @@ async fn stale_lease_reclaims_nothing() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn reclaim_racing_a_call_never_fails_it_and_reserves_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_session_reclaim_race", 4).await;
         let (lock, lease, _) = leases(&l).await;

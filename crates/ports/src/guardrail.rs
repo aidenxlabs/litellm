@@ -5,9 +5,10 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use litellm_domain::authz::JwtSubject;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::{DriverFailure, GuardrailStatus};
 use litellm_domain::guardrails::input::{GuardrailInput, InlineImage, RequestFacts};
@@ -181,6 +182,14 @@ pub trait ModelCaller: Send + Sync {
     ) -> BoxFuture<'a, Result<DecideReply, ModelCallError>> {
         Box::pin(async { Err(ModelCallError::Unavailable) })
     }
+
+    /// This caller with the request budget of every model call it makes ending by `deadline` at
+    /// the latest: the end of the check that makes them (the instance's `timeout_ms`), so a call
+    /// times out itself there and settles instead of being dropped unfinished (user ruling 262). A
+    /// caller that keeps no request budget returns `None` and is used as it is.
+    fn bounded_by(&self, _deadline: Instant) -> Option<Arc<dyn ModelCaller>> {
+        None
+    }
 }
 
 /// The units a vendor bills one check for: a count per started `per_unit` characters of the
@@ -275,6 +284,8 @@ impl UnitMeter {
 /// can always find a token split across chunks.
 pub const MAX_TOKEN_CHARS: usize = 72;
 const VAULT_MAX_ENTRIES: usize = 10_000;
+/// The keys one request's checks may note (one per driver instance that needs one).
+pub const VAULT_MAX_NOTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
@@ -297,9 +308,11 @@ struct VaultState {
     by_token: BTreeMap<String, String>,
     by_entity: BTreeMap<String, BTreeMap<String, String>>,
     session: Option<String>,
+    notes: BTreeMap<String, String>,
 }
 
-/// What a request was masked with, so its response can be restored: token to the original text.
+/// What a request was masked with, so its response can be restored: token to the original text,
+/// and what a check noted for a later check of the same request ([`PiiVault::note`]).
 /// One vault belongs to one request and is shared by its pre call, post call and stream
 /// checks. It lives in memory only: `Debug` prints a count, and nothing in it reaches a log, a
 /// verdict row or a metric.
@@ -364,6 +377,23 @@ impl PiiVault {
     /// stored anything at a vendor.
     pub fn minted_session_id(&self) -> Option<String> {
         self.state().session.clone()
+    }
+
+    /// Keeps `value` under `key` for a later check of the same request: a driver that needs on
+    /// the response what only the request showed (the prompt an answer is grounded against)
+    /// notes it on the request check. A later note under the same key replaces it. Once
+    /// [`VAULT_MAX_NOTES`] keys are held a new key is not kept, so the later check finds nothing
+    /// and fails closed.
+    pub fn note(&self, key: &str, value: String) {
+        let mut state = self.state();
+        if state.notes.len() < VAULT_MAX_NOTES || state.notes.contains_key(key) {
+            state.notes.insert(key.to_owned(), value);
+        }
+    }
+
+    /// What an earlier check of this request noted under `key`.
+    pub fn noted(&self, key: &str) -> Option<String> {
+        self.state().notes.get(key).cloned()
     }
 
     /// The tokens in `window`, leftmost first and the longest where several start together;
@@ -453,6 +483,14 @@ pub trait GuardrailDriver: Send + Sync {
         None
     }
 
+    /// Whether the driver inspects the files a request carries inline
+    /// (`UnscannableRef::content`). For such a driver those attachments are not unscanned, so
+    /// the runner does not apply `skip_unscannable_attachments` to them; every other attachment
+    /// still is.
+    fn inspects_files(&self) -> bool {
+        false
+    }
+
     fn check<'a>(
         &'a self,
         cx: &'a GuardrailCx<'a>,
@@ -469,6 +507,9 @@ pub struct ResolveCtx {
     pub team: Option<TeamId>,
     pub project: Option<ProjectId>,
     pub key: Option<ApiKeyId>,
+    /// The JWT subject acting through `key` (§8.21.8); never matched by a policy, only recorded
+    /// in the audit rows resolution writes (`guardrail.opt_out`).
+    pub jwt_subject: Option<JwtSubject>,
     pub model_group: Option<ModelGroupId>,
     pub tags: Vec<String>,
     pub policy: PolicyFacts,

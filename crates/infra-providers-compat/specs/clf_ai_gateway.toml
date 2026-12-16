@@ -1,4 +1,14 @@
-# CLF AI Gateway (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/clf_ai_gateway/chat/transformation.py (pre-rewrite gateway), base URL and parameter table; no public documentation was found.
+# CLF AI Gateway (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/clf_ai_gateway/chat/transformation.py (pre-rewrite gateway), base URL and parameter table; no public documentation was found then (the pages found 2026-12-11 are below).
+# Cost-bound matrix (ruling 252, checked 2026-12-11). G1 = https://clfaigateway.dev/docs/context-caching: "Output length is
+# separately capped by max_tokens (16,384 per request by default for an organization)." G2 = https://clfaigateway.dev/docs/billing:
+# "max_tokens is your spending cap per request. If you omit it, the gateway applies a default of 4096 output tokens."
+# G3 = https://clfaigateway.dev/docs/streaming: "The final chunk always carries the authoritative token counts in usage — it is
+# sent on every stream whether or not you ask for it."; "Reasoning models (every model in the catalog)". G4 =
+# https://clfaigateway.dev/docs/errors: the 400, 401, 402, 403, 404, 409, 413, 422 and 429 codes, "Fix before retrying: every
+# 400/401/403/404/413/422 — the request itself is the problem", context_length_exceeded "rejected requests are not billed".
+# G1 states a cap, but no page says reasoning tokens count toward max_tokens, which the spec sends for a renamed
+# max_completion_tokens while every model reasons [G3] (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning): not enforced (matrix unverified). Candidate for true once
+# a page states that reasoning counts toward max_tokens.
 schema_version = 1
 id = "clf_ai_gateway"
 display_name = "CLF AI Gateway"
@@ -18,10 +28,10 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# G3: the final chunk always carries the usage.
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
 
 [params.chat]
 output_cap = "max_tokens"
@@ -37,7 +47,7 @@ mapping = "openai_chat"
 [errors]
 retry_after_headers = ["retry-after"]
 
-# No documented status proves the request did not run: nothing settles at zero on a status alone.
+# G4 states only context_length_exceeded (one of many 400 codes) as unbilled, so no status settles at zero.
 [settlement]
 proven_zero = []
 

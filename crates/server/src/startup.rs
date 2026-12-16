@@ -20,6 +20,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
+use litellm_api_http::capability_switch::EndpointFamily;
 use litellm_api_http::claude_code_gateway;
 use litellm_api_http::inbound::{self, Plane};
 use litellm_api_http::inference::{self as inference_http, AuthHeaderNames, Edge};
@@ -53,22 +54,23 @@ use litellm_app::integrations::{
     ContentRecorder, PayloadStore, PolicyEventControls, SnapshotPolicies,
 };
 use litellm_app::jobs::{
-    ActiveProbe, BillingArchive, DEFAULT_AHEAD_MONTHS, DEFAULT_ARCHIVE_BATCH, IdempotencyCleanup,
-    JobScheduler, KeyLifecycle, MODEL_INFO_PERIOD, ModelDiscovery, ModelInfoCache,
-    ModelInfoRefresh, PartitionMaintenance, PlatformRetention, PlatformRetentionDays,
-    PriceBackfill, ProbeServices, PtuAccrual, partitions_ahead,
+    ActiveProbe, BillingArchive, DEFAULT_AHEAD_MONTHS, DEFAULT_ARCHIVE_BATCH, DynJob,
+    IdempotencyCleanup, JobScheduler, KeyLifecycle, MODEL_INFO_PERIOD, ModelDiscovery,
+    ModelInfoCache, ModelInfoRefresh, PartitionMaintenance, PlatformRetention,
+    PlatformRetentionDays, PriceBackfill, ProbeServices, PtuAccrual, partitions_ahead,
 };
-use litellm_app::license::{GateCounters, LicenseHandle, RuntimeGate};
+use litellm_app::license::{GateCounters, LicenseHandle, LicenseSource, RuntimeGate};
 use litellm_app::mcp::semantic_filter::{
     FilterLimits, Late, LogAlerts, McpToolSource, SemanticFilterAttached, ToolEmbedder,
     UnbookedEmbedder,
 };
 use litellm_app::mcp::settings::SettingsService;
-use litellm_app::ops::edge::{EventLogGate, EventLogThrottle, SharedStatus};
+use litellm_app::ops::edge::{IpCounter, IpGate, IpThrottle, SharedStatus};
 use litellm_app::ops::readiness::run_publisher;
 use litellm_app::ops::{
-    HeartbeatCleanupJob, HeartbeatLoop, PgHealthFeed, PgHealthReceiver, PgHealthSender,
-    PostgresHealth, Readiness, ReadinessConfig, ReadinessHandle, ReadinessWriter, RedisHealth,
+    HeartbeatCleanupJob, HeartbeatLoop, LiveInstancesLoop, PgHealthFeed, PgHealthReceiver,
+    PgHealthSender, PostgresHealth, Readiness, ReadinessConfig, ReadinessHandle, ReadinessWriter,
+    RedisHealth,
 };
 use litellm_app::platform::beta_headers::{
     BetaHeaderLimits, BetaHeadersRefreshJob, summary_of as beta_headers_summary,
@@ -194,7 +196,7 @@ use litellm_ports::clock::Clock;
 use litellm_ports::clock::{IdGen, RandomDraw};
 use litellm_ports::config::{SeedRepoError, SnapshotError};
 use litellm_ports::health::HealthStore;
-use litellm_ports::idempotency::IdempotencyLedger;
+use litellm_ports::idempotency::IdempotencyRepo;
 use litellm_ports::keys::{KeyRepo, KeyWrite};
 use litellm_ports::mcp::McpServerRepo;
 use litellm_ports::ops::{InstanceHeartbeat, InstanceRegistry, RegistryError, Role};
@@ -205,7 +207,7 @@ use litellm_ports::secrets::KekId;
 use litellm_ports::secrets::{KekStore, SecretResolver};
 use litellm_ports::session::SocketDialer;
 use litellm_ports::spec_attestation::SpecAttestationRepo;
-use litellm_ports::telemetry::{PlatformMetrics, PlatformStats, ServiceMetrics};
+use litellm_ports::telemetry::{LoopMetrics, PlatformMetrics, PlatformStats, ServiceMetrics};
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_ports::tenancy::{CascadeMode, TenancyRepo};
 use litellm_util::secret::SecretValue;
@@ -218,11 +220,12 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt;
 
 use crate::config::{
-    self, BillingSection, BootstrapConfig, LoadedConfig, MetricsSection, OtlpSection,
-    POSTGRES_LISTEN_URL, POSTGRES_READ_REPLICA_URL, POSTGRES_URL, REDIS_URL, RdsIamSection,
-    RedisTopology, SentrySection, ServerSection, TASK_CONFIG_RELOADER, TASK_CONFIG_WATCHER,
-    TASK_HEARTBEAT, TASK_READINESS_PROBE, TASK_READINESS_PUBLISHER, TASK_SCHEDULER, UrlKind,
-    check_drain_token, check_master_key, check_metrics_token, redis_node_key,
+    self, BillingSection, BootstrapConfig, EndpointsSection, LoadedConfig, MetricsSection,
+    OtlpSection, POSTGRES_LISTEN_URL, POSTGRES_READ_REPLICA_URL, POSTGRES_URL, REDIS_URL,
+    RdsIamSection, RedisTopology, SentrySection, ServerSection, TASK_CONFIG_RELOADER,
+    TASK_CONFIG_WATCHER, TASK_HEARTBEAT, TASK_READINESS_PROBE, TASK_READINESS_PUBLISHER,
+    TASK_SCHEDULER, UrlKind, check_drain_token, check_master_key, check_metrics_token,
+    check_openai_bill_admin_key, redis_node_key,
 };
 use crate::console_assets;
 use crate::hot_reload::ConfigWatcher;
@@ -250,7 +253,6 @@ pub(crate) const LICENSE_EVALUATION: &str = "license_evaluation";
 pub(crate) const SCHEDULER: &str = "scheduler";
 const HTTP_LISTEN: &str = "http_listen";
 const READY: &str = "ready";
-const PLATFORM_EXPORT: &str = "platform_export";
 
 /// How often unled jobs try their lock (and the election `lock_timeout`).
 const ELECTION_INTERVAL: Duration = Duration::from_secs(5);
@@ -261,7 +263,7 @@ const REWRAP_BATCH: u32 = 500;
 /// Pause after a failed `accept` (e.g. out of file descriptors).
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// Lifetime of a Redis concurrency permit (design default; holders renew every third of it).
-const PERMIT_TTL: Duration = Duration::from_secs(30);
+pub(crate) const PERMIT_TTL: Duration = Duration::from_secs(30);
 /// Staleness bound of a cached end user whose change notification was missed (design §6.1).
 const END_USER_CACHE_TTL: Duration = Duration::from_secs(60);
 /// End users cached per instance.
@@ -502,7 +504,7 @@ async fn import_in_chunks<R, I, G>(
 ) -> Result<ExitCode, StartupError>
 where
     R: BillingImportRepo,
-    I: IdempotencyLedger,
+    I: IdempotencyRepo,
     G: IdGen,
 {
     let actor = import
@@ -738,7 +740,8 @@ async fn start(
     life: &mut Lifecycle,
 ) -> Result<(), StartupError> {
     let instance = life.instance;
-    let boot = bootstrap(path, &log)?;
+    let mut boot = bootstrap(path, &log)?;
+    let http_listener = bind_http(&mut boot.loaded.config.server).await?;
     let cfg = &boot.loaded.config;
     life.grace = cfg.server.shutdown_grace;
     let proxies = cfg.server.trusted_proxies();
@@ -761,6 +764,10 @@ async fn start(
     );
     if cfg.rag.pdf_worker_path.is_some() && !cfg!(target_os = "linux") {
         tracing::warn!(platform = std::env::consts::OS, "pdf_worker_unsandboxed");
+    }
+    if cfg.rag.pdf_in_process {
+        // Acknowledged with rag.pdf_in_process: the parse runs in a gateway thread (design §8.23.8).
+        tracing::warn!("pdf_extraction_in_process");
     }
     tracing::info!(
         allowed_hosts = cfg.mcp.allowed_hosts.len(),
@@ -796,8 +803,9 @@ async fn start(
     report_legacy_otel_variables();
     life.completed(BOOTSTRAP_CONFIG);
     let secrets = secrets_kek(cfg, &boot.http).await?;
-    life.completed(SECRETS_KEK);
+    // The exporters start on the resolved secrets, inside the `secrets_kek` step (ruling 217).
     life.exports = Some(platform_export(&secrets, &boot, &log)?);
+    life.completed(SECRETS_KEK);
     let heartbeat = InstanceHeartbeat {
         instance,
         role,
@@ -843,6 +851,14 @@ async fn start(
         )),
     ));
     let (license, license_writer) = LicenseHandle::new();
+    let gate_counters = Arc::new(GateCounters::default());
+    metrics.register_source(
+        "license",
+        Arc::new(LicenseSource::new(
+            license.clone(),
+            Arc::clone(&gate_counters),
+        )),
+    );
     let p8_core = p8_wiring::core(CoreParts {
         cfg,
         http: &boot.http,
@@ -875,10 +891,11 @@ async fn start(
             credentials: &credential_service,
             authenticator: &auth,
             license,
-            counters: Arc::new(GateCounters::default()),
+            counters: gate_counters,
             login_capture: Some(mcp_credentials.capture()),
             instance,
             logout_hook: mcp_credentials.logout_hook(),
+            aliases: &boot.aliases,
         },
         license_writer,
         |gate| p8_core.invitation_delivery(gate),
@@ -897,7 +914,11 @@ async fn start(
         &reloader,
         life.tasks(),
     );
-    identity.follow(&snapshot, life.tasks());
+    identity.follow(
+        &snapshot,
+        Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
+        life.tasks(),
+    );
     let stop = life.background_stop.clone();
     life.task_names.extend([spawn_supervised(
         &mut life.background,
@@ -958,7 +979,12 @@ async fn start(
         life.tasks(),
     );
     let adaptive = Arc::new(AdaptiveAccumulator::default());
-    adaptive_flush_loop(&pools, Arc::clone(&adaptive), life.tasks());
+    adaptive_flush_loop(
+        &pools,
+        Arc::clone(&adaptive),
+        Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
+        life.tasks(),
+    );
     let responses_store: Arc<dyn ResponseStore> = Arc::new(StoredResponses::new(
         PgResponseRepo::new(&pools),
         Arc::clone(&team_sealer),
@@ -993,7 +1019,7 @@ async fn start(
         cfg,
         &pools,
         &team_sealer,
-        Arc::clone(&metrics) as Arc<dyn ServiceMetrics>,
+        &metrics,
         p8_core.ops(),
         instance,
         role,
@@ -1011,9 +1037,14 @@ async fn start(
     })
     .await?;
     if let Some(service) = &harness {
-        jobs.register(Box::new(HarnessReaper {
-            service: Arc::clone(service),
-        }));
+        register_capability_jobs(
+            &mut jobs,
+            &cfg.endpoints,
+            EndpointFamily::Harness,
+            vec![Box::new(HarnessReaper {
+                service: Arc::clone(service),
+            })],
+        );
         metrics.register_source(
             "harness_sessions",
             Arc::new(litellm_app::sandbox::HarnessSessionSource::new(
@@ -1049,6 +1080,7 @@ async fn start(
             snapshot: snapshot.clone(),
             sealer: Arc::clone(&team_sealer) as Arc<dyn litellm_ports::blob::ChunkSealer>,
             scopes: Arc::new(billing.clone()),
+            loops: Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
         },
         life.tasks(),
     );
@@ -1058,6 +1090,11 @@ async fn start(
         P8Parts {
             logged_content,
             shadow_consumer: shadow.consumer.clone(),
+            harness_consumer: harness.as_ref().map(|service| {
+                Arc::new(litellm_app::sandbox::HarnessKeyRevocationConsumer::new(
+                    Arc::clone(service),
+                )) as Arc<dyn litellm_app::integrations::InternalConsumer>
+            }),
             cfg,
             pools: &pools,
             redis: &redis,
@@ -1094,9 +1131,12 @@ async fn start(
         life.tasks(),
     )
     .await?;
-    for job in mcp_admin.jobs {
-        jobs.register(job);
-    }
+    register_capability_jobs(
+        &mut jobs,
+        &cfg.endpoints,
+        EndpointFamily::Mcp,
+        mcp_admin.jobs,
+    );
     metrics.register_source(
         "sandbox_instances",
         Arc::new(
@@ -1119,6 +1159,7 @@ async fn start(
         role,
         pg_health_feed,
         recovery_hooks,
+        Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
         life.tasks(),
     );
     let probe_providers = Arc::clone(&providers.registry);
@@ -1159,7 +1200,13 @@ async fn start(
     };
     let serving = match backlog {
         Some(backlog) => {
-            let live = live_instances(&pools, cfg, life.tasks()).await;
+            let live = live_instances(
+                &pools,
+                cfg,
+                Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
+                life.tasks(),
+            )
+            .await;
             let code_runner = p9_wiring::code_exec_runner(cfg, &secrets.resolver).await?;
             let mut inference = inference(InferenceParts {
                 boot: &boot,
@@ -1204,7 +1251,15 @@ async fn start(
                 "postgres_error",
             ))?;
             let Tasks { stop, set } = life.tasks();
-            inference.surface.spawn(stop, set);
+            inference
+                .surface
+                .spawn(stop, set, Arc::clone(&metrics) as Arc<dyn LoopMetrics>);
+            set.spawn(inference.budget_windows.clone().sync(
+                PgProviderBudgetRepo::new(&pools),
+                cfg.router.budget_refresh(),
+                Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
+                stop.clone(),
+            ));
             let mcp = mcp_gateway::gateway(
                 mcp_gateway::GatewayParts {
                     cfg,
@@ -1233,6 +1288,7 @@ async fn start(
                     ))),
                     models: Arc::clone(&inference.edge.models),
                     delegated,
+                    calls: inference.services.tasks.clone(),
                 },
                 life.tasks(),
             )
@@ -1417,6 +1473,7 @@ async fn start(
         sidecar: p8.sidecar(),
         pg_health,
         metrics: Arc::clone(&metrics) as Arc<dyn ServiceMetrics>,
+        loops: Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
         log,
         path,
     };
@@ -1430,6 +1487,7 @@ async fn start(
     life.http = Some(
         http_listen(
             cfg,
+            http_listener,
             role,
             readiness.handle.clone(),
             serving,
@@ -1483,6 +1541,8 @@ const CANCELLED_CALLS_SETTLE: Duration = Duration::from_secs(5);
 /// The services and edge of the inference routes.
 struct Inference {
     services: Arc<PipelineServices<PgApi>>,
+    /// The provider budget windows; their refresh loop runs in the background task set.
+    budget_windows: BudgetWindows,
     /// The admission service the MCP tool calls share with the inference pipeline.
     mcp_admission: Arc<mcp_gateway::PgAdmission>,
     /// The MCP routes of the data plane, set once the inference side exists.
@@ -1737,13 +1797,14 @@ fn provider_services(
         clock: Arc::clone(&clock),
         estimate_margin_permille: cfg.cost_bound.estimate_margin_permille,
         ids: Arc::new(UlidGen),
+        max_response_bytes: cfg.providers.max_response_bytes(),
     };
     let sockets: Arc<dyn SocketDialer> = Arc::new(
         HttpSocketDialer::new(
             Arc::new(SystemResolver),
             cfg.http.global_url_policy(),
             cfg.http.connect_timeout(),
-            cfg.http.proxy_required(),
+            http.egress_rules(),
         )
         .map_err(fail(SCHEDULER, Exit::Other, "providers_invalid"))?,
     );
@@ -1767,7 +1828,7 @@ fn provider_services(
         media: RivaDeps {
             resolver: Arc::new(SystemResolver),
             global_policy: cfg.http.global_url_policy(),
-            proxy_required: cfg.http.proxy_required(),
+            egress: http.egress_rules(),
             prices: Arc::clone(&prices),
             clock: Arc::clone(&clock),
         },
@@ -1901,15 +1962,16 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         families,
     } = providers;
     let passthrough_credentials = Arc::clone(&credentials) as Arc<dyn PassthroughCredentials>;
+    // The calls' task tracker, created here so the window counter updates a settlement starts
+    // are waited for at shutdown like the calls themselves.
+    let tasks = TaskTracker::new();
     let budget_windows = BudgetWindows::new(
         Arc::new(RedisBudgetWindow::new(redis.clone(), keys.clone())),
         snapshot.clone(),
         Arc::clone(&clock),
+        tasks.clone(),
     );
-    budget_windows.spawn_sync(
-        PgProviderBudgetRepo::new(pools),
-        cfg.router.budget_refresh(),
-    );
+    metrics.register_source("provider_budget", Arc::new(budget_windows.clone()));
     let router = Arc::new(
         CallRouter::new(
             snapshot.clone(),
@@ -1934,7 +1996,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         registry: BackgroundRegistry::new(responses_config.background.max_executions),
         wake: Arc::new(RedisEventWake::new(redis.clone(), keys.clone())),
     };
-    let resources = Arc::new(litellm_app::resources::ManagedResourceService::new(
+    let resources = litellm_app::resources::ManagedResourceService::new(
         Arc::new(litellm_infra_postgres::resources::PgResourceRepo::new(
             pools,
         )),
@@ -1944,7 +2006,12 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         Arc::clone(&ids),
         families.deleters,
         cfg.resources.resources_config(),
-    ));
+        Arc::new(litellm_infra_postgres::resources::PgVectorStoreGrants::new(
+            pools,
+        )),
+    )
+    .with_metrics(Arc::clone(&service_metrics));
+    let resources = Arc::new(resources);
     let cache = BoundedCache::new(
         ResponseCache::new(
             Arc::new(MemoryCache::new(cfg.cache.l1_capacity_bytes.get())),
@@ -2003,7 +2070,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         },
     )
     .with_settlement_observer(p8.settlements())
-    .with_settled_spend(Arc::new(budget_windows))
+    .with_settled_spend(Arc::new(budget_windows.clone()))
     .with_refusal_metrics(Arc::clone(&service_metrics));
     let sealer = KeyRingSealer::new(&secrets.keyring, active_kek).map_err(fail(
         SCHEDULER,
@@ -2033,7 +2100,9 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         Arc::clone(&gate),
         &cfg.logging,
     ));
-    let tasks = TaskTracker::new();
+    // The calls' shutdown token (`edge.shutdown`), created here so the background settlements
+    // stop with the calls (ruling 148).
+    let shutdown = CancellationToken::new();
     let sessions = Arc::new(SessionSummaries::new(
         Arc::new(RedisSessionSummaries::new(redis.clone(), keys.clone())),
         Arc::new(litellm_infra_postgres::request_log::PgSessionFallback::new(
@@ -2042,8 +2111,13 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         Arc::clone(&service_metrics),
         tasks.clone(),
     ));
-    let mcp_admission = Arc::new(admission);
+    let submitter = Arc::new(litellm_app::inference::SettlementSubmitter::new(
+        tasks.clone(),
+        shutdown.clone(),
+    ));
+    let mcp_admission = Arc::new(admission.with_background_settlement(Arc::clone(&submitter)));
     let admission: Arc<dyn litellm_app::inference::CallAdmission> = mcp_admission.clone();
+    submitter.serve(&admission);
     p8.bill_logging_checks(
         Arc::clone(&admission),
         Arc::new(billing.clone()),
@@ -2051,7 +2125,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             .inference_config(ESTIMATE_TOKENIZER, PLUGIN_POLICY_VERSION)
             .settle_retries,
     );
-    let jobs = Arc::new(litellm_app::jobs::async_jobs::AsyncJobService::new(
+    let jobs = litellm_app::jobs::async_jobs::AsyncJobService::new(
         litellm_app::jobs::async_jobs::JobServices {
             repo: Arc::new(litellm_infra_postgres::async_jobs::PgAsyncJobRepo::new(
                 pools,
@@ -2066,7 +2140,9 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             ids: Arc::clone(&ids),
         },
         cfg.jobs.jobs_config(),
-    ));
+    )
+    .with_metrics(Arc::clone(&service_metrics));
+    let jobs = Arc::new(jobs);
     let apply = litellm_api_http::apply_guardrail::router(
         litellm_api_http::apply_guardrail::ApplyGuardrailApi {
             auth: Arc::clone(&api),
@@ -2206,6 +2282,8 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             )),
             grants: Arc::new(PgAgentGrants::new(pools)),
         }),
+        tag_mappings: Arc::new(cfg.inference.tag_mappings()),
+        messages_polyfill: cfg.inference.messages_polyfill(),
     });
     p8.models().connect(&services);
     rag_attached.connect(&services);
@@ -2228,17 +2306,24 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         Arc::clone(&services),
     )));
     let drain = DrainState::new();
-    let event_log: Arc<dyn EventLogGate> = Arc::new(EventLogThrottle::new(
+    let event_log: Arc<dyn IpGate> = Arc::new(IpThrottle::new(
         Arc::clone(&limiter),
+        IpCounter::EventLogging,
         u64::from(cfg.server.event_logging_per_minute.get()),
     ));
-    let shared_status = Arc::new(SharedStatus::new(snapshot.clone(), health, readiness, true));
+    let models = Models::new(
+        snapshot.clone(),
+        Arc::new(PgDiscoveryRepo::new(pools)),
+        clock,
+    );
+    let models = if cfg.router.model_list_healthy_only {
+        models.with_healthy_only(Arc::clone(&health))
+    } else {
+        models
+    };
+    let shared_status = Arc::new(SharedStatus::new(snapshot, health, readiness, true));
     let mut edge = Edge {
-        models: Arc::new(Models::new(
-            snapshot,
-            Arc::new(PgDiscoveryRepo::new(pools)),
-            clock,
-        )),
+        models: Arc::new(models),
         event_log,
         shared_status,
         drain: Arc::clone(&drain),
@@ -2250,7 +2335,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         event_logging_body_timeout: cfg.server.inbound.event_logging_body_timeout,
         drain_token: secrets.drain_token.clone(),
         drain_timeout: cfg.server.drain_timeout,
-        shutdown: CancellationToken::new(),
+        shutdown,
         realtime: p4_wiring::realtime_edge(
             cfg,
             &boot.limits,
@@ -2306,6 +2391,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             metrics,
             instance,
             listen_url: secrets.listen_url.clone(),
+            aliases: &boot.aliases,
         },
     )
     .map_err(fail(SCHEDULER, Exit::Other, "p4_wiring_invalid"))?;
@@ -2320,6 +2406,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
     ));
     Ok(Inference {
         services,
+        budget_windows,
         mcp_admission,
         mcp: None,
         filter_source,
@@ -2335,53 +2422,28 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
 
 /// The number of instances that admit requests, in a channel the local rate limiter reads
 /// (D8). The first value is read before the instance takes traffic; a loop refreshes it with
-/// the heartbeat's period. A failed read keeps the last value.
+/// the heartbeat's period and reports every refresh to `loops` (§8.9). A failed read keeps the
+/// last value.
 async fn live_instances(
     pools: &PgPools,
     cfg: &BootstrapConfig,
+    loops: Arc<dyn LoopMetrics>,
     tasks: Tasks<'_>,
 ) -> watch::Receiver<u32> {
     let registry = PgInstanceRegistry::new(pools);
     let ttl = cfg.heartbeat.ttl;
     let (tx, rx) = watch::channel(1);
-    refresh_live_instances(&registry, ttl, &tx).await;
+    LiveInstancesLoop::refresh(&registry, ttl, &tx).await;
     let Tasks { stop, set } = tasks;
-    let stop = stop.clone();
-    let interval = cfg.heartbeat.interval;
-    set.spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        ticker.tick().await;
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => return,
-                _ = ticker.tick() => {}
-            }
-            refresh_live_instances(&registry, ttl, &tx).await;
-        }
-    });
+    set.spawn(LiveInstancesLoop::run(
+        registry,
+        ttl,
+        cfg.heartbeat.interval,
+        tx,
+        loops,
+        stop.clone(),
+    ));
     rx
-}
-
-async fn refresh_live_instances(
-    registry: &PgInstanceRegistry,
-    ttl: Duration,
-    tx: &watch::Sender<u32>,
-) {
-    match registry.live_instances(ttl).await {
-        Ok(live) => {
-            let serving = live
-                .iter()
-                .filter(|beat| matches!(beat.role, Role::All | Role::DataPlane))
-                .count();
-            let serving = u32::try_from(serving).unwrap_or(u32::MAX).max(1);
-            tx.send_replace(serving);
-            tracing::debug!(live_instances = serving, "live_instances_refreshed");
-        }
-        Err(error) => {
-            tracing::warn!(%error, last = *tx.borrow(), "live_instances_unavailable");
-        }
-    }
 }
 
 /// Both sides of the instance's readiness.
@@ -2542,7 +2604,7 @@ async fn secrets_kek(cfg: &BootstrapConfig, http: &HttpClients) -> Result<Secret
     let otlp = resolve_otlp(&cfg.telemetry.otlp, &bootstrap).await?;
     let sentry = resolve_sentry(&cfg.telemetry.sentry, &bootstrap).await?;
     let openai_bill_key = match &cfg.alerting.spend_capture.openai {
-        Some(section) => Some(resolve_field(&section.admin_key, &bootstrap).await?),
+        Some(section) => Some(resolve_openai_bill_key(&section.admin_key, &bootstrap).await?),
         None => None,
     };
     Ok(Secrets {
@@ -2607,41 +2669,40 @@ async fn resolve_metrics_tls(
     ))
 }
 
-/// Resolves `server.drain_token`; a resolved reference must meet the length rule (exit 2), an
-/// inline value was checked when the file was loaded. Errors never carry the value.
+/// Resolves `server.drain_token`; the resolved value must meet the length rule (exit 2). Errors
+/// never carry the value.
 async fn resolve_drain_token(
-    source: &SecretField,
+    reference: &SecretRef,
     resolver: &BootstrapSecrets<'_>,
 ) -> Result<SecretValue, StartupError> {
-    let reference = match source {
-        SecretField::Inline(value) => return Ok(value.clone()),
-        SecretField::Reference(reference) => reference,
-    };
-    let value = resolver.resolve(reference).await.map_err(fail(
-        SECRETS_KEK,
-        Exit::Dependency,
-        "secret_resolve_failed",
-    ))?;
+    let value = resolve_reference(reference, resolver).await?;
     check_drain_token(&value).map_err(fail(SECRETS_KEK, Exit::Config, "drain_token_invalid"))?;
     Ok(value)
 }
 
-/// Resolves `auth.master_key`; a resolved reference must meet the length rule (exit 2), an inline
-/// value was checked when the file was loaded. Errors never carry the value.
+/// Resolves `auth.master_key`; the resolved value must meet the length rule (exit 2). Errors
+/// never carry the value.
 async fn resolve_master_key(
-    source: &SecretField,
+    reference: &SecretRef,
     resolver: &BootstrapSecrets<'_>,
 ) -> Result<SecretValue, StartupError> {
-    let reference = match source {
-        SecretField::Inline(value) => return Ok(value.clone()),
-        SecretField::Reference(reference) => reference,
-    };
-    let value = resolver.resolve(reference).await.map_err(fail(
-        SECRETS_KEK,
-        Exit::Dependency,
-        "secret_resolve_failed",
-    ))?;
+    let value = resolve_reference(reference, resolver).await?;
     check_master_key(&value).map_err(fail(SECRETS_KEK, Exit::Config, "master_key_invalid"))?;
+    Ok(value)
+}
+
+/// Resolves `alerting.spend_capture.openai.admin_key`; a blank value is refused (exit 2). Errors
+/// never carry the value.
+async fn resolve_openai_bill_key(
+    reference: &SecretRef,
+    resolver: &BootstrapSecrets<'_>,
+) -> Result<SecretValue, StartupError> {
+    let value = resolve_reference(reference, resolver).await?;
+    check_openai_bill_admin_key(&value).map_err(fail(
+        SECRETS_KEK,
+        Exit::Config,
+        "openai_bill_key_invalid",
+    ))?;
     Ok(value)
 }
 
@@ -2987,7 +3048,7 @@ async fn load_config(
         SystemClock,
         cfg.config_sync.reload_config(),
     );
-    let mut reloader = reloader.with_metrics(platform);
+    let mut reloader = reloader.with_metrics(platform).with_aliases(aliases);
     reloader
         .subscribe()
         .await
@@ -3179,6 +3240,15 @@ fn scheduler(
         repo: litellm_infra_postgres::shadow_evals::PgShadowEvalRunRepo::new(pools),
     }));
     jobs.register(Box::new(
+        litellm_app::router::smart::baseline_recorder::AutorouterBaselinePublish {
+            store: PgAutorouterBaselineStore::new(pools),
+            pricer: litellm_app::router::smart::savings::SnapshotBaselinePricer::new(
+                upstream.snapshot.clone(),
+            ),
+            clock: SystemClock,
+        },
+    ));
+    jobs.register(Box::new(
         litellm_app::agents::session::SessionBudgetReclaimJob {
             repo: billing.clone(),
             idle: cfg.a2a.session_ttl(),
@@ -3226,7 +3296,8 @@ fn scheduler(
 /// Billing recovery (a local loop, D8) and the uncertain-backlog guard (D9) on the roles that
 /// admit requests; the guard is returned for the admission service. The recovery loop and the
 /// refresh (which owns its alert writes) are background tasks: joined on shutdown within the
-/// grace period, aborted after it.
+/// grace period, aborted after it. The recovery passes are reported to `loops` (§8.9).
+#[allow(clippy::too_many_arguments)] // the pieces the billing loops are wired from
 fn billing_loops(
     cfg: &BootstrapConfig,
     billing: PgBillingRepo,
@@ -3234,14 +3305,19 @@ fn billing_loops(
     role: Role,
     pg_health: PgHealthReceiver,
     hooks: Vec<Arc<dyn ExpiredOpHook>>,
+    loops: Arc<dyn LoopMetrics>,
     tasks: Tasks<'_>,
 ) -> Option<BacklogGuard> {
     if !matches!(role, Role::All | Role::DataPlane) {
         return None;
     }
     let Tasks { stop, set } = tasks;
-    let (guard, refresh) =
-        BacklogGuard::new(billing.clone(), cfg.billing.backlog_config(), stop.clone());
+    let (guard, refresh) = BacklogGuard::new(
+        billing.clone(),
+        cfg.billing.backlog_config(),
+        Arc::clone(&loops),
+        stop.clone(),
+    );
     set.spawn(refresh);
     set.spawn(RecoveryLoop::run(
         billing,
@@ -3249,6 +3325,7 @@ fn billing_loops(
         pg_health,
         cfg.billing.recovery_config(),
         Arc::from(hooks),
+        loops,
         stop.clone(),
     ));
     Some(guard)
@@ -3324,10 +3401,16 @@ fn model_info_loop(
 }
 
 /// The loop that adds this instance's adaptive router updates to the persisted cells; every
-/// instance flushes its own, the add is commutative (design 8.24.4).
-fn adaptive_flush_loop(pools: &PgPools, accumulator: Arc<AdaptiveAccumulator>, tasks: Tasks<'_>) {
+/// instance flushes its own, the add is commutative (design 8.24.4). Its flushes are reported to
+/// `loops` (§8.9).
+fn adaptive_flush_loop(
+    pools: &PgPools,
+    accumulator: Arc<AdaptiveAccumulator>,
+    loops: Arc<dyn LoopMetrics>,
+    tasks: Tasks<'_>,
+) {
     let Tasks { stop, set } = tasks;
-    let flusher = AdaptiveFlusher::new(accumulator, PgAdaptiveStore::new(pools));
+    let flusher = AdaptiveFlusher::new(accumulator, PgAdaptiveStore::new(pools), loops);
     set.spawn(flusher.run(FLUSH_PERIOD, stop.clone()));
 }
 
@@ -3340,6 +3423,8 @@ struct Loops<'a> {
     /// Where every PostgreSQL probe result also goes (billing recovery, R6).
     pg_health: PgHealthSender,
     metrics: Arc<dyn ServiceMetrics>,
+    /// Where the heartbeat passes are reported (§8.9).
+    loops: Arc<dyn LoopMetrics>,
     log: LogHandle,
     path: &'a Path,
 }
@@ -3386,6 +3471,7 @@ fn spawn_tasks(
                 readiness.handle.watch(),
                 Arc::clone(&readiness.writer),
                 cfg.heartbeat.interval,
+                loops.loops,
                 stop.clone(),
             ),
         ),
@@ -3594,11 +3680,30 @@ async fn probe_postgres(
     }
 }
 
-/// Binds the listener and serves the health routes, and on the roles that admit requests the
-/// inference routes, through the inbound protection of the role's plane (`all` serves the data
-/// plane's).
+/// Binds `server.listen` before anything reads the address and replaces it with the bound
+/// address, so that with port 0 (the kernel picks a free one) every later reader, the default
+/// `public_base_url` among them, sees the real port. Connections wait in the backlog until the
+/// `http_listen` step serves the listener.
+async fn bind_http(server: &mut ServerSection) -> Result<TcpListener, StartupError> {
+    let listener = TcpListener::bind(server.listen).await.map_err(fail(
+        HTTP_LISTEN,
+        Exit::Other,
+        "bind_failed",
+    ))?;
+    server.listen = listener
+        .local_addr()
+        .map_err(fail(HTTP_LISTEN, Exit::Other, "bind_failed"))?;
+    tracing::info!(addr = %server.listen, "http_listening");
+    Ok(listener)
+}
+
+/// Serves the health routes on `listener` (bound by [`bind_http`]), and on the roles that admit
+/// requests the inference routes, through the inbound protection of the role's plane (`all`
+/// serves the data plane's).
+#[allow(clippy::too_many_arguments)] // the listener and the route sets it serves
 async fn http_listen(
     cfg: &BootstrapConfig,
+    listener: TcpListener,
     role: Role,
     readiness: ReadinessHandle,
     inference: Option<Inference>,
@@ -3606,16 +3711,11 @@ async fn http_listen(
     admin_mcp: Option<AdminMcpMount>,
     identity: Router,
 ) -> Result<(CancellationToken, JoinHandle<()>), StartupError> {
-    let listener = TcpListener::bind(cfg.server.listen).await.map_err(fail(
-        HTTP_LISTEN,
-        Exit::Other,
-        "bind_failed",
-    ))?;
     let plane = match role {
         Role::All | Role::DataPlane => Plane::DataPlane,
         Role::Admin => Plane::Admin,
     };
-    let mut inbound_config = cfg.server.inbound.inbound_config();
+    let mut inbound_config = cfg.server.inbound.inbound_config(&cfg.uploads);
     let serves_inference = inference.is_some();
     let (routes, agents_admin) = match inference {
         Some(Inference {
@@ -3655,14 +3755,6 @@ async fn http_listen(
                 Some(edge) => skills_local::attach(routes, edge),
                 None => routes,
             };
-            let routes = if cfg.endpoints.disabled.is_empty() {
-                routes
-            } else {
-                routes.layer(axum::middleware::from_fn_with_state(
-                    Arc::new(cfg.endpoints.disabled.clone()),
-                    litellm_api_http::capability_switch::gate,
-                ))
-            };
             (routes, Some(agents_admin))
         }
         None => (Router::new(), None),
@@ -3680,6 +3772,10 @@ async fn http_listen(
             .merge(routes),
         Role::DataPlane => routes,
     };
+    // The capability switch sits in front of every route of the instance, before the hosted admin
+    // MCP and the Claude Code aliases hand requests to this router, so a call through either of
+    // them meets the switch of its canonical path too.
+    let routes = switched(routes, &cfg.endpoints);
     let stop = CancellationToken::new();
     let routes = match (role, admin_mcp) {
         (Role::All | Role::Admin, Some(mount)) => mount.attach(cfg, routes, &stop)?,
@@ -3688,7 +3784,7 @@ async fn http_listen(
     // The Claude Code gateway aliases hand their requests to this whole router, so the canonical
     // authentication, admission and billing run; only an instance that serves inference has them.
     let routes = if serves_inference {
-        claude_code_gateway::alias_router(&routes).merge(routes)
+        switched(claude_code_gateway::alias_router(&routes), &cfg.endpoints).merge(routes)
     } else {
         routes
     };
@@ -3702,6 +3798,40 @@ async fn http_listen(
         stop.clone(),
     ));
     Ok((stop, task))
+}
+
+/// Registers the leader-elected jobs of `family`, or none of them when `[endpoints] disabled`
+/// switches the family off: a switched-off capability starts no background work.
+fn register_capability_jobs(
+    jobs: &mut JobScheduler<PgJobLock, PgJobRunRepo, SystemClock>,
+    endpoints: &EndpointsSection,
+    family: EndpointFamily,
+    family_jobs: Vec<Box<dyn DynJob>>,
+) {
+    if !endpoints.disabled.contains(&family) {
+        for job in family_jobs {
+            jobs.register(job);
+        }
+        return;
+    }
+    for job in &family_jobs {
+        tracing::warn!(
+            event = "capability_job_not_started",
+            family = family.name(),
+            job = %job.name(),
+        );
+    }
+}
+
+/// `routes` behind the capability switch of `[endpoints] disabled`; unchanged when nothing is off.
+fn switched(routes: Router, endpoints: &EndpointsSection) -> Router {
+    if endpoints.disabled.is_empty() {
+        return routes;
+    }
+    routes.layer(axum::middleware::from_fn_with_state(
+        Arc::new(endpoints.disabled.clone()),
+        litellm_api_http::capability_switch::gate,
+    ))
 }
 
 /// What the hosted admin MCP takes from the identity side (design §8.17.4, ruling 53); present
@@ -3764,16 +3894,21 @@ async fn metrics_listen(
         Exit::Other,
         "metrics_bind_failed",
     ))?;
-    let transport = match (&secrets.metrics_tls, section.listen.ip().is_loopback()) {
+    // The bound address: with port 0 the kernel picked the port.
+    let addr =
+        listener
+            .local_addr()
+            .map_err(fail(HTTP_LISTEN, Exit::Other, "metrics_bind_failed"))?;
+    let transport = match (&secrets.metrics_tls, addr.ip().is_loopback()) {
         (Some(_), _) => "tls",
         (None, true) => "plaintext_loopback",
         (None, false) => {
-            tracing::warn!(listen = %section.listen, "metrics_plaintext");
+            tracing::warn!(%addr, "metrics_plaintext");
             "plaintext"
         }
     };
     tracing::info!(
-        listen = %section.listen,
+        %addr,
         transport,
         authenticated = secrets.metrics_bearer.is_some(),
         org_whitelist = section.org_whitelist.len(),
@@ -4035,17 +4170,6 @@ fn report_legacy_otel_variables() {
     }
 }
 
-/// Resolves one secret that is given inline or as a reference.
-async fn resolve_field(
-    source: &SecretField,
-    resolver: &BootstrapSecrets<'_>,
-) -> Result<SecretValue, StartupError> {
-    match source {
-        SecretField::Inline(value) => Ok(value.clone()),
-        SecretField::Reference(reference) => resolve_reference(reference, resolver).await,
-    }
-}
-
 /// `[telemetry.otlp]` with the header values resolved (exit 2 when it is unusable). Errors never
 /// carry a header value.
 async fn resolve_otlp(
@@ -4054,7 +4178,7 @@ async fn resolve_otlp(
 ) -> Result<Option<OtlpConfig>, StartupError> {
     let mut pairs = Vec::with_capacity(section.headers().len());
     for (name, source) in section.headers() {
-        pairs.push((name.clone(), resolve_field(source, resolver).await?));
+        pairs.push((name.clone(), resolve_reference(source, resolver).await?));
     }
     let headers =
         OtlpHeaders::new(pairs).map_err(fail(SECRETS_KEK, Exit::Config, "otlp_headers_invalid"))?;
@@ -4072,7 +4196,7 @@ async fn resolve_sentry(
     let Some(source) = section.dsn() else {
         return Ok(None);
     };
-    let dsn = resolve_field(source, resolver).await?;
+    let dsn = resolve_reference(source, resolver).await?;
     section
         .config(&dsn)
         .map(Some)
@@ -4087,6 +4211,8 @@ struct PlatformExport {
 
 /// Starts the exporters of the resolved configuration. Their queues are bounded and their
 /// delivery runs in background tasks, so a collector that is down never reaches a request.
+/// A start failure (the exporter's HTTP client cannot be built for its endpoint) fails the
+/// `secrets_kek` step with the dependency exit 4 (ruling 217); the 11-step sequence is unchanged.
 fn platform_export(
     secrets: &Secrets,
     boot: &Bootstrap,
@@ -4098,13 +4224,13 @@ fn platform_export(
         .as_ref()
         .map(|config| OtlpExporter::start(config, &boot.http, policy.clone(), log.otlp_slot()))
         .transpose()
-        .map_err(fail(PLATFORM_EXPORT, Exit::Config, "otlp_start_failed"))?;
+        .map_err(fail(SECRETS_KEK, Exit::Dependency, "otlp_start_failed"))?;
     let sentry = secrets
         .sentry
         .as_ref()
         .map(|config| SentryClient::start(config, &boot.http, policy, log.sentry_slot()))
         .transpose()
-        .map_err(fail(PLATFORM_EXPORT, Exit::Config, "sentry_start_failed"))?;
+        .map_err(fail(SECRETS_KEK, Exit::Dependency, "sentry_start_failed"))?;
     if sentry.is_some() {
         install_panic_hook(log.sentry_slot());
     }
@@ -4154,7 +4280,7 @@ async fn request_log_services(
     cfg: &BootstrapConfig,
     pools: &PgPools,
     sealer: &Arc<PgTeamSealer>,
-    metrics: Arc<dyn ServiceMetrics>,
+    metrics: &Arc<MetricsRegistry>,
     ops: Arc<dyn OpsAlertWriter>,
     instance: InstanceId,
     role: Role,
@@ -4207,7 +4333,7 @@ async fn request_log_hook(
     cfg: &BootstrapConfig,
     pools: &PgPools,
     sealer: &Arc<PgTeamSealer>,
-    metrics: Arc<dyn ServiceMetrics>,
+    metrics: &Arc<MetricsRegistry>,
     ops: Arc<dyn OpsAlertWriter>,
     instance: InstanceId,
     tasks: Tasks<'_>,
@@ -4217,8 +4343,9 @@ async fn request_log_hook(
     };
     use litellm_infra_postgres::request_log::{PgRequestLogPolicyRepo, RequestLogWriter};
     let section = &cfg.request_log;
+    let service = Arc::clone(metrics) as Arc<dyn ServiceMetrics>;
     let log_metrics: Arc<dyn litellm_ports::request_log::RequestLogMetrics> =
-        Arc::new(ServiceLogMetrics(metrics));
+        Arc::new(ServiceLogMetrics(service));
     let rollups = Arc::new(litellm_domain::request_log::RollupAccumulator::new());
     let (sink, receiver) = RequestLogQueue::channel(
         section.queue_capacity,
@@ -4231,6 +4358,7 @@ async fn request_log_hook(
         log_metrics,
         rollups,
         ops,
+        Arc::clone(metrics) as Arc<dyn LoopMetrics>,
     );
     let Tasks { stop, set } = tasks;
     set.spawn(writer.run(receiver, section.writer(), stop.clone()));
@@ -4536,6 +4664,7 @@ async fn revoke_key(
                     id: EventId::new(ulid::Ulid::new()),
                     actor_kind: AuditActorKind::User,
                     actor_id: actor_id.to_owned(),
+                    jwt_subject: None,
                 },
                 event: EventId::new(ulid::Ulid::new()),
                 now: jiff::Timestamp::now(),
@@ -4602,6 +4731,7 @@ fn gate_audit(actor_id: &str) -> AuditEntry {
         id: EventId::new(ulid::Ulid::new()),
         actor_kind: AuditActorKind::User,
         actor_id: actor_id.to_owned(),
+        jwt_subject: None,
     }
 }
 

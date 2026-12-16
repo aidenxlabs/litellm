@@ -26,12 +26,15 @@ use litellm_domain::limits::{Budget, BudgetPeriod};
 use litellm_domain::money::{Money, Quantity};
 use litellm_domain::passthrough::route::HttpMethod::Get;
 use litellm_domain::passthrough::usage::Handler;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::session::limits::LimitHit;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_infra_http::passthrough_socket::HttpPassthroughSocket;
 use litellm_infra_http::{SystemResolver, UrlPolicy};
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::ids::to_uuid;
+use litellm_ports::passthrough::EndpointAuth;
+use litellm_test_suite::spans::LogCapture;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -285,6 +288,17 @@ impl WsUpstream {
     pub(crate) async fn send_json(&self, value: &Value) {
         self.send_text(&value.to_string()).await;
     }
+
+    /// Drops the live connection without a closing handshake, the way an upstream that dies does.
+    fn hang_up(&self) {
+        drop(
+            self.state
+                .live
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
 }
 
 impl Drop for WsUpstream {
@@ -302,7 +316,7 @@ pub(crate) fn sockets_for(
         Arc::new(SystemResolver),
         UrlPolicy::with_allowed(vec!["127.0.0.0/8".parse().unwrap()]),
         Duration::from_secs(5),
-        false,
+        litellm_infra_http::EgressRules::default(),
     )
     .unwrap();
     Arc::new(PassthroughSockets::new(SocketParts {
@@ -509,6 +523,18 @@ async fn try_start(
     query: Option<&str>,
     extra: &[(&str, &str)],
 ) -> Result<Running, AppError> {
+    let caller = SocketCaller::Keyed(Arc::clone(&h.w.principal));
+    try_start_as(caller, sockets, target, path, query, extra).await
+}
+
+async fn try_start_as(
+    caller: SocketCaller,
+    sockets: &Arc<PassthroughSockets>,
+    target: &Arc<PassthroughTarget>,
+    path: &str,
+    query: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<Running, AppError> {
     let request = RequestId::from_ulid(Ulid::new());
     let mut headers = client_headers();
     headers.extend(
@@ -518,7 +544,7 @@ async fn try_start(
     );
     let open: OpenSocket = sockets
         .open(
-            SocketCaller::Keyed(Arc::clone(&h.w.principal)),
+            caller,
             Arc::clone(target),
             SocketUpgrade {
                 path: path.to_owned(),
@@ -953,6 +979,7 @@ async fn ws_passthrough_limits_match_realtime() {
             }
             let error = run.client.next_json().await;
             assert_eq!(error["type"], "error", "{code}");
+            assert_eq!(error["error"]["type"], "gateway_error", "{code}");
             assert_eq!(error["error"]["code"], "session_limit_reached", "{code}");
             assert_eq!(error["error"]["message"], hit.message(), "{code}");
             let summary = run.finished().await;
@@ -1211,7 +1238,7 @@ async fn ws_passthrough_redirect_and_private_targets_are_never_followed() {
                 Arc::new(SystemResolver),
                 UrlPolicy::public_only(),
                 Duration::from_secs(2),
-                false,
+                litellm_infra_http::EgressRules::default(),
             )
             .unwrap();
             Arc::new(PassthroughSockets::new(SocketParts {
@@ -1239,6 +1266,600 @@ async fn ws_passthrough_redirect_and_private_targets_are_never_followed() {
             .expect("an organization endpoint never reaches an allowed network");
         assert!(matches!(refused, AppError::Upstream(_)), "{refused:?}");
         assert_eq!(h.ws.connections(), before);
+        h.close().await;
+    })
+    .await;
+}
+
+fn anthropic(target: &mut PassthroughTarget) {
+    target.usage = UsageSpec::Provider(Handler::Anthropic);
+}
+
+fn reason_of(row: &Row) -> Option<&str> {
+    row.evidence
+        .as_ref()
+        .and_then(|note| note["reason"].as_str())
+}
+
+/// The part of the first window after `after` that settled with the unparsed `reason`.
+fn settled_with_reason(found: &[Row], after: i64, reason: &str) -> Option<i64> {
+    found
+        .iter()
+        .find(|row| row.part > after && row.state == "settled" && reason_of(row) == Some(reason))
+        .map(|row| row.part)
+}
+
+/// The first window after `after` that settled on what the upstream reported.
+fn authoritative_after(found: &[Row], after: i64) -> Option<Row> {
+    found
+        .iter()
+        .find(|row| row.part > after && row.settled_as("authoritative"))
+        .cloned()
+}
+
+#[tokio::test]
+async fn anthropic_ws_passthrough_bills_a_turn_at_message_stop() {
+    bounded(async {
+        let h = harness("pt_ws_anthropic").await;
+        let target = h.endpoint("/pt/an", Some("5"), anthropic).await;
+        let sockets = h.sockets(|_| {});
+        let mut run = start(&h, &sockets, &target, "/pt/an/v1/messages", None).await;
+        until(&h.w, run.request, "window 0 armed", |r| r.len() == 1).await;
+
+        // The Anthropic Messages event shapes are, like the module's others, doc examples from
+        // memory, not recorded.
+        let events = [
+            json!({"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "usage": {"input_tokens": 100, "output_tokens": 1},
+            }}),
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "hi"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                   "usage": {"output_tokens": 20}}),
+            json!({"type": "message_stop"}),
+        ];
+        for event in &events {
+            h.ws.send_json(event).await;
+        }
+        for event in &events {
+            assert_eq!(run.client.next_json().await["type"], event["type"]);
+        }
+
+        let found = until(&h.w, run.request, "window 0 settled", |r| {
+            r.len() == 2 && r[0].state == "settled"
+        })
+        .await;
+        assert!(found[0].settled_as("authoritative"), "{found:?}");
+        assert!(
+            found[0].amount.is_some_and(|amount| amount > Decimal::ZERO),
+            "{found:?}"
+        );
+        assert_eq!(found[0].evidence.clone().unwrap()["usage_parse"], "parsed");
+        assert_eq!(found[1].state, "dispatched", "the next window is armed");
+
+        run.client.disconnect();
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn realtime_windows_without_a_readable_turn_are_billed_at_the_declared_bound() {
+    bounded(async {
+        let h = harness("pt_ws_rt_bound").await;
+        let target = h.endpoint("/pt/rtb", Some("4"), openai).await;
+        let sockets = h.sockets(|cfg| cfg.limits.max_turn_window = Duration::from_millis(400));
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/rtb/v1/realtime",
+            Some("model=gpt-realtime"),
+        )
+        .await;
+        h.ws.send_json(&json!({"type": "session.created"})).await;
+        assert_eq!(run.client.next_json().await["type"], "session.created");
+        h.ws.send(Message::Binary(vec![1u8, 2, 3].into())).await;
+        assert!(
+            matches!(run.client.next().await, SocketMessage::Binary(bytes) if bytes.len() == 3),
+            "a binary event reaches the client as binary"
+        );
+
+        let found = until(&h.w, run.request, "a window closed by its timer", |r| {
+            settled_with_reason(r, -1, "usage_absent").is_some()
+        })
+        .await;
+        let timed = settled_with_reason(&found, -1, "usage_absent").unwrap();
+        let row = found.iter().find(|row| row.part == timed).unwrap();
+        assert!(row.settled_as("contract_estimated"), "{found:?}");
+        assert_eq!(row.amount, Some(dec("4")), "the declared bound, never zero");
+
+        h.ws.send_text(r#"{"type":"response.done"}"#).await;
+        assert_eq!(run.client.next_json().await["type"], "response.done");
+        let found = until(&h.w, run.request, "the unreadable turn settled", |r| {
+            settled_with_reason(r, -1, "unknown_shape").is_some()
+        })
+        .await;
+        let unreadable = settled_with_reason(&found, -1, "unknown_shape").unwrap();
+        let row = found.iter().find(|row| row.part == unreadable).unwrap();
+        assert!(row.settled_as("contract_estimated"), "{found:?}");
+        assert_eq!(row.amount, Some(dec("4")));
+
+        run.client.disconnect();
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deepgram_windows_bill_only_the_seconds_beyond_what_was_already_billed() {
+    bounded(async {
+        let h = harness("pt_ws_dg_delta").await;
+        let target = h.endpoint("/pt/dgd", Some("5"), deepgram).await;
+        let sockets = h.sockets(|cfg| cfg.limits.max_turn_window = Duration::from_millis(500));
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/dgd/v1/listen",
+            Some("model=nova-2"),
+        )
+        .await;
+
+        let found = until(&h.w, run.request, "a window without audio settled", |r| {
+            settled_with_reason(r, -1, "usage_absent").is_some()
+        })
+        .await;
+        let silent = settled_with_reason(&found, -1, "usage_absent").unwrap();
+
+        h.ws.send_json(&results(0.0, 2.0)).await;
+        assert_eq!(run.client.next_json().await["type"], "Results");
+        let found = until(&h.w, run.request, "two seconds billed", |r| {
+            authoritative_after(r, silent).is_some()
+        })
+        .await;
+        let billed = authoritative_after(&found, silent).unwrap();
+        assert_eq!(
+            billed.amount,
+            Some(catalog_cost(
+                &h.w,
+                "deepgram",
+                "nova-2",
+                &seconds_usage("2")
+            ))
+        );
+
+        h.ws.send_json(&results(0.0, 1.0)).await;
+        assert_eq!(run.client.next_json().await["type"], "Results");
+        let found = until(
+            &h.w,
+            run.request,
+            "a report below the billed seconds",
+            |r| settled_with_reason(r, billed.part, "usage_invalid").is_some(),
+        )
+        .await;
+        let shrunk = settled_with_reason(&found, billed.part, "usage_invalid").unwrap();
+
+        h.ws.send_json(&results(1.0, 1.0)).await;
+        assert_eq!(run.client.next_json().await["type"], "Results");
+        let found = until(&h.w, run.request, "a report of no new seconds", |r| {
+            settled_with_reason(r, shrunk, "usage_absent").is_some()
+        })
+        .await;
+        let unchanged = settled_with_reason(&found, shrunk, "usage_absent").unwrap();
+
+        h.ws.send_json(&results(2.0, 1.0)).await;
+        assert_eq!(run.client.next_json().await["type"], "Results");
+        let found = until(&h.w, run.request, "the third second billed", |r| {
+            authoritative_after(r, unchanged).is_some()
+        })
+        .await;
+        assert_eq!(
+            authoritative_after(&found, unchanged).unwrap().amount,
+            Some(catalog_cost(
+                &h.w,
+                "deepgram",
+                "nova-2",
+                &seconds_usage("1")
+            )),
+            "only the second past the two already billed is charged"
+        );
+
+        run.client.disconnect();
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deepgram_metadata_before_the_client_leaves_bills_the_confirmed_seconds() {
+    bounded(async {
+        let h = harness("pt_ws_dg_meta_close").await;
+        let target = h.endpoint("/pt/dgm", Some("5"), deepgram).await;
+        let sockets = h.sockets(|_| {});
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/dgm/v1/listen",
+            Some("model=nova-2"),
+        )
+        .await;
+        h.ws.send_json(&results(0.0, 2.0)).await;
+        h.ws.send_json(&json!({"type": "Metadata", "duration": 2.0, "channels": 1}))
+            .await;
+        assert_eq!(run.client.next_json().await["type"], "Results");
+        assert_eq!(run.client.next_json().await["type"], "Metadata");
+
+        run.client.disconnect();
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        let found = rows(&h.w, run.request).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].settled_as("authoritative"), "{found:?}");
+        assert_eq!(
+            found[0].amount,
+            Some(catalog_cost(
+                &h.w,
+                "deepgram",
+                "nova-2",
+                &seconds_usage("2")
+            ))
+        );
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_upstream_that_drops_mid_turn_ends_the_session_and_settles_the_cut_turn() {
+    bounded(async {
+        let h = harness("pt_ws_upstream_gone").await;
+        let logs = LogCapture::install();
+        let target = h.endpoint("/pt/gone", Some("5"), openai).await;
+        let sockets = h.sockets(|_| {});
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/gone/v1/realtime",
+            Some("model=gpt-realtime"),
+        )
+        .await;
+        h.ws.send_json(&response_created()).await;
+        assert_eq!(run.client.next_json().await["type"], "response.created");
+
+        h.ws.hang_up();
+        assert_eq!(run.finished().await.end, SocketEnd::UpstreamEnded);
+        let found = rows(&h.w, run.request).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].settled_as("partial_evidence"), "{found:?}");
+        let note = found[0].evidence.clone().unwrap();
+        assert_eq!(note["usage"]["usage_parse"], "cut");
+        assert_eq!(note["usage"]["ending"], "upstream_ended");
+        let logged = logs.text();
+        assert!(logged.contains("passthrough_socket_closed"), "{logged}");
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_limit_reached_mid_turn_settles_the_cut_turn_with_the_limit_named() {
+    bounded(async {
+        let h = harness("pt_ws_limit_cut").await;
+        let target = h.endpoint("/pt/lcut", Some("5"), openai).await;
+        let sockets = h.sockets(limit_config(|l| l.max_total = Duration::from_millis(800)));
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/lcut/v1/realtime",
+            Some("model=gpt-realtime"),
+        )
+        .await;
+        h.ws.send_json(&response_created()).await;
+        assert_eq!(run.client.next_json().await["type"], "response.created");
+
+        let error = run.client.next_json().await;
+        assert_eq!(error["error"]["code"], "session_limit_reached");
+        assert_eq!(
+            run.finished().await.end,
+            SocketEnd::Limit(LimitHit::MaxDuration)
+        );
+        let found = rows(&h.w, run.request).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].settled_as("partial_evidence"), "{found:?}");
+        let note = found[0].evidence.clone().unwrap();
+        assert_eq!(note["usage"]["ending"], LimitHit::MaxDuration.name());
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_ends_the_session_as_client_closed() {
+    bounded(async {
+        let h = harness("pt_ws_reader_gone").await;
+        let target = h.endpoint("/pt/rg", Some("5"), openai).await;
+        let sockets = h.sockets(|_| {});
+        let path = "/pt/rg/v1/realtime";
+        let query = Some("model=gpt-realtime");
+
+        let mut run = start(&h, &sockets, &target, path, query).await;
+        until(&h.w, run.request, "window 0 armed", |r| r.len() == 1).await;
+        run.client.from.close();
+        h.ws.send_json(&json!({"type": "session.created"})).await;
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        assert!(h.ws.wait_closed().await, "the upstream was closed");
+
+        let mut run = start(&h, &sockets, &target, path, query).await;
+        until(&h.w, run.request, "window 0 armed", |r| r.len() == 1).await;
+        run.client.from.close();
+        h.ws.send_json(&response_done(text_usage(10, 5))).await;
+        assert_eq!(run.finished().await.end, SocketEnd::ClientClosed);
+        let found = rows(&h.w, run.request).await;
+        assert!(found[0].settled_as("authoritative"), "{found:?}");
+
+        let mut run = start(&h, &sockets, &target, path, query).await;
+        run.client.from.close();
+        run.client.send_text("not json").await;
+        assert_eq!(run.finished().await.end, SocketEnd::FrameRejected);
+        let audits = audit_rows(&h.w, run.request).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0].2["reason"], "invalid_frame");
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_next_window_with_a_departed_client_still_closes_the_upstream() {
+    bounded(async {
+        let setup = Setup {
+            team_policy: Some(policy(Some(hard(Money::new(dec("5.05")))), None)),
+            ..Setup::default()
+        };
+        let w = world_with("pt_ws_budget_gone", setup, 1000).await;
+        let h = Harness {
+            w,
+            ws: WsUpstream::start().await,
+        };
+        let target = h.endpoint("/pt/bgone", Some("5"), openai).await;
+        let logs = LogCapture::install();
+        let sockets = h.sockets(|_| {});
+        let mut run = start(
+            &h,
+            &sockets,
+            &target,
+            "/pt/bgone/v1/realtime",
+            Some("model=gpt-realtime"),
+        )
+        .await;
+        until(&h.w, run.request, "window 0 armed", |r| r.len() == 1).await;
+        run.client.from.close();
+        h.ws.send_json(&response_done(text_usage(1_000_000, 10)))
+            .await;
+
+        assert_eq!(run.finished().await.end, SocketEnd::NextWindowRefused);
+        assert!(h.ws.wait_closed().await, "the upstream was closed");
+        let found = rows(&h.w, run.request).await;
+        assert_eq!(
+            found.len(),
+            1,
+            "no window was armed after the refusal: {found:?}"
+        );
+        assert!(found[0].settled_as("authoritative"), "{found:?}");
+        let logged = logs.text();
+        assert!(
+            logged.contains("passthrough_socket_next_window_refused"),
+            "{logged}"
+        );
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_anonymous_session_is_served_and_audited_without_any_billing() {
+    bounded(async {
+        let h = harness("pt_ws_anonymous").await;
+        let target = h
+            .endpoint("/pt/anon", Some("5"), |t| {
+                openai(t);
+                t.auth = EndpointAuth::None;
+            })
+            .await;
+        let sockets = h.sockets(|_| {});
+        let visitor = SocketCaller::Anonymous([127, 0, 0, 1].into());
+        let mut run = try_start_as(
+            visitor.clone(),
+            &sockets,
+            &target,
+            "/pt/anon/v1/realtime",
+            Some("model=gpt-realtime"),
+            &[],
+        )
+        .await
+        .expect("an open endpoint serves an anonymous session");
+        h.ws.send_json(&response_created()).await;
+        h.ws.send_json(&response_done(text_usage(10, 5))).await;
+        assert_eq!(run.client.next_json().await["type"], "response.created");
+        assert_eq!(run.client.next_json().await["type"], "response.done");
+
+        run.client.send_text("not json").await;
+        let error = run.client.next_json().await;
+        assert_eq!(error["error"]["code"], "invalid_frame");
+        let summary = run.finished().await;
+        assert_eq!(summary.end, SocketEnd::FrameRejected);
+        assert_eq!(
+            summary.windows, 1,
+            "the turn counts though nothing is billed"
+        );
+        let audits = audit_rows(&h.w, run.request).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0].0, "ws_frame_rejected");
+        assert_eq!(audits[0].2["window"], 0);
+        assert_eq!(
+            ledger_rows(&h.w).await,
+            0,
+            "an anonymous session bills nothing"
+        );
+
+        let refusing = WsUpstream::start().await;
+        refusing.redirect_to("ws://127.0.0.1:9/elsewhere");
+        let unreachable = h
+            .endpoint("/pt/redir-anon", Some("5"), |t| {
+                t.auth = EndpointAuth::None;
+                t.base = refusing.http_url().parse().unwrap();
+            })
+            .await;
+        let error = try_start_as(
+            visitor,
+            &sockets,
+            &unreachable,
+            "/pt/redir-anon/s",
+            None,
+            &[],
+        )
+        .await
+        .err()
+        .expect("a redirect is not an upgrade");
+        assert!(matches!(error, AppError::Upstream(_)), "{error:?}");
+        assert_eq!(refusing.connections(), 1);
+        assert_eq!(ledger_rows(&h.w).await, 0, "nothing was reserved");
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_opened_session_dropped_unused_closes_the_upstream_and_settles_window_0() {
+    bounded(async {
+        let h = harness("pt_ws_dropped").await;
+        let target = h.endpoint("/pt/drop", Some("1"), openai).await;
+        let sockets = h.sockets(|_| {});
+        let request = RequestId::from_ulid(Ulid::new());
+        let open = sockets
+            .open(
+                SocketCaller::Keyed(Arc::clone(&h.w.principal)),
+                Arc::clone(&target),
+                SocketUpgrade {
+                    path: "/pt/drop/v1/realtime".to_owned(),
+                    query: Some("model=gpt-realtime".to_owned()),
+                    headers: client_headers(),
+                    request_id: request,
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await
+            .expect("the session opens");
+        assert_eq!(h.ws.connections(), 1);
+
+        drop(open);
+        assert!(h.ws.wait_closed().await, "the upstream was closed");
+        let found = until(&h.w, request, "window 0 settled", |r| {
+            r.first().is_some_and(|row| row.state == "settled")
+        })
+        .await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].settled_as("proven_zero"), "{found:?}");
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_upstream_that_never_answers_the_handshake_times_out_and_settles_not_invoked() {
+    bounded(async {
+        let h = harness("pt_ws_silent").await;
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = silent.local_addr().unwrap();
+        let holder = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                held.push(stream);
+            }
+        });
+        let target = h
+            .endpoint("/pt/silent", Some("1"), |t| {
+                t.base = format!("http://{addr}").parse().unwrap();
+            })
+            .await;
+        let sockets = h.sockets(|cfg| cfg.connect_budget = Duration::from_millis(300));
+        let error = try_start(&h, &sockets, &target, "/pt/silent/s", None, &[])
+            .await
+            .err()
+            .expect("a handshake that never ends is refused");
+        assert!(
+            matches!(&error, AppError::Upstream(e) if matches!(e.class, UpstreamErrorClass::Timeout)),
+            "{error:?}"
+        );
+        holder.abort();
+        let items =
+            h.w.rig
+                .settled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].event,
+            litellm_domain::billing::BillingEvent::SettleNotInvoked,
+            "the armed window settled as not invoked"
+        );
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn targets_are_dialled_only_as_web_addresses() {
+    bounded(async {
+        let h = harness("pt_ws_schemes").await;
+        let sockets = h.sockets(|_| {});
+        let ftp = h
+            .endpoint("/pt/ftp", Some("1"), |t| {
+                t.base = "ftp://127.0.0.1:9".parse().unwrap();
+            })
+            .await;
+        let error = try_start(&h, &sockets, &ftp, "/pt/ftp/s", None, &[])
+            .await
+            .err()
+            .expect("an ftp target is no websocket");
+        assert!(
+            matches!(error, AppError::Internal(reason) if reason == "the endpoint target is not a web address"),
+            "{error:?}"
+        );
+        assert_eq!(h.ws.connections(), 0);
+        assert_eq!(ledger_rows(&h.w).await, 0, "nothing was reserved");
+
+        let port = h.ws.addr.port();
+        let tls = h
+            .endpoint("/pt/tls", Some("1"), |t| {
+                t.base = format!("https://127.0.0.1:{port}").parse().unwrap();
+            })
+            .await;
+        let error = try_start(&h, &sockets, &tls, "/pt/tls/s", None, &[])
+            .await
+            .err()
+            .expect("a TLS handshake against a plain server fails");
+        assert!(matches!(error, AppError::Upstream(_)), "{error:?}");
+        let items =
+            h.w.rig
+                .settled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].event,
+            litellm_domain::billing::BillingEvent::SettleNotInvoked
+        );
         h.close().await;
     })
     .await;

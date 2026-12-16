@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`，并以 `lockf -k /Users/aidenpan/RustroverProjects/litellm/.worktrees/.cargo-compile.lock` 为前缀**（各轨共享一把锁，同一时刻只有一个编译）。
+- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`**（编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复）。
 - **唯一测试入口** `cargo test --profile release-fast --test test_suite`（package `litellm-test-suite`）；测试只在 `tests/test_suite/`；生产代码无 `#[cfg(test)]` 与测试开关；临时目录在 `dist/test_suite/<用例名>/`。
 - **不用模拟数据（沿用 P3 D2、E-LIVE-1）**：PG、Redis 一律真实服务。MCP 与 OAuth 的对端在本机没有外部服务可用，窄例外见 D2：test-suite 内的协议级测试支架 `FakeMcpUpstream`、`FakeOAuthServer`、`StdioMcpFixture`（Rust 编写，零 Python）只实现协议本身，不伪造任何 provider 业务响应；真实 IdP 一律用 Keycloak（P6 D18）。依赖外部真实对端的验收（公共 MCP server、Okta 或 Entra 的 token exchange 与 ID-JAG、真实 Kubernetes 与 Docker、Redis Cluster）写成 live 用例，环境缺失按 E-LIVE-1 skip 并登记，对应验收行保持"实现中"。
 - 每个库 crate 根 `#![deny(warnings)]`、`#![forbid(unsafe_code)]`（含 `sandbox-runner`，local 后端的 rlimit 经 re-exec 辅助子命令加 `rlimit` crate，我方代码零 unsafe，D10）；`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`；生产代码禁止 `unwrap/expect/panic!/todo!/unreachable!`、禁止 `let _ = fallible()`、禁止索引切片；无 dead code；SSOT：同一规则只有一处实现（URL 校验只经 `UrlPolicy`，JWS 只经 `util::jws`（D16），一次性状态只经 `FlowStore` 与 `ReplayGuard`（D17），名称编码只经 `domain::mcp::name`，工具调用只经 `app::mcp::call::ToolCallPipeline`）。
@@ -24,7 +24,7 @@
 - **Secret 纪律（MCP 专章）**：上游 token、client secret、私钥、用户 BYOK key、变量值、授权码、refresh token、`code_verifier`、bridge 信封、runner 请求令牌、会话 id、`Mcp-Session-Id` 全值、continuation 与游标密文，一律以 `SecretValue`、`Zeroizing` 或只在调用栈内的字节持有，绝不进入日志、span、错误文本、`Debug`、指标标签、`audit_log`、`event_outbox`、Redis 明文值与响应 `_meta`。会话 id 在日志里只出现前 8 字符。工具参数与结果不进 span 属性与日志正文。
 - **不得执行 Python**，不得阅读或移植参考仓库 `enterprise/` 与 `litellm/proxy/enterprise/`（§2.4）；旧系统行为只取自设计 §8.10 已核实的描述。
 - **rmcp 固定为 `=3.8.0`**（D8）；升级必须重跑 Task 41 与 Task 42，并逐项复核 adr_008 列出的三处源码行为（`resume` 忽略会话 id、`{sid}:common` 流 id、`close_session` 不删存储项）。
-- **编译纪律（CP，沿用 P3、P4、P6）**：迭代期只用 `lockf -k … cargo check --profile release-fast -p <crate>`；红灯以 `cargo check --profile release-fast -p litellm-test-suite --tests` 的编译失败确认，不跑测试。任务完成时依次 `cargo fmt --all -- --check`、clippy、（含 `query!` 的任务）`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps`（单独运行并检查退出码）、（需要 `ServerProcess` 或 runner 二进制的任务）对应 `cargo build --profile release-fast -p <bin>`，最后**一次**过滤测试 `cargo test --profile release-fast --test test_suite <filter>`。运行测试前 `sysctl -n vm.loadavg` 的 1 分钟负载须小于 30。报错一次读完、统一修复后只重跑一次。
+- **编译纪律（CP，沿用 P3、P4、P6）**：迭代期只用 `cargo check --profile release-fast -p <crate>`；红灯以 `cargo check --profile release-fast -p litellm-test-suite --tests` 的编译失败确认，不跑测试。任务完成时依次 `cargo fmt --all -- --check`、clippy、（含 `query!` 的任务）`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps`（单独运行并检查退出码）、（需要 `ServerProcess` 或 runner 二进制的任务）对应 `cargo build --profile release-fast -p <bin>`，最后**一次**过滤测试 `cargo test --profile release-fast --test test_suite <filter>`。运行测试前 `sysctl -n vm.loadavg` 的 1 分钟负载须小于 30。报错一次读完、统一修复后只重跑一次。
 - **提交**：`<type>(<scope>): <subject>` 加空行加正文加空行加 `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`，subject 小写开头，只在本地提交，不 push。
 
 **编译次数预算**：字母后缀任务（7b、12b、13b、18b、23b、24b、25b、28b）各按一个代码任务计 1 次 CP 测试运行，Task 7b 与含 `query!` 的任务（25、25b、26–28b）另计 1 次 `sqlx-prepare`（7b 无）；Task 1 的 Rust 同步提交不另计编译；Task 1 一次 `db-reset dev`、一次 `db-reset tpl` 与一次 `sqlx-prepare`；Task 2–7 各 1 次 CP 测试运行；Task 8、9、15、16、17–20、25–28、30–32、36–39 每个代码任务 1 次 CP 测试运行，含 `query!` 的任务（8、25、26、27、30、31、32、39）各加 1 次 `sqlx-prepare`；Task 10 因首次引入 rmcp 额外允许 1 次依赖解析与 1 次 `cargo check`（计入该任务的"绿"之前）；Task 33–35 各 1 次测试运行加 1 次 `cargo build -p litellm-sandbox-runner`；Task 40 另有 `cargo build -p litellm-server` 与 `-p litellm-sandbox-runner` 各 1 次；Task 42 的多进程用例需要两个二进制，用 Task 40 的构建；Task 43 全量 clippy 1 加 build 1 加 test 1 加 llvm-cov 1。超出时在该任务提交正文写明原因。
@@ -1137,12 +1137,12 @@ live 项的变量名在 `tests/test_suite/ENVIRONMENT.md` 登记名称与含义�
 
 **执行状态（2026-12-02 文档轮）**：Step 1、2（含缺口说明）、3 已完成，Step 4、4b 未做（需编译与 parity 工具层），Step 5 部分；逐项、未合并分支索引、对照表增补与矛盾清单见本计划"P7 收尾回写（Task 43，2026-12-02，文档轮，未编译）"一节。Task 41、42 的用例在未合并分支 `feature/mcp-interop-tests`（`22fde9a734`），合并并通过前阶段退出条件不满足。**[收尾核对 2026-12-05]** 该分支已并入 main（`22fde9a734` 是 HEAD 的祖先），用例在 `mcp_interop` 与 `infra_mcp::fault_injection`；Step 4、4b 的全量运行由协调方的编译槽负责（merge-all 全量运行 2026-12-05）。
 
-- [ ] **Step 1: 写三个 ADR**：设计 ADR-014 的 stdio 部分（凭证 owner 与 origin 绑定、stdio 仅平台注册并在受限环境执行）、ADR-038（sandbox-runner 独立服务，网关不执行用户代码、不持有后端凭证）、ADR-039（单一 OAuth 授权服务器，MCP 客户端与 CLI 共用）；每个含背景、决定、被否决的备选、后果。
-- [ ] **Step 2: 回写 adr_008 与设计**：把 D1（infra 依赖约束与端口划分）、D3（Redis 键的 hash tag 形态）、D6、D7（org DEK）、D11、D12、D15 与 OD 的裁定写回设计对应小节；设计 §8.10.3 去掉"infra-mcp 含 Redis 会话存储"的含糊写法；以下回写项必须标 **[设计方决定]** 并与代码一致：§8.10.4 的 `mcp_servers` 补列（`variables`、`allow_caller_credential_override`、`retry_read_only`、`core_tools`、`token_validation`、`identity_binding`、`discovery_mode`、`dcr_mode`）与新增表 `mcp_settings`、`org_deks`、`oauth_clients`、`oauth_grants` 的结构；§8.10.5 每所有者会话上限收窄为"最终不超过 100 加并发窗口"与 Redis 键的 hash tag 形态（D3）；§8.21.11 与 §8.10.9 关于 SSO assertion 存储的矛盾（Task 14 的选择）；§8.10.3 与 §11 的互操作矩阵有效/无效单元格表（OD-9，2024-11-05 只定义 HTTP+SSE，与有状态及无状态 streamable HTTP 的组合无效，2026-07-28 只在无状态 streamable HTTP 有效）；§8.10.12 的 `/authorize/device` 验证页（OD-1）；§5.2 JWS 单一实现位于 `util`（D16）；对 P6 Task 32 的补充：`jsonwebtoken` 替换成本评估结论。A.2 MCP 93 行与 Tool 管理 8 行逐行更新状态（"已验收"需 Task 41 与 live 证据，live 依赖的行保持"实现中"并写明缺的环境）；全局 `x-mcp-auth` 记"不适用（安全）"；`admin_mcp` 托管端点按 OD-8 记录。
-- [ ] **Step 3: 写 live 登记**：把本计划所有 live skip 用例（Task 10、12、13、14、16、28、35、42）按 E-LIVE-1 登记到 `live-acceptance-register.md`，列变量名与含义，不登记值；`ENVIRONMENT.md` 同步。
-- [ ] **Step 4: 阶段收尾验证（依次，各一次）**：`cargo fmt --all -- --check`；`lockf -k … cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`；`xtask sqlx-prepare --check`；`xtask zero-python`；`xtask deps`（单独运行并检查退出码，确认 `infra-mcp`、`sandbox-runner`、`infra-sandbox-client` 无违规）；`cargo build --profile release-fast --workspace`；`cargo test --profile release-fast --test test_suite`（全量，记录通过数、skip 数与 live 清单）；`cargo llvm-cov` 一次，按 CLAUDE 的覆盖率要求核对 `domain::mcp`、`domain::oauth`、`domain::sandbox`（关键业务 100%）、`app::mcp`、`app::oauth`（核心 ≥ 90%）。
+- [x] **Step 1: 写三个 ADR**：设计 ADR-014 的 stdio 部分（凭证 owner 与 origin 绑定、stdio 仅平台注册并在受限环境执行）、ADR-038（sandbox-runner 独立服务，网关不执行用户代码、不持有后端凭证）、ADR-039（单一 OAuth 授权服务器，MCP 客户端与 CLI 共用）；每个含背景、决定、被否决的备选、后果。
+- [x] **Step 2: 回写 adr_008 与设计**：把 D1（infra 依赖约束与端口划分）、D3（Redis 键的 hash tag 形态）、D6、D7（org DEK）、D11、D12、D15 与 OD 的裁定写回设计对应小节；设计 §8.10.3 去掉"infra-mcp 含 Redis 会话存储"的含糊写法；以下回写项必须标 **[设计方决定]** 并与代码一致：§8.10.4 的 `mcp_servers` 补列（`variables`、`allow_caller_credential_override`、`retry_read_only`、`core_tools`、`token_validation`、`identity_binding`、`discovery_mode`、`dcr_mode`）与新增表 `mcp_settings`、`org_deks`、`oauth_clients`、`oauth_grants` 的结构；§8.10.5 每所有者会话上限收窄为"最终不超过 100 加并发窗口"与 Redis 键的 hash tag 形态（D3）；§8.21.11 与 §8.10.9 关于 SSO assertion 存储的矛盾（Task 14 的选择）；§8.10.3 与 §11 的互操作矩阵有效/无效单元格表（OD-9，2024-11-05 只定义 HTTP+SSE，与有状态及无状态 streamable HTTP 的组合无效，2026-07-28 只在无状态 streamable HTTP 有效）；§8.10.12 的 `/authorize/device` 验证页（OD-1）；§5.2 JWS 单一实现位于 `util`（D16）；对 P6 Task 32 的补充：`jsonwebtoken` 替换成本评估结论。A.2 MCP 93 行与 Tool 管理 8 行逐行更新状态（"已验收"需 Task 41 与 live 证据，live 依赖的行保持"实现中"并写明缺的环境）；全局 `x-mcp-auth` 记"不适用（安全）"；`admin_mcp` 托管端点按 OD-8 记录。
+- [x] **Step 3: 写 live 登记**：把本计划所有 live skip 用例（Task 10、12、13、14、16、28、35、42）按 E-LIVE-1 登记到 `live-acceptance-register.md`，列变量名与含义，不登记值；`ENVIRONMENT.md` 同步。
+- [ ] **Step 4: 阶段收尾验证（依次，各一次）**：`cargo fmt --all -- --check`；`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`；`xtask sqlx-prepare --check`；`xtask zero-python`；`xtask deps`（单独运行并检查退出码，确认 `infra-mcp`、`sandbox-runner`、`infra-sandbox-client` 无违规）；`cargo build --profile release-fast --workspace`；`cargo test --profile release-fast --test test_suite`（全量，记录通过数、skip 数与 live 清单）；`cargo llvm-cov` 一次，按 CLAUDE 的覆盖率要求核对 `domain::mcp`、`domain::oauth`、`domain::sandbox`（关键业务 100%）、`app::mcp`、`app::oauth`（核心 ≥ 90%）。（2026-12-11 closeout-gates 核对：未勾（全量测试未达 0 failed）：fmt、clippy、`xtask sqlx-prepare --check`、`zero-python`、`deps`、`replay-scan`、`openapi --check`、`openapi-client --check`、`gen-integrations --check`、`console-check` 均 rc 0（main ead4c24124d，之后只改测试文件）（deps 无 infra-mcp、sandbox-runner、infra-sandbox-client 违规），`cargo build --profile release-fast --all-features` rc 0，唯一输出为 litellm-server 的链接器提示 `ld: __eh_frame section too large (max 16MB) ... compact unwind table`（cargo 记为 1 warning，非 rustc 诊断）（含 --workspace 全部成员）；三次全量（`LITELLM_TEST_NETWORK=1 LITELLM_TEST_BROWSER=1`，release-fast，0 ignored）：run1（ead4c24124d）15311 passed / 2 failed，run2（0ab2e7df6c0）15261 / 52，run3（e32ae0929e0）15277 / 36；两个持续失败为测试缺陷，已修（5cea674cea5 `sdk::stream_anthropic_parses_events` 的 deployment 用了目录无价的 `claude-sonnet-4-20250514`；9a97ee45add `sdk::stream_post_commit_error_anthropic` 的截断点在提交点前），其余失败全部为负载超时（`test body exceeded 45s`、PoolTimedOut；run3 期间另一项目在本机编译），逐条单独重跑全部通过；**没有一次全量做到 0 failed**；覆盖率沿用 1210c 采集：domain 带例外 100%，app 其余逐文件 ≥ 90%；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
 - [ ] **Step 4b: 台账回填与 parity 退出项**：回填 `docs/parity/ledger.toml` 本阶段对应的附录 A 行（状态与 test id，凡仍依赖 live 的行保持"实现中"并登记欠账），运行 `xtask parity --profile rc`，退出码 0。本步依赖 P12 Task 5 的工具层（`xtask parity`）已落地，工具层未就绪时本步写作"工具层落地后补做"，不阻塞阶段代码退出。阶段退出条件含本步（或其顺延记录）。
-- [ ] **Step 5: 写阶段总结与编译次数自查**：列出本阶段各任务实际触发的全量编译次数，超出预算者说明原因；提交 `docs(mcp): p7 adrs, design and roadmap write-back and live register`。
+- [ ] **Step 5: 写阶段总结与编译次数自查**：列出本阶段各任务实际触发的全量编译次数，超出预算者说明原因；提交 `docs(mcp): p7 adrs, design and roadmap write-back and live register`。（2026-12-11 closeout-gates 核对：未勾，阶段总结见本计划"P7 收尾回写（Task 43）"一节与提交 3475634fb28 / 14e1d8d0814（`docs(mcp): p7 adrs, design write-back and live register`）。编译次数自查：任务期的逐任务全量编译次数当时没有记录（本计划与台账各行都没有次数，无法事后还原），缺这一项；收尾门禁本身在 closeout-gates lane 一次做完，见 P9 Task 56 Step 4 的次数；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
 
 ---
 
@@ -1160,7 +1160,7 @@ live 项的变量名在 `tests/test_suite/ENVIRONMENT.md` 登记名称与含义�
 
 **与修订前的差别**：修订前 Task 18 整体依赖 P6 Task 23，会堵死 20、21、22、23、24、36、37、38、40。现在 P6 Task 23 只阻塞 28b（ID-JAG 的验签经 `JwksSource`）与 18b（网关令牌路径要排在 JWT 路径之前），P6 Task 25 阻塞 18b，P6 Task 28 阻塞 26，7b 的开工门（P6 Task 21、23）只阻塞 12b、25b（及其后的 26、27、28）、33（及其后的 34 到 36）；12、13、13b、17 到 24b、37、38 不被它阻塞，中间的应用与下游链因此不再等 P6 Task 23，40 与 41、42 在全部代码任务之后，P6 Task 23 仍是阶段收尾的前置，P6 Task 29 阻塞 30、31、32、36，P6 Task 31 阻塞 40。其余 P7 任务只依赖 trackc 上已落地的 P6 内容，开工前提是 P7 的工作分支已经包含 trackc 的相应提交（trackc 尚未合入 A，`Gate`、`FlowStore`、`SubkeySource`、`ReplayGuard` 只在 trackc）。
 
-**可并行的轨道**（不同文件与 crate，每条轨道一个 worktree，编译仍串行，共用一把 `lockf` 锁）：
+**可并行的轨道**（不同文件与 crate，每条轨道一个 worktree，编译不用 `lockf` 锁，由协调者的唯一编译槽错开（2026-11-29、2026-12-01 用户裁定））：
 
 | 轨道 | 任务 | 说明 |
 |---|---|---|
@@ -1564,7 +1564,7 @@ P7 新增的 `FeatureId`：无（`McpIdpTokenExchange` 与 `AdminMcp` 已存在�
 | 5 | 设计 §9 第 `mcp_catalog_snapshots` 行与 §8.22.2 的 `mcp_tool_description_blocked` 行，`scripts/schema.sql` | 设计引用的表不存在 | 两处已加注"P7 未创建"，消费任务建表后删注 |
 | 6 | 设计 §8.10.5 原文"Redis sharded pub/sub"，`infra-redis` 实际用经典 `PUBLISH`/`subscribe` | redis-rs 1.8.1 无 `ssubscribe` | 已在 §8.10.5 加注（E-T9-2） |
 | 7 | 计划 Task 14 与 `live-acceptance-register` 草案写 `LITELLM_TEST_OKTA_*`、`LITELLM_TEST_ENTRA_*` | 代码 `infra_mcp::oauth::live_okta_or_entra_token_exchange` 读 `LITELLM_TEST_IDP_*` | 登记表与 ENVIRONMENT.md 以代码为准 |
-| 8 | 计划 OD-1 推荐 `console_url` 存在时 `/authorize/flow` 302 到控制台；`api-http/src/oauth.rs` | 代码没有 | 设计 §8.10.12 的 `/authorize/device` 行已注明未实现 |
+| 8 | 计划 OD-1 推荐 `console_url` 存在时 `/authorize/flow` 302 到控制台；`api-http/src/oauth.rs` | 代码没有 | 设计 §8.10.12 的 `/authorize/device` 行已注明未实现。**[协调方按推荐裁定 2026-12-11]** 已过期：302 已实现（`crates/app/src/oauth/mod.rs:117`、`crates/api-http/src/oauth.rs:1023`，用例 `http_mcp::oauth::the_connection_page_redirects_only_to_the_configured_console`，见上文收尾核对 2026-12-05），设计该行的"尚未实现"一句同步更正 |
 | 9 | P7 台账第 25 行"Task 18b skipped, blocked on P6 Task 23, 25 and 25b"与同一台账 mcp-oauth 包第 4 轮"Item 1（`GatewayAdmission` 在普通链之前判定网关令牌）" | 18b 的内容（网关令牌路径、JWT 调用方白名单）实际已在 mcp-oauth 包里落地，台账首部的 18b 行过时 | 台账不在本轮范围，只报告；合并后应把 18b 行改为"由 E-OAUTH-3 完成" |
 | 10 | P7 台账第 37 行"runner answers `purpose_unsupported` for Harness and CodeExec until the P9 workload tasks add them"与 `main` 上的 P9 提交（`e4a72f6db0`、`80c73cdd48`） | P9 已加入这些工作负载 | adr_048 按 P9 已落地写；台账行是写作时的状态 |
 | 11 | `docs/superpowers/live-acceptance-register.md` 第 52 至 63 节与 55 至 68 节 | 节号重复（两套 55 至 63 号并存，另有第 94、93、92 倒序），"第 N 节"引用有歧义 | 本轮新增内容不用新数字节号（用标题引用），既有节号未改 |
@@ -1787,3 +1787,272 @@ P7 新增的 `FeatureId`：无（`McpIdpTokenExchange` 与 `AdminMcp` 已存在�
 **核对范围**：设计 §8.10.16"默认价格必填"条中 ruling 116 的三句、§8.10.15"草稿授权需要主属组织"条；本计划 Task 13、30、31。**正向**：ruling 116 的提议价格、审核改价、`*` 行删除 409 与 ruling 117 的 403 各有一行。**反向**：四行都回指上述设计句，无新增任务。**不匹配清单**：
 - [不匹配] ruling 116 审核改价 ↔ 无用例：处理：列给 lane closure-tests（`tests/test_suite/suite/http_mcp/servers.rs`）。
 - [不匹配] ruling 117 403 ↔ 无拒绝用例：处理：列给 lane closure-tests（`tests/test_suite/suite/server/mcp_wiring.rs` 或 `app::mcp::draft_oauth`）。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 147，egress-policy lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.14 ruling 147（§8.10.13 sandbox 出站）：e2b 回复的 `domain` 必须等于配置的 domain；`HostedHttp` 拒绝永不可达地址（回环除外）并只连接检查过的地址 | `sandbox-runner/src/backend/{e2b,hosted_http}.rs`；测试 `sandbox_runner::backends_hosted::{a_sandbox_id_or_domain_that_changes_the_authority_is_refused, hosted_http_refuses_metadata_and_link_local_addresses}` | 已实现，待编译验证 |
+| §8.14 ruling 147（§8.10.20）：MCP 上游 OAuth 元数据与组织 MCP 上游、OpenAPI 走出站决策的单一实现（`OAuthHttp::new(clients, TargetScope, limits)`，`ConnectorConfig`/`OpenApiConfig` 删除 `org_policy`） | `infra-mcp/src/{connector,openapi,oauth/mod}.rs`、`server/src/mcp_gateway.rs`；既有 MCP 用例改为 `TargetScope::Platform(loopback)` | 已实现，待编译验证 |
+| MCP `WWW-Authenticate` 的 `resource_metadata` 中请求路径的 `"` 与 `\` 百分号编码（audit C2-9） | `api-http/src/mcp/routes.rs`（`quoted_string_safe`）；测试 `http_mcp::downstream::a_quote_in_the_path_does_not_break_the_challenge` | 已实现，待编译验证 |
+
+### 双向审查结论（ruling 147 补行）
+
+**核对范围**：设计 §8.14 ruling 147 单一实现段中 sandbox、MCP 两句；egress-policy 分支提交 98199d15544、ce87f7c2394、0e26596e9b7。**正向**：三句各一行。**反向**：改动文件都追溯到上表。**不匹配清单**：C2-9 用例假定 `/{server}/mcp` 路由接受含 `"` 的段并先鉴权（推断，待编译运行确认）。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-07，plan-ledger-sync lane：审计 P5P7-G5）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| 附录 A.2 MCP 组"P7 收尾状态说明"：原"没有任何一行记已验收"与 `feature/mcp-interop-tests` UNMERGED 作废（93 行中 91 行已验收） | Task 41（`tests/test_suite/suite/mcp_interop.rs`，`mcp_interop::invalid_cells_are_rejected_explicitly`）、Task 43 Step 2 | 已更正 |
+| 附录 A.2 `/v1/mcp/access_groups` 与 `/v1/mcp/registry.json` 两行的"已验收待 Task 41"注 | Task 41 用例已合入，改注；状态格不变（前者仍为实现中，只待 live 证据） | 已更正 |
+
+### 双向审查结论（审计 P5P7-G5 补行）
+
+**核对范围**：设计附录 A.2 MCP 组说明段与含"待 Task 41"的两行。**正向**：各一行。**反向**：本次只改文字，不改任何状态格。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 209、210，mcp-upstream-faults lane：审计 P7P8 G1 至 G4）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.10.19 上游 401 行（ruling 209）：按用户 OAuth 刷新一次并重试一次，仍失败删除凭证并返回 401 | Task 13、14、20；`app/src/mcp/call.rs`（`dispatch_upstream` 循环、`credential_rejected`、`Rejection`）、`app/src/mcp/{catalog,server_credentials,credentials}.rs`（`renew_access`/`discard_access`、`ServerAccess.user_token`）、`ports/src/mcp.rs`（`UserOAuth::renew`/`discard`）、`infra-mcp/src/oauth/authorization_code.rs`（`refresh(.., rejected)`、`discard`）、`server/src/mcp_adapters.rs`；测试 `app::mcp::call::{a_user_token_the_upstream_refuses_at_connect_is_renewed_once_and_the_call_succeeds_with_the_new_token, a_dispatched_call_the_upstream_refuses_is_retried_once_with_the_renewed_token_and_charged_once, a_renewed_user_token_the_upstream_refuses_again_is_deleted_and_the_call_answers_401, a_user_token_that_cannot_be_renewed_is_deleted_and_the_call_answers_401, a_user_token_renewal_the_store_cannot_answer_keeps_the_credential_and_returns_an_error_result}`、`app::mcp::server_credentials::*`、`app::mcp::credentials::*`、`infra_mcp::oauth::{a_refused_token_is_refreshed_while_fresh_and_a_token_already_replaced_is_handed_out, discard_deletes_the_credential_only_while_it_still_holds_the_refused_token}` | 已实现，待编译验证 |
+| §8.10.19 上游 401 行：`OAuthDelegate`/透传 token 被拒返回 401 | Task 20；`call.rs` `CredentialSource::Passthrough` 分支；测试 `app::mcp::call::a_forwarded_oauth_token_the_upstream_refuses_answers_401_without_renewal` | 已实现，待编译验证 |
+| §8.10.19 上游 401 行：server 级凭证告警并标记 `unhealthy`（新 AlertType `mcp_server_credential_rejected`） | Task 16、36；`app/src/mcp/jobs.rs`（`HealthFaults`、`fault_alert`、`McpHealthCheck.ops`）、`server/src/mcp_gateway.rs`、`domain/src/alerting/{types,dedup}.rs`、`scripts/schema.sql` CHECK；测试 `app::mcp::call::a_server_credential_the_upstream_refuses_reports_the_fault_and_returns_an_error_result`、`app::mcp::jobs::{health_job_alerts_a_refused_server_credential_and_not_an_anonymous_or_per_user_server, a_tool_call_fault_marks_the_server_unhealthy_and_alerts_once_within_the_quiet_period}` | 已实现，待编译验证 |
+| §8.10.19 runner 不可用行（ruling 209）：告警 `sandbox_runner_unavailable` | Task 36；`call.rs` `runner_unavailable`、`jobs.rs`；测试 `app::mcp::call::an_unreachable_stdio_runner_reports_the_fault_and_returns_an_error_result`、`app::mcp::jobs::health_job_alerts_an_unreachable_sandbox_runner_once_per_pass` | 已实现，待编译验证 |
+| §8.10.18 指标 `litellm_mcp_upstream_faults_total{fault}` | Task 38；`ports/src/telemetry.rs`、`infra-telemetry/src/mcp.rs`；测试 `infra_telemetry::metrics::mcp_families_are_exposed_by_the_registry_with_bounded_labels`、`infra_telemetry::mapping`（`design_metric_names.txt`）；`docs/parity/alert_baseline.toml` 规则 `mcp_upstream_faults` | 已实现，待编译验证 |
+| §8.22.2 ops 列表与附录 A.3.8（50 项，`ops_*` 22 个） | P8 范围，本 lane 同步：`domain::alerting`、`domain::alerting_types`、`app::alerting::ops_emitters::every_ops_type_has_a_writer_or_a_registered_owner` | 已实现，待编译验证 |
+| §8.10.19 Redis 行（ruling 210）：刷新锁不可用时拒绝刷新（fail closed），原"退化为不加锁刷新并告警"作废 | Task 12 原写法作废，代码已是 fail closed；用例 `infra_mcp::oauth::single_use_refresh_tokens_survive_concurrent_callers_behind_the_lock`（`Lock::Broken` → `StoreUnavailable`） | 设计已回写 |
+| §8.10.19 PG 行（ruling 210，依 ruling 108）：删除"无价格工具调用照常" | Task 20 原用例名 `pg_down_blocks_priced_but_not_unpriced_calls` 的"unpriced"一侧已由 ruling 108 作废 | 设计已回写 |
+| §8.10.11 / E-P7T20-6 参数校验单一离线实现（审计 G4） | Task 20；`call.rs` `check_arguments`、`features.rs`；提交 `22e7d37ebe8` | 已实现，待编译验证 |
+
+### 双向审查结论（ruling 209、210 补行）
+
+**核对范围**：设计 §8.10.18 指标行、§8.10.19 Redis、上游 401、PG、runner 四行、§8.22.2 ops 列表、附录 A.3.8 计数与两行；mcp-upstream-faults 分支全部改动文件。**正向**：每个设计条目各一行。**反向**：改动文件都追溯到上表（`docs/release/*` 与 `docs/parity/alert_baseline.toml` 追溯到 §8.10.18 指标行）。**不匹配清单**：① 401 响应带 server id，不带授权 URL（设计写"401 + 授权链接"；链接由既有 setup 链接给出，DESIGN-GAP 待裁定）；② `OAuthDelegate` 的"上游挑战转换为网关资源元数据挑战"未在工具调用路径实现（JSON-RPC 返回 `-32001`，REST 无 `WWW-Authenticate`），DESIGN-GAP 待裁定；③ 计划第 1393 行"Task 12 token 刷新锁不可用退化不加锁并告警"由 ruling 210 作废。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 226，mcp-upstream-faults lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.10.19 上游 401 行 ruling 226 ①：401 带授权链接（REST `authorization_url`、JSON-RPC `error.data.authorization_url`） | Task 14、20、22；`app/src/mcp/call.rs`（`Reauthorize`、`reauthorize_of`、`access_error`、`credential_rejected`）、`app/src/mcp/catalog.rs`（`AccessIssue::Authorize`，`discard`/`discard_access` 返回 `Option<Url>`）、`app/src/mcp/server_credentials.rs`、`app/src/mcp/credentials.rs`（`discard_token` 返回 `SetupLinks::authorize`）、`server/src/mcp_adapters.rs`、`api-http/src/mcp/rest.rs`（`McpRestErrorBody.authorization_url`）、`api-http/src/mcp/handler.rs`（`call_error`）；测试 `http_mcp::rest::rest_401_for_a_user_grant_carries_the_authorization_link`、`http_mcp::downstream::jsonrpc_401_for_a_user_grant_carries_the_authorization_link`、`app::mcp::call` 的 401 用例、`app::mcp::credentials` 与 `app::mcp::server_credentials` 的 discard 用例 | 已实现，待编译验证 |
+| §8.10.19 上游 401 行 ruling 226 ②：`OAuthDelegate` 工具调用 401 带网关资源元数据挑战 | Task 21、22；`api-http/src/mcp/{mod,routes}.rs`（`Authenticated.challenge`）、`rest.rs`（`WWW-Authenticate`）、`handler.rs`（`error.data.www_authenticate`）；测试 `http_mcp::rest::rest_401_for_a_delegated_token_carries_the_route_challenge`、`http_mcp::downstream::{jsonrpc_401_for_a_delegated_token_carries_the_route_challenge, jsonrpc_401_without_a_known_remedy_has_no_data}` | 已实现，待编译验证 |
+| §8.10.19 上游 401 行 ruling 226 ③：删除竞态（`delete_if_unchanged`，discard 与 `invalid_grant` 两条路径） | Task 13、14；`ports/src/mcp.rs`（`StoredUserCredential.row_id`、`UpstreamCredentialStore::delete_if_unchanged`）、`infra-postgres/src/mcp_credentials.rs`（`get` 取 `id`、新 DELETE）、`infra-mcp/src/oauth/authorization_code.rs`（`discard`、`rotate`）；测试 `infra_postgres::mcp::delete_if_unchanged_keeps_a_credential_written_after_it_was_read`、既有 `infra_mcp::oauth::{invalid_grant_deletes_credential_and_requires_reauthorization_once, discard_deletes_the_credential_only_while_it_still_holds_the_refused_token}` | 已实现，待编译验证（`.sqlx` 需重生成） |
+| §8.10.19 上游 401 行 ruling 226 补充：没有存储的用户凭证时 401 也带 `SetupLinks::authorize` 链接；`?server=<id>` 为给调用者本人的链接，是"错误不出现内部 id"的明确例外 | Task 14、20；`app/src/mcp/catalog.rs`（`ResolveError::Authorize`、`resolve_tool` 先解析凭证再 `fetched`，`unavailable`）、`app/src/mcp/call.rs`（`target` 的 `ResolveError::Authorize` 分支）；测试 `app::mcp::call::missing_user_grant_is_401_with_the_authorization_link_and_no_dispatch`；REST/JSON-RPC 表面同 ① 的两条用例（HTTP 层只见 `Reauthorize::At`，与来源无关） | 已实现，待编译验证 |
+| §8.10.19 上游 401 行 ruling 226 ④：健康检查的 `mcp_server_credential_rejected` 也覆盖 server 自有凭证缺失 | 设计回写，代码不变（`ProbeCredentials` 把 `AuthRequired`/`Authorize` 都记为缺失） | 设计已回写 |
+
+### 双向审查结论（ruling 226 补行）
+
+**核对范围**：设计 §8.10.19 上游 401 行的 ruling 226 段与健康检查告警一句；ruling 226 的全部改动文件。**正向**：①至④各一行。**反向**：改动文件都追溯到上表；`console/openapi/data_plane.json` 与 `.sqlx/` 为生成物，待重生成。**不匹配清单**：ruling 209 补行的不匹配 ①、② 由本次关闭；按用户授权码 server 没有存储的用户凭证时也带链接（ruling 226 补充，见下行）。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 233，集成收尾）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.10.15 ruling 233：上游 client 凭证在已退役 KEK 下密封 → 可区分的 `ServerRepoError::StaleKek`，事务回滚，什么都不写 | `ports/src/mcp.rs`（`ServerRepoError::StaleKek`）、`infra-postgres/src/mcp_servers.rs`（`credential_failure` 把 `CredentialRepoError::StaleKek` 映射为它）；测试 `http_mcp::admin_servers::a_client_credential_is_refused_when_the_key_that_sealed_it_is_no_longer_active`（断言 `StaleKek`、写入数 0） | 已实现 |
+| §8.10.15 ruling 233：映射同其他密封遇到轮换的写入，503 `kek_rotating` | `app/src/mcp/servers.rs`（`ServerAdminError::KekRotating`）、`api-http/src/admin/mcp_servers.rs`（`AdminError::kek_rotating()`）；同一用例断言 `ServerAdminError::from(StaleKek) == KekRotating` | 已实现 |
+
+### 双向审查结论（ruling 233 补行）
+
+**核对范围**：设计 §8.10.15 ruling 233 一条回写。**正向**：错误与映射各一行。**反向**：改动文件（`ports/mcp.rs`、`infra-postgres/mcp_servers.rs`、`app/mcp/servers.rs`、`api-http/admin/mcp_servers.rs`、测试）都回指上表。**不匹配清单**：无；拒绝码 `kek_rotating` 已在 §8.26 管理面拒绝码登记中，未新增码。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-11，audit-1211 G3-01，lane gap-security）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.10.5 legacy SSE：管理员终止、key 吊销经实例通道 `Revoke` 到达持有实例后立即结束该会话的 legacy 流 | `crates/server/src/mcp_adapters.rs` `InstanceSink::revoke_legacy`（调用 `LegacySessions::revoke`；此前生产 sink 沿用 trait 默认空实现，流要等持有实例下一次 60 s keep-alive 才结束）；测试 `infra_mcp::fault_injection::admin_termination_on_one_instance_ends_a_legacy_stream_held_by_another`（两进程，实例 1 上 `DELETE /admin/v1/mcp-sessions`，实例 0 上的 legacy 流 15 s 内结束） | 已实现，待编译验证 |
+
+### 双向审查结论（audit-1211 G3-01 补行）
+
+**核对范围**：设计 §8.10.5 legacy SSE 跨实例吊销一句与 audit-1211 G3-01。**正向**：一行。**反向**：改动文件（`server/mcp_adapters.rs`、`infra_mcp/fault_injection.rs`）回指上表。**不匹配清单**：无；设计语义不变，无需回写。`ClientResponseSink::revoke_legacy` 的 trait 默认保留：`GatewaySessionManager` 没有 legacy 会话，不是每个实现都需要它。
+
+## 计划用例名 → 实际测试 id 对照表（实现期回写 2026-12-11，审计 g3 G3-09，gap-docs lane）
+
+已勾选步骤点名、但仓库中没有同名 `fn` 的用例逐条列出（机械比对：反引号标识末段含至少 3 个下划线，与全仓库 `fn` 名比对，删除线内的名字不计；再逐条读测试体人工核对）。测试名以 `tests/test_suite` 为准，计划正文里的名字表示验收意图，正文不逐条改。判定：改名（同一行为换了名字）；合并（被更宽的用例一并断言）；作废（有裁定或计划、设计注明不做）；非测试名（错误码、配置键、指标名等）；无对应用例（没有断言该行为的用例，是测试缺口，已单独列出交协调方，没有勉强配对）。"部分"表示用例只断言了计划意图的一部分，缺的部分写在说明列。console 与 VS Code 用例写作 `文件::用例名`。
+
+本节共 128 项：改名 52、合并 64、作废 0、非测试名 4、无对应用例 8。gap-plan-tests-a 2026-12-11 回写后：已补 5、改判 1（作废）、仍无对应用例 2；"已补（部分）"的余项列在缺口小节。
+
+| 计划行 | 计划用例名 | 判定 | 实际测试 id 或依据 | 证据与说明 |
+|---|---|---|---|---|
+| 194 | `p7_cascade_and_keys` | 合并 | `infra_postgres::schema::p7_server_children_follow_the_server_hard_delete_not_the_soft_delete` | infra_postgres/schema.rs:764 ／ 软删除不级联/硬删除级联 |
+| 194 | `grants_model_group_queries_ignore_mcp_rows` | 合并 | `app::cascade::model_group_grant_paths_ignore_mcp_grants`；`infra_postgres::mcp::snapshot_loads_model_group_grants_and_mcp_grants_separately` | app/cascade.rs:961, infra_postgres/mcp.rs:1296 ／ 模型组 grant 路径忽略 MCP 行 |
+| 194 | `deleting_model_group_keeps_mcp_grants` | 合并 | `app::cascade::model_group_grant_paths_ignore_mcp_grants` | app/cascade.rs:961 ／ 删除模型组后 MCP grant 仍在 |
+| 194 | `credential_kind_check_matches_domain_all_seventeen` | 改名 | `infra_postgres::schema::credential_kind_check_matches_every_domain_kind` | infra_postgres/schema.rs:858 ／ 现为 18 种(webhook_url) |
+| 194 | `event_outbox_kind_check_includes_mcp_and_matches_register` | 合并 | `infra_postgres::schema::event_outbox_kind_check_includes_mcp`；`domain::integrations::event_kind_names_match_the_outbox_check` | infra_postgres/schema.rs:904, domain/integrations.rs:198 |
+| 194 | `credential_kinds_all_names_roundtrip_including_oauth_private_key` | 改名 | `domain::credential::credential_kind_names_round_trip_and_serde` | domain/credential.rs:265 ／ 含 oauth_private_key |
+| 237 | `price_matching_exact_then_star_then_none` | 改名 | `domain::mcp::price_matching_takes_the_exact_tool_then_the_server_default_and_refuses_a_tool_without_either` | domain/mcp.rs:1236 ／ ruling 108: 无价格改为拒绝 |
+| 329 | `subkey_purpose_names_roundtrip_including_mcp_continuation` | 改名 | `infra_secrets::envelope::subkey_purpose_names_feed_the_derivation_and_never_change` | infra_secrets/envelope.rs:443 ／ 含 mcp_continuation |
+| 329 | `peek_does_not_consume_and_take_still_does` | 改名 | `infra_redis::sessions::peek_reads_without_consuming_and_take_still_consumes` | infra_redis/sessions.rs:829 |
+| 329 | `new_flow_kinds_do_not_share_key_space` | 改名 | `infra_redis::sessions::every_flow_kind_has_its_own_key_space` | infra_redis/sessions.rs:898 |
+| 329 | `replay_guard_first_use_serves_idag_jti_semantics` | 合并 | `infra_redis::sessions::replay_guard_rejects_second_use_until_expiry`；`infra_redis::sessions::assertion_end_beyond_the_replay_window_is_refused` | infra_redis/sessions.rs:395, infra_redis/sessions.rs:811 ／ 二次使用 false/7 天 InvalidParams/故障报错 |
+| 329 | `ports_do_not_expose_dyn_incompatible_upstream_traits` | 合并 | `app::mcp::server_ops_edges::runner_reachability_follows_the_runner_health_route`；`infra_mcp::upstream::http_list_and_call_roundtrip_against_fake_upstream` | app/mcp/server_ops_edges.rs:522, infra_mcp/upstream.rs:182 ／ 编译期性质：测试构造 Arc<dyn UpstreamConnector>/Arc<dyn UpstreamClient> (server_ops_edges.rs:526, upstream.rs:128) |
+| 347 | `parse_and_verify_pass_the_p6_jwks_vectors` | 合并 | `infra_identity::jwt::token_verifies_with_published_jwks`；`infra_identity::jwt::keycloak_token_verifies_with_jwks` | infra_identity/jwt.rs:114, infra_identity/jwt.rs:139 ／ P6 JWKS 向量经 util::jws 校验 |
+| 347 | `sign_does_not_accept_caller_chosen_algorithm` | 改名 | `util::jws::sign_header_is_decided_by_the_key_family_and_holds_nothing_else` | util/jws.rs:94 ／ 签名无 alg 参数，alg 由密钥族决定 |
+| 347 | `verify_rejects_none_hmac_crit_jku_x5u_and_embedded_jwk` | 合并 | `util::jws::verify_rejects_none_hmac_crit_and_unknown_algorithms`；`util::jws::headers_that_name_a_key_never_choose_the_verification_key` | util/jws.rs:107, util/jws.rs:126 |
+| 347 | `eddsa_uses_verify_strict_and_rsa_min_2048` | 已补 | `util::jws::eddsa_uses_verify_strict_and_rsa_min_2048` | 小阶公钥伪签名：非严格 verify 接受、verify_strict 拒绝（补上 E-T7b-1 登记的小阶用例）；gap-plan-tests-a 2026-12-11 |
+| 347 | `oversized_token_is_rejected` | 改名 | `util::jws::oversized_token_is_rejected_everywhere` | util/jws.rs:250 |
+| 347 | `all_p6_jwks_cases_still_pass_after_the_move` | 非测试名 | 重跑指令：infra_identity::jwt:: 既有用例全量过滤重跑，非独立用例 | plan L347 |
+| 347 | `debug_never_prints_token_or_private_key` | 改名 | `util::jws::signing_key_debug_prints_no_key_material` | util/jws.rs:263 ／ 部分：仅私钥 Debug，token Debug 无断言 |
+| 347 | `jwks_rs_contains_no_second_jws_implementation` | 改名 | `infra_identity::jwt::jws_implementation_lives_only_in_util` | infra_identity/jwt.rs:784 ／ 扫描 4 个 crate 与 jsonwebtoken |
+| 364 | `deleting_org_shreds_org_dek_and_user_credentials_become_unreadable` | 改名 | `infra_postgres::mcp::deleting_org_shreds_org_dek_and_purges_user_credentials` | infra_postgres/mcp.rs:786 ／ 断言 put 返回 Unreadable |
+| 364 | `kek_rewrap_job_rewraps_org_deks_through_wrapped_dek_repo` | 合并 | `infra_postgres::mcp::row_dek_is_wrapped_by_org_dek_and_kek_rotation_leaves_rows_untouched`；`app::kek_rotation::kek_rewrap_covers_org_deks` | infra_postgres/mcp.rs:732, app/kek_rotation.rs:739 |
+| 382 | `claim_returns_previous_owner_and_publishes_nothing_inside_lua` | 合并 | `infra_redis::mcp::claim_returns_previous_owner_and_publishes_nothing`；`infra_redis::mcp::no_mcp_lua_script_publishes` | infra_redis/mcp.rs:397, infra_redis/mcp.rs:439 |
+| 382 | `every_lua_script_touches_keys_of_one_hash_tag` | 合并 | `infra_redis::mcp::every_operation_runs_its_scripts_on_one_hash_tag`；`infra_redis::mcp::cluster_claim_publish_and_index_steps_do_not_crossslot` | infra_redis/mcp.rs:464, infra_redis/mcp.rs:1272 |
+| 382 | `global_index_pages_by_cursor_without_scan_and_filters_dead_sessions` | 改名 | `infra_redis::mcp::global_index_pages_by_cursor_and_filters_dead_sessions` | infra_redis/mcp.rs:816 |
+| 382 | `replay_tails_live_events_until_revoked` | 改名 | `infra_redis::mcp::replay_tails_live_events_until_the_session_ends` | infra_redis/mcp.rs:1154 |
+| 405 | `per_origin_credential_pools_are_not_shared` | 合并 | `infra_http::client::pool_keys_with_same_identity_share_a_client`；`infra_http::client::credential_bound_client_refuses_other_origin`；`infra_mcp::upstream::credential_fingerprint_separates_sources_with_identical_headers` | infra_http/client.rs:52, infra_http/client.rs:187, infra_mcp/upstream.rs:819 ／ PoolKey 含 origin+凭证 |
+| 439 | `token_response_failing_validation_rules_is_not_stored` | 改名 | `infra_mcp::oauth::user_token_response_failing_validation_rules_is_not_stored` | infra_mcp/oauth.rs:2700 ／ token_validation 字段路径；另有 token_response_failing_validation_is_not_stored |
+| 456 | `private_key_jwt_assertion_has_required_claims_and_60s_lifetime` | 改名 | `infra_mcp::oauth::private_key_jwt_assertion_has_required_claims_and_verifies_for_every_key_family` | infra_mcp/oauth.rs:1442 ／ exp=iat+60 |
+| 456 | `private_key_jwt_signature_verifies_via_util_jws_and_has_no_alg_choice` | 合并 | `infra_mcp::oauth::private_key_jwt_assertion_has_required_claims_and_verifies_for_every_key_family` | infra_mcp/oauth.rs:1442 ／ 经 util::jws Jws::parse/verify，alg 由密钥族定 |
+| 456 | `private_key_jwt_goes_through_util_jws_only` | 合并 | `infra_identity::jwt::jws_implementation_lives_only_in_util` | infra_identity/jwt.rs:784 ／ 扫描含 infra-mcp |
+| 588 | `existing_inference_authentication_is_unchanged` | 非测试名 | 重跑指令：P2/P6 app::identity::api_auth:: 与 app::auth:: 既有用例全量重跑 | plan L588 |
+| 605 | `gateway_token_is_tried_before_provider_jwt_and_foreign_iss_falls_through` | 合并 | `app::oauth::admission::credentials_that_are_not_the_gateways_are_left_to_the_ordinary_chain` | app/oauth/admission.rs:250 ／ 非本网关 iss/签名的令牌交给普通链 |
+| 605 | `gateway_token_for_other_audience_is_rejected` | 改名 | `app::oauth::admission::a_token_names_its_resource_and_an_aggregate_token_may_only_narrow` | app/oauth/admission.rs:192 ／ 聚合 token 可收窄到单 server（OD-7） |
+| 605 | `gateway_token_principal_cannot_call_inference` | 合并 | `app::oauth::admission::an_access_token_selects_the_grants_user_and_team_and_names_its_client`；`app::identity::api_auth::a_grant_for_a_user_holds_only_the_mcp_scope_and_ends_with_the_user` | app/oauth/admission.rs:115, app/identity/api_auth.rs:3805 ／ scope 恒为 {Mcp} |
+| 605 | `gateway_token_is_reloaded_against_user_team_and_grant_on_every_request` | 合并 | `app::identity::api_auth::a_grant_for_a_user_holds_only_the_mcp_scope_and_ends_with_the_user`；`app::identity::api_auth::a_grant_for_a_key_carries_the_keys_standing_and_ends_with_the_key`；`app::oauth::admission::revoking_the_grant_ends_the_token_at_once_and_so_does_its_expiry` | app/identity/api_auth.rs:3805, app/identity/api_auth.rs:3718, app/oauth/admission.rs:168 |
+| 605 | `revoked_grant_and_disabled_user_reject_immediately` | 合并 | `app::oauth::admission::revoking_the_grant_ends_the_token_at_once_and_so_does_its_expiry`；`app::identity::api_auth::a_grant_for_a_user_holds_only_the_mcp_scope_and_ends_with_the_user` | app/oauth/admission.rs:168, app/identity/api_auth.rs:3805 |
+| 605 | `client_allowlist_uses_jwt_claim_for_jwt_callers_and_ignores_header_override` | 改名 | `app::mcp::authz::client_allowlist_header_is_for_non_jwt_callers_only` | app/mcp/authz.rs:801 |
+| 605 | `unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work` | 已补 | `app::identity::api_auth::unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work` | gap-plan-tests-a 2026-12-11 |
+| 638 | `priced_call_reserves_in_one_pg_transaction_across_principal_and_server_budgets` | 合并 | `app::admission::priced_call_reserves_in_one_pg_transaction_across_principal_budgets`；`app::admission::a_server_budget_reserves_only_its_own_servers_calls` | app/admission/mod.rs:1571, app/admission/mod.rs:1691 |
+| 638 | `unpriced_call_without_budget_skips_pg` | 改名 | `app::admission::free_call_without_budget_skips_pg` | app/admission/mod.rs:1766 ／ unpriced→free，ruling 108 / 计划 L1825 |
+| 638 | `model_call_admission_is_unchanged` | 非测试名 | 重跑指令：P2/P3 既有 app::admission:: 全量重跑 | plan L638 |
+| 638 | `admission_shape_fields_are_unchanged` | 作废 | E-T19-1（计划 L1640）设计方决定不写源码扫描用例 | AdmissionShape 现有 6 字段（admission/mod.rs:112-123）；gap-plan-tests-a 2026-12-11 |
+| 638 | `principal_scopes_shared_by_model_and_tool_paths_give_identical_model_results` | 改名 | `domain::admission::principal_scopes_are_the_model_free_part_of_admission_scopes` | domain/admission.rs:237 |
+| 655 | `unpriced_tool_creates_no_operation_but_emits_zero_usage` | 改名 | `app::mcp::call::free_tool_creates_no_operation_but_emits_zero_usage` | app/mcp/call.rs:1037 ／ unpriced→free，ruling 108 |
+| 655 | `pg_down_blocks_priced_but_not_unpriced_calls` | 改名 | `app::mcp::call::pg_down_blocks_priced_but_not_free_calls` | app/mcp/call.rs:1398 ／ ruling 108/210，计划 L1825 |
+| 655 | `timeout_covers_elicitation_wait` | 改名 | `app::mcp::call::timeout_covers_the_connect_and_the_wait_for_user_input` | app/mcp/call.rs:1575 |
+| 672 | `session_cap_returns_429_on_initialize` | 改名 | `http_mcp::sessions::session_cap_evicts_idle_sessions_and_answers_429_when_all_are_in_flight` | http_mcp/sessions.rs:145 |
+| 672 | `stateless_calls_survive_redis_outage` | 改名 | `http_mcp::downstream::stateless_calls_survive_a_session_store_outage` | http_mcp/downstream.rs:626 |
+| 690 | `tools_list_and_call_use_the_same_pipeline_and_billing` | 改名 | `http_mcp::rest::tools_list_and_call_use_the_same_use_cases` | http_mcp/rest.rs:13 ／ UsageEvent 一致性未单独断言 |
+| 742 | `semantic_filter_settings_org_override_can_only_narrow` | 改名 | `app::mcp::settings::org_override_can_only_narrow_and_a_later_platform_change_clamps_it`；`http_mcp::admin_me::settings_org_override_can_only_narrow` | app/mcp/settings.rs:240, http_mcp/admin_me.rs:1348 |
+| 742 | `embedding_index_upserts_by_description_hash_and_model_and_returns_top_k` | 改名 | `infra_redis::mcp::embedding_index_upserts_by_key_and_returns_top_k_best_first_within_scope` | infra_redis/mcp.rs:1389 |
+| 780 | `cimd_client_id_fetch_goes_through_url_policy` | 合并 | `app::oauth::cimd::a_document_is_fetched_anonymously_with_the_64_kib_cap_and_names_the_client`；`app::oauth::cimd::a_document_over_the_cap_or_a_refused_fetch_is_an_invalid_client_and_stores_nothing` | app/oauth/cimd.rs:152, app/oauth/cimd.rs:175 ／ 经 DocumentFetcher 端口(URL 策略在端口实现) |
+| 780 | `cimd_document_redirect_uris_follow_the_same_rules` | 改名 | `app::oauth::cimd::a_documents_redirect_uris_follow_the_registration_rules` | app/oauth/cimd.rs:227 |
+| 780 | `cimd_cache_expires_after_24_hours` | 改名 | `app::oauth::cimd::a_validated_document_is_trusted_for_24_hours_and_refetched_after` | app/oauth/cimd.rs:265 |
+| 797 | `gateway_tokens_rs_contains_no_own_jws_code` | 合并 | `infra_identity::jwt::jws_implementation_lives_only_in_util` | infra_identity/jwt.rs:784 ／ 扫描整个 infra-identity |
+| 797 | `signing_keys_are_resolved_through_secret_resolver_and_never_logged` | 改名 | `infra_identity::jwt::gateway_tokens::signing_keys_are_resolved_through_the_secret_resolver_and_refuse_bad_entries` | infra_identity/jwt.rs:1061 ／ Display/Debug 不含密钥 |
+| 797 | `oauth_token_cannot_call_inference` | 合并 | `cli::login_e2e::cli_token_cannot_call_inference`；`app::oauth::admission::an_access_token_selects_the_grants_user_and_team_and_names_its_client` | cli/login_e2e.rs:527, app/oauth/admission.rs:115 |
+| 814 | `unauthenticated_user_is_sent_to_login_with_normalized_return_to` | 合并 | `app::oauth::flows::unauthenticated_user_is_sent_to_login`；`http_mcp::oauth::authorize_routes_send_an_anonymous_browser_to_login_and_a_signed_in_one_to_the_connection_page`；`domain::identity::network_session_tokens::return_to_accepts_only_same_origin_relative_paths` | app/oauth/flows.rs:195, http_mcp/oauth.rs:2182, domain/identity.rs:855 |
+| 814 | `code_bound_to_client_and_redirect` | 合并 | `app::oauth::flows::code_is_bound_to_client_and_redirect_and_a_wrong_verifier_burns_it` | app/oauth/flows.rs:337 |
+| 814 | `wrong_pkce_verifier_burns_the_code` | 合并 | `app::oauth::flows::code_is_bound_to_client_and_redirect_and_a_wrong_verifier_burns_it` | app/oauth/flows.rs:337 |
+| 814 | `code_expires_after_120s_and_manual_mode_300s` | 合并 | `app::oauth::flows::code_expires_after_120_seconds`；`app::oauth::byok::byok_code_expires_after_five_minutes` | app/oauth/flows.rs:388, app/oauth/byok.rs:284 ／ 300s 手动模式对应 BYOK |
+| 814 | `complete_requires_session_and_csrf` | 合并 | `http_mcp::oauth::connection_page_and_complete_issue_a_single_use_code_that_token_exchanges_and_revoke_ends` | http_mcp/oauth.rs:2279 ／ 无 flow handle/无会话被拒 |
+| 814 | `upstream_state_is_a_redis_handle_single_use_and_bound_to_the_flow` | 改名 | `app::oauth::flows::upstream_state_is_a_flow_bound_single_use_handle` | app/oauth/flows.rs:429 |
+| 814 | `upstream_callback_checks_rfc9207_iss` | 合并 | `infra_mcp::oauth::callback_issuer_must_equal_recorded_issuer`；`infra_mcp::oauth::draft_relay::a_missing_issuer_on_the_callback_is_refused_and_s256_is_required` | infra_mcp/oauth.rs:2050, infra_mcp/oauth.rs:4026 |
+| 814 | `flow_record_is_encrypted_in_redis_and_handle_cookie_is_httponly_lax_secure` | 已补 | `http_mcp::oauth::flow_record_is_encrypted_in_redis_and_handle_cookie_is_httponly_lax_secure` | 计划写的 app::oauth::authorize 测试模块不存在，cookie 属 HTTP 层；gap-plan-tests-a 2026-12-11 |
+| 814 | `refresh_and_access_ttls_follow_client_kind` | 合并 | `app::oauth::flows::auth_code_exchange_issues_tokens_bound_to_resource_and_stores_only_hashes`；`app::oauth::flows::admin_scopes_need_a_loopback_redirect_and_make_a_cli_grant`；`app::oauth::flows::expired_refresh_token_is_invalid_grant` | app/oauth/flows.rs:281, app/oauth/flows.rs:635, app/oauth/flows.rs:615 ／ 1h/15min/14d；CLI 30d 未断言 |
+| 814 | `proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant` | 已补 | `app::oauth::token::proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`；`app::oauth::token::revoking_every_grant_of_a_user_revokes_its_oauth_session_keys`；`app::oauth::token::proxy_api_resource_needs_a_loopback_redirect_and_only_the_llm_scope` | ruling 262（2026-12-12，lane gap-mcp-oauth-session-key）：DDL `api_keys.oauth_grant_id` + `oauth_grants.kind = proxy_api`，签发与同事务撤销联动；见文末 ruling 262 补行 |
+| 814 | `full_browser_flow_with_keycloak_login_and_fake_upstream_oauth` | 已补 | `http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth` | 无 Keycloak 环境时提前返回（沿用 keycloak 夹具惯例）；gap-plan-tests-a 2026-12-11 |
+| 814 | `unlicensed_or_missing_idp_does_not_block_local_login_based_authorization` | 已补 | `http_mcp::oauth::unlicensed_or_missing_idp_does_not_block_local_login_based_authorization` | gap-plan-tests-a 2026-12-11 |
+| 831 | `concurrent_refresh_of_same_token_yields_exactly_one_success` | 改名 | `app::oauth::refresh::concurrent_refresh_of_the_same_token_yields_exactly_one_success` | app/oauth/refresh.rs:262 |
+| 831 | `revoke_kills_family_and_later_access_tokens_fail_on_grant_check` | 合并 | `app::oauth::flows::revoke_introspect_and_user_revocation`；`app::oauth::admission::revoking_the_grant_ends_the_token_at_once_and_so_does_its_expiry` | app/oauth/flows.rs:559, app/oauth/admission.rs:168 |
+| 831 | `introspect_requires_key_with_admin_read_or_same_user` | 合并 | `app::oauth::flows::introspection_of_every_user_needs_the_platform_credential_read`；`app::oauth::flows::revoke_introspect_and_user_revocation`；`http_mcp::oauth::introspect_route_needs_a_credential_and_hides_other_users_tokens` | app/oauth/flows.rs:905, app/oauth/flows.rs:559, http_mcp/oauth.rs:1068 |
+| 831 | `introspect_never_returns_other_users_token_details` | 合并 | `http_mcp::oauth::introspect_route_needs_a_credential_and_hides_other_users_tokens`；`app::oauth::flows::revoke_introspect_and_user_revocation` | http_mcp/oauth.rs:1068, app/oauth/flows.rs:559 |
+| 831 | `cli_client_only_loopback_redirects_and_scopes_exclude_inference` | 合并 | `app::oauth::flows::admin_scopes_need_a_loopback_redirect_and_make_a_cli_grant`；`app::oauth::flows::device_flow_polling_slow_down_approval_and_single_redemption` | app/oauth/flows.rs:635, app/oauth/flows.rs:715 |
+| 831 | `device_flow_polling_slow_down_expiry_and_denial` | 合并 | `app::oauth::flows::device_flow_polling_slow_down_approval_and_single_redemption`；`app::oauth::flows::device_denial_and_expiry_and_scope_rules` | app/oauth/flows.rs:715, app/oauth/flows.rs:802 |
+| 831 | `user_code_entry_requires_login_session_and_csrf` | 合并 | `http_mcp::oauth::cli_login::device_decision_without_a_session_is_refused_and_a_denial_ends_the_login` | http_mcp/oauth/cli_login.rs:149 |
+| 831 | `user_code_brute_force_is_rate_limited_and_locked` | 改名 | `app::oauth::flows::user_code_guessing_is_locked_out` | app/oauth/flows.rs:842 |
+| 831 | `disabled_user_revokes_all_grants` | 合并 | `cli::login_e2e::disabled_user_cannot_refresh_and_all_grants_fail`；`app::identity::api_auth::a_grant_for_a_user_holds_only_the_mcp_scope_and_ends_with_the_user` | cli/login_e2e.rs:477, app/identity/api_auth.rs:3805 |
+| 831 | `logout_revokes_all_grants` | 改名 | `app::oauth::flows::logout_revokes_every_grant_of_the_user_and_only_theirs` | app/oauth/flows.rs:870 |
+| 831 | `cli_login_pkce_device_refresh_reuse_and_user_disable` | 合并 | `cli::login_e2e::pkce_login_then_whoami_then_logout_against_real_gateway`；`cli::login_e2e::device_flow_against_real_gateway`；`cli::login_e2e::refresh_token_reuse_revokes_whole_family`；`cli::login_e2e::disabled_user_cannot_refresh_and_all_grants_fail` | cli/login_e2e.rs:377, cli/login_e2e.rs:429, cli/login_e2e.rs:447, cli/login_e2e.rs:477 |
+| 848 | `bridge_envelope_hides_upstream_token_and_is_not_stored` | 合并 | `app::oauth::envelope::bridge_envelope_hides_upstream_token_and_opens_to_it`；`app::oauth::bridge::bridged_authorization_answers_with_envelopes_and_stores_nothing` | app/oauth/envelope.rs:72, app/oauth/bridge.rs:105 |
+| 848 | `bridge_envelope_rejects_tamper_wrong_server_and_expired` | 改名 | `app::oauth::envelope::bridge_envelope_rejects_tamper_wrong_kind_wrong_server_and_expired` | app/oauth/envelope.rs:120 |
+| 848 | `bridge_upstream_invalid_grant_maps_to_invalid_grant` | 合并 | `app::oauth::bridge::refresh_envelope_renews_through_the_upstream_and_maps_refusals_to_invalid_grant`；`app::oauth::bridge::upstream_refusal_at_the_token_endpoint_is_invalid_grant_and_unavailable_is_temporary` | app/oauth/bridge.rs:362, app/oauth/bridge.rs:420 |
+| 848 | `bridge_envelope_jws_goes_through_util_jws_only` | 合并 | `infra_identity::jwt::jws_implementation_lives_only_in_util` | infra_identity/jwt.rs:784 ／ 信封签名经 infra-identity gateway_tokens（被扫描） |
+| 848 | `bridge_envelope_never_in_logs_spans_or_debug` | 改名 | `app::oauth::bridge::bridge_envelopes_and_upstream_tokens_never_in_logs_spans_or_debug` | app/oauth/bridge.rs:526 |
+| 848 | `byok_flow_allows_only_loopback_redirect_and_requires_login_and_s256` | 合并 | `app::oauth::byok::byok_flow_allows_only_loopback_redirect_and_s256`；`http_mcp::oauth::byok_flow_requires_a_login_session_and_answers_token_errors_as_rfc6749` | app/oauth/byok.rs:174, http_mcp/oauth.rs:1243 |
+| 848 | `byok_token_scope_is_per_server_and_cannot_call_other_servers` | 合并 | `app::oauth::byok::byok_token_scope_is_per_server_and_a_wrong_verifier_burns_the_code`；`app::oauth::admission::a_token_that_cannot_reach_mcp_is_forbidden_and_a_byok_token_reaches_one_server` | app/oauth/byok.rs:221, app/oauth/admission.rs:224 |
+| 848 | `byok_api_key_never_in_logs_spans_or_debug` | 改名 | `app::oauth::byok::byok_key_and_code_never_in_logs_spans_or_debug` | app/oauth/byok.rs:311 |
+| 865 | `idjag_rejects_cnf_and_wrong_audience` | 改名 | `app::oauth::exchange::idjag_rejects_cnf_and_wrong_audience_and_another_clients_assertion` | app/oauth/exchange.rs:291 |
+| 865 | `jwt_key_mapping_hit_uses_the_mapped_keys_principal_and_limits` | 改名 | `app::oauth::exchange::jwt_key_mapping_hit_uses_the_mapped_principal_and_unlicensed_mapping_is_blocked` | app/oauth/exchange.rs:470 |
+| 865 | `jwt_key_mapping_miss_falls_back_to_claim_user_and_unlicensed_mapping_is_blocked` | 合并 | `app::oauth::exchange::jwt_key_mapping_hit_uses_the_mapped_principal_and_unlicensed_mapping_is_blocked` | app/oauth/exchange.rs:470 ／ miss 回落 claim 用户在同一用例 |
+| 865 | `assertion_and_issued_tokens_never_in_logs_spans_or_debug` | 改名 | `app::oauth::exchange::assertion_and_issued_tokens_never_appear_in_errors_or_debug_output` | app/oauth/exchange.rs:505 ／ spans 未断言 |
+| 865 | `keycloak_idjag_and_token_exchange_against_gateway_as` | 合并 | `http_mcp::oauth::idjag_and_token_exchange_issue_gateway_credentials_through_the_token_route` | http_mcp/oauth.rs:1824 ／ 用假 IdP，非 Keycloak |
+| 865 | `live_okta_or_entra_idjag` | **无对应用例** | — | live 用例未写：每个 live::require 须在 docs/parity/live_debts.toml 与 live-acceptance-register 登记，且 release 用例断言登记数为 452，需协调方统一改；网关侧也缺 IdentityAssertions 公共夹具；gap-plan-tests-a 2026-12-11 |
+| 901 | `submission_goes_pending_review_invisible_and_without_upstream_connection` | 合并 | `http_mcp::servers::submission_goes_pending_review_invisible_and_member_cannot_review` | http_mcp/servers.rs:434 ／ 上游连接数=0 未断言 |
+| 901 | `submission_rejects_stdio_and_member_cannot_review` | 合并 | `http_mcp::servers::submission_goes_pending_review_invisible_and_member_cannot_review` | http_mcp/servers.rs:434 ／ stdio_not_submittable |
+| 901 | `approve_bumps_config_revision_and_reject_can_be_reapproved` | 合并 | `http_mcp::servers::submission_goes_pending_review_invisible_and_member_cannot_review` | http_mcp/servers.rs:434 ／ reject 后可 approve；config revision 未断言 |
+| 901 | `pin_drift_after_upstream_change_alerts_once` | 合并 | `app::mcp::catalog::pin_serves_only_pinned_and_alerts_once_per_drift_signature` | app/mcp/catalog.rs:1360 |
+| 901 | `legacy_server_route_parity` | 改名 | `http_mcp::admin_servers::legacy_server_capabilities_are_served_by_the_new_resources` | http_mcp/admin_servers.rs:3103 |
+| 918 | `toolset_scope_route_requires_toolset_grant_or_admin` | 改名 | `app::mcp::authz::toolset_scope_route_requires_a_toolset_grant` | app/mcp/authz.rs:1003 |
+| 918 | `tool_price_write_creates_new_override_version_and_freezes_on_operation` | 合并 | `http_mcp::admin_catalog::tool_price_write_bumps_the_scope_revision_and_reaches_the_snapshot` | http_mcp/admin_catalog.rs:900 ／ 新配置版本；操作冻结价未在此断言 |
+| 935 | `sessions_delete_requires_a_selector_and_revokes_streams_across_instances` | 合并 | `http_mcp::admin::sessions::sessions_delete_requires_a_selector_and_resolves_a_unique_prefix`；`http_mcp::legacy::across_instances::message_after_terminate_is_refused_locally_and_remotely` | http_mcp/admin.rs:417, http_mcp/legacy.rs:620 |
+| 935 | `terminated_session_returns_404_for_same_id` | 合并 | `infra_mcp::sessions::tombstone_returns_404_for_same_id_until_idle_ttl`；`http_mcp::legacy::across_instances::message_after_terminate_is_refused_locally_and_remotely` | infra_mcp/sessions.rs:1473, http_mcp/legacy.rs:620 |
+| 935 | `public_registry_lists_only_global_public_servers_and_is_off_by_default` | 合并 | `http_mcp::admin_me::public_registry_is_off_by_default_and_gated_by_the_platform_setting`；`http_mcp::admin_me::public_listing_query_returns_only_active_global_public_listed_servers` | http_mcp/admin_me.rs:1921, http_mcp/admin_me.rs:1995 |
+| 954 | `quota_exceeded_is_429_with_retry_after_per_org_user_and_platform` | 合并 | `sandbox_runner::security::quota_exceeded_is_429_with_retry_after_per_org_and_per_user`；`sandbox_runner::security::platform_quota_is_429_with_retry_after_whatever_the_org_and_user_allowances_are` | sandbox_runner/security.rs:210, sandbox_runner/security.rs:264 |
+| 954 | `one_time_envelope_is_decrypted_only_for_the_process_env_and_never_logged_or_persisted` | 合并 | `sandbox_runner::security::one_time_envelope_is_decrypted_only_for_the_process_env_and_never_persisted`；`sandbox_runner::binary::runner_binary_log_never_contains_a_sealed_secret_or_its_envelope` | sandbox_runner/security.rs:317, sandbox_runner/binary.rs:178 |
+| 954 | `runner_db_role_cannot_read_gateway_business_tables` | 合并 | `infra_postgres::schema::sandbox_privileges_split_between_runner_and_gateway_roles` | infra_postgres/schema.rs:927 ／ runner 角色读 credentials 被拒 |
+| 954 | `runner_source_references_only_ports_sandbox_among_ports` | 改名 | `sandbox_runner::security::runner_source_references_only_ports_sandbox_among_ports_and_never_app_or_api` | sandbox_runner/security.rs:511 |
+| 954 | `request_token_one_time_envelope_and_signing_material_never_in_logs_spans_or_debug` | 合并 | `sandbox_runner::binary::runner_binary_log_never_contains_a_sealed_secret_or_its_envelope`；`sandbox_runner::security::config_type_error_never_echoes_value` | sandbox_runner/binary.rs:178, sandbox_runner/security.rs:480 ／ 部分：请求 token/签名材料的 span/Debug 未单独断言 |
+| 954 | `runner_has_no_dependency_on_app_or_api_http` | 合并 | `sandbox_runner::security::runner_dependency_closure_holds_only_the_workspace_crates_design_5_2_allows`；`sandbox_runner::security::runner_source_references_only_ports_sandbox_among_ports_and_never_app_or_api` | sandbox_runner/security.rs:602, sandbox_runner/security.rs:511 ／ cargo metadata |
+| 971 | `command_outside_allowlist_is_rejected_at_ensure` | 改名 | `sandbox_runner::local::command_outside_allowlist_or_not_installed_is_rejected_at_ensure` | sandbox_runner/local.rs:143 |
+| 971 | `idle_ttl_max_lifetime_and_spec_version_change_recycle_the_process_group` | 改名 | `sandbox_runner::local::idle_ttl_and_spec_version_change_recycle_the_process_group` | sandbox_runner/local.rs:426 ／ 部分：max_lifetime 无断言 |
+| 988 | `docker_image_without_digest_or_from_other_registry_is_rejected` | 合并 | `sandbox_runner::backends::docker_image_from_other_registry_or_package_without_mirror_is_rejected`；`domain::sandbox_profile::image_without_digest_is_rejected` | sandbox_runner/backends.rs:119, domain/sandbox_profile.rs:262 |
+| 988 | `backend_trait_conformance_suite_runs_against_local_and_each_available_backend` | 合并 | `sandbox_runner::backends_hosted::e2b_and_opensandbox_pass_the_backend_conformance_suite_against_their_fakes` | sandbox_runner/backends_hosted.rs:102 ／ docker/k8s 豁免 ruling 95（计划 L994）；local 未跑该套件 |
+| 1007 | `org_admin_cannot_create_stdio_server_or_reference_stdio_spec` | 改名 | `http_mcp::servers::only_the_platform_can_create_a_stdio_server_and_only_as_a_global_one` | http_mcp/servers.rs:1015 |
+| 1007 | `request_header_env_value_with_nul_or_newline_is_rejected_before_runner` | 合并 | `sandbox_runner::gateway_stdio::environment_value_with_nul_is_rejected_before_the_runner`；`domain::mcp_stdio::request_header_value_rejects_nul_newline_and_over_4kib` | sandbox_runner/gateway_stdio.rs:294, domain/mcp_stdio.rs:446 |
+| 1007 | `runner_down_returns_stdio_runner_unavailable_503_and_never_spawns_in_gateway` | 改名 | `sandbox_runner::gateway_stdio::runner_down_is_unavailable_and_a_missing_runner_never_runs_in_process` | sandbox_runner/gateway_stdio.rs:309 |
+| 1007 | `quota_429_maps_to_is_error_with_retry_after` | 改名 | `sandbox_runner::gateway_stdio::quota_429_maps_to_runner_busy_with_retry_after` | sandbox_runner/gateway_stdio.rs:350 |
+| 1007 | `gateway_process_has_no_spawn_or_docker_socket_path` | 改名 | `sandbox_runner::security::gateway_crates_have_no_spawn_or_docker_socket_path` | sandbox_runner/security.rs:534 |
+| 1007 | `stdio_server_through_gateway_roundtrip_with_priced_call` | 合并 | `sandbox_runner::gateway_stdio::stdio_server_through_gateway_lists_and_calls_tools_and_reuses_the_session`；`app::mcp::call::priced_stdio_tool_call_settles_through_the_mcp_billing` | sandbox_runner/gateway_stdio.rs:215, app/mcp/call.rs:983 |
+| 1007 | `secret_envelope_is_one_use_and_not_in_gateway_logs` | 合并 | `sandbox_runner::security::one_time_envelope_is_decrypted_only_for_the_process_env_and_never_persisted` | sandbox_runner/security.rs:317 ／ 一次性(envelope_replayed)；网关日志未断言 |
+| 1043 | `debug_header_requires_admin_read_and_redacts_secrets` | 合并 | `http_mcp::downstream::debug_header_is_honoured_only_with_admin_read`；`app::mcp::call::diagnostic_redaction_removes_known_secrets_and_url_userinfo`；`app::mcp::call::debug_diagnostics_ride_in_the_result_meta_without_any_secret` | http_mcp/downstream.rs:811, app/mcp/call.rs:2109, app/mcp/call.rs:2168 |
+| 1077 | `startup_steps_are_unchanged_by_p7` | 改名 | `server::mcp_assembly::startup_steps_are_unchanged_by_the_mcp_assembly` | server/mcp_assembly.rs:29 |
+| 1077 | `oauth_endpoints_503_without_public_base_url_but_server_starts` | 合并 | `http_mcp::oauth::oauth_endpoints_return_503_without_public_base_url` | http_mcp/oauth.rs:484 ／ "server 仍启动" 未在 server 层断言 |
+| 1077 | `mcp_and_oauth_routes_exist_on_data_plane_and_all_but_not_admin_resources_on_data_plane` | 改名 | `server::mcp_assembly::mcp_routes_exist_on_data_plane_and_all_but_not_admin_resources_on_data_plane` | server/mcp_assembly.rs:42 ／ oauth 路由未断言 |
+| 1077 | `sigterm_drains_stream_with_retry_and_in_flight_post_within_grace` | 改名 | `server::mcp_assembly::sigterm_drains_the_mcp_gateway_and_exits_within_the_grace` | server/mcp_assembly.rs:109 |
+| 1141 | `allow_caller_credential_override` | 非测试名 | mcp_servers 表列名（DDL 回写清单 §8.10.4），非测试 | plan L1141 |
+
+### 无对应用例（测试缺口，交协调方）
+
+- 行 814 `proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`：功能缺口：无 oauth_session 签发逻辑，api_keys 无 oauth_grant_id 列（设计要求），需 DDL+签发+撤销联动，见下方缺口。推荐：DDL 加 `oauth_grant_id uuid REFERENCES oauth_grants` 与 `(kind='oauth_session') = (oauth_grant_id IS NOT NULL)`；authorization_code 兑换资源为代理 API 时签 oauth_session key；GrantRepo::revoke_family 同事务撤销 key；认证时核对 grant 有效。**[用户裁定 2026-12-12：ruling 262] 已实现**（lane gap-mcp-oauth-session-key，见文末 ruling 262 补行）；"认证时核对 grant 有效"改为撤销族时同事务撤销 key、key 寿命不超过族 refresh 寿命，认证只看 key 状态（设计 §8.10.12 回写）
+- 行 865 `live_okta_or_entra_idjag`：live 用例未写：每个 live::require 须在 docs/parity/live_debts.toml 与 live-acceptance-register 登记，且 release 用例断言登记数为 452，需协调方统一改；网关侧也缺 IdentityAssertions 公共夹具。推荐：沿用 LITELLM_TEST_IDP_* 再加 issuer、JWKS、网关 audience；向 IdP 按 RFC 8693 换 ID-JAG，再经网关 /token jwt-bearer 换凭证；同时补 live_debts.toml 与 register 登记、计数 452→453（协调方统一做）
+
+### 已补（gap-plan-tests-a 2026-12-11）
+
+- 行 347 `eddsa_uses_verify_strict_and_rsa_min_2048`：已补，`util::jws::eddsa_uses_verify_strict_and_rsa_min_2048`；小阶公钥伪签名：非严格 verify 接受、verify_strict 拒绝（补上 E-T7b-1 登记的小阶用例）
+- 行 605 `unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work`：已补，`app::identity::api_auth::unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work`
+- 行 814 `flow_record_is_encrypted_in_redis_and_handle_cookie_is_httponly_lax_secure`：已补，`http_mcp::oauth::flow_record_is_encrypted_in_redis_and_handle_cookie_is_httponly_lax_secure`；计划写的 app::oauth::authorize 测试模块不存在，cookie 属 HTTP 层
+- 行 814 `full_browser_flow_with_keycloak_login_and_fake_upstream_oauth`：已补，`http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth`；无 Keycloak 环境时提前返回（沿用 keycloak 夹具惯例）
+- 行 814 `unlicensed_or_missing_idp_does_not_block_local_login_based_authorization`：已补，`http_mcp::oauth::unlicensed_or_missing_idp_does_not_block_local_login_based_authorization`
+
+改判（找到覆盖用例或裁定）：
+
+- 行 638 `admission_shape_fields_are_unchanged`：作废，E-T19-1（计划 L1640）设计方决定不写源码扫描用例；AdmissionShape 现有 6 字段（admission/mod.rs:112-123）
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 246，审计 1211 G3-04 方案 A，lane gap-capswitch）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §13 功能开关 × §8.10 MCP 网关（ruling 246）：`[endpoints] disabled` 含 `mcp` 时，`/mcp*`、`/{server}/mcp`、`/toolset/{name}/mcp`、`/mcp-rest/*` 在认证前 503 `capability_disabled`；chat 与 Responses 点名本网关 MCP 工具时在工具循环前拒绝 | 本计划 Task 37 的工具循环与 MCP 路由；`api-http/src/capability_switch.rs`（`EndpointFamily::Mcp`、`family_segment`）、`api-http/src/inference.rs`（`call` 中 `is_off(.., Mcp)`）；测试 `api_http::capability_switch::each_platform_capability_switched_off_refuses_exactly_its_routes_and_serves_them_when_on`、`e2e::drills::rollback::switching_the_platform_capabilities_off_refuses_each_entry_and_starts_no_mcp_job`、`api_http::tool_loop_routes::mcp_switched_off_refuses_the_tool_loop_and_serves_plain_chat` | 已实现，待编译验证 |
+| §13 功能开关 × §8.16 MCP 选主作业（ruling 246）：关闭 `mcp` 时健康检查、发现重试、OAuth 记录清理、OpenAPI 刷新不注册 | `server/src/startup.rs`（`register_capability_jobs`）；测试 `e2e::drills::rollback::switching_the_platform_capabilities_off_refuses_each_entry_and_starts_no_mcp_job`（断言 `capability_job_not_started` 与 `mcp_health_check`） | 已实现，待编译验证 |
+| §13 功能开关 × §8.23.6 harness（ruling 246）：`harness` 关闭时 `/v1/harness/*` 503，`HarnessReaper` 不注册 | `capability_switch.rs`（`EndpointFamily::Harness`）、`startup.rs`（`register_capability_jobs`）；测试 `api_http::capability_switch::each_platform_capability_switched_off_refuses_exactly_its_routes_and_serves_them_when_on`、`e2e::drills::rollback::switching_the_platform_capabilities_off_refuses_each_entry_and_starts_no_mcp_job` | 已实现，待编译验证 |
+
+### 双向审查结论（ruling 246 补行）
+
+**核对范围**：设计 §13 ruling 246 回写中与 MCP 网关、MCP 作业、harness 相关的条目。**正向**：三行各对应一条。**反向**：改动文件（`crates/api-http/src/{capability_switch,inference}.rs`、`crates/server/src/{startup,p9_wiring,config}.rs`、`config/litellm.example.toml`、测试 `api_http::capability_switch`、`api_http::tool_loop_routes`、`app::agents::call`、`e2e::drills::rollback`）都回指上表或其他阶段计划的同名补行。**不匹配清单**：无；关闭 harness 期间不清理已有会话的过期沙箱，已写入设计 §13 回写的"已知边界"。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-12，gap-followups lane：Task 28 live ID-JAG 用例）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.21 与 Task 28：网关授权服务器对真实 Okta 或 Entra 的 ID-JAG 联动（计划用例 `http_mcp::oauth::live_okta_or_entra_idjag`） | 未写；登记于 `docs/superpowers/live-acceptance-register.md` 末节"Live acceptance still unwritten: gateway-side Okta or Entra ID-JAG"（G23，保留用例 id、环境与验证内容） | live 欠账（未写）；未进 `docs/parity/live_debts.toml`：该文件只收已写的用例，且 `xtask::release::committed_live_debts_are_transcribed_from_the_register` 断言每行都指向套件中的测试函数 |
+
+**双向审查结论**（2026-12-12）：正向——计划 L865 的 live 用例一行；反向——只改登记表与本计划文字。不匹配清单：协调方要求同时写入 `live_debts.toml`，因上述断言会失败而未写入，写出用例后再补（登记节写明了步骤）。
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-12：ruling 262，P7 行 814 oauth_session key，lane gap-mcp-oauth-session-key）
+
+[用户裁定 2026-12-12 第 262 条] 代理 API 资源签发 `oauth_session` key 并随 grant 撤销，按设计实现；设计回写见 §8.10.12"网关会话 token"末条的 ruling 262 子条、§8.10.4 `oauth_grants` 行、§9 `api_keys` 签发约束行。属本计划 Task 25（`/authorize`、`/token`），故补行写在本计划。
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.10.12 ruling 262：代理 API 资源 = `public_base_url`（末尾 `/` 不计，无 query/fragment/userinfo），只在网关自身 `/authorize` 接受，`/{s}/authorize` 为 `invalid_target` | Task 25：`domain::oauth::scope::is_proxy_api_resource`；`app/oauth/authorize.rs` 的 `AuthorizeTarget`、`target` | 用例 `app::oauth::token::proxy_api_resource_needs_a_loopback_redirect_and_only_the_llm_scope` |
+| §8.10.12 ruling 262：只服务 loopback 回调，scope 只 `litellm:llm`（缺省即它），族 `kind = proxy_api`；连接页不列 server，`connect` 拒绝 | Task 25：`authorize.rs` 的 `proxy_api_scopes`、`scope_of`（`PROXY_API_ROUTE`）；`domain::oauth::grant::GrantKind::ProxyApi` | 同上 |
+| §8.10.12 ruling 262：`/token` 授权码与刷新对 proxy API 族发 key 明文作 `access_token`（`expires_in` = key 剩余寿命），从不签 JWT；未配置签发器为 `server_error`，首次签发失败撤销该族 | Task 25：`app/oauth/grants.rs` 的 `GrantService::{tokens, session_key_tokens, with_session_keys}`、`issue` 的失败撤销；`server/src/mcp_gateway.rs` 装配 | 用例 `app::oauth::token::proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`、`app::oauth::token::proxy_api_resource_needs_a_loopback_redirect_and_only_the_llm_scope` |
+| §8.10.12 ruling 262：key 属 grant 的用户与 team，scope `inference`，寿命 `min(cli_login_ttl, 族 refresh 寿命)`，名 `oauth:<client>`，审计 actor 为该用户；用户停用或已离开 team 为 `invalid_grant` | Task 25：`grants.rs` 的 `OAuthSessionKeys`、`GrantSessionKeys`；`ports::keys::KeyKind::OAuthSession`、`KeyRepo::issue_grant_key` | 用例 `app::oauth::token::proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant` |
+| §9 `api_keys` 签发约束 ruling 262：`oauth_grant_id` 外键到族首行，`(kind = 'oauth_session') = (oauth_grant_id IS NOT NULL)`；§8.10.4 `oauth_grants.kind` 加 `proxy_api` | `scripts/schema.sql`；`infra-postgres/src/keys.rs` 的 `insert_key`、`insert_successor`（轮换的继任者带同一 grant）；`.sqlx` | 同上（DDL 约束由签发写入覆盖） |
+| §8.10.12 ruling 262：签发锁族首行 `FOR SHARE` 并要求未撤销，同事务撤销同族其他存活 key（一族一把，刷新换 key） | `infra-postgres/src/keys.rs` 的 `issue_grant_key`、`revoke_grant_keys` | 用例 `app::oauth::token::proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`（刷新后旧 key 撤销且有 `key_lifecycle` 事件） |
+| §8.10.12 ruling 262：撤销族（`/revoke`、管理 API 吊销、重放、`revoke_for_user`/登出）同事务撤销族内 key，每把写 `key_lifecycle` 事件、bump 组织 revision | `infra-postgres/src/oauth.rs` 的 `revoke_rows`、`revoke_for_user` 调 `keys::revoke_grant_keys` | 用例 `app::oauth::token::proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`、`app::oauth::token::revoking_every_grant_of_a_user_revokes_its_oauth_session_keys` |
+
+### 双向审查结论（ruling 262 补行）
+
+**核对范围**：ruling 262；本计划行 814 用例 `proxy_api_resource_issues_oauth_session_key_that_dies_with_the_grant`（名称照用，模块 `app::oauth::token`）与上方缺口条目；设计 §8.10.12 ruling 262 子条、§8.10.4 `oauth_grants` 行、§9 `api_keys` 签发约束行；本 lane 提交。**正向**：上述每个设计条目各有一行。**反向**：本 lane 的 DDL、`.sqlx`、domain、ports、infra-postgres、app、server 装配与测试改动都追溯到上表。**不匹配清单**：① 缺口条目推荐的"认证时核对 grant 有效"未照做，改为同事务撤销加 key 寿命不超过族寿命（理由：key 状态即事实，认证热路径不多一次查询），已回写设计；② ID-JAG 与 RFC 8693 token exchange 的代理 API 凭证（旧系统同样发 proxy credential）不在本裁定范围，未改。处理：列入 lane 报告。

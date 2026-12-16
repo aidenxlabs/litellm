@@ -52,8 +52,8 @@ impl GuardrailWriteGate for NoWrites {
         feature: FeatureId,
         _change: (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
         _object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, FeatureId>> {
-        Box::pin(async move { Err(feature) })
+    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
+        Box::pin(async move { Err(GuardrailAdminError::LicenseRequired(feature)) })
     }
 }
 

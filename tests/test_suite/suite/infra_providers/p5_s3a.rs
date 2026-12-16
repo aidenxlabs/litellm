@@ -302,3 +302,98 @@ async fn an_azure_ad_token_is_never_dialed_to_a_host_outside_azure() {
     assert!(adapter.connect(&view, &ad, open).await.is_err());
     assert!(dialer.dialed().is_empty());
 }
+
+/// Task 20a builds every Azure OpenAI request with the OpenAI builders: the azure variant only moves
+/// the call below the deployment and authenticates with `api-key`. The same client request sent
+/// through both flavors therefore reaches the two upstreams with the same body (the multipart form
+/// up to its random boundary); an azure-only builder would drift from the OpenAI one.
+#[tokio::test]
+async fn azure_variant_reuses_the_openai_request_builders() {
+    let azure = Rig::azure("gpt-image-1", params(Some("2025-04-01-preview"), &[])).await;
+    let openai_server = RecordingServer::start().await.unwrap();
+    let openai_target = Target::new(
+        "openai",
+        &format!("{}/v1", openai_server.base_url()),
+        "gpt-image-1",
+    );
+    let openai = openai_adapter(
+        Flavor::OpenAi,
+        ScriptedDialer::with(Err(UpstreamFault {
+            kind: FaultKind::Connect,
+            sent: false,
+        })),
+    );
+    let openai_creds = header("authorization", &format!("Bearer {SECRET}"));
+    for server in [&azure.server, &openai_server] {
+        server.queue(one_image());
+        server.queue(Reply::json(200, &json!({"text": "hi"})));
+        server.queue(Reply::bytes("audio/mpeg", b"ID3"));
+    }
+    let span = tracing::Span::none();
+    for (adapter, target, creds) in [
+        (&azure.adapter, &azure.target, &azure.creds),
+        (&openai, &openai_target, &openai_creds),
+    ] {
+        let view = target.view();
+        adapter
+            .generate(call(generate_request(), &view, creds, &span))
+            .await
+            .unwrap();
+        let transcription = Upload {
+            fields: serde_json::from_value::<audio::TranscriptionRequest>(
+                json!({"model": "client", "language": "en"}),
+            )
+            .unwrap(),
+            files: vec![part("file", "a.wav")],
+        };
+        adapter
+            .transcribe(call(transcription, &view, creds, &span))
+            .await
+            .unwrap();
+        let speech: audio::SpeechRequest =
+            serde_json::from_value(json!({"model": "client", "input": "hi", "voice": "alloy"}))
+                .unwrap();
+        adapter
+            .speech(call(speech, &view, creds, &span))
+            .await
+            .unwrap();
+    }
+
+    let (on_azure, on_openai) = (azure.server.requests(), openai_server.requests());
+    assert_eq!((on_azure.len(), on_openai.len()), (3, 3));
+    let paths = |sent: &[litellm_test_suite::recording_server::Recorded]| {
+        sent.iter().map(|r| r.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths(&on_azure),
+        [
+            "/openai/deployments/gpt-image-1/images/generations",
+            "/openai/deployments/gpt-image-1/audio/transcriptions",
+            "/openai/deployments/gpt-image-1/audio/speech",
+        ]
+    );
+    assert_eq!(
+        paths(&on_openai),
+        [
+            "/v1/images/generations",
+            "/v1/audio/transcriptions",
+            "/v1/audio/speech",
+        ]
+    );
+    assert_eq!(on_azure[0].json(), on_openai[0].json());
+    assert_eq!(on_azure[2].json(), on_openai[2].json());
+    let form = |sent: &litellm_test_suite::recording_server::Recorded| {
+        let boundary = sent
+            .header("content-type")
+            .and_then(|value| value.split("boundary=").nth(1))
+            .unwrap()
+            .to_owned();
+        sent.text().replace(&boundary, "BOUNDARY")
+    };
+    assert_eq!(form(&on_azure[1]), form(&on_openai[1]));
+    assert_eq!(on_azure[0].header("api-key"), Some(SECRET));
+    assert_eq!(
+        on_openai[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+}

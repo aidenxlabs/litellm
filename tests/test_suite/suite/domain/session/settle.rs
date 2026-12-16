@@ -2,7 +2,9 @@
 
 use litellm_domain::billing::SettlementBasis;
 use litellm_domain::session::limits::LimitHit;
-use litellm_domain::session::settle::{Ending, Finding, Situation, WindowFacts, disposition};
+use litellm_domain::session::settle::{
+    Ending, Evidence, Finding, Situation, WindowFacts, disposition,
+};
 
 fn facts(turn: bool, transcription: bool, event: bool, closed: bool) -> WindowFacts {
     WindowFacts {
@@ -91,10 +93,10 @@ fn disposition_covers_all_seven_rows() {
             Finding::TurnInFlight,
         ),
         (
-            "row 5: upstream ended with nothing observed never proves zero",
+            "row 5: upstream ended with nothing observed is partial, never zero (user ruling 254)",
             Situation::UpstreamEnded(facts(false, false, false, true)),
-            Unknown,
-            Finding::UpstreamNotClosedByGateway,
+            PartialEvidence,
+            Finding::UpstreamEndedBeforeAnswer,
         ),
         (
             "row 6: the holder crashed",
@@ -213,6 +215,40 @@ fn transcription_window_ended_by_the_upstream_keeps_the_reservation() {
     assert_eq!(evidence.finding, Finding::BillingEventWithoutUsage);
 }
 
+/// User ruling 254: a window the upstream ended before any billing event failed before any
+/// answer: it is partial on what the gateway measured of it, whatever the upstream's closing
+/// facts, and never proves zero; a window with a billing event (an answer the gateway could not
+/// read) keeps its reservation as before.
+#[test]
+fn a_window_the_upstream_ended_before_any_billing_event_is_partial() {
+    for closed in [false, true] {
+        for transcription_only in [false, true] {
+            for audio in [false, true] {
+                let quiet = WindowFacts {
+                    transcription_only,
+                    audio_forwarded: audio,
+                    ..facts(false, false, false, closed)
+                };
+                let (basis, evidence) = disposition(&Situation::UpstreamEnded(quiet));
+                assert_eq!(basis, SettlementBasis::PartialEvidence, "{quiet:?}");
+                assert_eq!(evidence.finding, Finding::UpstreamEndedBeforeAnswer);
+                assert_eq!(evidence.ending, Ending::UpstreamEnded);
+                let answered = WindowFacts {
+                    billing_event_seen: true,
+                    ..quiet
+                };
+                let (basis, _) = disposition(&Situation::UpstreamEnded(answered));
+                assert_eq!(basis, SettlementBasis::Unknown, "{answered:?}");
+            }
+        }
+    }
+    let json = serde_json::to_value(
+        disposition(&Situation::UpstreamEnded(facts(false, false, false, false))).1,
+    )
+    .unwrap();
+    assert_eq!(json["finding"], "upstream_ended_before_answer");
+}
+
 #[test]
 fn transcription_usage_and_a_turn_in_flight_outrank_wall_clock_seconds() {
     let reported = WindowFacts {
@@ -238,4 +274,22 @@ fn audio_without_transcription_only_keeps_the_disconnect_rows() {
     let (basis, evidence) = disposition(&Situation::ClientDisconnected(conversation));
     assert_eq!(basis, SettlementBasis::Unknown);
     assert_eq!(evidence.finding, Finding::BillingEventWithoutUsage);
+}
+
+#[test]
+fn a_cancelled_response_done_without_usage_keeps_the_reservation() {
+    assert_eq!(
+        disposition(&Situation::ResponseDone {
+            usage: false,
+            cancelled: true,
+        }),
+        (
+            SettlementBasis::Unknown,
+            Evidence {
+                ending: Ending::ResponseCancelled,
+                finding: Finding::ResponseDoneWithoutUsage,
+                limit: None,
+            }
+        )
+    );
 }

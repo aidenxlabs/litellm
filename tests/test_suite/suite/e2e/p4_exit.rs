@@ -36,6 +36,7 @@ use litellm_domain::session::turn_bound::{TurnCtx, bound};
 use litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_test_suite::server::ServerProcess;
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -53,8 +54,8 @@ use crate::server::p4_wiring::StallingUpstream;
 use crate::server::{STARTUP, set};
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn legacy_response_id_is_404() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("e2e_p4_legacy_id", Setup::default()).await;
     let get = |id: &str| {
         format!(
@@ -589,8 +590,8 @@ fn window_view(windows: &[TurnWindow]) -> Vec<(i64, &str, Option<&str>)> {
 ///   turn in progress dispatched; once their leases lapse another instance moves both to
 ///   uncertain, never to settled.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn realtime_turn_billing_matrix() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let ws = WsUpstream::start().await;
     let one_window = realtime_window_bound();
     let budget = one_window
@@ -870,8 +871,8 @@ fn batch_lines(count: usize) -> String {
 ///   (authoritative), the job finishes and the reservation settles below what it held, the
 ///   difference released.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn async_jobs_create_poll_cancel_deadline_and_stale_poller() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = OpenAiPeer::start().await;
     let gateway = Gateway::open_seeded_configured(
         "e2e_p4_async_jobs",
@@ -1060,8 +1061,8 @@ async fn binding_states(gateway: &Gateway, resource: &str) -> Vec<String> {
 /// That inference is routed only to deployments with an active binding is
 /// `app::resources::router_filter::router_only_selects_deployments_with_active_binding`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn managed_files_three_deployments_partial_failure_and_delete() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peers = [
         OpenAiPeer::start().await,
         OpenAiPeer::start().await,
@@ -1364,8 +1365,8 @@ async fn enable_group_cache(live: &Live) {
 /// resource with its own id and metadata, deleting one leaves the other, a `store = false`
 /// call leaves nothing to read, and a deleted parent cannot be continued through the cache.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn responses_cache_returns_distinct_ids() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("e2e_p4_responses_cache", Setup::default()).await;
     let (port, key) = (live.port(), live.key().to_owned());
     enable_group_cache(&live).await;
@@ -1375,7 +1376,7 @@ async fn responses_cache_returns_distinct_ids() {
     let calls = live.upstream.calls();
     let first = create(port, &key, &ask("a")).await;
     let first_id = id_of(&first);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await; // scenario sleep: the child gateway writes the first answer's cache entry after replying, with no signal visible to this process
     let second = create(port, &key, &ask("b")).await;
     let second_id = id_of(&second);
     assert_eq!(
@@ -1442,8 +1443,8 @@ async fn responses_cache_returns_distinct_ids() {
 /// DELETE ends all reading. No chat upstream answers `failed`; that terminal is
 /// `responses_failed_is_stored_readable_and_not_continuable`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn responses_incomplete_is_stored_readable_and_not_continuable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = Upstream::start_answering(Duration::ZERO, LENGTH_CUT_COMPLETION).await;
     let gateway = Gateway::open("e2e_p4_responses_incomplete", &upstream.base, None, |_| {}).await;
     let live = Live { gateway, upstream };
@@ -1503,8 +1504,8 @@ async fn responses_incomplete_is_stored_readable_and_not_continuable() {
 /// call is native) is stored and readable with its error, it cannot be continued and the refused
 /// continuation never reaches the upstream, and DELETE ends all reading.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn responses_failed_is_stored_readable_and_not_continuable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = OpenAiPeer::start().await;
     let gateway = Gateway::open_seeded(
         "e2e_p4_responses_failed",
@@ -1568,8 +1569,8 @@ async fn responses_failed_is_stored_readable_and_not_continuable() {
 /// account, so a rotation (a successor key, the predecessor revoked) keeps access; a user of the
 /// same team is told 404.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn service_account_continues_after_rotation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("e2e_p4_service_account", Setup::default()).await;
     let (port, ids) = (live.port(), *live.ids());
     let account = Ulid::new();
@@ -1660,8 +1661,8 @@ async fn service_account_continues_after_rotation() {
 /// member on GET, input items and DELETE with the answer an unknown id gets, 200 for the team
 /// admin, who can also continue and delete it.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn non_creator_reads_same_team_response_404_team_admin_200() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("e2e_p4_team_visibility", Setup::default()).await;
     let (port, creator) = (live.port(), live.key().to_owned());
     let colleague = team_user_key(&live, "member").await;
@@ -1778,8 +1779,8 @@ async fn background(port: u16, key: &str) -> String {
 /// `gateway_execution_lost`, its persisted partial output stays readable and its operation is
 /// uncertain.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn background_responses_poll_resume_cancel_and_kill_9() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = StallingUpstream::start().await;
     let mut gateway = Gateway::open("e2e_p4_background", &upstream.base, None, recovering).await;
     let (port, key) = (gateway.port(), gateway.key().to_owned());
@@ -1801,7 +1802,16 @@ async fn background_responses_poll_resume_cancel_and_kill_9() {
         "the persisted partial output is folded into the poll: {polled}"
     );
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (followed_key, followed) = (key.as_str(), cancelled.as_str());
+    wait::until(
+        "at least three persisted events of the run",
+        Duration::from_secs(30),
+        move || async move {
+            let events = follow(port, followed_key, followed, "", Duration::from_secs(2)).await;
+            sequence_numbers(&events).len() >= 3
+        },
+    )
+    .await;
     let all = sequence_numbers(&follow(port, &key, &cancelled, "", Duration::from_secs(2)).await);
     assert!(all.len() >= 3, "{all:?}");
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]), "{all:?}");
@@ -1856,7 +1866,17 @@ async fn background_responses_poll_resume_cancel_and_kill_9() {
         .wait_for_calls(2, || gateway.server.output_text())
         .await;
     wait_for_status(port, &key, &lost, "in_progress", Duration::from_secs(15)).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (polled_key, polled) = (key.as_str(), lost.as_str());
+    wait::until(
+        "the partial output of the run to be persisted",
+        Duration::from_secs(15),
+        move || async move {
+            read(port, polled_key, polled).await.json()["output"]
+                .to_string()
+                .contains("kept")
+        },
+    )
+    .await;
     gateway.server.sigkill().unwrap();
     let peer = gateway.spawn_peer("e2e_p4_background_peer", recovering);
     peer.wait_ready(STARTUP).await.unwrap();
@@ -1959,8 +1979,8 @@ async fn ledger_writers(gateway: &Gateway) -> i64 {
 /// count. The exact 2 + 1 is the span count of `app::inference::embeddings`; here the bound is
 /// far below one transaction per part.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn embeddings_2048_parts_use_two_plus_one_pg_transactions() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     const PARTS: usize = 2048;
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_with_policy(

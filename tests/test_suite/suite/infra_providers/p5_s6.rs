@@ -933,6 +933,99 @@ async fn a_row_whose_usage_cannot_be_read_counts_as_a_request_without_tokens() {
     );
 }
 
+/// Plan L744 replaced the line-by-line read with a whole read capped at 256 MiB (design §7.4.2):
+/// an upstream that keeps sending results is cut past the cap and the batch is not settled,
+/// although every row it sent would parse and the rows match the counts the batch reports. The
+/// rows are one answered row repeated; the upstream counts the bytes it handed over, which shows
+/// the read went past 256 MiB and stopped well before the end.
+#[tokio::test]
+async fn anthropic_batch_results_are_read_whole_with_a_256_mib_cap() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const CAP: u64 = 256 * 1024 * 1024;
+    let row = format!("{}\n", succeeded("a", message("msg_a", "one", 10, 5)));
+    let per_chunk = (1024 * 1024 / row.len()).max(1);
+    let chunk = Bytes::from(row.repeat(per_chunk));
+    let chunk_len = u64::try_from(chunk.len()).unwrap();
+    let chunks = (CAP + CAP / 4) / chunk_len + 1;
+    let rows = chunks * u64::try_from(per_chunk).unwrap();
+    let total = chunks * chunk_len;
+    let handed = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&handed);
+    let batch = batch_object("ended", [0, rows, 0, 0, 0], None).to_string();
+    let results = move || {
+        let counted = Arc::clone(&counted);
+        let chunk = chunk.clone();
+        async move {
+            let body = futures_util::stream::iter(0..chunks).map(move |_| {
+                counted.fetch_add(chunk_len, Ordering::SeqCst);
+                Ok::<Bytes, std::io::Error>(chunk.clone())
+            });
+            axum::http::Response::builder()
+                .header(axum::http::header::CONTENT_TYPE, "application/x-jsonl")
+                .body(axum::body::Body::from_stream(body))
+                .unwrap()
+        }
+    };
+    let status_reply = move || {
+        let batch = batch.clone();
+        async move {
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                batch,
+            )
+        }
+    };
+    let app = axum::Router::new()
+        .route(
+            &format!("/v1/messages/batches/{BATCH}"),
+            axum::routing::get(status_reply),
+        )
+        .route(
+            &format!("/v1/messages/batches/{BATCH}/results"),
+            axum::routing::get(results),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let target = Target::new("anthropic", &base, MODEL);
+    let (view, creds) = (target.view(), credentials());
+    let status = batches::Batch {
+        id: BATCH.to_owned(),
+        status: "completed".to_owned(),
+        object: None,
+        endpoint: None,
+        input_file_id: None,
+        completion_window: None,
+        output_file_id: litellm_protocol::Nullable::Absent,
+        error_file_id: litellm_protocol::Nullable::Absent,
+        request_counts: None,
+        extra: Default::default(),
+    };
+
+    let refused = adapter()
+        .finalize(&view, &creds, &ProviderJobRef::new(BATCH), &status)
+        .await
+        .unwrap_err();
+    upstream.abort();
+
+    assert_eq!(
+        (refused.class, refused.sent),
+        (UpstreamErrorClass::Server, true)
+    );
+    let handed = handed.load(Ordering::SeqCst);
+    assert!(
+        handed > CAP,
+        "the read stopped below 256 MiB: {handed} bytes"
+    );
+    assert!(
+        handed < total,
+        "the read went on to the end: {handed} of {total} bytes"
+    );
+}
+
 async fn read_file(server: &RecordingServer, reference: &str) -> Result<Vec<Value>, UpstreamError> {
     let target = Target::new("anthropic", &server.base_url(), MODEL);
     let (view, creds) = (target.view(), credentials());

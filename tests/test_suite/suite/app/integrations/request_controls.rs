@@ -204,6 +204,54 @@ async fn the_masks_travel_with_the_event_without_any_policy() {
     .await;
 }
 
+/// A.3.13.3 and A.3.14 `spend_logs_metadata_fields`: the request's spend metadata is kept with
+/// its usage event (and so its spend event) without any logging policy, a secret in it masked.
+#[tokio::test]
+async fn spend_metadata_rides_the_usage_event_with_its_secrets_masked() {
+    bounded(async {
+        let rig = rig("req_ctl_spend_metadata").await;
+        let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        let body = chat(json!({
+            "spend_metadata": { "cost_center": "ml-research", "note": format!("token {token}") }
+        }));
+        let controls = settled_controls(&rig, body, &[])
+            .await
+            .expect("the spend metadata is kept with the usage event");
+        let kept = &controls["spend_metadata"];
+        assert_eq!(kept["cost_center"], json!("ml-research"));
+        let note = kept["note"].as_str().unwrap();
+        assert!(note.starts_with("token "), "{note}");
+        assert!(!note.contains(token), "the secret is masked: {note}");
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A.3.13 `litellm.trace.*`: the trace naming needs no policy and rides the usage event, where
+/// the tenant's span synthesis reads it.
+#[tokio::test]
+async fn trace_naming_travels_with_the_event_without_any_policy() {
+    bounded(async {
+        let rig = rig("req_ctl_trace").await;
+        install(&rig, false, RuntimeDecision::Allowed, false);
+        let body = chat(json!({ "trace": {
+            "name": "checkout",
+            "user_id": "u-7",
+            "metadata": { "run": "7" }
+        } }));
+        assert_eq!(
+            settled_controls(&rig, body, &[]).await,
+            Some(json!({ "trace": {
+                "name": "checkout",
+                "user_id": "u-7",
+                "metadata": { "run": "7" }
+            } })),
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
 fn usage_with(n: u64, controls: Option<EventControls>) -> IntegrationEvent {
     let mut usage = usage_event(n, Ulid::from_parts(n, 1), Ulid::from_parts(n, 2), None);
     usage.controls = controls;

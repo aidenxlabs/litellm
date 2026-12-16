@@ -10,10 +10,10 @@ use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use axum::routing::{get, post};
 use bytes::Bytes;
-use http::header::CONTENT_TYPE;
+use http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{HeaderValue, Request, StatusCode};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use litellm_app::mcp::call::{CallSource, McpCallError, ToolCallRequest};
+use litellm_app::mcp::call::{CallSource, McpCallError, Reauthorize, ToolCallRequest};
 use litellm_app::mcp::session::{McpFlowError, McpFlows, ToolReply};
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::mcp::session::RouteScope;
@@ -62,12 +62,17 @@ pub struct McpToolResult {
 
 /// The reason of a failed REST call: `code` is the kind (`invalid_request`, `invalid_params`,
 /// `invalid_cursor`, `unknown_tool`, `not_found`, `catalog_unavailable` or the kind of the failed
-/// call), `server` names the server a call needs authorization for.
+/// call), `server` names the server a call needs authorization or setup for. A 401
+/// `authorization_required` for a grant of the user's own carries `authorization_url`, where the
+/// user authorizes in the browser; one for a token the client brings carries the gateway's
+/// `WWW-Authenticate` protected resource metadata challenge instead (design §8.10.19, ruling 226).
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct McpRestErrorBody {
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_url: Option<String>,
 }
 
 /// `{"error": {"code", "server"}}`, the failure of a REST call.
@@ -102,14 +107,20 @@ fn json_reply(status: StatusCode, body: &Value) -> Response {
 }
 
 fn error_reply(status: u16, kind: &str, server: Option<String>) -> Response {
+    error_body(
+        status,
+        McpRestErrorBody {
+            code: kind.to_owned(),
+            server,
+            authorization_url: None,
+        },
+    )
+}
+
+fn error_body(status: u16, error: McpRestErrorBody) -> Response {
     json_reply(
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        &shape(&McpRestErrorReply {
-            error: McpRestErrorBody {
-                code: kind.to_owned(),
-                server,
-            },
-        }),
+        &shape(&McpRestErrorReply { error }),
     )
 }
 
@@ -127,15 +138,36 @@ fn flow_failure(error: &McpFlowError) -> Response {
     }
 }
 
-fn call_failure(error: &McpCallError) -> Response {
+/// The answer of a failed call. A 401 names where the caller authorizes: the link of a grant of
+/// the user's own, or `challenge` (the route's `WWW-Authenticate`) for a token the client brings.
+fn call_failure(error: &McpCallError, challenge: &HeaderValue) -> Response {
     let mapping = error.mapping();
-    let server = match error {
-        McpCallError::Unauthorized { server } | McpCallError::SetupRequired { server } => {
-            Some(server.to_string())
-        }
-        _ => None,
+    let (server, reauthorize) = match error {
+        McpCallError::Unauthorized {
+            server,
+            reauthorize,
+        } => (Some(server.to_string()), Some(reauthorize)),
+        McpCallError::SetupRequired { server } => (Some(server.to_string()), None),
+        _ => (None, None),
     };
-    error_reply(mapping.http_status, mapping.kind, server)
+    let authorization_url = match reauthorize {
+        Some(Reauthorize::At(url)) => Some(url.to_string()),
+        Some(Reauthorize::Challenge | Reauthorize::Unstated) | None => None,
+    };
+    let mut response = error_body(
+        mapping.http_status,
+        McpRestErrorBody {
+            code: mapping.kind.to_owned(),
+            server,
+            authorization_url,
+        },
+    );
+    if matches!(reauthorize, Some(Reauthorize::Challenge)) {
+        response
+            .headers_mut()
+            .insert(WWW_AUTHENTICATE, challenge.clone());
+    }
+    response
 }
 
 async fn list<F: McpFlows>(
@@ -183,7 +215,10 @@ async fn call<F: McpFlows>(State(st): State<Arc<McpHttp<F>>>, request: Request<B
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
             return refusal(StatusCode::PAYLOAD_TOO_LARGE, "message_too_large");
         }
-        Err(_) => return refusal(StatusCode::BAD_REQUEST, "unreadable_body"),
+        Err(error) => {
+            tracing::debug!(event = "mcp_body_unreadable", %error);
+            return refusal(StatusCode::BAD_REQUEST, "unreadable_body");
+        }
     };
     let Ok(call) = serde_json::from_slice::<CallBody>(&bytes) else {
         return error_reply(400, "invalid_request", None);
@@ -203,20 +238,24 @@ async fn call<F: McpFlows>(State(st): State<Arc<McpHttp<F>>>, request: Request<B
         },
     };
     // A tool call answered as one JSON body is not a streaming request: a client that leaves does
-    // not cancel it (design §8.4 client disconnect, user ruling 2026-12-04). It runs in a task of
-    // its own, so the handler future being dropped on a disconnect neither drops nor cancels it;
+    // not cancel it (design §8.4 client disconnect, user ruling 2026-12-04). It runs on the call
+    // tracker, so the handler future being dropped on a disconnect neither drops nor cancels it;
     // it settles as it would have and its answer is discarded. Only the gateway shutdown cancels
-    // it.
+    // it, and shutdown waits for it within its grace (ruling 145).
     let cancel = st.config.shutdown.child_token();
     let owner = Arc::clone(&st);
     let principal = authenticated.principal;
-    let answer = tokio::spawn(async move {
-        owner
-            .flows
-            .call_tool(&principal, &scope, request, cancel)
-            .await
-    })
-    .await;
+    let challenge = authenticated.challenge;
+    let answer = st
+        .config
+        .calls
+        .spawn(async move {
+            owner
+                .flows
+                .call_tool(&principal, &scope, request, cancel)
+                .await
+        })
+        .await;
     let answer = match answer {
         Ok(answer) => answer,
         Err(error) => {
@@ -226,7 +265,7 @@ async fn call<F: McpFlows>(State(st): State<Arc<McpHttp<F>>>, request: Request<B
     };
     match answer {
         Ok(ToolReply::Result(result)) => json_reply(StatusCode::OK, &result),
-        Ok(ToolReply::Failed(failure)) => call_failure(&failure),
+        Ok(ToolReply::Failed(failure)) => call_failure(&failure, &challenge),
         Ok(ToolReply::InvalidArguments) => error_reply(400, "invalid_params", None),
         Ok(ToolReply::UnknownTool) => error_reply(404, "unknown_tool", None),
         Ok(ToolReply::InvalidContinuation) => error_reply(400, "invalid_params", None),

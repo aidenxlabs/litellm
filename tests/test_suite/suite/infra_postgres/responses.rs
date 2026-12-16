@@ -21,6 +21,7 @@ use sqlx::PgPool;
 use ulid::Ulid;
 
 use super::bounded;
+use crate::support::wait_for_lock_waiters;
 
 const GRACE: Duration = Duration::from_secs(24 * 3600);
 
@@ -565,7 +566,8 @@ async fn soft_delete_waits_for_a_share_lock_on_the_row() {
         let repo = h.repo.clone();
         let (id, caller) = (record.id, viewer(h.a, vec![]));
         let delete = tokio::spawn(async move { repo.soft_delete(&id, &caller, now()).await });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // The delete is queued on the row lock: it reached the row and did not run past it.
+        wait_for_lock_waiters(&h.pool, 1).await;
         assert!(!delete.is_finished(), "the delete ran past a parent lock");
 
         tx.commit().await.unwrap();

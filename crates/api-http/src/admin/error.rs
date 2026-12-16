@@ -293,6 +293,10 @@ impl From<DomainsError> for AdminError {
                 "merge_not_allowed",
                 &error.to_string(),
             ),
+            DomainsError::InvalidIdempotencyKey => {
+                AdminError::bad_request("`Idempotency-Key` must be 1 to 255 visible ASCII bytes")
+            }
+            DomainsError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             DomainsError::Persistence(error) => AdminError::internal(&error),
         }
     }
@@ -473,16 +477,6 @@ impl From<litellm_app::admin::failure::AdminFailure> for AdminError {
             F::NotFound => AdminError::not_found(),
             F::Forbidden => AdminError::forbidden(),
             F::VersionConflict => AdminError::version_conflict(),
-            F::LicenseLimit {
-                counter,
-                value,
-                limit,
-            } => AdminError::new(
-                StatusCode::FORBIDDEN,
-                "license_limit",
-                "the license limit is reached",
-            )
-            .with_details(json!({"counter": counter, "value": value, "limit": limit})),
             F::Conflict => AdminError::new(
                 StatusCode::CONFLICT,
                 "conflict",

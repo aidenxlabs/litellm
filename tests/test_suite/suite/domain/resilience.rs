@@ -158,3 +158,24 @@ fn guardrail_breaker_needs_twenty_consecutive_failures_and_opens_for_thirty_seco
         }
     );
 }
+
+#[test]
+fn an_open_breaker_without_an_end_refuses_for_its_whole_open_period() {
+    let open = BreakerSnapshot {
+        state: BreakerState::Open,
+        open_until: None,
+        ..BreakerSnapshot::default()
+    };
+    assert_eq!(
+        admit(&open, t(0), &P),
+        Admit::No {
+            retry_after: Duration::from_secs(60)
+        }
+    );
+    assert_eq!(
+        admit(&open, t(0), &GUARDRAIL_BREAKER),
+        Admit::No {
+            retry_after: Duration::from_secs(30)
+        }
+    );
+}

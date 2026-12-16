@@ -14,6 +14,7 @@ use litellm_domain::integrations::{
 use litellm_ports::clock::Clock;
 use litellm_ports::integration::{CursorRepo, DlqEntry, DlqRepo};
 use litellm_test_suite::fake_destination::{Behavior, FakeDestination};
+use litellm_test_suite::wait;
 use serde_json::json;
 use ulid::Ulid;
 
@@ -395,7 +396,13 @@ async fn bisection_renews_the_lease_and_respects_the_round_budget() {
             ),
         );
         env.wait_failures(id, 1).await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let rig_env = &env;
+        wait::until(
+            "the round to end at its budget and release the lease",
+            Duration::from_secs(10),
+            move || async move { !rig_env.cursor(id).await.leased },
+        )
+        .await;
         running.stop().await;
 
         let sent = fake.received().len();

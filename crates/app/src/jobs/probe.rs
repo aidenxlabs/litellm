@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::billing::{
-    CallEnd, ChargePolicy, OperationRole, PartialEvidence, PartialReason, SafetyFactor,
-    SettlementContract, Slot, UsageOrigin,
+    CallEnd, ChargePolicy, OperationRole, PartialEvidence, PartialReason, SettlementContract, Slot,
+    UsageOrigin,
 };
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::UpperBound;
@@ -43,9 +43,10 @@ use litellm_domain::router::health::HealthState;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::billing::{
     AdmissionBatch, Attribution, BillingRepo, Lease, OperationKey, OperationSpec, PeriodAnchor,
-    SettlementBatch, SystemTeam, SystemTeamRepo,
+    SettleEffect, SettlementBatch, SystemTeam, SystemTeamRepo,
 };
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::health::{HealthKey, HealthReport, HealthStore, ProbeResult};
@@ -59,7 +60,7 @@ use litellm_ports::provider::{
     UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{chat, embeddings};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -341,7 +342,8 @@ impl Closing {
             Err(error) => match failed(error, proven_zero) {
                 CallEnd::ErrorBeforeCommit {
                     no_charge_declared: false,
-                } => Closing::Estimated,
+                }
+                | CallEnd::Partial { .. } => Closing::Estimated,
                 end => Closing::End(end),
             },
         }
@@ -349,12 +351,21 @@ impl Closing {
 }
 
 /// The evidence a failed probe settles on: the one-token prompt, nothing generated.
-const PROBE_EVIDENCE: PartialEvidence = PartialEvidence {
-    observed_input: None,
-    forwarded_output: 0,
-    safety_factor: SafetyFactor::DEFAULT,
-    reason: PartialReason::ProbeFailed,
-};
+const PROBE_EVIDENCE: PartialEvidence = PartialEvidence::unanswered(PartialReason::ProbeFailed);
+
+/// How an open probe operation settles: its closing, its usage and the effects that commit with
+/// it.
+struct Settling {
+    closing: Closing,
+    detail: UsageDetail,
+    effects: Vec<SettleEffect>,
+}
+
+/// `healthy` when the call answered, `unhealthy` otherwise: the status of a health check row
+/// and of a manual check's audit row.
+fn check_status(answered: bool) -> &'static str {
+    if answered { "healthy" } else { "unhealthy" }
+}
 
 /// The dispatched probe operation: what its settlement needs.
 #[derive(Clone, Copy)]
@@ -384,6 +395,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -470,7 +482,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             .ok_or("the probe operation was not admitted")?;
         let dispatched = services
             .billing
-            .dispatch(&[op.id], services.instance)
+            .dispatch(&[op.id], services.instance, &[])
             .await
             .map_err(|error| format!("dispatch: {error}"))?;
         Ok(Dispatch {
@@ -503,12 +515,14 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         price: PriceVersion,
         p: Prepared,
         dispatch: Dispatch,
+        audit: Option<AuditEntry>,
     ) -> Ran {
         let row = target.deployment;
         let view = DeploymentView {
             row,
             captured_model: None,
             base_url: &p.base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -520,14 +534,29 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         let usage = sent
             .as_ref()
             .map_or_else(|_| Usage::estimated(), Usage::clone);
+        // The audit row of a manual check commits with the check's settlement (ruling 145 C3).
+        let effects = audit
+            .map(|mut audit| {
+                if let Value::Object(details) = &mut audit.details {
+                    details.insert("status".to_owned(), json!(check_status(sent.is_ok())));
+                }
+                vec![SettleEffect::RecordAudit {
+                    op: dispatch.op,
+                    audit: Box::new(audit),
+                }]
+            })
+            .unwrap_or_default();
         let ledger = self
             .settle(
                 snapshot,
                 target,
                 price,
                 dispatch,
-                closing,
-                Self::detail(target, usage),
+                Settling {
+                    closing,
+                    detail: Self::detail(target, usage),
+                    effects,
+                },
             )
             .await;
         Ran {
@@ -543,9 +572,13 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         target: &Target<'_>,
         price: PriceVersion,
         dispatch: Dispatch,
-        closing: Closing,
-        detail: UsageDetail,
+        settling: Settling,
     ) -> Result<(), String> {
+        let Settling {
+            closing,
+            detail,
+            effects,
+        } = settling;
         let row = target.deployment;
         let model = upstream_model_of(row, None);
         let entry = snapshot.priced_entry(row, &model, dispatch.priced_at);
@@ -582,7 +615,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
                 .services
                 .billing
                 .settle(SettlementBatch {
-                    effects: Vec::new(),
+                    effects,
                     lease: Some(dispatch.lease),
                     items: vec![item],
                     release: Vec::new(),
@@ -612,8 +645,11 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             target,
             price,
             dispatch,
-            Closing::End(CallEnd::NotInvoked),
-            detail,
+            Settling {
+                closing: Closing::End(CallEnd::NotInvoked),
+                detail,
+                effects: Vec::new(),
+            },
         )
         .await
     }
@@ -688,7 +724,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         }
         self.record_circuit(target, "half_open").await;
         let ran = self
-            .execute(snapshot, target, price, prepared, dispatch)
+            .execute(snapshot, target, price, prepared, dispatch, None)
             .await;
         let cooldown_ms = target.settings.routing.cooldown.cooldown_ms.get();
         let result = match &ran.upstream {
@@ -789,9 +825,9 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         checked_by: Option<String>,
     ) -> HealthCheckEntry {
         let (status, error_class, error_message) = match &ran.upstream {
-            Ok(()) => ("healthy", None, None),
+            Ok(()) => (check_status(true), None, None),
             Err(error) => (
-                "unhealthy",
+                check_status(false),
                 Some(error.class.name().to_owned()),
                 Some(match error.status {
                     Some(status) => {
@@ -823,12 +859,15 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
 
     /// One real call against `deployment` now, outside the cooldown schedule: it takes no probe
     /// right and reports nothing to the breaker, so a manual check never changes routing. The
-    /// call is billed like a probe, to the system team of the deployment's owner.
+    /// call is billed like a probe, to the system team of the deployment's owner, and `audit`
+    /// commits with that settlement. A check whose settlement failed keeps its health check row
+    /// but has no audit row, and answers `Failed` (it was not accounted).
     pub async fn check_now(
         &self,
         deployment: DeploymentId,
-        requested_by: String,
+        audit: AuditEntry,
     ) -> Result<HealthCheckEntry, ManualCheckError> {
+        let requested_by = audit.actor_id.clone();
         let snapshot = self.services.snapshot.load();
         let price = price_version(&snapshot)
             .ok_or_else(|| ManualCheckError::Unprepared("no active price catalog".to_owned()))?;
@@ -845,14 +884,16 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             .await
             .map_err(ManualCheckError::Failed)?;
         let ran = self
-            .execute(&snapshot, &target, price, prepared, dispatch)
+            .execute(&snapshot, &target, price, prepared, dispatch, Some(audit))
             .await;
-        if let Err(reason) = &ran.ledger {
-            tracing::error!(event = EVENT, deployment = %deployment, %reason, "a manual check was not settled");
-        }
-        Ok(self
+        let entry = self
             .record(&target, &ran, CheckSource::Manual, Some(requested_by))
-            .await)
+            .await;
+        if let Err(reason) = ran.ledger {
+            tracing::error!(event = EVENT, deployment = %deployment, %reason, "a manual check was not settled");
+            return Err(ManualCheckError::Failed(reason));
+        }
+        Ok(entry)
     }
 }
 
@@ -860,9 +901,9 @@ impl<B: BillingRepo, T: SystemTeamRepo> DeploymentProbe for ActiveProbe<B, T> {
     fn check(
         &self,
         deployment: DeploymentId,
-        requested_by: String,
+        audit: AuditEntry,
     ) -> futures_util::future::BoxFuture<'_, Result<HealthCheckEntry, ManualCheckError>> {
-        Box::pin(self.check_now(deployment, requested_by))
+        Box::pin(self.check_now(deployment, audit))
     }
 }
 

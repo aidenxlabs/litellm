@@ -3,6 +3,7 @@
 //! Business-agnostic utilities shared across the workspace.
 
 pub mod compress;
+pub mod duration;
 pub mod envelope;
 pub mod error;
 pub mod framer;

@@ -8,12 +8,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use litellm_domain::credential::{WorkloadIdentityPayload, WorkloadProvider};
-use litellm_infra_cloud_auth::CloudIdentities;
 use litellm_infra_cloud_auth::token_http::TokenEgress;
 use litellm_infra_cloud_auth::workload_identity::{
     FederationRefusal, FederationTarget, federation_for,
 };
-use litellm_infra_http::{Egress, HttpClients, HttpConfig, TrustRoots, UrlPolicy};
+use litellm_infra_cloud_auth::{CloudAuthError, CloudIdentities};
+use litellm_infra_http::{HttpClients, HttpConfig, TargetScope, TrustRoots, UrlPolicy};
 use litellm_infra_providers_anthropic::PROVIDER_ID as ANTHROPIC_ID;
 use litellm_infra_providers_openai::OPENAI_ID;
 use rustls::ServerConfig;
@@ -193,7 +193,7 @@ impl FederationEndpoint {
         })
         .unwrap();
         let roots = TrustRoots::from_pem(self.ca_pem.as_bytes()).unwrap();
-        TokenEgress::new(clients, UrlPolicy::public_only(), Egress::Configured)
+        TokenEgress::new(clients, TargetScope::Platform(UrlPolicy::public_only()))
             .with_trust_roots(Arc::new(roots))
     }
 
@@ -353,27 +353,28 @@ async fn a_refused_exchange_fails_closed_and_the_error_carries_no_jwt() {
 fn an_incomplete_federation_or_a_relative_token_file_builds_no_identity() {
     let egress = TokenEgress::new(
         HttpClients::new(HttpConfig::default()).unwrap(),
-        UrlPolicy::public_only(),
-        Egress::Direct,
+        TargetScope::Platform(UrlPolicy::public_only()),
     );
     let identities = CloudIdentities::new();
-    assert!(
+    assert_eq!(
         identities
             .workload_identity(
                 &egress,
                 anthropic_target(" "),
                 &identity_file("incomplete.jwt")
             )
-            .is_err()
+            .unwrap_err(),
+        CloudAuthError::Token("the federation target is incomplete".to_owned())
     );
-    assert!(
+    assert_eq!(
         identities
             .workload_identity(
                 &egress,
                 anthropic_target("svac_1"),
                 std::path::Path::new("relative/identity.jwt"),
             )
-            .is_err()
+            .unwrap_err(),
+        CloudAuthError::Token("the identity token file must be an absolute path".to_owned())
     );
 }
 
@@ -475,6 +476,10 @@ fn a_deployment_of_another_provider_is_refused_the_federation() {
             "{provider}"
         );
     }
+    assert_eq!(
+        FederationRefusal::OtherProvider.reason(),
+        "the credential kind is not served by this provider"
+    );
 }
 
 #[test]
@@ -506,6 +511,10 @@ fn a_federation_missing_a_required_id_is_refused_as_incomplete() {
             Err(FederationRefusal::Incomplete)
         );
     }
+    assert_eq!(
+        FederationRefusal::Incomplete.reason(),
+        "a workload identity credential names an incomplete federation"
+    );
 }
 
 #[test]

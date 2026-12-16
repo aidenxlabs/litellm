@@ -1,5 +1,13 @@
 # Heroku Managed Inference (plan P5 Task 30, batch D1). Evidence: https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions (checked 2026-11-16, doc, not recorded) for POST /v1/chat/completions on the app's INFERENCE_URL, Bearer INFERENCE_KEY, the parameter table, tool_choice, the content types (text, image_url) and the usage fields. The base address is only known to the deployment (the add-on's INFERENCE_URL), so base_url_override = "required" pins none.
-# The reference flattens every content list to a string and drops non-text parts, the page lists image_url as a content type, so the hook flattens a list of text parts only and sends any list with another part as it is. The page documents no streamed usage, no error codes and no cap enforcement, so usage is estimated for streams, nothing settles at zero and a hard budget refuses. frequency_penalty and logprobs are accepted and ignored upstream and are not declared. temperature is documented as 0.0 to 1.0, a larger value is the upstream's 400. top_k and extended_thinking are the page's own parameters.
+# The reference flattens every content list to a string and drops non-text parts, the page lists image_url as a content type, so the hook flattens a list of text parts only and sends any list with another part as it is. The page documents no streamed usage and no error codes, so usage is estimated for streams and nothing settles at zero; the cap: matrix note below. frequency_penalty and logprobs are accepted and ignored upstream and are not declared. temperature is documented as 0.0 to 1.0, a larger value is the upstream's 400. top_k and extended_thinking are the page's own parameters.
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): K1 = https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions,
+# the max_completion_tokens row: "maximum tokens the model can generate before stopping (each token typically represents
+# around 4 characters of text)", "max value: 4096 for Haiku models, 8192 for Sonnet models", footnote "equivalent to
+# deprecated max_tokens parameter, only use one of these per request". "before stopping" describes the cap, but the page does not say
+# extended_thinking tokens count toward it (its budget_tokens row only says "must be >= 1024 and < max_tokens"), and the bound does not see extended_thinking ({"enabled": true}) as a reasoning
+# switch, so a thinking request would be bounded at a cap that may not hold: output_cap_enforced stays false (矩阵未核实,
+# (coordinator evidence rule, 2026-12-11: only a text saying generation stops at the cap, or a hard cap, proves enforcement)). Streamed usage, error statuses, a token count
+# endpoint and image token accounting are not on the page: stream_usage none, proven_zero empty, input context_window.
 schema_version = 1
 id = "heroku"
 display_name = "Heroku Managed Inference"

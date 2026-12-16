@@ -75,3 +75,56 @@ fn catalog_contradiction_excludes_and_silence_does_not() {
     ));
     assert!(catalog_serves(Some("anything"), &[], EndpointFamily::Files));
 }
+
+#[test]
+fn messages_responses_completion_and_video_families_follow_their_catalog_contract() {
+    let paths = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let cases: [(EndpointFamily, Option<&str>, &[&str], bool); 14] = [
+        (EndpointFamily::Messages, Some("chat"), &[], true),
+        (EndpointFamily::Messages, None, &["/v1/messages"], true),
+        (EndpointFamily::Messages, Some("embedding"), &[], false),
+        (EndpointFamily::Responses, Some("responses"), &[], true),
+        (EndpointFamily::Responses, Some("chat"), &[], true),
+        (
+            EndpointFamily::Responses,
+            None,
+            &["/v1/chat/completions"],
+            false,
+        ),
+        (EndpointFamily::Responses, None, &["/v1/responses"], true),
+        (
+            EndpointFamily::TextCompletion,
+            Some("completion"),
+            &[],
+            true,
+        ),
+        (
+            EndpointFamily::TextCompletion,
+            None,
+            &["/v1/completions"],
+            true,
+        ),
+        (
+            EndpointFamily::TextCompletion,
+            Some("embedding"),
+            &[],
+            false,
+        ),
+        (EndpointFamily::Video, Some("video_generation"), &[], true),
+        (EndpointFamily::Video, None, &["/v1/videos"], true),
+        (EndpointFamily::Video, Some("chat"), &[], false),
+        (
+            EndpointFamily::Video,
+            None,
+            &["/v1/images/generations"],
+            false,
+        ),
+    ];
+    for (family, mode, endpoints, expected) in cases {
+        assert_eq!(
+            catalog_serves(mode, &paths(endpoints), family),
+            expected,
+            "{mode:?} {endpoints:?}"
+        );
+    }
+}

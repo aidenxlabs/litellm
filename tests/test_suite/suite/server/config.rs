@@ -1,8 +1,7 @@
 use std::time::{Duration, Instant};
 
 use litellm_test_suite::server::{free_port, replace_file, run};
-use litellm_test_suite::{dist_dir, workspace_root};
-use serial_test::serial;
+use litellm_test_suite::{dist_dir, wait, workspace_root};
 
 use super::{Fixture, STARTUP, is_step, set, str_field};
 
@@ -18,8 +17,8 @@ pub(super) fn check_config(case: &str, text: &str) -> (Option<i32>, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_reports_errors_with_key_paths() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_check_config");
     let valid = toml::to_string(&fx.config()).unwrap();
     assert_eq!(check_config("server_check_config_valid", &valid).0, Some(0));
@@ -115,8 +114,107 @@ async fn check_config_reports_errors_with_key_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
+async fn cors_origin_wildcard_and_null_are_rejected_at_load() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_cors_origin_shape");
+    let cases = [
+        ("wildcard", "*"),
+        ("null", "null"),
+        ("path", "https://ok.example/app"),
+        ("trailing_slash", "https://ok.example/"),
+        ("query", "https://ok.example?k=v"),
+        ("userinfo", "https://u:p@ok.example"),
+        ("scheme", "ftp://ok.example"),
+    ];
+    for (name, origin) in cases {
+        for key in [
+            "server.inbound.data_plane_cors_origins",
+            "server.inbound.admin_cors_origins",
+        ] {
+            let mut config = fx.config();
+            set(
+                &mut config,
+                key,
+                toml::Value::Array(vec![toml::Value::String(origin.to_owned())]),
+            );
+            let (code, stderr) = check_config(
+                &format!("server_cors_origin_{name}"),
+                &toml::to_string(&config).unwrap(),
+            );
+            assert_eq!(code, Some(2), "{name} {key}: {stderr}");
+            assert!(stderr.contains(key), "{name} {key}: {stderr}");
+        }
+    }
+    let mut accepted = fx.config();
+    set(
+        &mut accepted,
+        "server.inbound.admin_cors_origins",
+        toml::Value::Array(vec![toml::Value::String(
+            "https://console.example:8443".to_owned(),
+        )]),
+    );
+    let (code, stderr) = check_config(
+        "server_cors_origin_accepted",
+        &toml::to_string(&accepted).unwrap(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// Design A.3.14 `disable_model_info_refresh`: a serving instance runs the model info loop (its
+/// first pass is reported at once under the loop's own label) unless `[providers]
+/// model_info_refresh = false` leaves the loop out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_info_loop_runs_by_default_and_model_info_refresh_false_leaves_it_out() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    const SERIES: &str = "litellm_background_loop_last_success_timestamp_seconds{loop=\"";
+    for (case, refresh) in [
+        ("server_model_info_refresh_on", true),
+        ("server_model_info_refresh_off", false),
+    ] {
+        let fx = Fixture::new(case);
+        let mut config = fx.config();
+        if !refresh {
+            set(
+                &mut config,
+                "providers.model_info_refresh",
+                toml::Value::Boolean(false),
+            );
+        }
+        let server = fx.spawn(case, &config, &[]);
+        server.wait_ready(STARTUP).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let loops = loop {
+            let (status, text) = server.get_metrics("/metrics", &[]).await.unwrap();
+            assert_eq!(status, 200, "{case}");
+            let loops: Vec<String> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix(SERIES))
+                .filter_map(|rest| rest.split_once('"'))
+                .map(|(name, _)| name.to_owned())
+                .collect();
+            let reported = |name: &str| loops.iter().any(|l| l == name);
+            let settled =
+                reported("instance_heartbeat") && (!refresh || reported("model_info_refresh"));
+            if settled || Instant::now() >= deadline {
+                break loops;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        assert!(
+            loops.iter().any(|l| l == "instance_heartbeat"),
+            "{case}: the instance reports its loops: {loops:?}"
+        );
+        assert_eq!(
+            loops.iter().any(|l| l == "model_info_refresh"),
+            refresh,
+            "{case}: {loops:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn catalog_refresh_is_disabled_by_default() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_catalog_default");
     let server = fx.spawn("server_catalog_default", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -142,8 +240,8 @@ async fn catalog_refresh_is_disabled_by_default() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn log_level_hot_reload_and_restart_required_warning() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_hot_reload");
     let server = fx.spawn("server_hot_reload", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -171,7 +269,15 @@ async fn log_level_hot_reload_and_restart_required_warning() {
         .await
         .unwrap();
     // Debug output (including third-party crates) carries no secret either.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    wait::holds_for(
+        "no secret in the debug output",
+        Duration::from_secs(2),
+        || {
+            let output = server.output_text();
+            std::future::ready(!output.contains(&fx.kek) && !output.contains(&fx.pg_password))
+        },
+    )
+    .await;
     let output = server.output_text();
     assert!(
         !output.contains(&fx.kek),
@@ -234,8 +340,8 @@ fn with(fx: &Fixture, path: &str, value: toml::Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_never_echoes_a_mistyped_value() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_no_echo");
     let secret = pasted_secret();
     // A string where a list, a mode, a duration and a number belong: each type or format
@@ -263,8 +369,8 @@ async fn check_config_never_echoes_a_mistyped_value() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_with_a_mistyped_secret_exits_2_without_echoing_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_no_echo_start");
     let secret = pasted_secret();
     let mut config = fx.config();
@@ -291,8 +397,8 @@ async fn startup_with_a_mistyped_secret_exits_2_without_echoing_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn hot_reload_failure_never_echoes_a_mistyped_value() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_reload_no_echo");
     let server = fx.spawn("server_reload_no_echo", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -306,7 +412,7 @@ async fn hot_reload_failure_never_echoes_a_mistyped_value() {
     };
     for (n, key) in ["redis.urls", "redis.mode"].into_iter().enumerate() {
         let text = with(&fx, key, toml::Value::String(secret.clone()));
-        // `listen` is rewritten by the spawn helper; keep the running port so only `key` is wrong.
+        // `listen` is set by the spawn helper (port 0); keep the running value so only `key` is wrong.
         let mut config: toml::Table = toml::from_str(&text).unwrap();
         let running: toml::Table =
             toml::from_str(&std::fs::read_to_string(server.config_path()).unwrap()).unwrap();
@@ -340,8 +446,8 @@ async fn hot_reload_failure_never_echoes_a_mistyped_value() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_rejects_malformed_connection_urls() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_urls");
     let cases = [
         (
@@ -400,8 +506,8 @@ async fn check_config_rejects_malformed_connection_urls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_enforces_interval_ordering() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_intervals");
     for (n, (settings, key)) in [
         (
@@ -437,8 +543,8 @@ async fn check_config_enforces_interval_ordering() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn trusted_proxies_bounds() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_trusted_proxies");
     let key = "server.trusted_proxies.xff_hops";
     for hops in [0, 9] {
@@ -474,8 +580,8 @@ async fn trusted_proxies_bounds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_validates_the_org_egress_switch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_egress");
     let key = "http.egress.org_hostname_targets_behind_proxy";
     let refuse = toml::Value::String("refuse".to_owned());
@@ -508,8 +614,8 @@ async fn check_config_validates_the_org_egress_switch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_bounds_the_guardrail_keys() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_guardrails");
     for (key, value) in [
         ("guardrails.output_chars_per_token", 0),
@@ -554,8 +660,8 @@ async fn check_config_bounds_the_guardrail_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_reads_the_global_no_log_switch_as_a_boolean() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_no_log_switch");
     let mut valid = fx.config();
     set(
@@ -579,8 +685,8 @@ async fn check_config_reads_the_global_no_log_switch_as_a_boolean() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn body_retention_cap_is_configurable_and_at_least_one_day() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_body_retention_cap");
     let mut ok = fx.config();
     set(
@@ -612,8 +718,8 @@ async fn body_retention_cap_is_configurable_and_at_least_one_day() {
 
 /// Ruling 130: the telemetry report retention keeps at least one day; zero is refused at load.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn telemetry_report_retention_of_zero_days_is_refused_naming_the_key() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_telemetry_report_retention");
     let mut config = fx.config();
     set(
@@ -633,9 +739,9 @@ async fn telemetry_report_retention_of_zero_days_is_refused_naming_the_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn smart_router_retention_is_at_least_one_day_and_the_marker_retention_covers_the_event_log()
 {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_smart_router_retention");
     for (case, key, value) in [
         ("baseline_zero", "retention.autorouter_baseline_days", 0),
@@ -669,8 +775,8 @@ async fn smart_router_retention_is_at_least_one_day_and_the_marker_retention_cov
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn smart_routing_durations_are_bounded() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_smart_routing_bounds");
     for (case, key, value) in [
         ("query_zero", "smart_routing.semantic_query_timeout", "0s"),
@@ -732,8 +838,8 @@ fn cache_config(case: &str, edit: impl Fn(&mut toml::Table)) -> (Option<i32>, St
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn semantic_cache_section_needs_its_backend_settings() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let ok = |case: &str, edit: &dyn Fn(&mut toml::Table)| cache_config(case, edit);
     let (code, stderr) = ok("server_cache_semantic_redis", &|c| {
         set_text(c, "cache.semantic.backend", "redis")
@@ -779,8 +885,8 @@ async fn semantic_cache_section_needs_its_backend_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn object_cache_section_validates_bucket_region_and_credentials() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let s3 = |c: &mut toml::Table| {
         set_text(c, "cache.object.backend", "s3");
         set_text(
@@ -885,8 +991,8 @@ async fn object_cache_section_validates_bucket_region_and_credentials() {
 /// size or interval out of range, or the section beside an object store L2, is refused rather
 /// than clamped.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn redis_batch_section_is_refused_out_of_range_and_beside_an_object_l2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (code, stderr) = cache_config("server_cache_redis_batch_defaults", |c| {
         set(
             c,
@@ -953,8 +1059,8 @@ async fn redis_batch_section_is_refused_out_of_range_and_beside_an_object_l2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn semantic_payload_cap_and_flush_bounds_are_validated() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let qdrant = |c: &mut toml::Table| {
         set_text(c, "cache.semantic.backend", "qdrant");
         set_text(
@@ -1034,8 +1140,8 @@ async fn semantic_payload_cap_and_flush_bounds_are_validated() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ui_plugins_section_accepts_its_bounds_and_refuses_values_outside_them() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_check_config_ui_plugins");
     let text = |key: &str, value: toml::Value| {
         let mut config = fx.config();
@@ -1086,8 +1192,8 @@ async fn ui_plugins_section_accepts_its_bounds_and_refuses_values_outside_them()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_health_reference_must_belong_to_the_backend_of_its_section() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_check_config_health_reference");
     let with_vault = |reference: &str| {
         let mut config = fx.config();
@@ -1125,8 +1231,8 @@ async fn a_health_reference_must_belong_to_the_backend_of_its_section() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn claude_code_telemetry_cap_is_configurable_and_never_zero() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_claude_code_telemetry_cap");
     let (code, stderr) = check_config(
         "server_claude_code_telemetry_cap_ok",
@@ -1153,8 +1259,8 @@ async fn claude_code_telemetry_cap_is_configurable_and_never_zero() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn beta_headers_private_networks_are_empty_by_default_and_never_metadata_ranges() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_beta_headers_cidrs");
     let cidrs = |ranges: &[&str]| {
         toml::Value::Array(
@@ -1200,8 +1306,8 @@ async fn beta_headers_private_networks_are_empty_by_default_and_never_metadata_r
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_bounds_the_cli_login_key_lifetime() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_check_config_cli_ttl");
     let case = |name: &str, value: Option<&str>| {
         let mut config = fx.config();
@@ -1227,9 +1333,209 @@ async fn check_config_bounds_the_cli_login_key_lifetime() {
     }
 }
 
+/// Ruling 262: `[keys] max_duration` is a positive whole number of seconds; unset, there is no
+/// platform cap.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
+async fn check_config_bounds_the_key_max_duration() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_key_max_duration");
+    let case = |name: &str, value: Option<&str>| {
+        let mut config = fx.config();
+        if let Some(value) = value {
+            set(
+                &mut config,
+                "keys.max_duration",
+                toml::Value::String(value.to_owned()),
+            );
+        }
+        check_config(
+            &format!("server_check_config_key_max_duration_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    assert_eq!(case("unset", None).0, Some(0));
+    assert_eq!(case("ninety_days", Some("90d")).0, Some(0));
+    for (name, value) in [("zero", "0s"), ("fraction", "1500ms"), ("garbage", "soon")] {
+        let (code, stderr) = case(name, Some(value));
+        assert_eq!(code, Some(2), "{value}: {stderr}");
+        assert!(stderr.contains("keys.max_duration"), "{stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_config_refuses_a_key_name_pattern_that_does_not_compile() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_key_name_pattern");
+    let case = |name: &str, value: &str| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "keys.name_pattern",
+            toml::Value::String(value.to_owned()),
+        );
+        check_config(
+            &format!("server_check_config_key_name_pattern_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    let (code, stderr) = case("valid", "team-[a-z0-9-]+");
+    assert_eq!(code, Some(0), "{stderr}");
+    for (name, value) in [("empty", ""), ("unclosed", "("), ("lookahead", "(?=a)a")] {
+        let (code, stderr) = case(name, value);
+        assert_eq!(code, Some(2), "{value}: {stderr}");
+        assert!(stderr.contains("keys.name_pattern"), "{stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_config_refuses_an_unknown_mcp_submission_required_field() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_mcp_required");
+    let case = |name: &str, fields: &[&str]| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "mcp.submission_required_fields",
+            toml::Value::Array(
+                fields
+                    .iter()
+                    .map(|field| toml::Value::String((*field).to_owned()))
+                    .collect(),
+            ),
+        );
+        check_config(
+            &format!("server_check_config_mcp_required_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    let (code, stderr) = case("known", &["alias", "auth", "url"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stderr) = case("unknown", &["alias", "description"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("mcp.submission_required_fields"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_config_refuses_an_invalid_request_tag_mapping() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_tag_mappings");
+    let case = |name: &str, rule: toml::Value| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "inference.request_tag_mappings",
+            toml::Value::Array(vec![rule]),
+        );
+        check_config(
+            &format!("server_check_config_tag_mappings_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    let rule = |text: &str| toml::Value::Table(toml::from_str(text).unwrap());
+    let (code, stderr) = case(
+        "exact",
+        rule("key = \"team\"\nvalue = \"core\"\ntag = \"core-team\"\nrequired = true"),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stderr) = case("prefix", rule("key = \"team\"\ntag_prefix = \"team-\""));
+    assert_eq!(code, Some(0), "{stderr}");
+    for (name, text) in [
+        (
+            "both",
+            "key = \"team\"\nvalue = \"core\"\ntag = \"t\"\ntag_prefix = \"p-\"",
+        ),
+        ("no_tag", "key = \"team\"\nvalue = \"core\""),
+        ("bad_key", "key = \"bad key\"\ntag_prefix = \"p-\""),
+        (
+            "unknown_field",
+            "key = \"team\"\ntag_prefix = \"p-\"\nheader = \"x-team\"",
+        ),
+    ] {
+        let (code, stderr) = case(name, rule(text));
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+        assert!(
+            stderr.contains("inference.request_tag_mappings"),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_config_bounds_the_upstream_response_cap_without_clamping() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_response_cap");
+    let case = |name: &str, mb: i64| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "providers.max_response_size_mb",
+            toml::Value::Integer(mb),
+        );
+        check_config(
+            &format!("server_check_config_response_cap_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for (name, mb) in [("floor", 1), ("default", 64), ("ceiling", 256)] {
+        let (code, stderr) = case(name, mb);
+        assert_eq!(code, Some(0), "{mb}: {stderr}");
+    }
+    for (name, mb) in [("zero", 0), ("above", 257), ("negative", -1)] {
+        let (code, stderr) = case(name, mb);
+        assert_eq!(code, Some(2), "{mb}: {stderr}");
+        assert!(
+            stderr.contains("providers.max_response_size_mb"),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_config_bounds_the_context_management_summary_cap_without_clamping() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_check_config_summary_cap");
+    let case = |name: &str, tokens: i64| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "inference.context_management.summary_max_tokens",
+            toml::Value::Integer(tokens),
+        );
+        set(
+            &mut config,
+            "inference.context_management.summary_model",
+            toml::Value::String("summarizer".to_owned()),
+        );
+        set(
+            &mut config,
+            "inference.messages_safeguards.classifier_model",
+            toml::Value::String("classifier".to_owned()),
+        );
+        check_config(
+            &format!("server_check_config_summary_cap_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for (name, tokens) in [("floor", 1), ("default", 4096), ("ceiling", 32_768)] {
+        let (code, stderr) = case(name, tokens);
+        assert_eq!(code, Some(0), "{tokens}: {stderr}");
+    }
+    for (name, tokens) in [("zero", 0), ("above", 32_769)] {
+        let (code, stderr) = case(name, tokens);
+        assert_eq!(code, Some(2), "{tokens}: {stderr}");
+        assert!(
+            stderr.contains("inference.context_management.summary_max_tokens"),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn price_catalog_private_networks_never_overlap_metadata_ranges() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_catalog_cidrs");
     let enabled = |ranges: &[&str]| {
         let mut config = fx.config();
@@ -1268,8 +1574,8 @@ async fn price_catalog_private_networks_never_overlap_metadata_ranges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_accepts_only_supervised_task_names_for_the_fault_hook() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_check_config_fault_hook");
     let case = |name: &str, value: &str| {
         let mut config = fx.config();
@@ -1290,8 +1596,8 @@ async fn check_config_accepts_only_supervised_task_names_for_the_fault_hook() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn lease_ttl_above_the_reconciliation_sla_is_refused_and_equal_to_it_is_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_lease_ttl_cap");
     let case = |name: &str, lease_ttl: &str, sla: &str| {
         let mut config = fx.config();
@@ -1325,8 +1631,8 @@ async fn lease_ttl_above_the_reconciliation_sla_is_refused_and_equal_to_it_is_ac
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn reconciliation_sla_above_1200_months_is_refused_and_1200_months_is_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_config_reconciliation_sla_cap");
     let case = |name: &str, sla: &str| {
         let mut config = fx.config();
@@ -1354,5 +1660,232 @@ async fn reconciliation_sla_above_1200_months_is_refused_and_1200_months_is_acce
             "{name}: {stderr}"
         );
         assert!(!stderr.contains(sla), "{name}: {stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_body_timeout_outside_one_to_sixty_seconds_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_public_body_timeout");
+    let case = |name: &str, timeout: &str| {
+        let mut config = fx.config();
+        set(
+            &mut config,
+            "server.inbound.public_body_timeout",
+            toml::Value::String(timeout.to_owned()),
+        );
+        check_config(
+            &format!("server_config_public_body_timeout_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for (name, timeout) in [("min", "1s"), ("max", "60s")] {
+        let (code, stderr) = case(name, timeout);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+    }
+    for (name, timeout) in [("below", "500ms"), ("above", "61s")] {
+        let (code, stderr) = case(name, timeout);
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+        assert!(
+            stderr.contains("server.inbound.public_body_timeout"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            stderr.contains("must be between 1s and 60s"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_per_minute_budgets_outside_one_to_100000_are_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_oauth_budgets");
+    let case = |name: &str, key: &str, value: i64| {
+        let mut config = fx.config();
+        set(&mut config, key, toml::Value::Integer(value));
+        check_config(
+            &format!("server_config_oauth_budgets_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for key in ["oauth.routes_per_minute", "oauth.register_per_minute"] {
+        let short = key.rsplit('.').next().unwrap();
+        for value in [1, 100_000] {
+            let (code, stderr) = case(&format!("{short}_{value}"), key, value);
+            assert_eq!(code, Some(0), "{key}={value}: {stderr}");
+        }
+        for value in [0, 100_001] {
+            let (code, stderr) = case(&format!("{short}_bad_{value}"), key, value);
+            assert_eq!(code, Some(2), "{key}={value}: {stderr}");
+            assert!(stderr.contains(key), "{key}={value}: {stderr}");
+            assert!(
+                stderr.contains("must be between 1 and 100000"),
+                "{key}={value}: {stderr}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_file_line_limit_outside_one_to_50000_is_refused_never_clamped() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_batch_lines");
+    let key = "uploads.max_batch_file_records";
+    let case = |name: &str, value: i64| {
+        let mut config = fx.config();
+        set(&mut config, key, toml::Value::Integer(value));
+        check_config(
+            &format!("server_config_batch_lines_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for value in [1, 50_000] {
+        let (code, stderr) = case(&value.to_string(), value);
+        assert_eq!(code, Some(0), "{value}: {stderr}");
+    }
+    for value in [0, 50_001] {
+        let (code, stderr) = case(&format!("bad_{value}"), value);
+        assert_eq!(code, Some(2), "{value}: {stderr}");
+        assert!(stderr.contains(key), "{value}: {stderr}");
+        assert!(
+            stderr.contains("must be between 1 and 50000"),
+            "{value}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_use_limits_outside_their_range_are_refused_never_clamped() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_file_uses");
+    let case = |name: &str, key: &str, value: i64| {
+        let mut config = fx.config();
+        set(&mut config, key, toml::Value::Integer(value));
+        check_config(
+            &format!("server_config_file_uses_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for (key, max) in [
+        ("uploads.max_batch_file_uploads_per_day", 1_000_000),
+        ("uploads.max_file_downloads_per_minute", 100_000),
+    ] {
+        let short = key.rsplit('.').next().unwrap();
+        for value in [1, max] {
+            let (code, stderr) = case(&format!("{short}_{value}"), key, value);
+            assert_eq!(code, Some(0), "{key}={value}: {stderr}");
+        }
+        for value in [0, max + 1] {
+            let (code, stderr) = case(&format!("{short}_bad_{value}"), key, value);
+            assert_eq!(code, Some(2), "{key}={value}: {stderr}");
+            assert!(stderr.contains(key), "{key}={value}: {stderr}");
+            assert!(
+                stderr.contains(&format!("must be between 1 and {max}")),
+                "{key}={value}: {stderr}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_async_job_cap_outside_its_range_is_refused_never_clamped() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_async_pending");
+    let key = "jobs.async_pending_per_org";
+    let case = |name: &str, value: i64| {
+        let mut config = fx.config();
+        set(&mut config, key, toml::Value::Integer(value));
+        check_config(
+            &format!("server_config_async_pending_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    for value in [1, 1_000_000] {
+        let (code, stderr) = case(&value.to_string(), value);
+        assert_eq!(code, Some(0), "{key}={value}: {stderr}");
+    }
+    for value in [0, 1_000_001] {
+        let (code, stderr) = case(&format!("bad_{value}"), value);
+        assert_eq!(code, Some(2), "{key}={value}: {stderr}");
+        assert!(stderr.contains(key), "{key}={value}: {stderr}");
+        assert!(
+            stderr.contains("must be between 1 and 1000000"),
+            "{key}={value}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passthrough_body_ceiling_outside_its_range_or_below_the_route_default_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_passthrough_ceiling");
+    let case = |name: &str, edits: &[(&str, i64)]| {
+        let mut config = fx.config();
+        for (key, value) in edits {
+            set(&mut config, key, toml::Value::Integer(*value));
+        }
+        check_config(
+            &format!("server_config_passthrough_ceiling_{name}"),
+            &toml::to_string(&config).unwrap(),
+        )
+    };
+    const MIB: i64 = 1024 * 1024;
+    let ceiling = "passthrough.max_body_limit_bytes";
+    for (name, value) in [("min", 32 * MIB), ("max", 4096 * MIB)] {
+        let (code, stderr) = case(name, &[(ceiling, value)]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+    }
+    let (code, stderr) = case(
+        "small_route",
+        &[(ceiling, MIB), ("uploads.file_bytes.passthrough", MIB)],
+    );
+    assert_eq!(code, Some(0), "1 MiB is the floor: {stderr}");
+    for (name, value, reason) in [
+        ("above", 4096 * MIB + 1, "must be between 1 MiB and 4 GiB"),
+        (
+            "below_route",
+            16 * MIB,
+            "must not be below uploads.file_bytes.passthrough",
+        ),
+    ] {
+        let (code, stderr) = case(name, &[(ceiling, value)]);
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+        assert!(stderr.contains(ceiling), "{name}: {stderr}");
+        assert!(stderr.contains(reason), "{name}: {stderr}");
+    }
+}
+
+/// Ruling 186: `[admin.required_capacity]` (old `enforce_rpm_tpm_on_model_add`) loads its three
+/// entries and refuses an unknown field or a field name that is not `rpm` or `tpm`.
+#[tokio::test(flavor = "multi_thread")]
+async fn required_capacity_loads_its_entries_and_refuses_unknown_fields_or_names() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_config_required_capacity");
+    let rule = |text: &str| toml::Value::Table(toml::from_str::<toml::Table>(text).unwrap());
+    let (code, stderr) = check_config(
+        "server_config_required_capacity_ok",
+        &with(
+            &fx,
+            "admin.required_capacity",
+            rule(
+                "default = [\"rpm\"]\nproviders = { ollama = [] }\nmodels = { \"gpt-*\" = [\"tpm\"] }",
+            ),
+        ),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    for (n, text) in ["defaults = [\"rpm\"]", "default = [\"rpd\"]"]
+        .into_iter()
+        .enumerate()
+    {
+        let (code, stderr) = check_config(
+            &format!("server_config_required_capacity_bad_{n}"),
+            &with(&fx, "admin.required_capacity", rule(text)),
+        );
+        assert_eq!(code, Some(2), "{text}: {stderr}");
+        assert!(
+            stderr.contains("admin.required_capacity"),
+            "{text}: {stderr}"
+        );
     }
 }

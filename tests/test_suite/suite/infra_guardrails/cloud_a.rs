@@ -21,6 +21,7 @@ use litellm_ports::guardrail::{
     GuardrailCx, GuardrailDriver, ModelCallError, ModelCallReply, ModelCallRequest, ModelCaller,
     ResolvedGuardrail, UnitMeter,
 };
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{
     Behavior, FakeGuardrailVendor, LoopbackEgressProvider,
 };
@@ -69,6 +70,13 @@ pub(super) fn guardrail(config: Value, secrets: &[(&str, &str)]) -> ResolvedGuar
 
 pub(super) fn static_keys() -> Vec<(&'static str, &'static str)> {
     vec![("access_key_id", ACCESS), ("secret_access_key", SECRET)]
+}
+
+/// What `validate` returns when the configuration field at `path` is refused.
+pub(super) fn refused(path: &str) -> Result<(), ConfigError> {
+    Err(ConfigError::InvalidField {
+        path: path.to_owned(),
+    })
 }
 
 pub(super) async fn run(
@@ -463,7 +471,11 @@ async fn a_chunk_bound_outside_the_allowed_range_is_refused() {
         let mut config = bedrock_config(&vendor);
         config["max_chunk_chars"] = bad.clone();
         let cfg = guardrail(config, &static_keys());
-        assert!(BedrockDriver::new().validate(&cfg).await.is_err(), "{bad}");
+        assert_eq!(
+            BedrockDriver::new().validate(&cfg).await,
+            refused("max_chunk_chars"),
+            "{bad}"
+        );
     }
 }
 

@@ -30,8 +30,19 @@ use litellm_domain::usage::detail::UsageDetail;
 use litellm_domain::usage::event::{ErrorClass, Timeline, TraceRef};
 
 use crate::async_jobs::{NewAsyncJob, NewDerivedResource, StreamedRun};
+use crate::audit::AuditEntry;
 use crate::jobs::{JobError, LeaderLease};
 use crate::responses::{ConversationRecord, NewResponseRow, ResponseRecord, SealedBytes};
+
+/// The deployment an operation admitted before routing was routed to (ruling 232): its dispatch
+/// writes the deployment and provider onto the operation, so the usage event and the rollups
+/// name them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutedOp {
+    pub op: OperationId,
+    pub deployment: DeploymentId,
+    pub provider: String,
+}
 
 /// The idempotency key of one operation: `(request_id, attempt_index, part_index, slot)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +146,13 @@ pub enum AdmitEffect {
         quotas: Vec<EnqueuedQuota>,
         tokens: u64,
     },
+    /// Holds one of the organization's pending async job slots for the job-creating operation
+    /// (design §8.7.1 积压隔离, ruling 212): under the organization's lock, its `async_pending`
+    /// operations and the job creations admitted but not yet handed off (`reserved` or
+    /// `dispatched` operations holding a slot) must stay below `cap`, else the admission is
+    /// refused. Runs last among the effects of an admission. A replayed admission finds its slot
+    /// and takes no second one.
+    ReserveAsyncPending { cap: u64 },
 }
 
 /// A scope (a key or a team) and the tokens it may have queued in batches at once.
@@ -163,6 +181,7 @@ pub enum AdmitEffectResult {
     BoundsVerified,
     EnqueuedReserved,
     EventControlsStored,
+    AsyncPendingReserved,
 }
 
 /// Why an [`AdmitEffect`] refused the admission. Every cause of `ParentNotFound` reads the same
@@ -180,6 +199,9 @@ pub enum EffectError {
     /// The batch would take `scope` over its cap of queued tokens.
     #[error("enqueued token limit exceeded for {scope}")]
     EnqueuedExceeded { scope: LimitScope, cap: u64 },
+    /// `org` already has `cap` async jobs pending or being created.
+    #[error("pending async job limit exceeded for organization {org}")]
+    AsyncPendingExceeded { org: OrgId, cap: u64 },
 }
 
 /// A write the settlement transaction makes together with the operations' transitions (design
@@ -235,6 +257,14 @@ pub enum SettleEffect {
     /// Releases the tokens `op` reserved against the queued-token quotas. Idempotent: an operation
     /// without a reservation, or one already released, changes nothing.
     ReleaseEnqueued { op: OperationId },
+    /// Writes the audit row of the audited call `op` (a manual health check) and its
+    /// `admin_audit` outbox event in the settlement transaction, so the row commits exactly when
+    /// the call's charge does (design §8.7: 管理写操作审计也写入各自业务事务; ruling 145 C3). A
+    /// repeated settlement finds the row by its id and writes nothing.
+    RecordAudit {
+        op: OperationId,
+        audit: Box<AuditEntry>,
+    },
 }
 
 /// Why a job that was still being polled stops settling by itself.
@@ -390,6 +420,16 @@ pub enum BillingError {
     Fenced(JobError),
     #[error("persistence error: {0}")]
     Persistence(String),
+    /// The `COMMIT` of a dispatch was sent and its acknowledgement was lost: the operations may
+    /// or may not have moved to dispatched. The caller reads them back by operation id
+    /// ([`BillingRepo::dispatch_read_back`]) before acting (§8.7: 提交结果不明时先按
+    /// operation_id 查询权威状态).
+    #[error("commit not confirmed: {0}")]
+    CommitUnconfirmed(String),
+    /// A manual take-over found the operation's worker facts no longer as the resolution judged
+    /// them (ruling 211, audit B6); nothing was written, the resolution must judge again.
+    #[error("the worker facts of the operation changed after they were judged")]
+    WorkerFactsChanged,
 }
 
 /// A reserved or dispatched operation whose lease expired, as claimed by recovery (D8).
@@ -453,6 +493,10 @@ pub struct EventMeta {
     /// The agents the call is attributed to (design §8.23.7); `None` for a call that is not an
     /// agent call.
     pub agent: Option<litellm_domain::usage::event::AgentAttribution>,
+    /// The saving of a user turn a complexity router routed, against its savings baseline
+    /// (design §8.24.7): the `baseline_cost` and `saved_spend` columns, both `None` when it is
+    /// not estimated.
+    pub savings: Option<litellm_domain::smart_routing::savings_baseline::Savings>,
 }
 
 /// Why a settlement settles at the operation's admitted reservation instead of its priced cost.
@@ -568,6 +612,32 @@ pub enum AdmissionAlert {
     /// D34: `instance` judges `fail_open` rate limits with its own counters while Redis is
     /// unavailable; kind `ops`.
     RateLimitDegraded { instance: InstanceId },
+    /// E-T21-4 (ruling 216): `instance` could not give back a rate-limit reservation
+    /// (`Compensate`) or a concurrency permit (`Release`) that admission had to return; the
+    /// counter recovers only when its window or lease expires. Kind `ops`, alert type
+    /// `rate_limit_compensation_failed`.
+    RateLimitCompensationFailed {
+        instance: InstanceId,
+        step: CompensationStep,
+    },
+}
+
+/// The limiter step whose failure raised [`AdmissionAlert::RateLimitCompensationFailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CompensationStep {
+    /// Giving back the reservations of a request that was refused or abandoned.
+    Compensate,
+    /// Returning a concurrency permit.
+    Release,
+}
+
+impl CompensationStep {
+    pub fn name(self) -> &'static str {
+        match self {
+            CompensationStep::Compensate => "compensate",
+            CompensationStep::Release => "release",
+        }
+    }
 }
 
 /// Who an operation is billed to, as stored on its row: the target of an authorization on it.
@@ -589,12 +659,31 @@ pub trait BillingRepo: Send + Sync {
     fn admit(&self, b: AdmissionBatch)
     -> impl Future<Output = Result<Admitted, AdmitError>> + Send;
 
-    /// Moves reserved operations to dispatched under one new lease of `owner`.
+    /// Moves reserved operations to dispatched under one new lease of `owner`. A `COMMIT` whose
+    /// acknowledgement was lost is [`BillingError::CommitUnconfirmed`]; any other failure means
+    /// nothing was dispatched.
+    /// `routed` names the deployment each operation admitted before routing went to (ruling
+    /// 232); the same transaction writes it onto the operation, whose row keeps a deployment it
+    /// already has. A routed operation that is not among `ops` is `InvalidBatch`.
     fn dispatch(
         &self,
         ops: &[OperationId],
         owner: InstanceId,
+        routed: &[RoutedOp],
     ) -> impl Future<Output = Result<Dispatched, BillingError>> + Send;
+
+    /// Reads back, by operation id, what a dispatch of `ops` by `owner` whose commit was not
+    /// confirmed left: `Some` with the lease when every operation is dispatched under one lease
+    /// of `owner` (the commit happened), `None` when every operation is still reserved (it did
+    /// not). Any other state is `InvalidTransition` from that state (a reserved operation
+    /// recovery already cancelled reads as `cancelled`); a missing operation is `NotFound`.
+    /// One statement that writes nothing; it waits for a dispatch transaction still open on the
+    /// operations to end before reading them.
+    fn dispatch_read_back(
+        &self,
+        ops: &[OperationId],
+        owner: InstanceId,
+    ) -> impl Future<Output = Result<Option<Dispatched>, BillingError>> + Send;
 
     /// Applies the settlement events (`CacheHitSettle`, `SettleNotInvoked`, `Settle` with any
     /// basis); a final operation reports its existing result.
@@ -705,7 +794,10 @@ pub trait BillingRepo: Send + Sync {
     fn accrue(&self, a: Accrual) -> impl Future<Output = Result<Settled, BillingError>> + Send;
 
     /// Settles an uncertain operation on late evidence (`Authoritative` or `PartialEvidence`);
-    /// fenced by the evidence, not by a lease generation.
+    /// fenced by the evidence, not by a lease generation. `settle_at_reservation` is the item's
+    /// [`SettleItem::settle_at_reservation`]: late evidence whose usage could not all be read
+    /// settles at the reservation like a timely settlement (audit B3, user rulings 39/42), never
+    /// at the partial sum of what could be read.
     fn submit_evidence(
         &self,
         op: OperationId,
@@ -713,15 +805,21 @@ pub trait BillingRepo: Send + Sync {
         detail: UsageDetail,
         cost: CostBreakdown,
         evidence: serde_json::Value,
+        settle_at_reservation: Option<ReservationReason>,
     ) -> impl Future<Output = Result<SettleOutcome, BillingError>> + Send;
 
     /// Takes over the lease of an operation the domain lets be taken over (`billing::take_over`:
     /// an uncertain one in P2) for `owner` (generation + 1), fencing every later write of the
-    /// previous holder (§8.7.1); a refused take-over writes nothing.
+    /// previous holder (§8.7.1); a refused take-over writes nothing. `judged` are the worker facts
+    /// the manual resolution proved the previous worker gone on (§8.7 D8): under the operation's
+    /// lock they must still be the operation's, or the take-over is refused as
+    /// [`BillingError::WorkerFactsChanged`] (a write of the old generation, or another take-over,
+    /// came in after the check).
     fn take_over(
         &self,
         op: OperationId,
         owner: InstanceId,
+        judged: &crate::billing_ops::WorkerFacts,
     ) -> impl Future<Output = Result<Lease, BillingError>> + Send;
 
     /// Settles an uncertain operation at the manually verified amount: a `billing_resolutions`
@@ -765,11 +863,15 @@ pub trait BillingRepo: Send + Sync {
         &self,
     ) -> impl Future<Output = Result<BTreeSet<DeploymentId>, BillingError>> + Send;
 
-    /// Lifts a deployment's contract pause, with the audit record; no pause is a no-op.
+    /// Lifts a deployment's contract pause, with the audit record; no pause is a no-op. With
+    /// `idem` the claim and the completed record ride in the same transaction: a retry of the
+    /// same request changes nothing and answers `Ok`, the same key with another request is
+    /// `BillingError::IdempotencyMismatch`.
     fn clear_contract_pause(
         &self,
         deployment: DeploymentId,
         actor: UserId,
+        idem: Option<&crate::idempotency::IdempotencyKey>,
     ) -> impl Future<Output = Result<(), BillingError>> + Send;
 
     /// Who `op` is billed to.

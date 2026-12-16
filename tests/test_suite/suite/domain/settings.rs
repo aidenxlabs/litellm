@@ -1,23 +1,13 @@
 //! Typed settings namespaces and branding image checks (plan P10 Task 33; design §8.11.9).
 
 use litellm_domain::admin::settings::{
-    AssetRefusal, HubSettings, ImageKind, MAX_ASSET_BYTES, ObservabilitySettings, PricingSettings,
+    AssetRefusal, HubSettings, ImageKind, MAX_ASSET_BYTES, ObservabilitySettings,
     ReleaseCheckSettings, UiSettings, check_asset,
 };
 use serde_json::json;
 
 #[test]
 fn each_namespace_rejects_unknown_fields_and_validates_bounds() {
-    assert!(
-        serde_json::from_value::<PricingSettings>(json!({"block_requests_without_pricing": true}))
-            .is_ok()
-    );
-    assert!(
-        serde_json::from_value::<PricingSettings>(
-            json!({"block_requests_without_pricing": true, "x": 1})
-        )
-        .is_err()
-    );
     assert!(
         serde_json::from_value::<ObservabilitySettings>(
             json!({"trace_url_template": null, "extra": 1})
@@ -171,8 +161,9 @@ fn routing_request_logging_and_websearch_shapes_refuse_unknown_keys_and_bad_boun
     assert!(on.validate().is_err(), "enabled needs a search tool");
     let ok = WebsearchInterceptionSettings {
         enabled: true,
-        enabled_providers: vec!["openai".into()],
+        enabled_providers: Some(vec!["openai".into()]),
         search_tool_name: Some("web".into()),
+        max_agentic_loops: None,
     };
     assert!(ok.validate().is_ok());
 }
@@ -250,4 +241,153 @@ fn team_defaults_stay_inside_the_organization_and_user_defaults_are_never_admini
         assert!(role(refused).is_err(), "{refused}");
     }
     assert_eq!(TenantDefaultsUser::default().role(), Ok(None));
+}
+
+#[test]
+fn a_team_default_with_an_invalid_limit_policy_is_refused() {
+    use litellm_domain::admin::settings::{SettingsError, TenantDefaultsTeam};
+    use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy};
+    use litellm_domain::money::Money;
+    use rust_decimal::Decimal;
+
+    let soft_above_hard = LimitPolicy {
+        budget: Some(Budget {
+            hard_limit: Some(Money::new(Decimal::new(10, 0))),
+            soft_limit: Some(Money::new(Decimal::new(20, 0))),
+            period: BudgetPeriod::Month,
+        }),
+        ..LimitPolicy::default()
+    };
+    assert_eq!(
+        TenantDefaultsTeam {
+            limit_policy: Some(soft_above_hard),
+            allowed_models: vec!["gpt-4o".to_owned()],
+        }
+        .validate(),
+        Err(SettingsError {
+            path: "limit_policy",
+            reason: "is not a valid limit policy",
+        })
+    );
+}
+
+#[test]
+fn routing_defaults_are_the_policy_of_a_group_that_sets_nothing_else() {
+    use litellm_domain::admin::settings::RoutingDefaults;
+    use litellm_domain::router::policy::RoutingPolicy;
+    use litellm_domain::router::strategy::Strategy;
+
+    let defaults: RoutingDefaults = serde_json::from_value(
+        json!({"strategy": "least_busy", "cooldown": {"cooldown_ms": 5000}}),
+    )
+    .unwrap();
+    assert_eq!(defaults.validate(), Ok(()));
+    assert_eq!(
+        defaults.as_policy(),
+        RoutingPolicy {
+            strategy: Strategy::LeastBusy,
+            cooldown: defaults.cooldown.clone(),
+            ..RoutingPolicy::default()
+        }
+    );
+    assert_eq!(
+        RoutingDefaults::default().as_policy(),
+        RoutingPolicy::default()
+    );
+}
+
+#[test]
+fn a_search_tool_name_is_1_to_128_bytes_even_when_interception_is_off() {
+    use litellm_domain::admin::settings::{SettingsError, WebsearchInterceptionSettings};
+    let named = |name: String, enabled: bool| WebsearchInterceptionSettings {
+        enabled,
+        enabled_providers: Some(vec!["openai".to_owned()]),
+        search_tool_name: Some(name),
+        max_agentic_loops: None,
+    };
+    let refused = Err(SettingsError {
+        path: "search_tool_name",
+        reason: "must be 1 to 128 bytes",
+    });
+    assert_eq!(named(String::new(), true).validate(), refused);
+    assert_eq!(named(String::new(), false).validate(), refused);
+    assert_eq!(named("w".repeat(129), true).validate(), refused);
+    assert_eq!(named("w".repeat(128), true).validate(), Ok(()));
+}
+
+#[test]
+fn a_marketplace_override_may_require_auth_but_never_drop_the_platform_requirement() {
+    use litellm_domain::admin::settings::ClaudeCodeMarketplaceSettings;
+    let on = ClaudeCodeMarketplaceSettings {
+        auth_required: true,
+    };
+    let off = ClaudeCodeMarketplaceSettings {
+        auth_required: false,
+    };
+    assert!(off.loosens(&on));
+    assert!(!on.loosens(&on));
+    assert!(!on.loosens(&off));
+    assert!(!off.loosens(&off));
+    assert_eq!(ClaudeCodeMarketplaceSettings::effective(on, Some(off)), on);
+    assert_eq!(ClaudeCodeMarketplaceSettings::effective(off, Some(on)), on);
+    assert_eq!(ClaudeCodeMarketplaceSettings::effective(off, None), off);
+}
+
+/// User ruling 262: the legacy `websearch_interception_params` are the namespace's fields. An absent
+/// provider list is the reference's default (`bedrock`), an empty one enables no provider, a call
+/// is intercepted only when every candidate provider is enabled, and the loop ceiling is 1 to 10
+/// (3 when absent).
+#[test]
+fn websearch_settings_apply_only_when_every_candidate_provider_is_enabled() {
+    use litellm_domain::admin::settings::WebsearchInterceptionSettings;
+    let names = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let parsed: WebsearchInterceptionSettings = serde_json::from_value(
+        json!({"enabled": true, "search_tool_name": "tavily", "max_agentic_loops": 5}),
+    )
+    .unwrap();
+    assert!(parsed.validate().is_ok());
+    assert_eq!(parsed.max_loops(), 5);
+    assert!(parsed.applies_to(&names(&["bedrock"])));
+    assert!(!parsed.applies_to(&names(&["openai"])));
+    assert!(
+        !parsed.applies_to(&[]),
+        "a call with no known candidate is never intercepted"
+    );
+    let listed = WebsearchInterceptionSettings {
+        enabled_providers: Some(names(&["bedrock", "vertex_ai"])),
+        max_agentic_loops: None,
+        ..parsed.clone()
+    };
+    assert_eq!(listed.max_loops(), 3);
+    assert!(listed.applies_to(&names(&["bedrock", "vertex_ai"])));
+    assert!(
+        !listed.applies_to(&names(&["bedrock", "openai"])),
+        "a candidate that is not enabled keeps the native tool"
+    );
+    let none = WebsearchInterceptionSettings {
+        enabled_providers: Some(Vec::new()),
+        ..parsed.clone()
+    };
+    assert!(!none.applies_to(&names(&["bedrock"])));
+    let off = WebsearchInterceptionSettings {
+        enabled: false,
+        ..parsed.clone()
+    };
+    assert!(!off.applies_to(&names(&["bedrock"])));
+    for loops in [0, 11] {
+        let bad = WebsearchInterceptionSettings {
+            max_agentic_loops: Some(loops),
+            ..parsed.clone()
+        };
+        assert!(bad.validate().is_err(), "{loops}");
+    }
+    let ten = WebsearchInterceptionSettings {
+        max_agentic_loops: Some(10),
+        ..parsed
+    };
+    assert!(ten.validate().is_ok());
+    assert!(
+        serde_json::from_value::<WebsearchInterceptionSettings>(json!({"max_agentic_loops": -1}))
+            .is_err()
+    );
 }

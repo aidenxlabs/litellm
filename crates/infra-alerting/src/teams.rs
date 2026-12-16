@@ -7,9 +7,9 @@ use litellm_ports::alerting::{AlertChannel, ChannelCx, ChannelKind, RenderedAler
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::slack::EndpointConfig;
+use crate::slack::WebhookChannelConfig;
 use crate::templates::{count_suffix, level_name};
-use crate::{permanent, post_json};
+use crate::{permanent, post_to_webhook_url};
 
 const CARD_VERSION: &str = "1.4";
 
@@ -48,9 +48,9 @@ pub fn payload(msg: &RenderedAlert) -> Value {
 }
 
 async fn deliver(cx: &ChannelCx<'_>, msg: &RenderedAlert) -> Result<(), DeliveryError> {
-    EndpointConfig::deserialize(cx.config).map_err(|_| permanent("config_invalid"))?;
+    WebhookChannelConfig::deserialize(cx.config).map_err(|_| permanent("config_invalid"))?;
     let body = serde_json::to_vec(&payload(msg)).map_err(|_| permanent("unencodable_alert"))?;
-    post_json(cx, body, Vec::new()).await
+    post_to_webhook_url(cx, body).await
 }
 
 impl AlertChannel for TeamsChannel {

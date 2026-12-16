@@ -134,6 +134,7 @@ impl<R: KeyStorageRepo> KeyStorage<R> {
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: SYSTEM_ACTOR.to_owned(),
+            jwt_subject: None,
             action: "key_storage.write_failed",
             target_kind: "key_storage_target",
             target_id: target.to_owned(),
@@ -199,6 +200,19 @@ impl From<KeyStorageRepoError> for KeyStorageError {
     }
 }
 
+impl KeyStorageError {
+    /// A store or secret backend failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`KeyStorageError::Store`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> KeyStorageError {
+        litellm_ports::cause::report(
+            "key_storage",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        KeyStorageError::Store
+    }
+}
+
 fn invalid(error: impl std::fmt::Display) -> KeyStorageError {
     KeyStorageError::Invalid(error.to_string())
 }
@@ -208,23 +222,12 @@ fn invalid(error: impl std::fmt::Display) -> KeyStorageError {
 pub struct KeyStorageAdmin<R> {
     repo: R,
     secrets: Arc<dyn IntegrationSecrets>,
-    audit: Arc<dyn AuditSink>,
     ids: Arc<dyn IdGen>,
 }
 
 impl<R: KeyStorageRepo> KeyStorageAdmin<R> {
-    pub fn new(
-        repo: R,
-        secrets: Arc<dyn IntegrationSecrets>,
-        audit: Arc<dyn AuditSink>,
-        ids: Arc<dyn IdGen>,
-    ) -> Self {
-        Self {
-            repo,
-            secrets,
-            audit,
-            ids,
-        }
+    pub fn new(repo: R, secrets: Arc<dyn IntegrationSecrets>, ids: Arc<dyn IdGen>) -> Self {
+        Self { repo, secrets, ids }
     }
 
     /// Creates or replaces a target. The backend must be one that can store keys, the path
@@ -260,16 +263,11 @@ impl<R: KeyStorageRepo> KeyStorageAdmin<R> {
         self.secrets
             .authorize(&binding_record(&row))
             .await
-            .map_err(|_| invalid("credential is not a platform credential for this endpoint"))?;
-        self.repo.upsert_target(&row).await?;
-        self.record(
-            actor,
-            "key_storage.target_put",
-            &row.id.to_string(),
-            None,
-            serde_json::json!({ "backend": row.settings.name(), "enabled": row.enabled }),
-        )
-        .await;
+            .map_err(|e| match e {
+                SecretOpenError::Unavailable => KeyStorageError::from_cause(&e),
+                _ => invalid("credential is not a platform credential for this endpoint"),
+            })?;
+        self.repo.upsert_target(&self.audit(actor), &row).await?;
         Ok(row.id)
     }
 
@@ -287,15 +285,9 @@ impl<R: KeyStorageRepo> KeyStorageAdmin<R> {
                 ..Target::default()
             },
         )?;
-        self.repo.enable_org(org, target, &actor.audit_id).await?;
-        self.record(
-            actor,
-            "key_storage.org_enabled",
-            &target.to_string(),
-            Some(org),
-            serde_json::json!({}),
-        )
-        .await;
+        self.repo
+            .enable_org(&self.audit(actor), org, target)
+            .await?;
         Ok(())
     }
 
@@ -307,42 +299,16 @@ impl<R: KeyStorageRepo> KeyStorageAdmin<R> {
                 ..Target::default()
             },
         )?;
-        if !self.repo.disable_org(org).await? {
+        if !self.repo.disable_org(&self.audit(actor), org).await? {
             return Err(KeyStorageError::NotFound);
         }
-        self.record(
-            actor,
-            "key_storage.org_disabled",
-            &org.to_string(),
-            Some(org),
-            serde_json::json!({}),
-        )
-        .await;
         Ok(())
     }
 
-    async fn record(
-        &self,
-        actor: &Actor,
-        action: &'static str,
-        target_id: &str,
-        org: Option<OrgId>,
-        details: serde_json::Value,
-    ) {
-        let who = audit_entry(actor, EventId::new(self.ids.ulid()));
-        let entry = AuditEntry {
-            id: who.id,
-            actor_kind: who.actor_kind,
-            actor_id: who.actor_id,
-            action,
-            target_kind: "key_storage_target",
-            target_id: target_id.to_owned(),
-            org,
-            details,
-        };
-        if let Err(error) = self.audit.record(entry).await {
-            tracing::error!(event = "key_storage_audit_failed", %error);
-        }
+    /// The audit record of a write by `actor`; the repository writes it in the write's
+    /// transaction.
+    fn audit(&self, actor: &Actor) -> litellm_ports::tenancy::AuditEntry {
+        audit_entry(actor, EventId::new(self.ids.ulid()))
     }
 }
 

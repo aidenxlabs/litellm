@@ -389,7 +389,7 @@ const FAMILIES: &[Family] = &[
             ("GET", "/skills"),
             ("GET", "/skills/{id}"),
             ("DELETE", "/skills/{id}"),
-            ("POST", "/skills/{id}/archive"),
+            ("GET", "/skills/{id}/archive"),
             ("POST", "/skills/{id}/visibility"),
         ],
     },

@@ -125,6 +125,11 @@ configs:
 
       [auth]
       master_key = "secret://file/run/secrets/litellm_master_key"
+
+      # The image ships the PDF worker at /litellm-pdf-worker: every extraction runs in a child
+      # process that is killed when its time is up.
+      [rag]
+      pdf_worker_path = "/litellm-pdf-worker"
   otel-collector.yaml:
     file: ./otel-collector.yaml
 

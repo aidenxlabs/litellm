@@ -11,3 +11,11 @@ mod flows;
 mod refresh;
 mod resources;
 pub(crate) mod support;
+mod token;
+
+mod adapters_edges;
+mod authorize_edges;
+mod error_edges;
+mod grants_edges;
+mod mod_edges;
+mod registration_edges;

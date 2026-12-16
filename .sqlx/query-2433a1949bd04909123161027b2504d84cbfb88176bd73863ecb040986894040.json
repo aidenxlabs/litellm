@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "end_user_cap",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "end_user_cap"
+          }
+        }
       }
     ],
     "parameters": {

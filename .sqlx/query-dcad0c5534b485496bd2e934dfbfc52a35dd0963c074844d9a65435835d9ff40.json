@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(taken_over_from, lease_owner) AS owner,\n                      (extract(epoch from taken_over_at) * 1000000)::bigint AS \"taken_over_us\",\n                      (extract(epoch from last_stale_write_at) * 1000000)::bigint\n                        AS \"stale_write_us\"\n                 FROM billing_operations WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "taken_over_us",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "stale_write_us",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "dcad0c5534b485496bd2e934dfbfc52a35dd0963c074844d9a65435835d9ff40"
+}

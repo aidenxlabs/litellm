@@ -217,7 +217,7 @@ impl ChannelEnv for PerChannel {
             match egress {
                 Some(egress) => Ok(ChannelResources {
                     egress,
-                    secrets: secrets(&[("routing_key", "rk"), ("api_key", "ak")]),
+                    secrets: secrets(&[("routing_key", "rk"), ("api_key", "ak"), ("url", HOOK)]),
                 }),
                 None => Err(DeliveryError::PermanentBatch { reason: "unknown" }),
             }
@@ -233,11 +233,29 @@ struct Rig {
 
 async fn add_channel(db: &Db, kind: &str, config: Value, route_min: Option<&str>) -> ChannelId {
     let id = ChannelId::new(Ulid::new());
+    // A Slack or Teams channel references its `webhook_url` credential (ruling 147, C1-1); the
+    // environment of this rig hands its URL out directly, so the row only has to exist.
+    let credential = if matches!(kind, "slack" | "teams") {
+        let credential = Ulid::new();
+        sqlx::query!(
+            "INSERT INTO credentials (id, name, credential_kind, allowed_origins, ciphertext, wrapped_dek, kek_id)
+             VALUES ($1, $2, 'webhook_url', ARRAY['https://hooks.example.com'], '\\x00'::bytea, '\\x00'::bytea, 'k1')",
+            to_uuid(credential),
+            credential.to_string()
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        Some(to_uuid(credential))
+    } else {
+        None
+    };
     sqlx::query!(
-        "INSERT INTO alert_channels (id, kind, config) VALUES ($1, $2, $3)",
+        "INSERT INTO alert_channels (id, kind, config, credential_id) VALUES ($1, $2, $3, $4)",
         to_uuid(id.ulid()),
         kind,
-        config
+        config,
+        credential
     )
     .execute(&db.pool)
     .await
@@ -369,7 +387,7 @@ async fn rerouted_alert_is_delivered_once_per_core_channel() {
                 ("pagerduty", pd_config(), Some("low")),
                 ("sendgrid", mail_config(), Some("low")),
                 ("webhook", hook_config(), Some("low")),
-                ("slack", hook_config(), None),
+                ("slack", json!({}), None),
             ],
         )
         .await;
@@ -394,7 +412,7 @@ async fn reroute_uses_every_core_channel_when_no_route_reaches_the_level() {
             &[
                 ("pagerduty", pd_config(), Some("low")),
                 ("webhook", hook_config(), Some("high")),
-                ("slack", hook_config(), None),
+                ("slack", json!({}), None),
             ],
         )
         .await;
@@ -441,7 +459,7 @@ async fn basic_channels_are_unaffected_by_license_state() {
             RuntimeDecision::Block,
             &[
                 ("webhook", hook_config(), Some("low")),
-                ("slack", hook_config(), Some("low")),
+                ("slack", json!({}), Some("low")),
             ],
         )
         .await;

@@ -6,9 +6,8 @@
 
 use litellm_domain::admin::settings::{
     AssetRefusal, ClaudeCodeMarketplaceSettings, HubSettings, ObservabilitySettings,
-    PricingSettings, ReleaseCheckSettings, RequestLoggingSettings, RoutingDefaults,
-    TenantDefaultsTeam, TenantDefaultsUser, UiSettings, WebsearchInterceptionSettings, check_asset,
-    check_within_org,
+    ReleaseCheckSettings, RequestLoggingSettings, RoutingDefaults, TenantDefaultsTeam,
+    TenantDefaultsUser, UiSettings, WebsearchInterceptionSettings, check_asset, check_within_org,
 };
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{EventId, OrgId, TeamId};
@@ -33,7 +32,6 @@ use crate::license::{Gate, GatedObject, LicenseError};
 /// The namespaces of the `settings` table that the API serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Namespace {
-    Pricing,
     RoutingDefaults,
     RequestLogging,
     WebsearchInterception,
@@ -49,7 +47,6 @@ pub enum Namespace {
 impl Namespace {
     pub fn parse(name: &str) -> Option<Namespace> {
         Some(match name {
-            "pricing" => Namespace::Pricing,
             "routing-defaults" => Namespace::RoutingDefaults,
             "request-logging" => Namespace::RequestLogging,
             "websearch-interception" => Namespace::WebsearchInterception,
@@ -64,7 +61,6 @@ impl Namespace {
 
     pub fn name(self) -> &'static str {
         match self {
-            Namespace::Pricing => "pricing",
             Namespace::RoutingDefaults => "routing-defaults",
             Namespace::RequestLogging => "request-logging",
             Namespace::WebsearchInterception => "websearch-interception",
@@ -82,8 +78,7 @@ impl Namespace {
     pub fn affects_requests(self) -> bool {
         matches!(
             self,
-            Namespace::Pricing
-                | Namespace::RoutingDefaults
+            Namespace::RoutingDefaults
                 | Namespace::RequestLogging
                 | Namespace::WebsearchInterception
         )
@@ -128,7 +123,6 @@ pub fn validated(
     patterns: &PatternLimits,
 ) -> Result<Value, AdminFailure> {
     match ns {
-        Namespace::Pricing => typed::<PricingSettings>(value, |_| Ok(())),
         Namespace::Observability => {
             typed::<ObservabilitySettings>(value, ObservabilitySettings::validate)
         }

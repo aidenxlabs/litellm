@@ -1,6 +1,7 @@
 //! Provider administration and the identity directory (plan Task 16; design §8.21.2, §8.21.3,
 //! §8.21.6, §8.21.12, §8.21.14; D5, D34, L-4).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use litellm_app::license::{
     Gate, GateCounters, GatedConfigSource, LicenseEvaluator, LicenseHandle, LicenseService,
 };
 use litellm_app::{SystemClock, UlidGen};
-use litellm_domain::authz::{Role, RoleScope};
+use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleScope, Subject};
 use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::{MappingError, MappingMatch, RoleSync};
 use litellm_domain::identity::provider::{ConfigError, ProviderKind};
@@ -68,11 +69,9 @@ pub(in crate::app) struct Env {
     b: FixtureIds,
 }
 
-pub(in crate::app) async fn setup(case: &str) -> Env {
-    let db = TestDb::fresh(case).unwrap();
-    let pool = db.pool().await.unwrap();
-    let pools = PgPools::connect(&PoolsConfig {
-        url: SecretValue::new(db.url()),
+fn pools_config(url: String) -> PoolsConfig {
+    PoolsConfig {
+        url: SecretValue::new(url),
         read_replica_url: None,
         sizes: test_pool_sizes(),
         acquire_timeout: Duration::from_secs(5),
@@ -80,9 +79,13 @@ pub(in crate::app) async fn setup(case: &str) -> Env {
         admission_statement_timeout: Duration::from_secs(30),
         application_name: "litellm-test-identity-providers".to_owned(),
         close_timeout: Duration::from_secs(30),
-    })
-    .await
-    .unwrap();
+    }
+}
+
+pub(in crate::app) async fn setup(case: &str) -> Env {
+    let db = TestDb::fresh(case).unwrap();
+    let pool = db.pool().await.unwrap();
+    let pools = PgPools::connect(&pools_config(db.url())).await.unwrap();
     let root_user = UserId::new(Ulid::new());
     sqlx::query!(
         "INSERT INTO users (id, email, platform_role) VALUES ($1, 'root@example.test', 'platform_admin')",
@@ -602,10 +605,12 @@ async fn directory_reloads_on_revision() {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(
+        assert_eq!(
             follower
                 .jwt_provider_for("https://jwt.example.test", "api")
-                .is_some()
+                .map(|(_, config)| (config.issuer.clone(), config.audience.clone())),
+            Some(("https://jwt.example.test".to_owned(), "api".to_owned())),
+            "the index hands out the JWT config of the provider it names"
         );
         assert!(
             follower
@@ -1760,6 +1765,354 @@ async fn blank_names_claims_and_match_values_are_refused() {
                 Err(IdentityError::Validation(_))
             ));
         }
+        env.close().await;
+    })
+    .await;
+}
+
+impl Env {
+    /// Pools over the case database that are already closed: every repository built over them
+    /// fails.
+    async fn closed_pools(&self) -> PgPools {
+        let pools = PgPools::connect(&pools_config(self.db.url()))
+            .await
+            .unwrap();
+        pools.close().await.unwrap();
+        pools
+    }
+
+    /// Provider administration over `repo`, gating through a license store over `license`.
+    fn admin_over(&self, repo: PgIdentityRepo, license: &PgPools) -> Admin {
+        ProviderAdmin::new(
+            repo,
+            Gate::new(
+                self.handle.clone(),
+                PgLicenseRepo::new(license, Arc::new(UlidGen)),
+                UlidGen,
+                Arc::new(GateCounters::default()),
+            ),
+            self.handle.clone(),
+            UlidGen,
+            Arc::new(BergshamraSamlVerifier::new()),
+        )
+    }
+
+    fn root_user(&self) -> UserId {
+        match self.root.subject.caller {
+            Caller::Session { user } => user,
+            Caller::Key { .. } | Caller::External { .. } | Caller::MasterKey => {
+                panic!("the root actor is a console session")
+            }
+        }
+    }
+}
+
+fn no_roles() -> Actor {
+    session(UserId::new(Ulid::new()), vec![])
+}
+
+#[tokio::test]
+async fn identity_store_outage_is_persistence_for_policy_and_credential_checks() {
+    bounded(async {
+        let env = setup("identity_providers_store_down").await;
+        env.grant(&["org_idp"]).await;
+        let platform = create(&env, oidc(None, "platform")).await;
+        let credential = env.credential(None, "identity_secret").await;
+        let closed = env.closed_pools().await;
+        let down = env.admin_over(PgIdentityRepo::new(&closed), &env.pools);
+
+        let policy = OrgAuthPolicy {
+            sso_enforced: true,
+            allowed_providers: vec![platform],
+        };
+        assert!(matches!(
+            down.put_auth_policy(&env.root, env.org_a(), policy).await,
+            Err(IdentityError::Persistence(_))
+        ));
+        let with_secret = ProviderDraft {
+            credential_id: Some(credential),
+            ..oidc(None, "with-secret")
+        };
+        assert!(matches!(
+            down.create(&env.root, with_secret, &idem()).await,
+            Err(IdentityError::Persistence(_))
+        ));
+        assert_eq!(env.count("providers").await, 1, "nothing was written");
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unlicensed_narrowing_delete_fails_when_its_audit_cannot_be_written() {
+    bounded(async {
+        let env = setup("identity_providers_gate_down").await;
+        let license = env.grant(&["saml_sso", "org_idp"]).await;
+        let provider = create(&env, saml(Some(env.org_a()), "org-saml")).await;
+        env.revoke(license).await;
+        let closed = env.closed_pools().await;
+        let unaudited = env.admin_over(env.repo.clone(), &closed);
+
+        assert!(matches!(
+            unaudited.delete(&env.root, provider).await,
+            Err(IdentityError::Persistence(_))
+        ));
+        assert_eq!(env.count("providers").await, 1, "the provider stays");
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_actor_without_roles_lists_no_providers_and_reads_no_mappings() {
+    bounded(async {
+        let env = setup("identity_providers_no_roles").await;
+        let provider = create(&env, oidc(None, "platform")).await;
+
+        assert_eq!(env.admin.list(&no_roles(), None).await, Ok(vec![]));
+        assert_eq!(
+            env.admin.list_mappings(&no_roles(), provider).await,
+            Err(IdentityError::Forbidden)
+        );
+        assert_eq!(env.admin.list(&env.root, None).await.unwrap().len(), 1);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn org_admin_cannot_read_or_move_a_mapping_whose_key_owner_holds_no_role_in_the_org() {
+    bounded(async {
+        let env = setup("identity_providers_jwt_key_foreign_owner").await;
+        env.grant(&["jwt_auth", "jwt_key_mapping", "org_idp"]).await;
+        let provider = create(&env, jwt(Some(env.org_a()), "org-jwt", "api")).await;
+        let key = ApiKeyId::new(env.a.key);
+        let mapping = env
+            .admin
+            .create_jwt_key_mapping(
+                &env.root,
+                provider,
+                JwtKeyMappingDraft {
+                    claim_name: "team".to_owned(),
+                    claim_value: "eng".to_owned(),
+                    key_id: key,
+                },
+                &idem(),
+            )
+            .await
+            .unwrap();
+        let org_admin = env.org_admin_a();
+        let move_to = |key_id| JwtKeyMappingPatch {
+            key_id,
+            ..JwtKeyMappingPatch::default()
+        };
+
+        assert_eq!(
+            env.admin
+                .update_jwt_key_mapping(&org_admin, mapping, 1, move_to(None))
+                .await,
+            Err(IdentityError::Forbidden)
+        );
+        assert_eq!(
+            env.admin.get_jwt_key_mapping(&org_admin, mapping).await,
+            Err(IdentityError::Forbidden)
+        );
+        assert_eq!(
+            env.admin
+                .update_jwt_key_mapping(&env.root, mapping, 1, move_to(Some(key)))
+                .await,
+            Ok(2),
+            "the platform admin may name the key again"
+        );
+        assert_eq!(
+            env.admin
+                .get_jwt_key_mapping(&env.root, mapping)
+                .await
+                .unwrap()
+                .key_id,
+            key
+        );
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_default_team_in_a_jwt_config_must_belong_to_the_providers_org() {
+    bounded(async {
+        let env = setup("identity_providers_jwt_default_team").await;
+        env.grant(&["jwt_auth", "org_idp"]).await;
+        let config = |team: Ulid| {
+            json!({
+                "issuer": "https://jwt.example.test", "audience": "api",
+                "jwks_uri": "https://jwt.example.test/jwks",
+                "unregistered_behavior": {"default_team": TeamId::new(team).to_string()},
+            })
+        };
+
+        let foreign = env
+            .admin
+            .create(
+                &env.root,
+                draft(
+                    Some(env.org_a()),
+                    "foreign-team",
+                    ProviderKind::Jwt,
+                    config(env.b.team),
+                ),
+                &idem(),
+            )
+            .await;
+        assert!(foreign.is_err(), "{foreign:?}");
+        assert_eq!(env.count("providers").await, 0);
+
+        create(
+            &env,
+            draft(
+                Some(env.org_a()),
+                "own-team",
+                ProviderKind::Jwt,
+                config(env.a.team),
+            ),
+        )
+        .await;
+        assert_eq!(env.count("providers").await, 1);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn saml_metadata_that_cannot_be_read_is_refused() {
+    bounded(async {
+        let env = setup("identity_providers_saml_unreadable").await;
+        env.grant(&["saml_sso"]).await;
+        let unreadable = json!({
+            "idp_metadata_xml": "this is not metadata", "idp_entity_id": IDP_ENTITY,
+            "sp_entity_id": "https://sp.example.test",
+        });
+
+        let refused = env
+            .admin
+            .create(
+                &env.root,
+                draft(None, "unreadable", ProviderKind::Saml, unreadable),
+                &idem(),
+            )
+            .await;
+
+        assert!(
+            matches!(&refused, Err(IdentityError::Validation(reason)) if reason.starts_with("the SAML metadata is unusable")),
+            "{refused:?}"
+        );
+        assert_eq!(env.count("providers").await, 0);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mappings_record_the_user_behind_keys_and_external_callers() {
+    bounded(async {
+        let env = setup("identity_providers_mapping_creator").await;
+        env.grant(&["org_idp"]).await;
+        let provider = create(&env, oidc(None, "platform")).await;
+        let root_user = env.root_user();
+        let grants = at(Role::PlatformAdmin, RoleScope::Platform);
+        let writes: BTreeSet<KeyScope> = [KeyScope::AdminWrite].into_iter().collect();
+        let actor = |caller| Actor {
+            subject: Subject {
+                caller,
+                grants: grants.clone(),
+            },
+            audit_id: root_user.to_string(),
+        };
+        let callers = [
+            (
+                Caller::Key {
+                    key: ApiKeyId::new(env.a.key),
+                    owner_user: Some(root_user),
+                    scopes: writes.clone(),
+                    jwt_subject: None,
+                },
+                Some(root_user),
+            ),
+            (
+                Caller::External {
+                    user: Some(root_user),
+                    method: AuthMethod::Jwt { provider },
+                    scopes: writes.clone(),
+                },
+                Some(root_user),
+            ),
+            (Caller::MasterKey, None),
+        ];
+
+        for (i, (caller, _)) in callers.iter().enumerate() {
+            env.admin
+                .create_mapping(
+                    &actor(caller.clone()),
+                    provider,
+                    MappingDraft {
+                        match_: MappingMatch::Group(format!("group-{i}")),
+                        target: MappingTargetSpec::Org(env.org_a(), Role::OrgAdmin),
+                        confirm_platform_role: false,
+                    },
+                    &idem(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let mut recorded: Vec<(String, Option<UserId>)> = env
+            .admin
+            .list_mappings(&env.root, provider)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| (format!("{:?}", m.match_), m.created_by_user))
+            .collect();
+        recorded.sort();
+        let expected: Vec<(String, Option<UserId>)> = callers
+            .iter()
+            .enumerate()
+            .map(|(i, (_, user))| {
+                (
+                    format!("{:?}", MappingMatch::Group(format!("group-{i}"))),
+                    *user,
+                )
+            })
+            .collect();
+        assert_eq!(recorded, expected);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn auth_settings_patch_with_an_object_where_a_scalar_is_stored_is_malformed() {
+    bounded(async {
+        let env = setup("identity_providers_auth_settings_shape").await;
+        let (_, version) = env.admin.auth_settings(&env.root).await.unwrap();
+
+        let refused = env
+            .admin
+            .patch_auth_settings(
+                &env.root,
+                version,
+                &json!({"session": {"idle_s": {"seconds": 600}}}),
+                None,
+            )
+            .await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityError::Config(ConfigError::Malformed { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(env.admin.auth_settings(&env.root).await.unwrap().1, version);
         env.close().await;
     })
     .await;

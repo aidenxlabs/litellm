@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::provider::UpstreamError;
-use litellm_protocol::{Extra, images};
+use litellm_protocol::{Extra, audio, images};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -74,6 +74,22 @@ fn image_url(item: &Value) -> Result<Value, UpstreamError> {
     Ok(json!({"url": text}))
 }
 
+/// The task a submit answer names, polled at `tasks/{id}` below the deployment's service path; the
+/// id must be a short run of letters, digits, dash or underscore.
+fn task_target(submitted: &[u8]) -> Result<PollTarget, UpstreamError> {
+    let submitted: Submitted = serde_json::from_slice(submitted).map_err(|_| malformed())?;
+    let valid = !submitted.id.is_empty()
+        && submitted.id.len() <= MAX_ID_LEN
+        && submitted
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(malformed());
+    }
+    Ok(PollTarget::Under(vec![TASKS.to_owned(), submitted.id]))
+}
+
 impl ServiceImpl for RunwaymlImages {
     fn service(&self) -> SpecService {
         SpecService::ImagesGenerate
@@ -141,17 +157,7 @@ impl ServiceImpl for RunwaymlImages {
     }
 
     fn polling_url(&self, submitted: Bytes) -> Result<PollTarget, UpstreamError> {
-        let submitted: Submitted = serde_json::from_slice(&submitted).map_err(|_| malformed())?;
-        let valid = !submitted.id.is_empty()
-            && submitted.id.len() <= MAX_ID_LEN
-            && submitted
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if !valid {
-            return Err(malformed());
-        }
-        Ok(PollTarget::Under(vec![TASKS.to_owned(), submitted.id]))
+        task_target(&submitted)
     }
 
     fn poll_result(&self, polled: Bytes) -> Result<PollStep, UpstreamError> {
@@ -171,5 +177,151 @@ impl ServiceImpl for RunwaymlImages {
             "FAILED" | "CANCELLED" => Err(sent_failure(UpstreamErrorClass::Server)),
             _ => Err(malformed()),
         }
+    }
+}
+
+/// RunwayML text to speech (reference `litellm/llms/runwayml/text_to_speech/transformation.py`,
+/// git a713ed6bab; [协调方按推荐裁定 2026-12-07：ruling 153]): `POST {base}/v1/text_to_speech` of
+/// `{model, promptText, voice: {type: "runway-preset", presetId}}` answers a task, polled at
+/// `GET {base}/v1/tasks/{id}` until `SUCCEEDED`; the first `output` item is the address of the
+/// audio, which the engine fetches with no credential through the outbound URL policy, and only
+/// from an https address on the hosts below. An OpenAI voice is mapped to the reference's preset,
+/// any other voice name is sent as the preset id, and a voice object must be the preset shape.
+/// Only `eleven_multilingual_v2`, the model the catalog prices, is declared. The reference sends
+/// every other parameter through unread; here `response_format`, `speed`, `instructions`, a
+/// stream and every vendor field are refused. Billed per input character at the catalog price.
+pub(super) struct RunwaymlTts;
+
+const TTS_MODELS: [&str; 1] = ["eleven_multilingual_v2"];
+const TTS_SUBMIT: &str = "text_to_speech";
+const VOICE_TYPE: &str = "runway-preset";
+const MAX_PRESET_LEN: usize = 64;
+/// The reference's `VOICE_MAPPINGS` of the OpenAI voices.
+const VOICES: [(&str, &str); 6] = [
+    ("alloy", "Maya"),
+    ("echo", "James"),
+    ("fable", "Bernard"),
+    ("onyx", "Vincent"),
+    ("nova", "Serene"),
+    ("shimmer", "Ella"),
+];
+/// The hosts the audio is fetched from: the delivery hosts the reference's examples name.
+const AUDIO_HOSTS: [&str; 2] = ["cloudfront.net", "storage.googleapis.com"];
+
+fn tts_model(model: &str) -> Result<&'static str, UpstreamError> {
+    TTS_MODELS
+        .iter()
+        .find(|known| **known == model)
+        .copied()
+        .ok_or_else(unsupported)
+}
+
+fn preset(id: &str) -> Result<Value, UpstreamError> {
+    let plain = !id.is_empty()
+        && id.len() <= MAX_PRESET_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ');
+    if !plain {
+        return Err(unsupported());
+    }
+    Ok(json!({"type": VOICE_TYPE, "presetId": id}))
+}
+
+fn voice(voice: &Value) -> Result<Value, UpstreamError> {
+    match voice {
+        Value::String(name) => {
+            let mapped = VOICES
+                .iter()
+                .find(|(openai, _)| *openai == name.as_str())
+                .map_or(name.as_str(), |(_, preset)| *preset);
+            preset(mapped)
+        }
+        Value::Object(fields) => {
+            let shaped =
+                fields.len() == 2 && fields.get("type").and_then(Value::as_str) == Some(VOICE_TYPE);
+            match fields.get("presetId").and_then(Value::as_str) {
+                Some(id) if shaped => preset(id),
+                _ => Err(unsupported()),
+            }
+        }
+        _ => Err(unsupported()),
+    }
+}
+
+fn host_allowed(host: &str) -> bool {
+    AUDIO_HOSTS
+        .iter()
+        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
+}
+
+impl ServiceImpl for RunwaymlTts {
+    fn service(&self) -> SpecService {
+        SpecService::AudioSpeech
+    }
+
+    fn bounded_by_request(&self) -> bool {
+        true
+    }
+
+    fn polls(&self) -> bool {
+        true
+    }
+
+    fn request(&self, request: Value) -> Result<Value, UpstreamError> {
+        let request: audio::SpeechRequest =
+            serde_json::from_value(request).map_err(|_| unsupported())?;
+        let model = tts_model(&request.model)?;
+        let unsupported_field = request.response_format.is_some()
+            || request.speed.is_some()
+            || request.instructions.is_some()
+            || request.stream_format.is_some()
+            || !request.extra.is_empty();
+        if unsupported_field {
+            return Err(unsupported());
+        }
+        Ok(json!({
+            "model": model,
+            "promptText": request.input,
+            "voice": voice(&request.voice)?,
+        }))
+    }
+
+    fn response(&self, _wire: Bytes) -> Result<Bytes, UpstreamError> {
+        Err(refused(UpstreamErrorClass::Server))
+    }
+
+    fn submit_path(&self, model: &str) -> Result<Vec<String>, UpstreamError> {
+        tts_model(model).map(|_| vec![TTS_SUBMIT.to_owned()])
+    }
+
+    fn polling_url(&self, submitted: Bytes) -> Result<PollTarget, UpstreamError> {
+        task_target(&submitted)
+    }
+
+    /// The address of the audio, as text, for the engine to fetch.
+    fn poll_result(&self, polled: Bytes) -> Result<PollStep, UpstreamError> {
+        let task: Task = serde_json::from_slice(&polled).map_err(|_| malformed())?;
+        match task.status.as_str() {
+            "PENDING" | "RUNNING" | "THROTTLED" => Ok(PollStep::Running),
+            "SUCCEEDED" => match task.output.as_deref() {
+                Some([Value::String(url), ..]) => Ok(PollStep::Done(Bytes::from(url.clone()))),
+                _ => Err(malformed()),
+            },
+            "FAILED" | "CANCELLED" => Err(sent_failure(UpstreamErrorClass::Server)),
+            _ => Err(malformed()),
+        }
+    }
+
+    fn fetches_result(&self) -> bool {
+        true
+    }
+
+    fn result_url_allowed(&self, url: &Url) -> bool {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && url.host_str().is_some_and(host_allowed)
     }
 }

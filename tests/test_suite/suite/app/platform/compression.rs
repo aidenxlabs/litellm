@@ -135,7 +135,7 @@ impl RetentionSource for Retention {
 }
 
 /// Four characters to a token.
-struct Words;
+pub(crate) struct Words;
 
 impl Tokenizer for Words {
     fn count(&self, text: &str) -> Result<u64, TokenizerError> {
@@ -243,6 +243,7 @@ fn team() -> TeamId {
 
 fn view(team: TeamId, request: Value) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
             team_id: Some(team),

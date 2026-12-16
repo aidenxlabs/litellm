@@ -148,7 +148,7 @@ pub struct RunnerStatus<R>(pub R);
 
 impl<R: SandboxRunner> RunnerStatus<R> {
     async fn reachable(&self) -> bool {
-        self.0.list_instances(None).await.is_ok()
+        self.0.health().await.is_ok()
     }
 }
 
@@ -889,7 +889,7 @@ where
             .drafts
             .get(id)
             .await
-            .map_err(|_| ServerAdminError::Unavailable)?
+            .map_err(|e| ServerAdminError::from_cause(&e))?
             .ok_or(ServerAdminError::NotFound)?;
         Ok((self.open(&raw, id, user)?, user))
     }
@@ -904,7 +904,7 @@ where
         self.drafts
             .put(id, sealed, DRAFT_TTL)
             .await
-            .map_err(|_| ServerAdminError::Unavailable)
+            .map_err(|e| ServerAdminError::from_cause(&e))
     }
 
     /// The client of a draft as the saved server gets it: a confidential client's secret becomes
@@ -999,8 +999,7 @@ where
         for (mut def, default_price) in defs {
             let write = Action::Write(AdminResource::McpServers);
             let price_write = Action::Write(AdminResource::McpToolPrices);
-            if !allowed(actor, write, def.owner_org)
-                || !allowed(actor, price_write, def.owner_org)
+            if !allowed(actor, write, def.owner_org) || !allowed(actor, price_write, def.owner_org)
             {
                 items.push(Some(ImportItemError::Forbidden));
                 continue;
@@ -1389,7 +1388,7 @@ where
         self.drafts
             .delete(id)
             .await
-            .map_err(|_| ServerAdminError::Unavailable)?;
+            .map_err(|e| ServerAdminError::from_cause(&e))?;
         Ok(created)
     }
 }

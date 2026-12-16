@@ -1,6 +1,8 @@
 //! The `s3_v2` driver (§8.19.2): one JSON object per event or one NDJSON object per group of
 //! events, written with a SigV4 `PutObject`. The object name carries the event id, so a
-//! redelivery overwrites the object it wrote before.
+//! redelivery overwrites the object it wrote before. Admin audit events (legacy
+//! `s3_audit_callback_params`, design A.3.14: an `s3_v2` destination whose `event_kinds` is
+//! `admin_audit` is the audit bucket) go under `audit_logs/`.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -13,7 +15,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use litellm_domain::ids::EventId;
 use litellm_domain::integrations::{
-    BatchPolicy, DeliveryError, IntegrationEvent, IntegrationKind, IntegrationScope,
+    BatchPolicy, DeliveryError, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
 use litellm_infra_cloud_auth::aws::encode_s3_key;
 use litellm_infra_integrations_core::DriverDeps;
@@ -44,6 +46,16 @@ const MAX_KMS_KEY_BYTES: usize = 2048;
 const MAX_EVENTS: usize = 512;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+/// The folder under the path that holds the admin audit events, as the legacy logger names it.
+const AUDIT_FOLDER: &str = "audit_logs";
+
+/// The kinds the driver writes (the manifest's `consumes`); an event of another kind in a batch
+/// is skipped.
+pub const CONSUMED: [EventKind; 3] = [
+    EventKind::Usage,
+    EventKind::UsageFailed,
+    EventKind::AdminAudit,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -212,13 +224,17 @@ impl S3Config {
         let at = Timestamp::from_millisecond(millis)
             .map_err(|_| permanent("event_time_invalid"))?
             .to_zoned(TimeZone::UTC);
+        // An audit event is the platform's record, not a team's or a key's: it is never
+        // partitioned by owner.
+        let audit = event.kind == EventKind::AdminAudit;
         let owner = |enabled: bool, id: Option<String>| {
-            enabled.then(|| id.unwrap_or_else(|| "none".to_owned()))
+            (enabled && !audit).then(|| id.unwrap_or_else(|| "none".to_owned()))
         };
         let segments: Vec<String> = self
             .prefix
             .iter()
             .cloned()
+            .chain(audit.then(|| AUDIT_FOLDER.to_owned()))
             .chain(owner(
                 self.team_partition,
                 event.team.map(|team| team.to_string()),
@@ -254,11 +270,17 @@ fn file_name(first: EventId, config: &S3Config) -> String {
     format!("{first}.{}", config.object_format.extension())
 }
 
+/// The events of `batch` the driver writes, with their positions in it.
+fn consumed(batch: &[IntegrationEvent]) -> impl Iterator<Item = (usize, &IntegrationEvent)> {
+    batch
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| CONSUMED.contains(&event.kind))
+}
+
 fn objects(config: &S3Config, batch: &[IntegrationEvent]) -> Result<Vec<Object>, DeliveryError> {
     match config.object_format {
-        ObjectFormat::Json => batch
-            .iter()
-            .enumerate()
+        ObjectFormat::Json => consumed(batch)
             .map(|(index, event)| {
                 let directory = config.directory(event)?;
                 Ok(Object {
@@ -271,7 +293,7 @@ fn objects(config: &S3Config, batch: &[IntegrationEvent]) -> Result<Vec<Object>,
             .collect(),
         ObjectFormat::Ndjson => {
             let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (index, event) in batch.iter().enumerate() {
+            for (index, event) in consumed(batch) {
                 groups
                     .entry(config.directory(event)?)
                     .or_default()

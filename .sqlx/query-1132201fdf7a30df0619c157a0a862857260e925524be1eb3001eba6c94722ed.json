@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harness_sessions (id, org_id, team_id, owner_principal, harness, profile_id, status, expires_at, max_session_seconds)\n         VALUES ($1, $2, $3, 'principal', 'claude_code', $4, 'zombie', now() + interval '1 hour', 3600)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1132201fdf7a30df0619c157a0a862857260e925524be1eb3001eba6c94722ed"
+}

@@ -283,6 +283,14 @@ fn url(spec: &ProviderSpec, errors: &mut Vec<SpecError>) -> Option<Option<Url>> 
     if endpoint.allow_private_network && !(builtin && LOCAL_SPECS.contains(&spec.id.as_str())) {
         errors.push(SpecError::PrivateNetworkNotAllowed);
     }
+    let declared: BTreeSet<SpecProtocol> = spec.protocols.declared().collect();
+    errors.extend(
+        endpoint
+            .host_root_protocols
+            .iter()
+            .filter(|protocol| !declared.contains(protocol))
+            .map(|protocol| SpecError::HostRootWithoutProtocol(*protocol)),
+    );
     let placeholders = endpoint
         .base_url
         .as_deref()

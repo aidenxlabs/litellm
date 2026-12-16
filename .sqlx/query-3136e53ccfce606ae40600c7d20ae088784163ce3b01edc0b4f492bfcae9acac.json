@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "hard_limit!",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "hard_limit"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "settled",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "settled"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "reserved",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "reserved"
+          }
+        }
       }
     ],
     "parameters": {

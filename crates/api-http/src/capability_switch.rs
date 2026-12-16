@@ -1,7 +1,7 @@
 //! Endpoint families switched off in the bootstrap configuration (design §13, "功能开关": a new
-//! endpoint family can be switched off on its own when it misbehaves). The gate sits in front of the
-//! inference routes, so a refused request is neither authenticated nor admitted and nothing is
-//! billed. The design names no error; the refusal is 503 `capability_disabled`, the status an
+//! endpoint family or platform capability can be switched off on its own when it misbehaves). The
+//! gate sits in front of every route of the instance except health and metrics, so a refused
+//! request is neither authenticated nor admitted and nothing is billed. The design names no error; the refusal is 503 `capability_disabled`, the status an
 //! instance gives for a capability that is out of service.
 
 use std::collections::BTreeSet;
@@ -42,11 +42,28 @@ pub enum EndpointFamily {
     Gemini,
     A2a,
     Passthrough,
+    /// The MCP gateway: the streamable HTTP and legacy SSE transports, the REST face of the tool
+    /// surface, and the gateway tool loop of chat and Responses requests.
+    Mcp,
+    Decisions,
+    Memory,
+    Traces,
+    Workflows,
+    Harness,
+    /// The session summary route.
+    Sessions,
+    ClaudeCodeGateway,
+    Compliance,
+    UiPlugins,
+    /// The public metadata the console and the model hub read (`/public/*` except the MCP hub,
+    /// which follows `mcp.public_registry.enabled`, and the Claude Code marketplace).
+    PublicCatalog,
+    Rag,
 }
 
 impl EndpointFamily {
     /// Every family, in declaration order.
-    pub const ALL: [EndpointFamily; 24] = [
+    pub const ALL: [EndpointFamily; 36] = [
         EndpointFamily::Chat,
         EndpointFamily::Completions,
         EndpointFamily::Messages,
@@ -71,6 +88,18 @@ impl EndpointFamily {
         EndpointFamily::Gemini,
         EndpointFamily::A2a,
         EndpointFamily::Passthrough,
+        EndpointFamily::Mcp,
+        EndpointFamily::Decisions,
+        EndpointFamily::Memory,
+        EndpointFamily::Traces,
+        EndpointFamily::Workflows,
+        EndpointFamily::Harness,
+        EndpointFamily::Sessions,
+        EndpointFamily::ClaudeCodeGateway,
+        EndpointFamily::Compliance,
+        EndpointFamily::UiPlugins,
+        EndpointFamily::PublicCatalog,
+        EndpointFamily::Rag,
     ];
 
     /// The name used in the configuration.
@@ -100,6 +129,18 @@ impl EndpointFamily {
             EndpointFamily::Gemini => "gemini",
             EndpointFamily::A2a => "a2a",
             EndpointFamily::Passthrough => "passthrough",
+            EndpointFamily::Mcp => "mcp",
+            EndpointFamily::Decisions => "decisions",
+            EndpointFamily::Memory => "memory",
+            EndpointFamily::Traces => "traces",
+            EndpointFamily::Workflows => "workflows",
+            EndpointFamily::Harness => "harness",
+            EndpointFamily::Sessions => "sessions",
+            EndpointFamily::ClaudeCodeGateway => "claude_code_gateway",
+            EndpointFamily::Compliance => "compliance",
+            EndpointFamily::UiPlugins => "ui_plugins",
+            EndpointFamily::PublicCatalog => "public_catalog",
+            EndpointFamily::Rag => "rag",
         }
     }
 }
@@ -109,7 +150,12 @@ impl EndpointFamily {
 /// Four shapes name their family without a leading segment of it: the file and batch routes under
 /// a provider name (`/{provider}/v1/files`, `/{provider}/v1/batches`), the skills well-known documents (`skills` and
 /// `agent-skills`), the Gemini live socket and the unprefixed Gemini methods (`/models/{model}:{method}`,
-/// the same routes as `/v1beta/models/...`; the OpenAI model routes are only under `/v1`).
+/// the same routes as `/v1beta/models/...`; the OpenAI model routes are only under `/v1`). The MCP
+/// transport of one server or toolset (`/{server}/mcp`, `/toolset/{name}/mcp`) ends in its family,
+/// the UI plugin list is under `/api/plugins` and the Claude Code marketplace is public metadata.
+/// Two paths under a family segment belong to a surface of their own: the MCP OAuth authorization
+/// of the identity side (`/v1/mcp/oauth/...`) and the MCP hub (`/public/mcp_hub`, switched by
+/// `mcp.public_registry.enabled`).
 fn family_segment(path: &str) -> Option<&str> {
     let segments: Vec<&str> = path
         .split('/')
@@ -122,6 +168,10 @@ fn family_segment(path: &str) -> Option<&str> {
         [".well-known", "skills" | "agent-skills", ..] => return Some("skills"),
         ["vertex_ai", "live", ..] => return Some("live"),
         ["models", _, ..] => return Some("v1beta"),
+        ["v1", "mcp", "oauth", ..] | ["public", "mcp_hub", ..] => return None,
+        ["api", "plugins", ..] => return Some("plugin-proxy"),
+        ["claude-code", "marketplace.json"] => return Some("public"),
+        ["toolset", _, "mcp"] | [_, "mcp"] => return Some("mcp"),
         _ => {}
     }
     if let ["openai", tail @ ..] | ["harness", "v1", tail @ ..] = rest {
@@ -137,8 +187,9 @@ fn family_segment(path: &str) -> Option<&str> {
 }
 
 /// The family `path` belongs to; `None` for every path that is not a switchable family (models,
-/// utilities, health, management, and the registered passthrough endpoints, whose paths are
-/// operator data: `passthrough::intercept` refuses those through [`is_off`]).
+/// utilities, health, identity, management, and the registered passthrough endpoints, whose paths
+/// are operator data: `passthrough::intercept` refuses those through [`is_off`], as the chat and
+/// Responses routes refuse the gateway tool loop of a switched-off MCP family).
 pub fn family_of(path: &str) -> Option<EndpointFamily> {
     Some(match family_segment(path)? {
         "chat" => EndpointFamily::Chat,
@@ -165,6 +216,18 @@ pub fn family_of(path: &str) -> Option<EndpointFamily> {
         "v1beta" => EndpointFamily::Gemini,
         "a2a" | "agents" => EndpointFamily::A2a,
         "live" => EndpointFamily::Realtime,
+        "mcp" | "mcp-rest" => EndpointFamily::Mcp,
+        "decisions" | "systemone" | "extraction" => EndpointFamily::Decisions,
+        "memory" => EndpointFamily::Memory,
+        "traces" | "logs" => EndpointFamily::Traces,
+        "workflows" => EndpointFamily::Workflows,
+        "harness" => EndpointFamily::Harness,
+        "sessions" => EndpointFamily::Sessions,
+        "claude_code_gateway" => EndpointFamily::ClaudeCodeGateway,
+        "compliance" => EndpointFamily::Compliance,
+        "plugin-proxy" => EndpointFamily::UiPlugins,
+        "public" => EndpointFamily::PublicCatalog,
+        "rag" => EndpointFamily::Rag,
         _ => return None,
     })
 }

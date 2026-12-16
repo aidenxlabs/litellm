@@ -417,6 +417,7 @@ where
                     applied.ids.user.to_string()
                 }
             },
+            jwt_subject: None,
         };
         let done = self
             .sessions
@@ -516,7 +517,6 @@ where
         LimitContext {
             point,
             limits: evaluation.effective_license.map(|_| evaluation.limits),
-            auto_router_entitled: false,
             audit_id: EventId::new(self.ids.ulid()),
             alert_id: EventId::new(self.ids.ulid()),
         }

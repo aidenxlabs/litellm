@@ -85,3 +85,33 @@ fn a_filter_that_does_not_give_a_boolean_never_passes() {
     assert_eq!(f.check("alert_type"), Ok(()));
     assert!(!f.passes("alert_type", &budget_high()));
 }
+
+#[test]
+fn a_filter_whose_operand_fails_never_passes_whatever_decides_the_other_operand() {
+    let f = CelAlertFilter::new();
+    for source in [
+        "alert_type || true",
+        "!(alert_type && false)",
+        r#"alert_type in level || level == "high""#,
+    ] {
+        assert_eq!(f.check(source), Ok(()), "{source}");
+        assert!(!f.passes(source, &budget_high()), "{source}");
+    }
+}
+
+#[test]
+fn a_stored_filter_the_checks_refuse_never_passes_and_is_logged() {
+    let (logs, _guard) = crate::support::capture_logs();
+    let f = CelAlertFilter::new();
+    let stored = "size(alert_type) > 3";
+    for _ in 0..2 {
+        assert!(!f.passes(stored, &budget_high()));
+    }
+    let text = logs.text();
+    assert_eq!(
+        text.matches("cel_stored_expression_refused").count(),
+        1,
+        "the refusal is logged once: {text}"
+    );
+    assert!(text.contains(stored), "{text}");
+}

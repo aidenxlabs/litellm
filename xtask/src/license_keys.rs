@@ -17,13 +17,10 @@ use sha2::{Digest, Sha256};
 use crate::XtaskError;
 use crate::deps::{CrateGraph, cargo_metadata};
 
-/// The only source of the token PIN: never a command-line argument.
-pub const PIN_ENV: &str = "LITELLM_SIGNER_PIN";
 /// The production key manifest, relative to the workspace root.
 pub const MANIFEST: &str = "config/license/production-keys.toml";
 pub const SIGN_USAGE: &str = "usage: xtask license <sign|srl-sign> --payload <file> --module <pkcs11 module> \
-     --token <label> --key <label> --key-id <id> --out <file> [--keys <manifest>] \
-     (PIN from LITELLM_SIGNER_PIN)";
+     --token <label> --key <label> --key-id <id> --pin-file <file> --out <file> [--keys <manifest>]";
 pub const VERIFY_USAGE: &str = "usage: xtask license verify --envelope <file> --keys <manifest>";
 
 const SERVER: &str = "litellm-server";
@@ -31,12 +28,13 @@ const SIGNER: &str = "litellm-license-signer";
 const SCANNED_DIRS: [&str; 2] = ["crates", "xtask"];
 const FIXTURE_DIR: [&str; 4] = ["tests", "test_suite", "fixtures", "license"];
 const FIXTURE_FILE: &str = "test_keys.toml";
-const SIGN_FLAGS: [&str; 7] = [
+const SIGN_FLAGS: [&str; 8] = [
     "--payload",
     "--module",
     "--token",
     "--key",
     "--key-id",
+    "--pin-file",
     "--out",
     "--keys",
 ];
@@ -79,8 +77,9 @@ pub enum LicenseKeysError {
     UnknownKey(String),
     #[error("key `{0}` is not identical to a key the release embeds")]
     NotEmbedded(String),
-    #[error("{PIN_ENV} is not set")]
-    MissingPin,
+    /// The `--pin-file` file holds no PIN. Never echoes the file's content.
+    #[error("{}: the PIN file is empty", path.display())]
+    EmptyPin { path: PathBuf },
     #[error("signing failed: {0}")]
     Sign(#[from] SignError),
     #[error("envelope rejected: {0}")]
@@ -142,6 +141,9 @@ pub struct SignArgs {
     pub token: String,
     pub key_label: String,
     pub key_id: String,
+    /// File holding the token PIN: the PIN itself is never a command-line argument nor an
+    /// environment variable (ruling 248).
+    pub pin_file: PathBuf,
     pub out: PathBuf,
     /// Key manifest; defaults to [`MANIFEST`] under the workspace root.
     pub keys: Option<PathBuf>,
@@ -157,6 +159,7 @@ impl SignArgs {
             token: get("--token")?.to_owned(),
             key_label: get("--key")?.to_owned(),
             key_id: get("--key-id")?.to_owned(),
+            pin_file: PathBuf::from(get("--pin-file")?),
             out: PathBuf::from(get("--out")?),
             keys: flags.get("--keys").map(PathBuf::from),
         })
@@ -179,10 +182,18 @@ impl VerifyArgs {
     }
 }
 
-pub fn pin_from_env() -> Result<SecretValue, LicenseKeysError> {
-    std::env::var(PIN_ENV)
-        .map(SecretValue::new)
-        .map_err(|_| LicenseKeysError::MissingPin)
+/// The token PIN in `path`: the file's text without its trailing line break. An unreadable or
+/// empty file is an error that names the path, never the content.
+pub fn pin_from_file(path: &Path) -> Result<SecretValue, LicenseKeysError> {
+    let mut pin = std::fs::read_to_string(path).map_err(io(path))?;
+    let len = pin.trim_end_matches(['\n', '\r']).len();
+    pin.truncate(len);
+    if pin.is_empty() {
+        return Err(LicenseKeysError::EmptyPin {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(SecretValue::new(pin))
 }
 
 #[derive(Deserialize)]

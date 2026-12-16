@@ -144,7 +144,8 @@ async fn memberships(
 }
 
 /// Fetches one key row with `$sql` bound to `$bind` and assembles its record. The two lookups
-/// (by hash, by id) select the same columns and differ only in the `WHERE` clause.
+/// (by hash, by id) read the `principal_keys` view of `scripts/schema.sql`, the one place the
+/// principal joins live (ruling 216), and differ only in the `WHERE` clause.
 macro_rules! key_record {
     ($conn:expr, $sql:literal, $bind:expr) => {{
         let conn: &mut PgConnection = $conn;
@@ -219,6 +220,7 @@ macro_rules! key_record {
                 allowed_cidrs: cidrs(r.allowed_cidrs)?,
                 allowed_routes: r.allowed_routes,
                 allowed_cache_controls: r.allowed_cache_controls,
+                enforced_params: r.enforced_params,
                 session_key: r.session_key,
             },
             scope_live: r.scope_live,
@@ -234,70 +236,60 @@ async fn lookup(
 ) -> Result<Option<PrincipalRecord>, AuthRepoError> {
     key_record!(
         conn,
-        r#"SELECT k.id, k.lineage_root_id, k.org_id, k.team_id, k.project_id,
-                  k.key_hash AS "key_hash!", k.state,
-                  k.block_reasons, k.scopes, k.allowed_models, k.allowed_prompts, k.allowed_search_tools, k.policies,
-                  k.name AS "key_name?", k.agent_id, k.allowed_tags, k.default_tags,
-                  k.end_user_sources, k.priority_class, COALESCE(r.limit_policy, rt.policy) AS limit_policy, r.limit_version,
-                  r.logging_policy,
-                  k.disable_global_guardrails,
-                  k.bound_role, k.owner_user_id, k.owner_service_account_id,
-                  k.allowed_cidrs::text[] AS "allowed_cidrs?", k.allowed_routes AS "allowed_routes?", k.allowed_cache_controls AS "allowed_cache_controls?",
-                  (k.kind = 'sandbox_session') AS "session_key!",
-                  (extract(epoch from k.expires_at) * 1000000)::bigint AS "expires_us",
-                  (extract(epoch from k.grace_until) * 1000000)::bigint AS "grace_us",
-                  (o.deleted_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL)
-                      AS "scope_live!",
-                  t.blocked AS "team_blocked!",
-                  u.status AS "user_status?", u.platform_role AS "user_role?", u.policies AS "user_policies?", u.allowed_search_tools AS "user_allowed_search_tools?",
-                  sa.status AS "sa_status?"
-             FROM api_keys k
-             JOIN api_keys r ON r.id = k.lineage_root_id
-             LEFT JOIN limit_policy_templates rt ON rt.id = r.limit_template_id AND rt.deleted_at IS NULL
-             JOIN organizations o ON o.id = k.org_id
-             JOIN teams t ON t.id = k.team_id
-             LEFT JOIN projects p ON p.id = k.project_id
-             LEFT JOIN users u ON u.id = k.owner_user_id AND u.deleted_at IS NULL
-             LEFT JOIN service_accounts sa
-                    ON sa.id = k.owner_service_account_id AND sa.deleted_at IS NULL
-            WHERE k.key_hash = $1 AND k.deleted_at IS NULL"#,
+        r#"SELECT id AS "id!", lineage_root_id AS "lineage_root_id!", org_id AS "org_id!",
+                  team_id AS "team_id!", project_id AS "project_id?", key_hash AS "key_hash!",
+                  state AS "state!", block_reasons AS "block_reasons!", scopes AS "scopes!",
+                  allowed_models AS "allowed_models!", allowed_prompts AS "allowed_prompts!",
+                  allowed_search_tools AS "allowed_search_tools!", policies AS "policies!",
+                  key_name AS "key_name?", agent_id AS "agent_id?", allowed_tags AS "allowed_tags!",
+                  default_tags AS "default_tags!", end_user_sources AS "end_user_sources?",
+                  priority_class AS "priority_class?", limit_policy AS "limit_policy?",
+                  limit_version AS "limit_version!", logging_policy AS "logging_policy?",
+                  disable_global_guardrails AS "disable_global_guardrails!",
+                  bound_role AS "bound_role?", owner_user_id AS "owner_user_id?",
+                  owner_service_account_id AS "owner_service_account_id?",
+                  allowed_cidrs AS "allowed_cidrs?", allowed_routes AS "allowed_routes?",
+                  allowed_cache_controls AS "allowed_cache_controls?",
+                  enforced_params AS "enforced_params!", session_key AS "session_key!",
+                  expires_us AS "expires_us?", grace_us AS "grace_us?", scope_live AS "scope_live!",
+                  team_blocked AS "team_blocked!", user_status AS "user_status?",
+                  user_role AS "user_role?", user_policies AS "user_policies?",
+                  user_allowed_search_tools AS "user_allowed_search_tools?",
+                  sa_status AS "sa_status?"
+             FROM principal_keys
+            WHERE key_hash = $1"#,
         &h.0[..]
     )
 }
 
-async fn lookup_id(
+pub(crate) async fn lookup_id(
     conn: &mut PgConnection,
     id: ApiKeyId,
 ) -> Result<Option<PrincipalRecord>, AuthRepoError> {
     key_record!(
         conn,
-        r#"SELECT k.id, k.lineage_root_id, k.org_id, k.team_id, k.project_id,
-                  k.key_hash AS "key_hash!", k.state,
-                  k.block_reasons, k.scopes, k.allowed_models, k.allowed_prompts, k.allowed_search_tools, k.policies,
-                  k.name AS "key_name?", k.agent_id, k.allowed_tags, k.default_tags,
-                  k.end_user_sources, k.priority_class, COALESCE(r.limit_policy, rt.policy) AS limit_policy, r.limit_version,
-                  r.logging_policy,
-                  k.disable_global_guardrails,
-                  k.bound_role, k.owner_user_id, k.owner_service_account_id,
-                  k.allowed_cidrs::text[] AS "allowed_cidrs?", k.allowed_routes AS "allowed_routes?", k.allowed_cache_controls AS "allowed_cache_controls?",
-                  (k.kind = 'sandbox_session') AS "session_key!",
-                  (extract(epoch from k.expires_at) * 1000000)::bigint AS "expires_us",
-                  (extract(epoch from k.grace_until) * 1000000)::bigint AS "grace_us",
-                  (o.deleted_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL)
-                      AS "scope_live!",
-                  t.blocked AS "team_blocked!",
-                  u.status AS "user_status?", u.platform_role AS "user_role?", u.policies AS "user_policies?", u.allowed_search_tools AS "user_allowed_search_tools?",
-                  sa.status AS "sa_status?"
-             FROM api_keys k
-             JOIN api_keys r ON r.id = k.lineage_root_id
-             LEFT JOIN limit_policy_templates rt ON rt.id = r.limit_template_id AND rt.deleted_at IS NULL
-             JOIN organizations o ON o.id = k.org_id
-             JOIN teams t ON t.id = k.team_id
-             LEFT JOIN projects p ON p.id = k.project_id
-             LEFT JOIN users u ON u.id = k.owner_user_id AND u.deleted_at IS NULL
-             LEFT JOIN service_accounts sa
-                    ON sa.id = k.owner_service_account_id AND sa.deleted_at IS NULL
-            WHERE k.id = $1 AND k.key_hash IS NOT NULL AND k.deleted_at IS NULL"#,
+        r#"SELECT id AS "id!", lineage_root_id AS "lineage_root_id!", org_id AS "org_id!",
+                  team_id AS "team_id!", project_id AS "project_id?", key_hash AS "key_hash!",
+                  state AS "state!", block_reasons AS "block_reasons!", scopes AS "scopes!",
+                  allowed_models AS "allowed_models!", allowed_prompts AS "allowed_prompts!",
+                  allowed_search_tools AS "allowed_search_tools!", policies AS "policies!",
+                  key_name AS "key_name?", agent_id AS "agent_id?", allowed_tags AS "allowed_tags!",
+                  default_tags AS "default_tags!", end_user_sources AS "end_user_sources?",
+                  priority_class AS "priority_class?", limit_policy AS "limit_policy?",
+                  limit_version AS "limit_version!", logging_policy AS "logging_policy?",
+                  disable_global_guardrails AS "disable_global_guardrails!",
+                  bound_role AS "bound_role?", owner_user_id AS "owner_user_id?",
+                  owner_service_account_id AS "owner_service_account_id?",
+                  allowed_cidrs AS "allowed_cidrs?", allowed_routes AS "allowed_routes?",
+                  allowed_cache_controls AS "allowed_cache_controls?",
+                  enforced_params AS "enforced_params!", session_key AS "session_key!",
+                  expires_us AS "expires_us?", grace_us AS "grace_us?", scope_live AS "scope_live!",
+                  team_blocked AS "team_blocked!", user_status AS "user_status?",
+                  user_role AS "user_role?", user_policies AS "user_policies?",
+                  user_allowed_search_tools AS "user_allowed_search_tools?",
+                  sa_status AS "sa_status?"
+             FROM principal_keys
+            WHERE id = $1 AND key_hash IS NOT NULL"#,
         to_uuid(id.ulid())
     )
 }
@@ -501,7 +493,6 @@ impl PrincipalRepo for PgPrincipalRepo {
         let platform_admin = LimitContext {
             point: LimitPoint::AdminCreateUser,
             limits: None,
-            auto_router_entitled: false,
             audit_id: audit.id,
             alert_id: audit.id,
         };

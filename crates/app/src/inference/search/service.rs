@@ -17,14 +17,16 @@ use litellm_domain::platform::search::{
 };
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::Grantee;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::platform::{
     AgentScope, NewSearchTool, SearchRepoError, SearchToolGrant, SearchToolRepo,
     SearchToolSettings, StoredSearchTool,
 };
 use litellm_ports::tenancy::{Actor, AuditEntry};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::grants;
+use crate::admin::idempotent::{create_key, grantee_fields};
 use crate::admin::tenancy::audit_entry;
 use crate::platform::{acting_user, allowed};
 
@@ -48,6 +50,12 @@ pub enum SearchToolError {
     Duplicate,
     #[error("the search tool changed since it was read")]
     VersionConflict,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    IdempotencyKeyInvalid,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -110,6 +118,14 @@ pub struct SearchToolService<R, G> {
     ids: G,
     providers: BTreeSet<String>,
     max_fallbacks: usize,
+}
+
+/// What a create guarded by an `Idempotency-Key` answers: the row it wrote or the first one.
+fn guarded<T>(written: Guarded<T>) -> Result<T, SearchToolError> {
+    match written {
+        Guarded::New(row) | Guarded::Replay(row) => Ok(row),
+        Guarded::Mismatch => Err(SearchToolError::IdempotencyMismatch),
+    }
 }
 
 fn org_scope(org: OrgId) -> AgentScope {
@@ -248,6 +264,7 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
         &self,
         actor: &Actor,
         request: CreateSearchTool,
+        idem_key: Option<&str>,
     ) -> Result<StoredSearchTool, SearchToolError> {
         if !allowed(
             actor,
@@ -272,7 +289,26 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
             info: request.info,
             fallbacks: request.fallbacks,
         };
-        Ok(self.repo.create(&self.audit(actor), &new).await?)
+        let idem = create_key(
+            actor,
+            "search-tools-create",
+            idem_key,
+            &json!({
+                "owner_org": new.owner_org.map(|org| org.to_string()),
+                "name": new.name,
+                "provider": new.provider,
+                "credential_id": new.credential.map(|id| id.to_string()),
+                "params": new.params,
+                "info": new.info,
+                "fallbacks": new.fallbacks,
+            }),
+        )
+        .map_err(|_| SearchToolError::IdempotencyKeyInvalid)?;
+        guarded(
+            self.repo
+                .create(&self.audit(actor), &new, idem.as_ref())
+                .await?,
+        )
     }
 
     pub async fn get(
@@ -356,14 +392,30 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
         actor: &Actor,
         tool: SearchToolId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> Result<GrantId, SearchToolError> {
         self.load_for_write(actor, tool).await?;
         let created_by = acting_user(actor).ok_or(SearchToolError::Forbidden)?;
+        let idem = create_key(
+            actor,
+            "search-tool-grants-create",
+            idem_key,
+            &json!({"tool_id": tool.to_string(), "grantee": grantee_fields(grantee)}),
+        )
+        .map_err(|_| SearchToolError::IdempotencyKeyInvalid)?;
         let id = GrantId::new(self.ids.ulid());
-        self.repo
-            .grant(&self.audit(actor), id, tool, grantee, created_by)
-            .await?;
-        Ok(id)
+        guarded(
+            self.repo
+                .grant(
+                    &self.audit(actor),
+                    id,
+                    tool,
+                    grantee,
+                    created_by,
+                    idem.as_ref(),
+                )
+                .await?,
+        )
     }
 
     pub async fn revoke_grant(
@@ -434,6 +486,7 @@ pub trait SearchToolFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         request: CreateSearchTool,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSearchTool, SearchToolError>> + Send;
 
     fn get(
@@ -471,6 +524,7 @@ pub trait SearchToolFlows: Send + Sync + 'static {
         actor: &Actor,
         tool: SearchToolId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, SearchToolError>> + Send;
 
     fn revoke_grant(
@@ -496,8 +550,9 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchToolFlows for Search
         &self,
         actor: &Actor,
         request: CreateSearchTool,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSearchTool, SearchToolError>> + Send {
-        SearchToolService::create(self, actor, request)
+        SearchToolService::create(self, actor, request, idem_key)
     }
 
     fn get(
@@ -545,8 +600,9 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchToolFlows for Search
         actor: &Actor,
         tool: SearchToolId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, SearchToolError>> + Send {
-        SearchToolService::grant(self, actor, tool, grantee)
+        SearchToolService::grant(self, actor, tool, grantee, idem_key)
     }
 
     fn revoke_grant(

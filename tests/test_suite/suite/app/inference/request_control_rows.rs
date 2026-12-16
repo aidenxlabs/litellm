@@ -702,7 +702,8 @@ async fn open_controls_are_accepted_and_the_litellm_object_never_reaches_the_pro
                     ("x-litellm-tags", "a,b"),
                     ("x-litellm-session-id", "header-session"),
                     ("x-litellm-end-user-id", "header-user"),
-                    ("x-litellm-agent-id", "agent"),
+                    // `x-litellm-agent-id` must name an agent the team may call (ruling 138), which
+                    // `request_control_effects` covers; this world registers none.
                 ],
             )
             .await;

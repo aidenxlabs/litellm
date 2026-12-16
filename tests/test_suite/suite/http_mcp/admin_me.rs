@@ -80,6 +80,7 @@ impl Creds {
             subject: None,
             binding_proof: None,
             version: 1,
+            row_id: Ulid::new(),
         };
         self.0
             .lock()
@@ -132,6 +133,7 @@ impl UpstreamCredentialStore for Creds {
             subject: credential.subject.clone(),
             binding_proof: credential.binding_proof.clone(),
             version: 1,
+            row_id: Ulid::new(),
         };
         self.0.lock().unwrap().insert(
             (credential.user, credential.server, credential.kind.name()),
@@ -167,16 +169,39 @@ impl UpstreamCredentialStore for Creds {
         Ok(removed)
     }
 
+    async fn delete_if_unchanged(
+        &self,
+        seen: &StoredUserCredential,
+        audit: &AuditEntry,
+    ) -> Result<bool, UserCredentialError> {
+        let mut rows = self.0.lock().unwrap();
+        let key = (seen.user, seen.server, seen.kind.name());
+        let unchanged = rows
+            .get(&key)
+            .is_some_and(|(row, _)| row.row_id == seen.row_id && row.version == seen.version);
+        if unchanged {
+            rows.remove(&key);
+            self.1.lock().unwrap().push(audit.clone());
+        }
+        Ok(unchanged)
+    }
+
+    /// The keyset contract of the store: `(user, kind name)` order, after `after`, at most `limit`.
     async fn list_for_server(
         &self,
         server: McpServerId,
+        user: Option<UserId>,
+        after: Option<(UserId, UserCredentialKind)>,
+        limit: u32,
     ) -> Result<Vec<UserCredentialMeta>, UserCredentialError> {
-        Ok(self
+        let key = |meta: &UserCredentialMeta| (meta.user, meta.kind.name());
+        let mut metas: Vec<UserCredentialMeta> = self
             .0
             .lock()
             .unwrap()
             .values()
             .filter(|(credential, _)| credential.server == server)
+            .filter(|(credential, _)| user.is_none_or(|user| credential.user == user))
             .map(|(credential, updated_at)| UserCredentialMeta {
                 user: credential.user,
                 org: credential.org,
@@ -186,7 +211,11 @@ impl UpstreamCredentialStore for Creds {
                 version: credential.version,
                 updated_at: *updated_at,
             })
-            .collect())
+            .filter(|meta| after.is_none_or(|(u, k)| key(meta) > (u, k.name())))
+            .collect();
+        metas.sort_by_key(key);
+        metas.truncate(usize::try_from(limit).unwrap());
+        Ok(metas)
     }
 
     async fn delete_for_org(&self, _: OrgId) -> Result<u64, UserCredentialError> {
@@ -258,6 +287,24 @@ impl UserOAuth for NoOAuth {
         _: McpServerId,
     ) -> Result<SecretValue, UserOAuthError> {
         Err(UserOAuthError::ReauthorizationRequired)
+    }
+
+    async fn renew(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        _: &SecretValue,
+    ) -> Result<SecretValue, UserOAuthError> {
+        Err(UserOAuthError::ReauthorizationRequired)
+    }
+
+    async fn discard(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        _: &SecretValue,
+    ) -> Result<(), UserOAuthError> {
+        Ok(())
     }
 }
 
@@ -530,7 +577,9 @@ impl GrantAdminRepo for Grants {
             litellm_ports::platform::AdminReach::All => true,
             litellm_ports::platform::AdminReach::Orgs(orgs) => {
                 orgs.contains(&grant.grantee_org)
-                    || grant.resource_owner.is_some_and(|owner| orgs.contains(&owner))
+                    || grant
+                        .resource_owner
+                        .is_some_and(|owner| orgs.contains(&owner))
             }
         };
         Ok(self
@@ -550,7 +599,8 @@ impl GrantAdminRepo for Grants {
         _: GrantResource,
         _: Grantee,
         _: UserId,
-    ) -> Result<(), CatalogRepoError> {
+        _: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<litellm_ports::idempotency::Guarded<GrantId>, CatalogRepoError> {
         Err(CatalogRepoError::NotFound)
     }
 
@@ -1165,6 +1215,57 @@ async fn user_credential_listing_is_metadata_only() {
     );
 }
 
+#[tokio::test]
+async fn user_credential_pages_return_every_readable_row_once_and_refuse_bad_cursors() {
+    let r = rig();
+    for (user, org) in [(r.alice, r.org_a), (r.dave, r.org_a), (r.carol, r.org_b)] {
+        for kind in UserCredentialKind::ALL {
+            r.creds.seed(user, org, r.org_server, kind);
+        }
+    }
+    let base = format!("/admin/v1/mcp-servers/{}/user-credentials", r.org_server);
+    let org_a_admin = format!("org:{}", r.org_a);
+    let mut seen = Vec::new();
+    let mut path = format!("{base}?limit=1");
+    loop {
+        let (status, page) = r.as_admin(&org_a_admin, "GET", &path).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let items = page["items"].as_array().unwrap();
+        assert!(items.len() <= 1, "{page}");
+        seen.extend(items.iter().map(|i| {
+            (
+                i["user_id"].as_str().unwrap().to_owned(),
+                i["kind"].as_str().unwrap().to_owned(),
+            )
+        }));
+        match page["next_cursor"].as_str() {
+            Some(next) => path = format!("{base}?limit=1&cursor={next}"),
+            None => break,
+        }
+    }
+    let mut expected: Vec<(String, String)> = [r.alice, r.dave]
+        .iter()
+        .flat_map(|user| {
+            UserCredentialKind::ALL
+                .iter()
+                .map(move |kind| (user.to_string(), kind.name().to_owned()))
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(
+        seen, expected,
+        "every readable credential once, in key order"
+    );
+    assert!(seen.iter().all(|(user, _)| *user != r.carol.to_string()));
+    for query in ["limit=201", "cursor=not-a-cursor"] {
+        let (status, body) = r
+            .as_admin(&org_a_admin, "GET", &format!("{base}?{query}"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert_eq!(body["error"]["code"], "invalid_request");
+    }
+}
+
 // ---------------------------------------------------------------- settings sections
 
 type StoredSettings = HashMap<Option<OrgId>, (Value, u64)>;
@@ -1260,6 +1361,7 @@ async fn settings_org_override_can_only_narrow() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_settings");
     let (status, _) = settings_call(
         &app,
         "PUT",
@@ -1304,6 +1406,7 @@ async fn settings_org_override_can_only_narrow() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_settings");
     let (status, body) = settings_call(
         &app,
         "PUT",
@@ -1337,7 +1440,7 @@ async fn settings_org_override_can_only_narrow() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = settings_call(
+    let (status, body) = settings_call(
         &app,
         "PUT",
         &platform_path("public-catalog"),
@@ -1347,6 +1450,24 @@ async fn settings_org_override_can_only_narrow() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_settings");
+}
+
+#[tokio::test]
+async fn a_stored_platform_section_that_does_not_parse_is_settings_unreadable_not_a_default() {
+    let (app, repo) = settings_app();
+    let org = OrgId::new(Ulid::new());
+    repo.0
+        .lock()
+        .unwrap()
+        .insert(None, (json!({"tool_search": {"default_on": "yes"}}), 1));
+    let org_path = format!("/admin/v1/organizations/{org}/mcp-settings/tool-search");
+    for (method, payload) in [("GET", None), ("PUT", Some(json!({"default_on": false})))] {
+        let (status, body) =
+            settings_call(&app, method, &org_path, "platform", None, payload).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method}: {body}");
+        assert_eq!(body["error"]["code"], "settings_unreadable", "{method}");
+    }
 }
 
 #[tokio::test]
@@ -1356,9 +1477,8 @@ async fn settings_org_admin_writes_its_own_override_and_is_refused_the_platform_
     let other = OrgId::new(Ulid::new());
     let admin = format!("org:{org}");
     let platform_path = |section: &str| format!("/admin/v1/mcp-settings/{section}");
-    let org_path = |org: OrgId, section: &str| {
-        format!("/admin/v1/organizations/{org}/mcp-settings/{section}")
-    };
+    let org_path =
+        |org: OrgId, section: &str| format!("/admin/v1/organizations/{org}/mcp-settings/{section}");
     let (status, body) = settings_call(
         &app,
         "PUT",
@@ -1369,8 +1489,15 @@ async fn settings_org_admin_writes_its_own_override_and_is_refused_the_platform_
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) =
-        settings_call(&app, "GET", &org_path(org, "tool-search"), &admin, None, None).await;
+    let (status, body) = settings_call(
+        &app,
+        "GET",
+        &org_path(org, "tool-search"),
+        &admin,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["value"]["default_on"], false);
     // The platform document, another organization's override and the platform-only public
@@ -1708,7 +1835,11 @@ async fn catalogs_are_read_by_platform_viewers_and_org_admins_and_refused_to_tea
         "/admin/v1/mcp-catalog/openapi",
     ] {
         for reader in ["platform-viewer".to_owned(), format!("org:{org}")] {
-            assert_eq!(status_of(path, reader.clone()).await, StatusCode::OK, "{reader} {path}");
+            assert_eq!(
+                status_of(path, reader.clone()).await,
+                StatusCode::OK,
+                "{reader} {path}"
+            );
         }
         for refused in [
             format!("team-admin:{team}"),
@@ -2157,6 +2288,7 @@ mod pg_adapters {
                 id: litellm_domain::ids::EventId::new(Ulid::new()),
                 actor_kind: AuditActorKind::System,
                 actor_id: "suite".to_owned(),
+                jwt_subject: None,
             },
             row.id,
             &row.def,
@@ -2286,24 +2418,26 @@ mod pg_adapters {
             target(carol, ids.byok_alpha).await.unwrap().is_none(),
             "another organization's private server is not offered"
         );
-        assert!(target(stranger, ids.byok_public).await.is_err());
+        let no_key =
+            || litellm_app::oauth::OAuthError::access_denied("the server does not take a user key");
+        assert_eq!(target(stranger, ids.byok_public).await, Err(no_key()));
         byok_flow
             .store_key(alice, ids.byok_public, SecretValue::new("alice-key-1"))
             .await
             .unwrap();
         assert!(creds.holds(alice, ids.byok_public, UserCredentialKind::ApiKey));
-        assert!(
+        assert_eq!(
             byok_flow
                 .store_key(carol, ids.byok_alpha, SecretValue::new("carol-key-1"))
-                .await
-                .is_err()
+                .await,
+            Err(no_key())
         );
         assert!(!creds.holds(carol, ids.byok_alpha, UserCredentialKind::ApiKey));
-        assert!(
+        assert_eq!(
             byok_flow
                 .store_key(alice, ids.oauth_public, SecretValue::new("alice-key-2"))
-                .await
-                .is_err()
+                .await,
+            Err(no_key())
         );
 
         // The connection page lists the OAuth servers of the scope the user can see.

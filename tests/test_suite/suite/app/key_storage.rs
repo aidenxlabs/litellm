@@ -207,12 +207,12 @@ async fn world(case: &str) -> World {
         repo.clone(),
         secrets.clone(),
         writer.clone(),
-        audit.clone(),
+        audit,
         ops.clone(),
         Arc::new(UlidGen),
     ));
     let keys = keys_over(&fx.h.pools, &fx.clock).with_issued_hook(hook);
-    let admin = KeyStorageAdmin::new(repo, secrets.clone(), audit, Arc::new(UlidGen));
+    let admin = KeyStorageAdmin::new(repo, secrets.clone(), Arc::new(UlidGen));
     let credential = insert_credential(&pool).await;
     let target = admin
         .put_target(&fx.h.root, vault_request(credential, None))
@@ -520,6 +520,75 @@ async fn unsupported_backends_are_rejected_at_config() {
             .await
             .unwrap();
         assert_eq!(stored, 1);
+    })
+    .await;
+}
+
+/// The audit rows of key-storage admin writes, each with its `admin_audit` outbox event of the
+/// same id (written in the write's transaction).
+async fn admin_audits(pool: &PgPool, action: &str) -> Vec<(String, bool)> {
+    sqlx::query!(
+        r#"SELECT a.target_id,
+                  EXISTS (SELECT 1 FROM event_outbox e
+                          WHERE e.event_id = a.id AND e.kind = 'admin_audit') AS "outboxed!"
+           FROM audit_log a WHERE a.action = $1 ORDER BY a.id"#,
+        action
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.target_id, r.outboxed))
+    .collect()
+}
+
+#[tokio::test]
+async fn admin_writes_commit_their_audit_and_outbox_event_and_refused_writes_record_none() {
+    bounded(async {
+        let w = world("ks_admin_audit").await;
+        let pool = &w.fx.h.pool;
+        assert_eq!(
+            admin_audits(pool, "key_storage.target_put").await,
+            vec![(w.target.to_string(), true)]
+        );
+
+        assert_eq!(
+            w.admin
+                .put_target(&w.fx.h.root, vault_request(w.credential, None))
+                .await,
+            Err(KeyStorageError::Conflict)
+        );
+        assert_eq!(admin_audits(pool, "key_storage.target_put").await.len(), 1);
+
+        assert_eq!(
+            w.admin.disable_org(&w.fx.h.root, w.fx.org).await,
+            Err(KeyStorageError::NotFound)
+        );
+        assert!(
+            admin_audits(pool, "key_storage.org_disabled")
+                .await
+                .is_empty()
+        );
+
+        w.opt_in().await;
+        assert_eq!(
+            admin_audits(pool, "key_storage.org_enabled").await,
+            vec![(w.target.to_string(), true)]
+        );
+        w.admin.disable_org(&w.fx.h.root, w.fx.org).await.unwrap();
+        assert_eq!(
+            admin_audits(pool, "key_storage.org_disabled").await,
+            vec![(w.fx.org.to_string(), true)]
+        );
+
+        let mut disabled = vault_request(w.credential, Some(w.target));
+        disabled.enabled = false;
+        w.admin.put_target(&w.fx.h.root, disabled).await.unwrap();
+        assert_eq!(
+            w.admin.enable_org(&w.fx.h.root, w.fx.org, w.target).await,
+            Err(KeyStorageError::NotFound)
+        );
+        assert_eq!(admin_audits(pool, "key_storage.org_enabled").await.len(), 1);
     })
     .await;
 }

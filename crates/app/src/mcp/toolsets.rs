@@ -10,10 +10,12 @@ use litellm_domain::ids::{EventId, McpServerId, McpToolsetId, OrgId};
 use litellm_domain::mcp::permission::ToolsetDef;
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::McpToolsetRow;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::mcp::{McpToolsetRepo, ToolsetRepoError};
 use litellm_ports::tenancy::Actor;
 
 use super::servers::admin_list_reach;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::platform::allowed;
 
@@ -37,6 +39,9 @@ pub enum ToolsetError {
     UnknownServer,
     #[error("the toolset is still granted")]
     InUse,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -78,6 +83,7 @@ pub trait ToolsetFlows: Send + Sync + 'static {
         owner: Option<OrgId>,
         name: String,
         tools: BTreeMap<McpServerId, BTreeSet<String>>,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<McpToolsetId, ToolsetError>> + Send;
 
     fn replace_tools(
@@ -152,6 +158,7 @@ impl<R: McpToolsetRepo + 'static, G: IdGen + 'static> ToolsetFlows for ToolsetSe
         owner: Option<OrgId>,
         name: String,
         tools: BTreeMap<McpServerId, BTreeSet<String>>,
+        idem_key: Option<&str>,
     ) -> Result<McpToolsetId, ToolsetError> {
         if !allowed(actor, Action::Write(AdminResource::McpToolsets), owner) {
             return Err(ToolsetError::Forbidden);
@@ -160,12 +167,37 @@ impl<R: McpToolsetRepo + 'static, G: IdGen + 'static> ToolsetFlows for ToolsetSe
             return Err(ToolsetError::Invalid);
         }
         check_tools(&tools)?;
+        let idem = create_key(
+            actor,
+            "mcp-toolsets-create",
+            idem_key,
+            &serde_json::json!({
+                "owner_org": owner.map(|org| org.to_string()),
+                "name": name,
+                "tools": tools
+                    .iter()
+                    .map(|(server, names)| (server.to_string(), names))
+                    .collect::<BTreeMap<_, _>>(),
+            }),
+        )
+        .map_err(|_| ToolsetError::Invalid)?;
         let id = McpToolsetId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        self.repo
-            .create(&audit, id, owner, &name, &ToolsetDef { tools })
-            .await?;
-        Ok(id)
+        match self
+            .repo
+            .create(
+                &audit,
+                id,
+                owner,
+                &name,
+                &ToolsetDef { tools },
+                idem.as_ref(),
+            )
+            .await?
+        {
+            Guarded::New(id) | Guarded::Replay(id) => Ok(id),
+            Guarded::Mismatch => Err(ToolsetError::IdempotencyMismatch),
+        }
     }
 
     async fn replace_tools(

@@ -1,9 +1,12 @@
 # Volcengine Ark (plan P5 Task 33a, batch D4). Evidence: https://docs.volcengine.com/docs/82379/1298454 (checked 2026-11-15, doc, not recorded, the first 200000 of 221405 characters were read) for POST https://ark.cn-beijing.volces.com/api/v3/chat/completions, Bearer auth with an API key, thinking.type enabled or disabled, reasoning_effort none to max (support depends on the model), max_tokens and max_completion_tokens that cannot be set together, and the usage fields incl. completion_tokens_details.reasoning_tokens.
-# The reference (litellm/llms/volcengine) also lets thinking.type be auto, which the read part of the page does not show. It is accepted here as the reference sends it, and the upstream refuses it when the model does not take it. The reference sends max_tokens, so max_completion_tokens is renamed to it. The page lists the usage chunk of stream_options.include_usage and says some models do not support it (usage then rides the finish_reason chunk). Responses and embeddings are not declared here, video is declared below. The cap is not documented as enforced, so a hard budget refuses.
+# The reference (litellm/llms/volcengine) also lets thinking.type be auto, which the read part of the page does not show. It is accepted here as the reference sends it, and the upstream refuses it when the model does not take it. The reference sends max_tokens, so max_completion_tokens is renamed to it. The page lists the usage chunk of stream_options.include_usage and says some models do not support it (usage then rides the finish_reason chunk). Responses, embeddings and video are declared below.
+# Responses [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10372-10373 picks VolcEngineResponsesAPIConfig, volcengine/responses/transformation.py:127-149 posts to {base}/responses below the /api/v3 base with the Bearer key and sends only its documented fields (lines 57-80), parallel_tool_calls dropped (lines 173, 195). Declared here are the documented fields the typed request carries; caching and expire_at (a context cache Ark bills apart from the tokens), context_management, max_tool_calls and thinking are not declared, so they are refused before sending. Fields Ark may leave out of a Responses answer or stream event are filled in by the hook as the reference does ([协调方按推荐裁定 2026-12-07：ruling 200], see quirks/volcengine.rs); chat passes the hook unchanged. Responses are priced from the catalog by their token counts like chat.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): V1 = https://docs.volcengine.com/docs/82379/1298454 (chat): finish_reason "length：模型输出因达到模型输出限制而被截断" with "触发 max_tokens 限制（回答内容的长度限制）", but for most models "max_tokens 控制模型回答长度，不包含思维链内容", and this spec renames max_completion_tokens to max_tokens, so chat stays unenforced; V2 = https://docs.volcengine.com/docs/ark/create-model-responses-api: max_output_tokens "控制模型本次响应输出的最大长度（单位 token），包含模型回答与思维链内容。" with no text that generation stops there. output_cap_enforced stays false (matrix unverified).
 schema_version = 1
 id = "volcengine"
 display_name = "Volcengine Ark"
-family = "compat_config"
+family = "compat_quirks"
+quirks = "volcengine"
 trust = "builtin"
 
 [endpoint]
@@ -12,6 +15,8 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+embeddings = "/embeddings"
 videos = "/contents/generations/tasks"
 
 [auth]
@@ -22,6 +27,13 @@ format = "Bearer {key}"
 [protocols.chat]
 stream = true
 stream_usage = "stream_options"
+
+[protocols.responses]
+stream = true
+
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/volcengine/embedding/transformation.py, {base}/api/v3/embeddings): POST {base}/embeddings with the Bearer key, OpenAI shaped. encoding_format (float or base64) and user are passed, any other field is refused before sending. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+encoding_formats = ["float", "base64"]
 
 [params.chat]
 output_cap = "max_tokens"
@@ -38,6 +50,16 @@ reasoning_effort = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 [params.chat.extra.thinking]
 type = "object"
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice", "temperature",
+  "top_p", "stream", "store", "reasoning", "text",
+]
+
+[params.embeddings]
+supported = ["encoding_format", "user"]
 
 [usage]
 source = "upstream"

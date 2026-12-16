@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ::xtask::XtaskError;
 use ::xtask::parity::rows::{
     Inventory, RowStatus, extract_a1_a2, extract_a3_a4, extract_all, extract_base_rows, extract_s11,
 };
@@ -334,11 +335,17 @@ fn selector_without_reviewer_is_rejected() {
     let ledger = ledger_with(
         "[[evidence]]\nid = \"e1\"\nrows = [\"A2-g01:*\"]\ntests = [\"t::a\"]\nkind = \"local\"\nfresh = \"hours72\"\nnote = \"covers the domain\"\n",
     );
-    assert!(ledger.expand(&inventory_ids()).is_err());
     let no_note = ledger_with(
         "[[evidence]]\nid = \"e1\"\nrows = [\"A2-g01:*\"]\ntests = [\"t::a\"]\nkind = \"local\"\nfresh = \"hours72\"\nreviewer = \"r\"\n",
     );
-    assert!(no_note.expand(&inventory_ids()).is_err());
+    let expected = "e1: selector `A2-g01:*` needs a `<domain>:*` form with a reviewer and a note";
+    for refused in [&ledger, &no_note] {
+        let err = refused.expand(&inventory_ids()).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Parity(message) if message == expected),
+            "{err:?}"
+        );
+    }
 }
 
 #[test]
@@ -360,29 +367,42 @@ fn selector_that_matches_no_row_is_rejected() {
     let ledger = ledger_with(
         "[[evidence]]\nid = \"e1\"\nrows = [\"A2-g99:*\"]\ntests = [\"t::a\"]\nkind = \"local\"\nfresh = \"hours72\"\nreviewer = \"r\"\nnote = \"n\"\n",
     );
-    assert!(ledger.expand(&inventory_ids()).is_err());
+    let err = ledger.expand(&inventory_ids()).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Parity(message) if message == "e1: selector `A2-g99:*` matches no row"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn bench_evidence_requires_an_artifact_and_replay_evidence_requires_tests() {
     use ::xtask::parity::ledger::Ledger;
     let head = "[meta]\nbaseline = \"a713ed6bab\"\n[[evidence]]\nid = \"e1\"\nrows = [\"A1:openai\"]\nfresh = \"days7\"\n";
-    assert!(Ledger::parse(&format!("{head}kind = \"bench\"\n")).is_err());
+    let refusal = |tail: &str| match Ledger::parse(&format!("{head}{tail}")) {
+        Err(XtaskError::Parity(message)) => message,
+        other => panic!("expected a ledger refusal for `{tail}`: {other:?}"),
+    };
+    let no_artifact = "e1: this kind of evidence must name an artifact";
+    let no_tests = "e1: this kind of evidence must list test ids";
+    assert_eq!(refusal("kind = \"bench\"\n"), no_artifact);
     assert!(
         Ledger::parse(&format!(
             "{head}kind = \"bench\"\nartifact = \"docs/bench/results/x/verdict.toml\"\n"
         ))
         .is_ok()
     );
-    assert!(Ledger::parse(&format!("{head}kind = \"drill\"\nartifact = \" \"\n")).is_err());
+    assert_eq!(refusal("kind = \"drill\"\nartifact = \" \"\n"), no_artifact);
     assert!(
         Ledger::parse(&format!(
             "{head}kind = \"rehearsal\"\nartifact = \"docs/release/rehearsals/x.toml\"\n"
         ))
         .is_ok()
     );
-    assert!(Ledger::parse(&format!("{head}kind = \"replay\"\n")).is_err());
-    assert!(Ledger::parse(&format!("{head}kind = \"live\"\ntests = []\n")).is_err());
+    assert_eq!(refusal("kind = \"replay\"\n"), no_tests);
+    assert_eq!(refusal("kind = \"live\"\ntests = []\n"), no_tests);
     assert!(Ledger::parse(&format!("{head}kind = \"sdk\"\ntests = [\"sdk::a\"]\n")).is_ok());
 }
 
@@ -399,9 +419,24 @@ fn duplicate_evidence_ids_are_rejected() {
 fn ledger_rejects_unknown_fields_and_unknown_kinds() {
     use ::xtask::parity::ledger::Ledger;
     let head = "[meta]\nbaseline = \"a713ed6bab\"\n[[evidence]]\nid = \"e1\"\nrows = [\"A1:openai\"]\ntests = [\"t\"]\nfresh = \"days7\"\n";
-    assert!(Ledger::parse(&format!("{head}kind = \"local\"\nstatus = \"已验收\"\n")).is_err());
-    assert!(Ledger::parse(&format!("{head}kind = \"manual\"\n")).is_err());
-    assert!(Ledger::parse("[meta]\nbaseline = \"\"\n").is_err());
+    let refusal = |text: &str| match Ledger::parse(text) {
+        Err(XtaskError::Parity(message)) => message,
+        other => panic!("expected a ledger refusal: {other:?}"),
+    };
+    let unknown_field = refusal(&format!("{head}kind = \"local\"\nstatus = \"已验收\"\n"));
+    assert!(
+        unknown_field.starts_with("ledger: ") && unknown_field.contains("unknown field `status`"),
+        "{unknown_field}"
+    );
+    let unknown_kind = refusal(&format!("{head}kind = \"manual\"\n"));
+    assert!(
+        unknown_kind.starts_with("ledger: ") && unknown_kind.contains("unknown variant `manual`"),
+        "{unknown_kind}"
+    );
+    assert_eq!(
+        refusal("[meta]\nbaseline = \"\"\n"),
+        "ledger: meta.baseline is empty"
+    );
 }
 
 #[test]
@@ -552,7 +587,15 @@ fn a_not_applicable_row_keeps_its_raw_status_cell_as_the_reason_cell() {
 #[test]
 fn a_domain_table_with_a_foreign_header_is_an_error_not_a_silent_skip() {
     let design = minimal_design("未开始", "未开始").replace("| 方法 | 旧路径", "| verb | 旧路径");
-    assert!(extract_a1_a2(&design).is_err());
+    let err = extract_a1_a2(&design).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Parity(message) if message
+                == "appendix A.2 domain `Chat（1 条）` has a table that is not a route table"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -589,6 +632,7 @@ fn an_enterprise_route_is_flagged_and_a_plain_one_is_not() {
 }
 
 mod results_parsing {
+    use ::xtask::XtaskError;
     use ::xtask::parity::results::{SkipRow, TestOutcome, parse_list, parse_run, parse_skipped};
 
     const FIXTURE_HINT: &str = "capture it as fixtures/xtask/CAPTURE.md says";
@@ -669,8 +713,18 @@ mod results_parsing {
 
     #[test]
     fn a_truly_unrecognised_test_line_is_an_error() {
-        assert!(parse_run("test a::b went sideways\n").is_err());
-        assert!(parse_run("test a::b ... maybe\n").is_err());
+        let refusal = |text: &str| match parse_run(text) {
+            Err(XtaskError::Parity(message)) => message,
+            other => panic!("expected a results refusal: {other:?}"),
+        };
+        assert_eq!(
+            refusal("test a::b went sideways\n"),
+            "test results: unrecognised test line `test a::b went sideways`"
+        );
+        assert_eq!(
+            refusal("test a::b ... maybe\n"),
+            "test results: unrecognised outcome `maybe` for `a::b`"
+        );
     }
 
     #[test]
@@ -710,9 +764,22 @@ mod results_parsing {
 
     #[test]
     fn skipped_parser_rejects_rows_without_a_tab_or_a_reason() {
-        assert!(parse_skipped("a::live no tab\n").is_err());
-        assert!(parse_skipped("a::live\t\n").is_err());
-        assert!(parse_skipped("\treason\n").is_err());
+        let refusal = |tsv: &str| match parse_skipped(tsv) {
+            Err(XtaskError::Parity(message)) => message,
+            other => panic!("expected a skipped-file refusal: {other:?}"),
+        };
+        assert_eq!(
+            refusal("a::live no tab\n"),
+            "test results: skipped row without a tab `a::live no tab`"
+        );
+        assert_eq!(
+            refusal("a::live\t\n"),
+            "test results: skipped row with an empty cell `a::live\t`"
+        );
+        assert_eq!(
+            refusal("\treason\n"),
+            "test results: skipped row with an empty cell `\treason`"
+        );
     }
 
     #[test]
@@ -738,7 +805,8 @@ mod results_parsing {
 }
 
 mod gate_rules {
-    use ::xtask::parity::cli::parse_args;
+    use ::xtask::XtaskError;
+    use ::xtask::parity::cli::{USAGE, parse_args};
     use ::xtask::parity::gate::{
         Evaluation, ParityFinding, ParityRule, Profile, Report, RunArtifact, check_counts, evaluate,
     };
@@ -1471,21 +1539,26 @@ mod gate_rules {
 
     #[test]
     fn cutover_requires_an_rc_report_and_refuses_against() {
-        assert!(parse_args(&args(&["--profile", "cutover"])).is_err());
-        assert!(
-            parse_args(&args(&[
+        let refusal = |extra: &[&str]| match parse_args(&args(extra)) {
+            Err(XtaskError::Parity(message)) => message,
+            other => panic!("expected a parity refusal for {extra:?}: {other:?}"),
+        };
+        let cutover = "cutover takes --rc-report and never --against";
+        assert_eq!(refusal(&["--profile", "cutover"]), cutover);
+        assert_eq!(
+            refusal(&[
                 "--profile",
                 "cutover",
                 "--rc-report",
                 "r.json",
                 "--against",
                 "HEAD"
-            ]))
-            .is_err()
+            ]),
+            cutover
         );
         assert!(parse_args(&args(&["--profile", "cutover", "--rc-report", "r.json"])).is_ok());
         assert!(parse_args(&args(&["--profile", "rc", "--against", "HEAD"])).is_ok());
-        assert!(parse_args(&args(&["--profile", "weird"])).is_err());
+        assert_eq!(refusal(&["--profile", "weird"]), USAGE);
     }
 }
 
@@ -1633,6 +1706,89 @@ mod git_rules {
         );
     }
 
+    /// Ruling 218: an evidence artifact counts only when it records a source tip that is valid at
+    /// HEAD; an absent artifact, one without a tip, or one on a stale tip does not.
+    #[test]
+    fn an_evidence_artifact_counts_only_on_a_valid_recorded_source_tip() {
+        use ::xtask::parity::cli::artifact_validity;
+        use ::xtask::parity::ledger::Ledger;
+
+        let dir = repo("parity_artifact_tip");
+        let stale = commit(&dir, "crates/a/src/lib.rs", "one", "alice");
+        let tip = commit(&dir, "crates/a/src/lib.rs", "two", "alice");
+        let artifacts = [
+            (
+                "docs/bench/results/a/verdict.json",
+                format!("{{\"source_tip\":\"{tip}\"}}"),
+            ),
+            (
+                "docs/release/drills/2026-12-10.toml",
+                format!("source_tip = \"{tip}\"\n"),
+            ),
+            (
+                "docs/release/runs/r1/report.json",
+                format!("{{\"source_tip\":\"{tip}\"}}"),
+            ),
+            (
+                "docs/bench/results/b/verdict.json",
+                format!("{{\"source_tip\":\"{stale}\"}}"),
+            ),
+            (
+                "docs/bench/results/c/verdict.json",
+                "{\"k6_version\":\"1\"}".to_owned(),
+            ),
+            ("docs/release/notes.md", format!("source_tip = \"{tip}\"\n")),
+        ];
+        for (rel, body) in &artifacts {
+            commit(&dir, rel, body, "alice");
+        }
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let evidence: String = [
+            "docs/bench/results/a/verdict.json",
+            "docs/release/drills/2026-12-10.toml",
+            "docs/release/runs/r1",
+            "docs/bench/results/b/verdict.json",
+            "docs/bench/results/c/verdict.json",
+            "docs/release/notes.md",
+            "docs/release/absent.json",
+            "../outside.json",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, artifact)| {
+            format!(
+                "[[evidence]]\nid = \"e{index}\"\nrows = [\"S11:x\"]\nartifact = \"{artifact}\"\nkind = \"bench\"\nfresh = \"days7\"\n"
+            )
+        })
+        .collect();
+        let ledger =
+            Ledger::parse(&format!("[meta]\nbaseline = \"a713ed6bab\"\n{evidence}")).unwrap();
+        let validity = artifact_validity(&dir, &ledger, &head).unwrap();
+        let valid: Vec<&str> = validity
+            .iter()
+            .filter(|(_, ok)| **ok)
+            .map(|(artifact, _)| artifact.as_str())
+            .collect();
+        assert_eq!(
+            valid,
+            [
+                "docs/bench/results/a/verdict.json",
+                "docs/release/drills/2026-12-10.toml",
+                "docs/release/runs/r1",
+            ]
+        );
+        assert_eq!(validity.len(), 8, "{validity:?}");
+        commit(&dir, "docs/release/bad.json", "{", "alice");
+        let malformed = Ledger::parse(
+            "[meta]\nbaseline = \"a713ed6bab\"\n[[evidence]]\nid = \"e1\"\nrows = [\"S11:x\"]\nartifact = \"docs/release/bad.json\"\nkind = \"bench\"\nfresh = \"days7\"\n",
+        )
+        .unwrap();
+        let err = artifact_validity(&dir, &malformed, &head)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("artifact `docs/release/bad.json`"), "{err}");
+    }
+
     use ::xtask::parity::cli::{parse_args, run};
     use ::xtask::parity::gate::{ParityRule, Report};
     use ::xtask::parity::rows::{RowStatus, extract_all};
@@ -1723,6 +1879,28 @@ mod git_rules {
         let mut with_against = flags.to_vec();
         with_against.extend(["--against", "HEAD"]);
         assert!(parity(&dir, &with_against).is_err());
+    }
+
+    /// Ruling 218: an rc report from a dirty tree has a null `head_at_report` and never seeds the
+    /// cutover ratchet.
+    #[test]
+    fn an_rc_report_with_a_null_head_cannot_seed_the_cutover_ratchet() {
+        let row = accepted_row_id();
+        let (dir, _) = baseline_repo("parity_rc_head_null", &row);
+        let report = dir.join("rc.json");
+        std::fs::write(&report, "{\"source_tip\":\"x\",\"head_at_report\":null}").unwrap();
+        let err = parity(
+            &dir,
+            &[
+                "--profile",
+                "cutover",
+                "--rc-report",
+                report.to_str().unwrap(),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("dirty tree"), "{err}");
     }
 
     #[test]
@@ -2086,26 +2264,48 @@ mod a3_a4_tables {
     #[test]
     fn a_malformed_table_fails_instead_of_being_skipped() {
         let text = mini("#### A.3.1 s\n\n| k | 状态 |\n|---|---|\n| a | 未开始 | extra |\n");
-        assert!(extract_a3_a4(&text).is_err());
+        let err = extract_a3_a4(&text).unwrap_err();
+        let expected =
+            "table row has 3 cells but its header `k | 状态` has 2: `| a | 未开始 | extra |`";
+        assert!(
+            matches!(&err, XtaskError::Parity(message) if message == expected),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn a_duplicate_key_within_a_section_fails() {
         let text =
             mini("#### A.3.1 s\n\n| k | 状态 |\n|---|---|\n| a | 未开始 |\n| `a` | 实现中 |\n");
-        assert!(extract_a3_a4(&text).is_err());
+        let err = extract_a3_a4(&text).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Parity(message) if message == "A3.1: duplicate key `a`"),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn a_section_without_a_status_table_fails() {
         let text = mini("#### A.3.1 s\n\n| k | v |\n|---|---|\n| a | b |\n");
-        assert!(extract_a3_a4(&text).is_err());
+        let err = extract_a3_a4(&text).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Parity(message)
+                    if message == "design section A.3.1 has no table with a `状态` column"
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn an_unknown_status_word_fails() {
         let text = mini("#### A.3.1 s\n\n| k | 状态 |\n|---|---|\n| a | 归 P4 |\n");
-        assert!(extract_a3_a4(&text).is_err());
+        let err = extract_a3_a4(&text).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Parity(message) if message == "unknown status cell `归 P4`"),
+            "{err:?}"
+        );
     }
 
     #[test]

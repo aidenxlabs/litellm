@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use litellm_infra_guardrails_cloud::bedrock::BedrockDriver;
 
-use super::cloud_a::{bedrock_config, guardrail, loopback, run, run_metered, static_keys};
+use super::cloud_a::{bedrock_config, guardrail, loopback, refused, run, run_metered, static_keys};
 
 const KEY: &str = "test-only-subscription-key";
 const TOKEN: &str = "test-only-bearer-token";
@@ -260,38 +260,38 @@ async fn long_text_is_checked_in_full_and_a_block_stops_the_rest() {
 #[tokio::test]
 async fn an_unusable_text_moderation_config_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
-    for extra in [
-        json!({ "severity_threshold": 8 }),
-        json!({ "category_thresholds": { "Hateful": 2 } }),
-        json!({ "category_thresholds": { "Hate": 9 } }),
-        json!({ "blocklist_names": [""] }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "max_chunk_chars": 10_001 }),
-        json!({ "surprise": true }),
+    for (extra, path) in [
+        (json!({ "severity_threshold": 8 }), "severity_threshold"),
+        (
+            json!({ "category_thresholds": { "Hateful": 2 } }),
+            "category_thresholds.Hateful",
+        ),
+        (
+            json!({ "category_thresholds": { "Hate": 9 } }),
+            "category_thresholds.Hate",
+        ),
+        (json!({ "blocklist_names": [""] }), "blocklist_names"),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "max_chunk_chars": 10_001 }), "max_chunk_chars"),
+        (json!({ "surprise": true }), "surprise"),
     ] {
         let cfg = keyed(config(&vendor, extra.clone()));
-        assert!(
-            AzureTextModerationDriver::new()
-                .validate(&cfg)
-                .await
-                .is_err(),
+        assert_eq!(
+            AzureTextModerationDriver::new().validate(&cfg).await,
+            refused(path),
             "{extra}"
         );
     }
     let cfg = keyed(json!({}));
-    assert!(
-        AzureTextModerationDriver::new()
-            .validate(&cfg)
-            .await
-            .is_err(),
+    assert_eq!(
+        AzureTextModerationDriver::new().validate(&cfg).await,
+        refused("."),
         "api_base is required"
     );
     let cfg = keyed(json!({ "api_base": "ftp://example.test" }));
-    assert!(
-        AzureTextModerationDriver::new()
-            .validate(&cfg)
-            .await
-            .is_err()
+    assert_eq!(
+        AzureTextModerationDriver::new().validate(&cfg).await,
+        refused("api_base")
     );
 }
 
@@ -473,14 +473,20 @@ async fn the_number_of_calls_per_request_is_bounded_on_every_azure_driver() {
 async fn a_call_bound_outside_the_allowed_range_is_refused_on_every_azure_driver() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     for bad in [json!(0), json!(1001), json!("many")] {
-        let cfg = keyed(config(&vendor, json!({ "max_calls_per_request": bad })));
-        assert!(
-            AzureTextModerationDriver::new()
-                .validate(&cfg)
-                .await
-                .is_err()
+        let cfg = keyed(config(
+            &vendor,
+            json!({ "max_calls_per_request": bad.clone() }),
+        ));
+        assert_eq!(
+            AzureTextModerationDriver::new().validate(&cfg).await,
+            refused("max_calls_per_request"),
+            "{bad}"
         );
-        assert!(AzurePromptShieldDriver::new().validate(&cfg).await.is_err());
+        assert_eq!(
+            AzurePromptShieldDriver::new().validate(&cfg).await,
+            refused("max_calls_per_request"),
+            "{bad}"
+        );
     }
 }
 
@@ -525,8 +531,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );
@@ -549,8 +556,9 @@ async fn no_cloud_driver_can_be_told_to_use_the_identity_of_the_host() {
         "credential_chain",
     ] {
         for (driver, cfg) in every_driver(&vendor, json!({ key: "x" })) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused(key),
                 "{} accepted {key}",
                 driver.name()
             );

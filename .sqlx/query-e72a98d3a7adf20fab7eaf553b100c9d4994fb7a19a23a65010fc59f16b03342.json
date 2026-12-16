@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE guardrail_configs SET on_error = 'later' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e72a98d3a7adf20fab7eaf553b100c9d4994fb7a19a23a65010fc59f16b03342"
+}

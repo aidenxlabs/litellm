@@ -1,3 +1,4 @@
+use ::xtask::XtaskError;
 use ::xtask::gates::calibration::{Attestation, Calibration, ENVELOPE, Primitive};
 use ::xtask::gates::ceilings::{
     G5_MIN_PER_INSTANCE_MINUTE, Quantile, Shape, g1_ceiling_ms, g2_ceiling_ms, g3_bounds_ms,
@@ -67,7 +68,16 @@ fn attestation_with_an_unknown_field_is_rejected() {
         "attestation.toml",
         &extra,
     );
-    assert!(Attestation::load(&path).is_err());
+    let err = Attestation::load(&path).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Bench(message)
+                if message.starts_with("environment attestation file: ")
+                    && message.contains("unknown field `surprise`")
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -605,6 +615,7 @@ fn the_bench_stage_refuses_an_incomplete_verdict_in_cutover_and_reports_it_in_rc
             runs: Vec::new(),
             rc_report: None,
             images: Vec::new(),
+            rehearsal_run: None,
         };
         let outcome = bench_verdicts_stage(&ctx, "HEAD");
         assert_eq!(outcome.stage, Stage::BenchVerdicts);
@@ -668,10 +679,19 @@ fn verdict_records_tip_sha_and_tool_versions() {
 fn a_verdict_without_a_source_tip_or_k6_version_is_refused() {
     let mut no_tip = inputs(three(|| vec![g4(2.0, 8.0)]));
     no_tip.source_tip = " ".to_owned();
-    assert!(evaluate(&no_tip).is_err());
     let mut no_k6 = inputs(three(|| vec![g4(2.0, 8.0)]));
     no_k6.k6_version = String::new();
-    assert!(evaluate(&no_k6).is_err());
+    for refused in [&no_tip, &no_k6] {
+        let err = evaluate(refused).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Bench(message)
+                    if message == "a verdict needs the source tip and the k6 version"
+            ),
+            "{err:?}"
+        );
+    }
 }
 
 use ::xtask::gates::compare::{diff, warnings};
@@ -762,11 +782,19 @@ fn compare_refuses_verdicts_from_different_environments() {
     if let Some(attestation) = other.attestation.as_mut() {
         attestation.gateway.tokio_worker_threads += 4;
     }
-    assert!(diff(&base, &other).is_err());
     let mut unattested = g4_verdict(2.0, 8.0);
     unattested.attestation = None;
-    assert!(diff(&base, &unattested).is_err());
-    assert!(diff(&unattested, &base).is_err());
+    for (left, right) in [(&base, &other), (&base, &unattested), (&unattested, &base)] {
+        let err = diff(left, right).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Bench(message) if message
+                    == "the verdicts do not share one attested environment and cannot be compared"
+            ),
+            "{err:?}"
+        );
+    }
 }
 
 #[test]
@@ -800,6 +828,7 @@ fn g3_completion_floor_is_99_percent_of_the_offered_rate() {
 mod span_quantiles {
     use std::io::Cursor;
 
+    use ::xtask::XtaskError;
     use ::xtask::span_quantiles::compute;
 
     // Minimal samples in the OTLP JSON shape the Collector file exporter writes (field names
@@ -836,8 +865,19 @@ mod span_quantiles {
     #[test]
     fn span_quantiles_fail_on_an_absent_span_name() {
         let input = line(&[("other.span", 0, 1_000_000)]);
-        assert!(compute(Cursor::new(input), "outbox.sequencer_batch").is_err());
-        assert!(compute(Cursor::new(""), "outbox.sequencer_batch").is_err());
+        for err in [
+            compute(Cursor::new(input), "outbox.sequencer_batch").unwrap_err(),
+            compute(Cursor::new(""), "outbox.sequencer_batch").unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    &err,
+                    XtaskError::Bench(message) if message
+                        == "span quantiles: no span named `outbox.sequencer_batch` in the input"
+                ),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]
@@ -854,7 +894,15 @@ mod span_quantiles {
     #[test]
     fn span_quantiles_refuse_a_span_that_ends_before_it_starts() {
         let input = line(&[("outbox.sequencer_batch", 10, 5)]);
-        assert!(compute(Cursor::new(input), "outbox.sequencer_batch").is_err());
+        let err = compute(Cursor::new(input), "outbox.sequencer_batch").unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Bench(message)
+                    if message == "span quantiles: line 1: span ends before it starts"
+            ),
+            "{err:?}"
+        );
     }
 }
 
@@ -865,6 +913,7 @@ mod host_probe {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
+    use ::xtask::XtaskError;
     use ::xtask::host_probe::{parse_vmrss_bytes, rss_samples, startup_runs};
     use litellm_test_suite::live;
 
@@ -976,11 +1025,19 @@ mod host_probe {
 
     #[test]
     fn startup_probe_refuses_zero_runs() {
-        assert!(startup_runs(Path::new("true"), &[], "http://127.0.0.1:1/", 0).is_err());
+        let err = startup_runs(Path::new("true"), &[], "http://127.0.0.1:1/", 0).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Bench(message) if message == "host probe: at least one run is required"
+            ),
+            "{err:?}"
+        );
     }
 }
 
 mod verdict_directory {
+    use ::xtask::XtaskError;
     use ::xtask::gates::verdict::{Conclusion, Environment, evaluate, load_inputs};
     use litellm_test_suite::dist_dir;
 
@@ -1027,10 +1084,22 @@ mod verdict_directory {
     #[test]
     fn a_directory_without_runs_or_without_meta_is_refused() {
         let empty = results_dir("bench_verdict_empty", true, &[]);
-        assert!(load_inputs(&empty).is_err());
+        let err = load_inputs(&empty).unwrap_err();
+        let expected = format!(
+            "{} must hold run-1.toml to run-N.toml without gaps, found []",
+            empty.display()
+        );
+        assert!(
+            matches!(&err, XtaskError::Bench(message) if *message == expected),
+            "{err:?}"
+        );
         let no_meta = results_dir("bench_verdict_no_meta", true, &[1, 2, 3]);
         std::fs::remove_file(no_meta.join("meta.toml")).unwrap();
-        assert!(load_inputs(&no_meta).is_err());
+        let err = load_inputs(&no_meta).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Io(io) if io.kind() == std::io::ErrorKind::NotFound),
+            "{err:?}"
+        );
     }
 
     #[test]

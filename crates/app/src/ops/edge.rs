@@ -1,6 +1,8 @@
 //! The operational services behind the unauthenticated and health routes of the inference
-//! surface (plan Task 25): the `event_logging` throttle (design §8.23.13) and the shared-status
-//! report of `/health/shared-status` (D34).
+//! surface (plan Task 25): the per-address throttle of every unauthenticated route (the
+//! `event_logging` route, design §8.23.13, the anonymous passthrough endpoints, the skill discovery
+//! routes and the OAuth authorization server) and the shared-status report of
+//! `/health/shared-status` (D34).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use futures_util::future::{BoxFuture, join_all};
 use litellm_domain::ratelimit::LimitCheck;
 use litellm_domain::router::health::HealthState;
 use litellm_ports::health::HealthKey;
-use litellm_ports::limits::{AuthFailureScope, RateLimiter};
+use litellm_ports::limits::{AuthFailureScope, IpBucket, RateLimiter};
 
 use crate::config::SnapshotHandle;
 use crate::ops::ReadinessHandle;
@@ -19,9 +21,9 @@ use crate::router::health::HealthView;
 const REDIS_CHECK: &str = "redis";
 const REDIS_UP: &str = "ok";
 
-/// The answer of the `event_logging` throttle for one request.
+/// The answer of a per-address throttle of an unauthenticated route for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventLogVerdict {
+pub enum IpVerdict {
     Admit,
     /// Over the limit; `retry_after` is when the window frees a slot, when it is known.
     Limited {
@@ -31,40 +33,87 @@ pub enum EventLogVerdict {
     Unavailable,
 }
 
-/// The per-IP request throttle of the unauthenticated `event_logging` route.
-pub trait EventLogGate: Send + Sync {
-    fn check(&self, ip: IpAddr) -> BoxFuture<'_, EventLogVerdict>;
+/// The per-address request throttle of an unauthenticated route.
+pub trait IpGate: Send + Sync {
+    fn check(&self, ip: IpAddr) -> BoxFuture<'_, IpVerdict>;
 }
 
-/// [`EventLogGate`] over the limiter's windowed counters: at most `per_minute` requests per IP
-/// in a sliding minute, counted apart from the authentication failures of that IP.
-pub struct EventLogThrottle<L: RateLimiter> {
+/// Which shared counter a [`IpThrottle`] counts in. Each unauthenticated route family has its
+/// own, apart from the authentication failures of the address, so that one route's traffic never
+/// uses up another's budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpCounter {
+    /// `/api/event_logging/batch` (design §8.23.13).
+    EventLogging,
+    /// The passthrough endpoints that need no key (§8.18.9).
+    Passthrough,
+    /// The skill discovery routes.
+    Skills,
+    /// The OAuth authorization server routes (§8.10.12).
+    OAuth,
+    /// Dynamic client registration, a budget of its own (design l.2675).
+    OAuthRegister,
+}
+
+impl IpCounter {
+    fn scope(self, bucket: IpBucket) -> AuthFailureScope {
+        match self {
+            IpCounter::EventLogging => AuthFailureScope::EventLoggingIp(bucket),
+            IpCounter::Passthrough => AuthFailureScope::PassthroughIp(bucket),
+            IpCounter::Skills => AuthFailureScope::SkillsIp(bucket),
+            IpCounter::OAuth => AuthFailureScope::OAuthIp(bucket),
+            IpCounter::OAuthRegister => AuthFailureScope::OAuthRegisterIp(bucket),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            IpCounter::EventLogging => "event_logging",
+            IpCounter::Passthrough => "passthrough",
+            IpCounter::Skills => "skills",
+            IpCounter::OAuth => "oauth",
+            IpCounter::OAuthRegister => "oauth_register",
+        }
+    }
+}
+
+/// [`IpGate`] over the shared limiter's windowed counters (Redis): at most `per_minute` requests
+/// per source address in a sliding minute, an IPv6 address counted with its /64
+/// ([`IpBucket`]). An unreadable counter refuses the request (fail closed). The one
+/// implementation of every per-address throttle of an unauthenticated route.
+pub struct IpThrottle<L: RateLimiter> {
     limiter: Arc<L>,
+    counter: IpCounter,
     per_minute: u64,
 }
 
-impl<L: RateLimiter> EventLogThrottle<L> {
-    pub fn new(limiter: Arc<L>, per_minute: u64) -> EventLogThrottle<L> {
-        EventLogThrottle {
+impl<L: RateLimiter> IpThrottle<L> {
+    pub fn new(limiter: Arc<L>, counter: IpCounter, per_minute: u64) -> IpThrottle<L> {
+        IpThrottle {
             limiter,
+            counter,
             per_minute,
         }
     }
 }
 
-impl<L: RateLimiter + 'static> EventLogGate for EventLogThrottle<L> {
-    fn check(&self, ip: IpAddr) -> BoxFuture<'_, EventLogVerdict> {
+impl<L: RateLimiter + 'static> IpGate for IpThrottle<L> {
+    fn check(&self, ip: IpAddr) -> BoxFuture<'_, IpVerdict> {
         Box::pin(async move {
-            let scope = AuthFailureScope::EventLoggingIp(ip);
+            let scope = self.counter.scope(IpBucket::of(ip));
             match self.limiter.hit_counter(&scope, self.per_minute).await {
-                Ok(LimitCheck::Admit) => EventLogVerdict::Admit,
-                Ok(LimitCheck::LimitIsZero) => EventLogVerdict::Limited { retry_after: None },
-                Ok(LimitCheck::Rejected { retry_after_ms }) => EventLogVerdict::Limited {
+                Ok(LimitCheck::Admit) => IpVerdict::Admit,
+                Ok(LimitCheck::LimitIsZero) => IpVerdict::Limited { retry_after: None },
+                Ok(LimitCheck::Rejected { retry_after_ms }) => IpVerdict::Limited {
                     retry_after: retry_after_ms.map(Duration::from_millis),
                 },
                 Err(error) => {
-                    tracing::warn!(%error, "the event_logging throttle is unavailable, refusing");
-                    EventLogVerdict::Unavailable
+                    tracing::warn!(
+                        %error,
+                        throttle = self.counter.name(),
+                        "a per-address throttle is unavailable, refusing"
+                    );
+                    IpVerdict::Unavailable
                 }
             }
         })

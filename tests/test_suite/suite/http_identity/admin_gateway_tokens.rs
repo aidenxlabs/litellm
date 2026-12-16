@@ -52,6 +52,7 @@ pub(super) async fn member(rig: &AdminRig, email: &str, role: Role) -> UserId {
                 project: None,
                 role,
             },
+            None,
         )
         .await
         .unwrap();

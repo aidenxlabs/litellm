@@ -9,7 +9,9 @@ use litellm_domain::cost::price::{Adjustments, Billing, Price, Prices, When};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::CatalogVersionId;
 use litellm_domain::money::{Money, UnitPrice};
-use litellm_domain::session::turn_bound::{TurnCtx, bound, gateway_metered, window_seconds};
+use litellm_domain::session::turn_bound::{
+    TurnCtx, bound, gateway_metered, transcription_bound, window_seconds,
+};
 use rust_decimal::Decimal;
 use ulid::Ulid;
 
@@ -170,6 +172,25 @@ fn turn_bound_of_a_gateway_metered_table_is_refused_for_its_uncapped_messages_un
 }
 
 #[test]
+fn a_gateway_metered_window_without_an_output_cap_is_refused_as_output_not_capped_under_a_hard_budget_only()
+ {
+    let voice = prices(&[(SECONDS_IN, 1), (Meter::Input(InputUnit::TextMessage), 1)]);
+    let uncapped = Window {
+        output_cap: None,
+        ..window(100, 0)
+    };
+    let refused = run(&voice, &uncapped).unwrap_err();
+    assert_eq!(
+        refused,
+        Unboundable {
+            unit: "output_audio_tokens",
+            reason: "output_not_capped"
+        }
+    );
+    assert!(!refused.refused_under_every_scope());
+}
+
+#[test]
 fn turn_bound_without_an_output_cap_or_a_context_is_refused_under_every_scope() {
     let p = prices(&[(TEXT_IN, 1), (AUDIO_IN, 1), (AUDIO_OUT, 1), (TEXT_OUT, 1)]);
     let uncapped = Window {
@@ -292,4 +313,60 @@ fn turn_bound_with_injected_audio_past_the_counter_is_refused_under_every_scope(
         assert_eq!(refused.reason, "bound_required", "{transcription}");
         assert!(refused.refused_under_every_scope(), "{refused:?}");
     }
+}
+
+fn transcribe(prices: &Prices, injected: u64) -> Result<Money, Unboundable> {
+    let adjustments = Adjustments::default();
+    let ctx = TurnCtx {
+        prices,
+        adjustments: &adjustments,
+        at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        context_tokens: Some(1000),
+        max_turn_window: Duration::from_secs(10),
+        audio_tokens_per_second: 5,
+        max_output_tokens: Some(20),
+        transcription: false,
+        injected_audio_seconds: injected,
+    };
+    transcription_bound(&ctx, prices, &adjustments, &version()).map(|b| b.amount)
+}
+
+#[test]
+fn a_transcription_model_without_a_second_price_bills_the_tokens_of_the_window_audio() {
+    let tokens = prices(&[(AUDIO_IN, 3), (TEXT_OUT, 2)]);
+    // 10 seconds at 5 audio tokens a second, read as audio and written as as many transcript tokens.
+    assert_eq!(
+        transcribe(&tokens, 0).unwrap().amount(),
+        dec(50 * 3 + 50 * 2)
+    );
+    assert_eq!(
+        transcribe(&tokens, u64::MAX - 10),
+        Err(Unboundable {
+            unit: "input_audio_tokens",
+            reason: "bound_required"
+        })
+    );
+}
+
+#[test]
+fn a_transcription_window_whose_price_overflows_is_refused_under_a_hard_budget_only() {
+    let dear = prices(&[(SECONDS_IN, i64::MAX)]);
+    let refused = run(
+        &dear,
+        &Window {
+            context: None,
+            output_cap: None,
+            transcription: true,
+            injected: u64::MAX - 10,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        Unboundable {
+            unit: "cost",
+            reason: "overflow"
+        }
+    );
+    assert!(!refused.refused_under_every_scope());
 }

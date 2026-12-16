@@ -321,6 +321,7 @@ async fn produce(
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -615,6 +616,7 @@ impl Live {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }
@@ -794,27 +796,71 @@ async fn live_claude(test: &str) {
 
 // ---- The cells ----
 
-macro_rules! cell {
-    ($name:ident, $family:expr, $mode:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            run_cell(
-                concat!("e2e::recorded::vertex::", stringify!($name)),
-                Which::Vertex,
-                $family,
-                $mode,
-            )
-            .await;
-        }
-    };
+#[tokio::test]
+async fn chat_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Chat,
+        Mode::NonStream,
+    )
+    .await;
 }
 
-cell!(chat_non_stream, Family::Chat, Mode::NonStream);
-cell!(chat_stream, Family::Chat, Mode::Stream);
-cell!(msg_non_stream, Family::Msg, Mode::NonStream);
-cell!(msg_stream, Family::Msg, Mode::Stream);
-cell!(ct_non_stream, Family::Ct, Mode::NonStream);
-cell!(emb_non_stream, Family::Emb, Mode::NonStream);
+#[tokio::test]
+async fn chat_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Chat,
+        Mode::Stream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn msg_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Msg,
+        Mode::NonStream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn msg_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Msg,
+        Mode::Stream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ct_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Ct,
+        Mode::NonStream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn emb_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Which::Vertex,
+        Family::Emb,
+        Mode::NonStream,
+    )
+    .await;
+}
 
 #[tokio::test]
 async fn grounding_server_tool_counted() {

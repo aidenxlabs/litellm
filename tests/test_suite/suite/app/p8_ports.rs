@@ -107,8 +107,11 @@ async fn egress_is_usable_as_a_trait_object() {
 }
 
 #[test]
-fn noop_service_metrics_accepts_samples_through_the_trait_object() {
+fn noop_service_metrics_reads_back_no_dropped_records_after_samples_through_the_trait_object() {
     let metrics: Arc<dyn ServiceMetrics> = Arc::new(NoopServiceMetrics);
     metrics.integration_delivery("generic_api", DeliveryOutcome::Delivered);
     metrics.outbox_depth(7);
+    metrics.request_log_dropped("queue_full", 3);
+    // The noop keeps no counter, so the §8.26.6 system warning reads zero drops from it.
+    assert_eq!(metrics.request_log_dropped_total(), 0);
 }

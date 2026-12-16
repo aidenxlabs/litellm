@@ -439,6 +439,7 @@ where
                 id: who.id,
                 actor_kind: who.actor_kind,
                 actor_id: who.actor_id,
+                jwt_subject: who.jwt_subject,
                 action,
                 target_kind: "system",
                 target_id,

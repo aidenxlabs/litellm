@@ -156,3 +156,111 @@ async fn session_summary_decodes_the_gateway_answer() {
     assert_eq!(summary.requests, 3);
     assert_eq!(script.seen()[0].target, "/v1/sessions/s1/summary");
 }
+
+#[tokio::test]
+async fn chat_sends_stream_false_and_decodes_the_completion() {
+    let script = Script::start(|_| {
+        Reply::json(
+            200,
+            r#"{"id":"c1","object":"chat.completion","created":1,"model":"m",
+               "choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#,
+        )
+    })
+    .await;
+    let response = script.client().data().chat(&chat_request()).await.unwrap();
+    assert_eq!(response.id, "c1");
+    assert_eq!(response.choices.len(), 1);
+    let seen = script.seen();
+    assert_eq!(seen[0].target, "/v1/chat/completions");
+    let sent: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(sent["stream"], false);
+    assert_eq!(sent["model"], "m");
+}
+
+#[tokio::test]
+async fn an_event_without_data_is_skipped_and_a_stream_without_done_ends_at_eof() {
+    let body = format!("data:\n\n{}", chunk_event("only"));
+    let script = Script::start(move |_| Reply::event_stream(body.clone())).await;
+    let stream = script
+        .client()
+        .data()
+        .chat_stream(&chat_request())
+        .await
+        .unwrap();
+    let chunks: Vec<_> = stream.collect().await;
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0].is_ok(), "{:?}", chunks[0]);
+}
+
+// A raw TCP server sends one chunk of a chunked event stream, then closes the connection without
+// the terminating chunk: the stream yields the chunk, then a transport error, then ends.
+#[tokio::test]
+async fn a_connection_that_breaks_mid_stream_is_a_transport_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0u8; 16 * 1024];
+        let mut received = Vec::new();
+        let head_end = loop {
+            if let Some(at) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            let n = socket.read(&mut buffer).await.unwrap();
+            received.extend_from_slice(&buffer[..n]);
+        };
+        // The whole request body is read before the close, so the close is a FIN and not a reset
+        // that could discard the reply before the client reads it.
+        let body_len: usize = String::from_utf8_lossy(&received[..head_end])
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().unwrap())
+            })
+            .unwrap();
+        while received.len() < head_end + body_len {
+            let n = socket.read(&mut buffer).await.unwrap();
+            received.extend_from_slice(&buffer[..n]);
+        }
+        let first = chunk_event("one");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n",
+            first.len()
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        socket.shutdown().await.unwrap();
+    });
+    let client = client_for(url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap());
+    let mut stream = client.data().chat_stream(&chat_request()).await.unwrap();
+    assert!(stream.next().await.unwrap().is_ok());
+    let broken = stream.next().await.unwrap();
+    assert!(
+        matches!(&broken, Err(ClientError::Transport(_))),
+        "{broken:?}"
+    );
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn supported_params_sends_the_protocol_when_one_is_given() {
+    let script = Script::start(|_| {
+        Reply::json(
+            200,
+            r#"{"model":"m","intersection":["temperature"],"union":["temperature"],"unsupported_params":"error"}"#,
+        )
+    })
+    .await;
+    let params = script
+        .client()
+        .data()
+        .utils()
+        .supported_params("m", Some("anthropic"))
+        .await
+        .unwrap();
+    assert_eq!(params.intersection, vec!["temperature".to_owned()]);
+    assert_eq!(
+        script.seen()[0].target,
+        "/v1/utils/supported_params?model=m&protocol=anthropic"
+    );
+}

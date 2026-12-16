@@ -96,6 +96,7 @@ pub(crate) fn deps() -> CompatDeps {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -105,6 +106,10 @@ pub(crate) fn adapter(text: &str) -> CompatAdapter {
 
 pub(crate) fn adapter_priced(text: &str, prices: Arc<dyn PriceLookup>) -> CompatAdapter {
     let deps = CompatDeps { prices, ..deps() };
+    CompatAdapter::new(deps, Arc::new(check(text).unwrap())).unwrap()
+}
+
+pub(crate) fn adapter_with(text: &str, deps: CompatDeps) -> CompatAdapter {
     CompatAdapter::new(deps, Arc::new(check(text).unwrap())).unwrap()
 }
 

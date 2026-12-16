@@ -2,13 +2,12 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use litellm_infra_postgres::ids::to_uuid;
-use serial_test::serial;
 
 use super::{Fixture, STARTUP, instance_id};
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn data_plane_does_not_run_admin_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_roles");
     let data_plane = fx.spawn(
         "server_roles_data_plane",

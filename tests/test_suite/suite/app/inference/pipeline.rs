@@ -6,12 +6,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use litellm_app::admission::AdmissionFailure;
+use litellm_app::auth::Credentials;
 use litellm_app::error::AppError;
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::controls::ControlError;
 use litellm_domain::cost::bound::PRICE_MISSING;
 use litellm_domain::ids::RequestId;
-use litellm_domain::limits::{Budget, BudgetPeriod};
+use litellm_domain::limits::{Budget, BudgetPeriod, LimitScope, ScopeKind};
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::affinity::AffinityMode;
 use litellm_domain::router::policy::{AffinityPolicy, RoutingPolicy};
@@ -253,11 +254,13 @@ async fn budget_402_never_dispatches() {
             .group("priced", ModelGroupKind::Exact, quick(|_| {}))
             .await;
         let proxy = recorder().await;
+        // A spec whose chat cap is enforced, so the hard budget prices the call instead of refusing
+        // it as unboundable (ruling 252 recheck 2026-12-12: mistral's cap has no stop text).
         rig.deployment(
             group,
-            "mistral",
+            "together_ai",
             base_of(proxy.addr()),
-            "mistral-large-latest",
+            "deepseek-ai/DeepSeek-V3",
         )
         .await;
         rig.publish().await;
@@ -268,6 +271,59 @@ async fn budget_402_never_dispatches() {
                 Err(AppError::Admission(AdmissionFailure::BudgetExceeded { .. }))
             ),
             "{outcome:?}"
+        );
+        assert!(
+            proxy.captured_requests().is_empty(),
+            "nothing was sent upstream"
+        );
+        assert_eq!(rig.stack.in_state("dispatched").await, 0);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A console user's playground key (plan P10 Task 13b) is an ordinary key of its team: over the
+/// team's budget it is refused with 402 and nothing is sent upstream.
+#[tokio::test]
+async fn playground_key_obeys_the_team_budget_with_402() {
+    bounded(async {
+        let mut rig = Rig::open(
+            "inf_playground_budget",
+            Setup {
+                team_policy: Some(policy(Some(monthly("0.0000001")), None)),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let group = rig
+            .group("playground", ModelGroupKind::Exact, quick(|_| {}))
+            .await;
+        let proxy = recorder().await;
+        // A spec whose chat cap is enforced, so the hard budget prices the call instead of refusing
+        // it as unboundable (ruling 252 recheck 2026-12-12: mistral's cap has no stop text).
+        rig.deployment(
+            group,
+            "together_ai",
+            base_of(proxy.addr()),
+            "deepseek-ai/DeepSeek-V3",
+        )
+        .await;
+        rig.publish().await;
+        let fx = &rig.stack.fx;
+        let issued = fx
+            .keys
+            .issue_playground(&fx.member, fx.team, None)
+            .await
+            .unwrap();
+        let mut inbound = rig.inbound(chat("playground"), &[]);
+        inbound.creds = Some(Credentials::Bearer(issued.secret));
+        let outcome = rig.pipe.run(inbound).await;
+        let Err(AppError::Admission(AdmissionFailure::BudgetExceeded { scope })) = outcome else {
+            panic!("402 over the team budget: {outcome:?}");
+        };
+        assert_eq!(
+            scope,
+            LimitScope::owner(ScopeKind::Team, fx.team.to_string())
         );
         assert!(
             proxy.captured_requests().is_empty(),
@@ -414,6 +470,47 @@ async fn an_unpriced_model_is_refused_under_no_soft_or_hard_budget() {
         })
         .await;
     }
+}
+
+/// A deployment whose provider no adapter is registered for cannot be bounded: a hard budget
+/// refuses the call at admission and nothing is sent.
+#[tokio::test]
+async fn a_deployment_of_an_unregistered_provider_is_refused_under_a_hard_budget() {
+    bounded(async {
+        let mut rig = Rig::open(
+            "inf_unregistered_provider",
+            Setup {
+                team_policy: Some(policy(Some(monthly("10.00")), None)),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let group = rig
+            .group("unregistered", ModelGroupKind::Exact, quick(|_| {}))
+            .await;
+        let proxy = recorder().await;
+        rig.deployment(
+            group,
+            "provider-nobody-registered",
+            base_of(proxy.addr()),
+            "gpt-4o",
+        )
+        .await;
+        rig.publish().await;
+        let refused = rig.call(capped_chat("unregistered"), &[]).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(AppError::Admission(AdmissionFailure::Unboundable(refusal)))
+                    if refusal.reason == "unregistered_provider" && refusal.unit == "requests"
+            ),
+            "{refused:?}"
+        );
+        assert!(proxy.captured_requests().is_empty());
+        assert_eq!(rig.stack.operations().await, 0);
+        rig.close().await;
+    })
+    .await;
 }
 
 /// User ruling 2026-12-06 (ruling 77, replaces D-T5): a client `max_tokens` above the model's

@@ -1,0 +1,496 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", lineage_root_id AS \"lineage_root_id!\", org_id AS \"org_id!\",\n                  team_id AS \"team_id!\", project_id AS \"project_id?\", key_hash AS \"key_hash!\",\n                  state AS \"state!\", block_reasons AS \"block_reasons!\", scopes AS \"scopes!\",\n                  allowed_models AS \"allowed_models!\", allowed_prompts AS \"allowed_prompts!\",\n                  allowed_search_tools AS \"allowed_search_tools!\", policies AS \"policies!\",\n                  key_name AS \"key_name?\", agent_id AS \"agent_id?\", allowed_tags AS \"allowed_tags!\",\n                  default_tags AS \"default_tags!\", end_user_sources AS \"end_user_sources?\",\n                  priority_class AS \"priority_class?\", limit_policy AS \"limit_policy?\",\n                  limit_version AS \"limit_version!\", logging_policy AS \"logging_policy?\",\n                  disable_global_guardrails AS \"disable_global_guardrails!\",\n                  bound_role AS \"bound_role?\", owner_user_id AS \"owner_user_id?\",\n                  owner_service_account_id AS \"owner_service_account_id?\",\n                  allowed_cidrs AS \"allowed_cidrs?\", allowed_routes AS \"allowed_routes?\",\n                  allowed_cache_controls AS \"allowed_cache_controls?\",\n                  enforced_params AS \"enforced_params!\", session_key AS \"session_key!\",\n                  expires_us AS \"expires_us?\", grace_us AS \"grace_us?\", scope_live AS \"scope_live!\",\n                  team_blocked AS \"team_blocked!\", user_status AS \"user_status?\",\n                  user_role AS \"user_role?\", user_policies AS \"user_policies?\",\n                  user_allowed_search_tools AS \"user_allowed_search_tools?\",\n                  sa_status AS \"sa_status?\"\n             FROM principal_keys\n            WHERE key_hash = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "lineage_root_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "lineage_root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "org_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "team_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "team_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "project_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "key_hash!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "key_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "state!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "block_reasons!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "block_reasons"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "scopes!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "allowed_models!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_models"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "allowed_prompts!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_prompts"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "allowed_search_tools!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_search_tools"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "policies!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "policies"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "key_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "key_name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "agent_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "agent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "allowed_tags!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_tags"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "default_tags!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "default_tags"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "end_user_sources?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "end_user_sources"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "priority_class?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "priority_class"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "limit_policy?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "limit_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "limit_version!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "limit_version"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "logging_policy?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "logging_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "disable_global_guardrails!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "disable_global_guardrails"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "bound_role?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "bound_role"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "owner_user_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "owner_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "owner_service_account_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "owner_service_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "allowed_cidrs?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_cidrs"
+          }
+        }
+      },
+      {
+        "ordinal": 27,
+        "name": "allowed_routes?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_routes"
+          }
+        }
+      },
+      {
+        "ordinal": 28,
+        "name": "allowed_cache_controls?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "allowed_cache_controls"
+          }
+        }
+      },
+      {
+        "ordinal": 29,
+        "name": "enforced_params!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "enforced_params"
+          }
+        }
+      },
+      {
+        "ordinal": 30,
+        "name": "session_key!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "session_key"
+          }
+        }
+      },
+      {
+        "ordinal": 31,
+        "name": "expires_us?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "expires_us"
+          }
+        }
+      },
+      {
+        "ordinal": 32,
+        "name": "grace_us?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "grace_us"
+          }
+        }
+      },
+      {
+        "ordinal": 33,
+        "name": "scope_live!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "scope_live"
+          }
+        }
+      },
+      {
+        "ordinal": 34,
+        "name": "team_blocked!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "team_blocked"
+          }
+        }
+      },
+      {
+        "ordinal": 35,
+        "name": "user_status?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "user_status"
+          }
+        }
+      },
+      {
+        "ordinal": 36,
+        "name": "user_role?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "user_role"
+          }
+        }
+      },
+      {
+        "ordinal": 37,
+        "name": "user_policies?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "user_policies"
+          }
+        }
+      },
+      {
+        "ordinal": 38,
+        "name": "user_allowed_search_tools?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "user_allowed_search_tools"
+          }
+        }
+      },
+      {
+        "ordinal": 39,
+        "name": "sa_status?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principal_keys",
+            "name": "sa_status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1eaf1e25f214a4377aba3d1b8316cfcfb99fe8b4a78d3c83d17a9ff6f30c0d70"
+}

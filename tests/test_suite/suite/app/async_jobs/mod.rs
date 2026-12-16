@@ -24,7 +24,8 @@ use litellm_app::UlidGen;
 use litellm_app::auth::Principal;
 use litellm_app::jobs::async_jobs::JobsConfig;
 use litellm_app::jobs::async_jobs::{
-    Finalized, JobAdmission, JobCreate, JobDrivers, JobEndpoint, JobTarget,
+    AsyncJobService, Finalized, JobAdmission, JobCreate, JobDrivers, JobEndpoint, JobServices,
+    JobTarget,
 };
 use litellm_app::jobs::poll::{AsyncJobPoller, PollerParts};
 use litellm_domain::admission::end_user::RequestIdentities;
@@ -33,7 +34,7 @@ use litellm_domain::billing::SettlementBasis;
 use litellm_domain::cost::bound::UpperBound;
 use litellm_domain::cost::meter::{Meter, OutputUnit, TokenKind};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
-use litellm_domain::ids::{DeploymentId, InstanceId, ModelGroupId, OperationId, RequestId};
+use litellm_domain::ids::{DeploymentId, InstanceId, ModelGroupId, OperationId, OrgId, RequestId};
 use litellm_domain::jobs::{JobKind, JobTerminal};
 use litellm_domain::limits::{Budget, BudgetPeriod};
 use litellm_domain::managed::ManagedId;
@@ -110,6 +111,9 @@ pub(super) struct StubJobs {
     pub(super) finalizes: AtomicUsize,
     pub(super) seen_refs: Mutex<Vec<String>>,
     pub(super) hold_poll: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// When set, the next submission waits for it after it is counted, so a creation stays in
+    /// flight while a case acts.
+    pub(super) hold_submit: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The gateway request each provider call ran within (`request_in_scope`), in call order.
     pub(super) scopes: Mutex<Vec<(&'static str, Option<RequestId>)>>,
 }
@@ -130,6 +134,7 @@ impl StubJobs {
             finalizes: AtomicUsize::new(0),
             seen_refs: Mutex::new(Vec::new()),
             hold_poll: Mutex::new(None),
+            hold_submit: Mutex::new(None),
             scopes: Mutex::new(Vec::new()),
         }
     }
@@ -168,6 +173,10 @@ impl JobEndpoint for StubJobs {
         Box::pin(async move {
             locked(&self.scopes).push(("submit", request_in_scope()));
             self.submits.fetch_add(1, Ordering::SeqCst);
+            let hold = locked(&self.hold_submit).take();
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
             locked(&self.submit).clone().map(ProviderJobRef::new)
         })
     }
@@ -229,21 +238,32 @@ impl JobEndpoint for StubJobs {
     }
 }
 
-/// Counts the polls the poller reports.
+/// Counts the polls the poller reports, and the jobs whose settled end it reports.
 #[derive(Default)]
-pub(super) struct Recorder(Mutex<BTreeMap<(&'static str, &'static str), u64>>);
+pub(super) struct Recorder {
+    polls: Mutex<BTreeMap<(&'static str, &'static str), u64>>,
+    finished: Mutex<Vec<(&'static str, String)>>,
+}
 
 impl JobMetrics for Recorder {
     fn poll(&self, kind: JobKind, outcome: PollOutcome) {
-        *locked(&self.0)
+        *locked(&self.polls)
             .entry((kind.name(), outcome.label()))
             .or_default() += 1;
+    }
+
+    fn finished(&self, kind: JobKind, _org: Option<OrgId>, provider: &str, _took: Duration) {
+        locked(&self.finished).push((kind.name(), provider.to_owned()));
     }
 }
 
 impl Recorder {
     pub(super) fn counts(&self) -> BTreeMap<(&'static str, &'static str), u64> {
-        locked(&self.0).clone()
+        locked(&self.polls).clone()
+    }
+
+    pub(super) fn finished(&self) -> Vec<(&'static str, String)> {
+        locked(&self.finished).clone()
     }
 }
 
@@ -409,22 +429,50 @@ impl World {
         p: &Principal,
         admission: JobAdmission,
     ) -> Result<AsyncJobRow, litellm_app::error::AppError> {
+        self.create_on(&self.rig.svc.jobs, p, admission).await
+    }
+
+    /// A job service over the world's stack under which an organization may have at most `cap`
+    /// async jobs pending or being created.
+    pub(super) fn capped(&self, cap: u64) -> AsyncJobService {
+        AsyncJobService::new(
+            JobServices {
+                repo: Arc::clone(&self.rig.jobs_repo) as Arc<dyn AsyncJobRepo>,
+                resources: Arc::clone(&self.rig.svc.resources),
+                admission: Arc::clone(&self.rig.svc.admission),
+                credentials: Arc::clone(&self.rig.svc.credentials),
+                sealer: Arc::clone(&self.rig.bindings_sealer),
+                snapshot: self.rig.svc.snapshot.clone(),
+                clock: Arc::clone(&self.rig.svc.clock),
+                ids: Arc::new(UlidGen),
+            },
+            JobsConfig {
+                async_pending_per_org: cap,
+                ..JobsConfig::default()
+            },
+        )
+    }
+
+    /// Creates a job as `p` through `jobs`, admitted under `admission`.
+    pub(super) async fn create_on(
+        &self,
+        jobs: &AsyncJobService,
+        p: &Principal,
+        admission: JobAdmission,
+    ) -> Result<AsyncJobRow, litellm_app::error::AppError> {
         let deployment = self.deployment_row(p);
-        self.rig
-            .svc
-            .jobs
-            .create(
-                &*self.stub,
-                JobCreate {
-                    principal: p,
-                    request_id: RequestId::from_ulid(Ulid::new()),
-                    group: self.group,
-                    deployment: &deployment,
-                    req: &(),
-                    admission,
-                },
-            )
-            .await
+        jobs.create(
+            &*self.stub,
+            JobCreate {
+                principal: p,
+                request_id: RequestId::from_ulid(Ulid::new()),
+                group: self.group,
+                deployment: &deployment,
+                req: &(),
+                admission,
+            },
+        )
+        .await
     }
 
     /// A file of `owner` uploaded for `purpose`, placed on the world's group with its one active
@@ -580,3 +628,8 @@ pub(super) fn prices_of(rig: &Rig) -> Arc<dyn litellm_app::pricing::versions::Pr
         litellm_infra_postgres::admin_pricing::PgPricingAdminRepo::new(rig.pools()),
     ))
 }
+
+mod async_jobs_edges;
+mod batches_edges;
+mod fine_tuning_edges;
+mod video_edges;

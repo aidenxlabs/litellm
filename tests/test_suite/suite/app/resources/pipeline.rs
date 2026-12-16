@@ -146,12 +146,15 @@ impl CallEndpoint for FileChat {
         svc: &'a PipelineServices<A>,
         principal: &'a Principal,
         _group: ModelGroupId,
-        req: chat::Request,
+        mut req: chat::Request,
     ) -> BoxFuture<'a, Result<Prepared<chat::Request>, AppError>> {
         Box::pin(async move {
+            // The endpoint consumes its reference, as a media or vector store endpoint does with
+            // its own field: it is not a key of the chat call (ruling 122) nor sent upstream.
             let referenced: Vec<String> = req
                 .extra
-                .get("file_id")
+                .remove("file_id")
+                .as_ref()
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .into_iter()

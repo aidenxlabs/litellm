@@ -25,6 +25,7 @@ use litellm_ports::mcp::{
 use litellm_ports::secrets::{Envelope, SecretError, SecretResolver};
 use litellm_util::jws::SigningKey;
 use litellm_util::secret::SecretValue;
+use url::Url;
 
 use super::McpPrincipal;
 use super::catalog::{AccessIssue, CatalogCredentials, CredentialScope, ServerAccess};
@@ -465,7 +466,10 @@ where
         match self.directory.resolve(id).await {
             Ok(Some(user)) => Ok(user),
             Ok(None) => Err(internal(row, "the caller is not a gateway user")),
-            Err(_) => Err(internal(row, "the caller's user record is unavailable")),
+            Err(error) => {
+                tracing::error!(server = %row.id, %error, "mcp_credential_user_unavailable");
+                Err(internal(row, "the caller's user record is unavailable"))
+            }
         }
     }
 
@@ -706,11 +710,12 @@ where
                         secret: UpstreamSecret::Value(token),
                         source: user_source,
                     }),
-                    Some(
-                        TokenOutcome::NeedsAuthorization { .. }
-                        | TokenOutcome::NeedsByok { .. }
-                        | TokenOutcome::NeedsVariables { .. },
-                    ) => Err(AccessIssue::AuthRequired),
+                    Some(TokenOutcome::NeedsAuthorization { url }) => {
+                        Err(AccessIssue::Authorize(url))
+                    }
+                    Some(TokenOutcome::NeedsByok { .. } | TokenOutcome::NeedsVariables { .. }) => {
+                        Err(AccessIssue::AuthRequired)
+                    }
                     Some(TokenOutcome::NoUserCredential) | None => {
                         Err(internal(row, "the user credential store returned no token"))
                     }
@@ -744,10 +749,13 @@ where
         }
     }
 
+    /// The credential of `row` for `principal`. With `renew`, the caller's own OAuth token is
+    /// the one refreshed after the upstream refused `renew` (design §8.10.19).
     async fn access(
         &self,
         principal: &Caller<'_>,
         row: &McpServerRow,
+        renew: Option<&SecretValue>,
     ) -> Result<ServerAccess, AccessIssue> {
         let def = &row.def;
         let Some(target) = &def.url else {
@@ -775,11 +783,11 @@ where
         };
         let (outcome, variables) = match &user {
             Some(user) => {
-                let outcome = self
-                    .users
-                    .token(user, &credentials)
-                    .await
-                    .map_err(|error| cred_issue(row, error))?;
+                let outcome = match renew {
+                    Some(rejected) => self.users.renew(user, &credentials, rejected).await,
+                    None => self.users.token(user, &credentials).await,
+                }
+                .map_err(|error| cred_issue(row, error))?;
                 if matches!(outcome, TokenOutcome::NeedsVariables { .. }) {
                     return Err(AccessIssue::AuthRequired);
                 }
@@ -791,6 +799,12 @@ where
                 (Some(outcome), values)
             }
             None => (None, merge(&global, &Resolved::new(), &row.variables)),
+        };
+        let user_token = match (&def.auth, &outcome) {
+            (UpstreamAuth::Oauth2AuthorizationCode { .. }, Some(TokenOutcome::Token(token))) => {
+                Some(token.clone())
+            }
+            _ => None,
         };
         let prepared = self.prepare(principal, row, user.as_ref(), outcome).await?;
         let inbound = InboundHeaders {
@@ -830,6 +844,7 @@ where
                 kind: prepared.source,
                 signer: built.signer,
             },
+            user_token,
         })
     }
 
@@ -851,6 +866,7 @@ where
                 kind: CredentialSource::None,
                 signer: None,
             },
+            user_token: None,
         })
     }
 }
@@ -900,7 +916,39 @@ where
         server: &McpServerRow,
     ) -> Result<ServerAccess, AccessIssue> {
         let caller = Caller::of(principal);
-        self.access(&caller, server).await
+        self.access(&caller, server, None).await
+    }
+
+    async fn renew(
+        &self,
+        principal: &McpPrincipal,
+        server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<ServerAccess, AccessIssue> {
+        let token = rejected
+            .user_token
+            .as_ref()
+            .ok_or(AccessIssue::AuthRequired)?;
+        let caller = Caller::of(principal);
+        self.access(&caller, server, Some(token)).await
+    }
+
+    async fn discard(
+        &self,
+        principal: &McpPrincipal,
+        server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<Option<Url>, AccessIssue> {
+        let Some(token) = rejected.user_token.as_ref() else {
+            return Ok(None);
+        };
+        let caller = Caller::of(principal);
+        let user = self.credential_user(&caller, server).await?;
+        self.users
+            .discard(&user, server.id, token)
+            .await
+            .map(Some)
+            .map_err(|error| cred_issue(server, error))
     }
 }
 
@@ -923,9 +971,11 @@ where
             let headers = HeaderMap::new();
             let consumed = HashSet::new();
             let caller = Caller::administrator(admin, &headers, &consumed);
-            match self.access(&caller, server).await {
+            match self.access(&caller, server, None).await {
                 Ok(access) => Ok(access.credential),
-                Err(AccessIssue::AuthRequired) => Err(CredentialIssue::Missing),
+                Err(AccessIssue::AuthRequired | AccessIssue::Authorize(_)) => {
+                    Err(CredentialIssue::Missing)
+                }
                 Err(AccessIssue::Internal) => Err(CredentialIssue::Internal),
             }
         })
@@ -939,9 +989,11 @@ where
             let headers = HeaderMap::new();
             let consumed = HashSet::new();
             let caller = Caller::service(server.id, &headers, &consumed);
-            match self.access(&caller, server).await {
+            match self.access(&caller, server, None).await {
                 Ok(access) => Ok(access.credential),
-                Err(AccessIssue::AuthRequired) => Err(CredentialIssue::Missing),
+                Err(AccessIssue::AuthRequired | AccessIssue::Authorize(_)) => {
+                    Err(CredentialIssue::Missing)
+                }
                 Err(AccessIssue::Internal) => Err(CredentialIssue::Internal),
             }
         })

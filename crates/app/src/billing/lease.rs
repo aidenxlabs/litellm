@@ -14,6 +14,23 @@ use tokio_util::sync::CancellationToken;
 const MIN_INTERVAL: Duration = Duration::from_millis(1);
 /// Lease renewals per lease TTL (D7: every TTL / 5).
 const RENEWALS_PER_TTL: u32 = 5;
+/// Pause before the first retry of a ledger write PostgreSQL did not confirm; it doubles with
+/// each retry up to [`LEDGER_RETRY_PAUSE_MAX`].
+const LEDGER_RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// Longest pause between two retries of an unconfirmed ledger write (ruling 145): far below any
+/// lease TTL, so a worker retrying through a failover writes inside the recovery grace that
+/// follows it (D8).
+const LEDGER_RETRY_PAUSE_MAX: Duration = Duration::from_secs(5);
+
+/// The pause before retry `retry` (counted from 0) of a ledger write PostgreSQL did not confirm:
+/// 100 ms doubling with each retry, capped at 5 s (ruling 145). The one backoff of the settlement
+/// retry loop (`inference::settle_with_retries`) and of the read-back of a dispatch whose commit
+/// was not confirmed (`AdmissionService::dispatch`).
+pub fn ledger_retry_pause(retry: u32) -> Duration {
+    LEDGER_RETRY_PAUSE
+        .saturating_mul(2_u32.saturating_pow(retry))
+        .min(LEDGER_RETRY_PAUSE_MAX)
+}
 
 /// The renewal period of a lease of `lease_ttl` (D7: TTL / 5); the one derivation of it from
 /// `billing.lease_ttl` (E-FR-1 ⑦).

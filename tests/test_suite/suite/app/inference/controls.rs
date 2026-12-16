@@ -335,27 +335,50 @@ async fn num_retries_narrowed() {
 /// group stops at the original group when the request turns fallbacks off, and reaches it when not.
 #[tokio::test]
 async fn disable_fallbacks_keeps_a_failed_call_off_the_fallback_group_that_it_would_otherwise_reach()
-{
+ {
     bounded(async {
         let mut rig = Rig::open("inf_disable_fallbacks", Setup::default()).await;
         let (first_proxy, second_proxy) = (recorder().await, recorder().await);
-        let second = rig.group("backup", ModelGroupKind::Exact, quick(|_| {})).await;
-        rig.deployment(second, "mistral", base_of(second_proxy.addr()), "mistral-small-latest")
+        let second = rig
+            .group("backup", ModelGroupKind::Exact, quick(|_| {}))
             .await;
+        rig.deployment(
+            second,
+            "mistral",
+            base_of(second_proxy.addr()),
+            "mistral-small-latest",
+        )
+        .await;
         let first = rig
-            .group("primary", ModelGroupKind::Exact, quick(|r| r.fallbacks.generic = vec![second]))
+            .group(
+                "primary",
+                ModelGroupKind::Exact,
+                quick(|r| r.fallbacks.generic = vec![second]),
+            )
             .await;
-        rig.deployment(first, "mistral", base_of(first_proxy.addr()), "mistral-small-latest")
-            .await;
+        rig.deployment(
+            first,
+            "mistral",
+            base_of(first_proxy.addr()),
+            "mistral-small-latest",
+        )
+        .await;
         rig.publish().await;
         let off = rig
             .call(
-                with("primary", json!({"num_retries": 0, "disable_fallbacks": true})),
+                with(
+                    "primary",
+                    json!({"num_retries": 0, "disable_fallbacks": true}),
+                ),
                 &[],
             )
             .await;
         assert!(matches!(off, Err(AppError::Upstream(_))), "{off:?}");
-        assert_eq!(first_proxy.captured_requests().len(), 1, "the original group was called");
+        assert_eq!(
+            first_proxy.captured_requests().len(),
+            1,
+            "the original group was called"
+        );
         assert!(
             second_proxy.captured_requests().is_empty(),
             "fallbacks turned off never reach the fallback group"
@@ -412,15 +435,31 @@ async fn a_request_timeout_shorter_than_a_slow_upstream_ends_the_call_as_a_timeo
         .unwrap();
         ollama_group(&mut rig, "slow", &upstream).await;
         let narrow = json!({"num_retries": 0, "disable_fallbacks": true});
-        let cases: [(&str, Value, Vec<(&str, &str)>); 3] = [
+        type Case = (&'static str, Value, Vec<(&'static str, &'static str)>);
+        // `request_timeout` is the A.3.13.1 legacy spelling of `litellm.timeout`: it is refused
+        // naming its replacement and never reaches the upstream.
+        let legacy = rig
+            .call(
+                with(
+                    "slow",
+                    json!({"request_timeout": 0.3, "num_retries": 0, "disable_fallbacks": true}),
+                ),
+                &[],
+            )
+            .await;
+        assert!(
+            matches!(
+                &legacy,
+                Err(AppError::Control(ControlError::Unknown { name, replacement: Some(to) }))
+                    if name == "request_timeout" && *to == "litellm.timeout"
+            ),
+            "{legacy:?}"
+        );
+        assert!(upstream.requests_to("/api/chat").is_empty());
+        let cases: [Case; 2] = [
             (
                 "timeout",
                 json!({"timeout": 0.3, "num_retries": 0, "disable_fallbacks": true}),
-                Vec::new(),
-            ),
-            (
-                "request_timeout",
-                json!({"request_timeout": 0.3, "num_retries": 0, "disable_fallbacks": true}),
                 Vec::new(),
             ),
             ("x-litellm-timeout", narrow.clone(), vec![("x-litellm-timeout", "0.3")]),
@@ -438,13 +477,13 @@ async fn a_request_timeout_shorter_than_a_slow_upstream_ends_the_call_as_a_timeo
                 started.elapsed()
             );
         }
-        assert_eq!(upstream.requests_to("/api/chat").len(), 3);
+        assert_eq!(upstream.requests_to("/api/chat").len(), 2);
         let served = rig.call(with("slow", narrow), &[]).await;
         assert!(
             matches!(&served, Ok(response) if response.status == 200),
             "a timeout the caller chose does not cool the deployment: {served:?}"
         );
-        assert_eq!(upstream.requests_to("/api/chat").len(), 4);
+        assert_eq!(upstream.requests_to("/api/chat").len(), 3);
         rig.close().await;
     })
     .await;
@@ -471,7 +510,8 @@ async fn a_stream_timeout_shorter_than_a_silent_upstream_ends_the_stream_with_an
             json!({"model": "silent", "stream": true, "max_tokens": 5,
                    "messages": [{"role": "user", "content": "hi"}], "litellm": litellm})
         };
-        let cases: [(&str, Value, Vec<(&str, &str)>); 2] = [
+        type Case = (&'static str, Value, Vec<(&'static str, &'static str)>);
+        let cases: [Case; 2] = [
             (
                 "stream_timeout",
                 json!({"stream_timeout": 0.3, "num_retries": 0, "disable_fallbacks": true}),
@@ -489,7 +529,10 @@ async fn a_stream_timeout_shorter_than_a_silent_upstream_ends_the_stream_with_an
             let frames = super::stream::all_frames(super::stream::body_of(response)).await;
             let body = frames.concat();
             assert!(body.contains("hel"), "{control}: {body}");
-            assert!(body.contains("\"error\""), "{control}: the stream ends with an error: {body}");
+            assert!(
+                body.contains("\"error\""),
+                "{control}: the stream ends with an error: {body}"
+            );
             assert!(!body.contains("[DONE]"), "{control}: {body}");
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(10),

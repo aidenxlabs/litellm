@@ -10,27 +10,26 @@ use http::header::CONTENT_TYPE;
 use litellm_ports::media::{DocumentFetcher, FetchError, FetchScope, FetchedDocument};
 use url::Url;
 
-use crate::client::{HttpClients, PoolKey, TlsProfile};
+use crate::client::{HttpClients, PoolKey, TargetScope, TlsProfile};
 use crate::error::HttpError;
 use crate::policy::UrlPolicy;
 
 const PURPOSE: &str = "document_fetch";
 
-/// Fetches documents under the policy of the request's scope: an organization's is always public-only,
-/// the platform's is the configured one. The address and every address its host resolves to must
+/// Fetches documents under the egress decision of the request's scope: an organization's or an
+/// anonymous caller's address is a tenant target (public-only, direct, never proxied), the
+/// platform's uses the configured policy. The address and every address its host resolves to must
 /// pass it, a redirect is an answer and not followed, and the read stops at the byte limit.
 pub struct HttpDocumentFetcher {
     clients: Arc<HttpClients>,
-    platform: UrlPolicy,
-    org: UrlPolicy,
+    platform: TargetScope,
 }
 
 impl HttpDocumentFetcher {
     pub fn new(clients: Arc<HttpClients>, policy: UrlPolicy) -> HttpDocumentFetcher {
         HttpDocumentFetcher {
             clients,
-            platform: policy,
-            org: UrlPolicy::public_only(),
+            platform: TargetScope::Platform(policy),
         }
     }
 }
@@ -51,22 +50,29 @@ impl DocumentFetcher for HttpDocumentFetcher {
         max_bytes: u64,
     ) -> BoxFuture<'a, Result<FetchedDocument, FetchError>> {
         Box::pin(async move {
-            let policy = match scope {
-                FetchScope::Org(_) | FetchScope::Anonymous => &self.org,
+            let tenant = TargetScope::Tenant;
+            let target = match scope {
+                FetchScope::Org(_) | FetchScope::Anonymous => &tenant,
                 FetchScope::Platform => &self.platform,
             };
+            let (policy, egress) = self
+                .clients
+                .egress_for(target, url)
+                .map_err(|error| refusal(&error))?;
             policy.check_url(url).map_err(|_| FetchError::Refused)?;
             let origin = PoolKey::origin_of(url).ok_or(FetchError::Refused)?;
             let client = self
                 .clients
-                .client(
+                .client_with(
                     PoolKey {
                         purpose: PURPOSE.to_owned(),
                         origin,
                         tls: TlsProfile::Default,
                         credential: None,
                     },
-                    policy.clone(),
+                    policy,
+                    self.clients.configured_timeouts(),
+                    egress,
                 )
                 .map_err(|error| refusal(&error))?;
             let request = http::Request::builder()

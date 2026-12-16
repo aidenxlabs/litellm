@@ -1,20 +1,18 @@
 //! The native functions of the CEL context (§8.20.8). The set is exactly
-//! `ALLOWED_FUNCTIONS` and there is no network function. Regex and schema arguments are
-//! literals checked at save time, so only the bounded regex cache is shared between calls.
+//! `ALLOWED_FUNCTIONS`, registered under their qualified names, plus the bounded `matches`,
+//! and there is no network function. Regex and schema arguments are literals checked at save
+//! time, so only the bounded regex cache is shared between calls.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use cel_interpreter::extractors::{Arguments, This};
-use cel_interpreter::{Context, ExecutionError, ResolveResult, Value, to_value};
+use cel::extractors::{Arguments, This};
+use cel::{Context, DeclarationError, Env, ExecutionError, ResolveResult, Value, to_value};
 use litellm_domain::detect::code::{contains_language, fenced_blocks};
 use litellm_domain::guardrails::cel_cost::{CelLimits, SCHEMA_ANNOTATIONS, SCHEMA_KEYWORDS};
 use regex::{NoExpand, Regex, RegexBuilder};
 use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
-
-pub(crate) const NAMESPACES: [&str; 5] = ["re", "json", "url", "code", "text"];
-pub(crate) const RANGE_GUARD: &str = "@range_guard";
 
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 const REGEX_DFA_SIZE_LIMIT: usize = 2 << 20;
@@ -23,6 +21,13 @@ const MIN_CODE_CONFIDENCE: f32 = 0.5;
 const URL_PATTERN: &str = r"(?i)https?://(?:[-\w.]|(?:%[0-9a-f]{2}))+[^\s]*";
 
 static URL_REGEX: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| Regex::new(URL_PATTERN));
+static STANDARD_ENV: LazyLock<Arc<Env>> = LazyLock::new(|| Arc::new(Env::stdlib()));
+
+/// A context over the CEL standard library. The library is declared once and shared, so an
+/// evaluation does not declare every standard overload again.
+pub(crate) fn standard_context<'p, 'v>() -> Context<'p, 'v> {
+    Context::with_env(Arc::clone(&STANDARD_ENV))
+}
 
 struct JsonView<'a>(&'a Json);
 
@@ -234,7 +239,7 @@ fn to_json(function: &str, value: &Value, depth: usize) -> Result<Json, Executio
                 .map(|(key, item)| Ok((key.to_string(), to_json(function, item, below)?)))
                 .collect::<Result<_, ExecutionError>>()?,
         ),
-        Value::Bytes(_) | Value::Function(_, _) => {
+        Value::Bytes(_) | Value::Function(_, _) | Value::Opaque(_) | Value::Struct(_) => {
             return Err(fail(function, "value is not representable as json"));
         }
     })
@@ -341,30 +346,29 @@ fn detected_languages(subject: &str, with_mixed: bool) -> Vec<String> {
     found
 }
 
-pub(crate) fn register(ctx: &mut Context<'_>, lib: &Arc<Library>) {
-    for namespace in NAMESPACES {
-        ctx.add_variable_from_value(namespace, Value::Null);
-    }
-    ctx.add_function(RANGE_GUARD, |range: Value| -> ResolveResult {
-        match range {
-            Value::List(_) | Value::Map(_) => Ok(range),
-            _ => Err(fail("range", "comprehension range is not a list or a map")),
-        }
-    });
-    register_matching(ctx, lib);
-    register_json(ctx, lib);
-    register_url_and_code(ctx, lib);
-    register_text(ctx);
+/// Adds the native functions to `ctx`. A call `re.match(..)` reaches the function named
+/// `re.match`, as the interpreter resolves a call on a namespace to its qualified name.
+pub(crate) fn register(
+    ctx: &mut Context<'_, '_>,
+    lib: &Arc<Library>,
+) -> Result<(), DeclarationError> {
+    register_matching(ctx, lib)?;
+    register_json(ctx, lib)?;
+    register_url_and_code(ctx, lib)?;
+    register_text(ctx)
 }
 
-fn register_matching(ctx: &mut Context<'_>, lib: &Arc<Library>) {
+fn register_matching(
+    ctx: &mut Context<'_, '_>,
+    lib: &Arc<Library>,
+) -> Result<(), DeclarationError> {
     let l = Arc::clone(lib);
     ctx.add_function(
-        "match",
+        "re.match",
         move |pattern: Arc<String>, subject: Arc<String>| -> ResolveResult {
             Ok(Value::Bool(l.regex("match", &pattern)?.is_match(&subject)))
         },
-    );
+    )?;
     let l = Arc::clone(lib);
     ctx.add_function(
         "matches",
@@ -373,68 +377,72 @@ fn register_matching(ctx: &mut Context<'_>, lib: &Arc<Library>) {
                 l.regex("matches", &pattern)?.is_match(&subject),
             ))
         },
-    );
+    )?;
     let l = Arc::clone(lib);
     ctx.add_function(
-        "find_all",
+        "re.find_all",
         move |pattern: Arc<String>, subject: Arc<String>| -> ResolveResult {
             l.find_all(&pattern, &subject)
         },
-    );
+    )?;
     let l = Arc::clone(lib);
     ctx.add_function(
-        "replace",
+        "re.replace",
         move |pattern: Arc<String>,
               subject: Arc<String>,
               replacement: Arc<String>|
               -> ResolveResult { l.replace(&pattern, &subject, &replacement) },
-    );
+    )
 }
 
-fn register_json(ctx: &mut Context<'_>, lib: &Arc<Library>) {
+fn register_json(ctx: &mut Context<'_, '_>, lib: &Arc<Library>) -> Result<(), DeclarationError> {
     let l = Arc::clone(lib);
-    ctx.add_function("parse", move |source: Arc<String>| -> ResolveResult {
+    ctx.add_function("json.parse", move |source: Arc<String>| -> ResolveResult {
         l.parse_json(&source)
-    });
+    })?;
     let l = Arc::clone(lib);
-    ctx.add_function("stringify", move |value: Value| -> ResolveResult {
+    ctx.add_function("json.stringify", move |value: Value| -> ResolveResult {
         l.stringify(&value)
-    });
+    })?;
     let l = Arc::clone(lib);
     ctx.add_function(
-        "schema_valid",
+        "json.schema_valid",
         move |schema: Arc<String>, value: Value| -> ResolveResult {
             l.schema_valid(&schema, &value)
         },
-    );
+    )
 }
 
-fn register_url_and_code(ctx: &mut Context<'_>, lib: &Arc<Library>) {
+fn register_url_and_code(
+    ctx: &mut Context<'_, '_>,
+    lib: &Arc<Library>,
+) -> Result<(), DeclarationError> {
     let l = Arc::clone(lib);
-    ctx.add_function("extract", move |subject: Arc<String>| -> ResolveResult {
-        l.urls(&subject)
-    });
-    ctx.add_function("is_valid", |candidate: Arc<String>| -> ResolveResult {
+    ctx.add_function(
+        "url.extract",
+        move |subject: Arc<String>| -> ResolveResult { l.urls(&subject) },
+    )?;
+    ctx.add_function("url.is_valid", |candidate: Arc<String>| -> ResolveResult {
         Ok(Value::Bool(
             url::Url::parse(&candidate).is_ok_and(|parsed| parsed.has_host()),
         ))
-    });
-    ctx.add_function("domain", |candidate: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("url.domain", |candidate: Arc<String>| -> ResolveResult {
         Ok(text(
             url::Url::parse(&candidate)
                 .ok()
                 .and_then(|parsed| parsed.host_str().map(str::to_owned))
                 .unwrap_or_default(),
         ))
-    });
-    ctx.add_function("detect", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("code.detect", |subject: Arc<String>| -> ResolveResult {
         Ok(strings(detected_languages(&subject, false)))
-    });
-    ctx.add_function("languages", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("code.languages", |subject: Arc<String>| -> ResolveResult {
         Ok(strings(detected_languages(&subject, true)))
-    });
+    })?;
     ctx.add_function(
-        "contains_language",
+        "code.contains_language",
         |Arguments(args): Arguments| -> ResolveResult {
             let (subject, wanted, confidence) = match args.as_slice() {
                 [Value::String(subject), Value::List(wanted)] => {
@@ -458,37 +466,37 @@ fn register_url_and_code(ctx: &mut Context<'_>, lib: &Arc<Library>) {
             let wanted = string_items("contains_language", wanted)?;
             Ok(Value::Bool(contains_language(subject, &wanted, confidence)))
         },
-    );
+    )
 }
 
-fn register_text(ctx: &mut Context<'_>) {
+fn register_text(ctx: &mut Context<'_, '_>) -> Result<(), DeclarationError> {
     ctx.add_function(
-        "contains_any",
+        "text.contains_any",
         |subject: Arc<String>, words: Arc<Vec<Value>>| -> ResolveResult {
             let words = string_items("contains_any", &words)?;
             Ok(Value::Bool(words.iter().any(|w| subject.contains(w))))
         },
-    );
+    )?;
     ctx.add_function(
-        "contains_all",
+        "text.contains_all",
         |subject: Arc<String>, words: Arc<Vec<Value>>| -> ResolveResult {
             let words = string_items("contains_all", &words)?;
             Ok(Value::Bool(words.iter().all(|w| subject.contains(w))))
         },
-    );
-    ctx.add_function("word_count", |subject: Arc<String>| -> ResolveResult {
+    )?;
+    ctx.add_function("text.word_count", |subject: Arc<String>| -> ResolveResult {
         count("word_count", subject.split_whitespace().count())
-    });
-    ctx.add_function("char_count", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("text.char_count", |subject: Arc<String>| -> ResolveResult {
         count("char_count", subject.chars().count())
-    });
-    ctx.add_function("lower", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("text.lower", |subject: Arc<String>| -> ResolveResult {
         Ok(text(subject.to_lowercase()))
-    });
-    ctx.add_function("upper", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("text.upper", |subject: Arc<String>| -> ResolveResult {
         Ok(text(subject.to_uppercase()))
-    });
-    ctx.add_function("trim", |subject: Arc<String>| -> ResolveResult {
+    })?;
+    ctx.add_function("text.trim", |subject: Arc<String>| -> ResolveResult {
         Ok(text(subject.trim().to_owned()))
-    });
+    })
 }

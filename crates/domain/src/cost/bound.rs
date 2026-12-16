@@ -65,7 +65,9 @@ impl Unboundable {
 }
 
 const MISSING_INPUT: &str = "missing_input";
-const OVERFLOW: &str = "overflow";
+/// The reason of a bound whose arithmetic overflows: refused under a hard budget, as any other
+/// unboundable quantity is.
+pub const OVERFLOW: &str = "overflow";
 const BYTES_PER_SECOND_DIVISOR: Decimal = Decimal::ONE_THOUSAND;
 const RERANK_DOCUMENTS_PER_UNIT: u64 = 100;
 const REQUESTS_PER_CALL: u64 = 1;

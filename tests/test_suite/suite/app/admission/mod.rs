@@ -5,8 +5,10 @@
 //! covered end to end in [`e2e`]; the live Redis failover in [`live`].
 
 pub(crate) mod e2e;
+mod ledger_faults;
 mod live;
 mod refusals;
+mod ticket_routing;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,9 +43,11 @@ use litellm_ports::billing::{
 use litellm_ports::end_users::EndUserError;
 use litellm_ports::jobs::JobError;
 use litellm_ports::limits::{AdmitOutcome, AdmitRequest, LimitKind, PriorityCheck, ScopeRequest};
+use litellm_ports::telemetry::LoopName;
 use litellm_test_suite::pg::terminate_own_backends;
 use litellm_test_suite::spans::SpanCapture;
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use sqlx::types::Uuid;
@@ -54,7 +58,7 @@ use ulid::Ulid;
 use crate::infra_postgres::billing::{
     LEDGER_APP, Ledger, gpt4o_cost, llm_detail, monthly, settlement,
 };
-use crate::support::{bounded, capture_logs, logged_times, wait_for_lock_waiters};
+use crate::support::{RecordedLoops, bounded, capture_logs, logged_times, wait_for_lock_waiters};
 
 /// `(org_id, dedup_key)` of every `uncertain_backlog` outbox row.
 async fn backlog_alerts(pool: &PgPool) -> Vec<(Option<Uuid>, Option<String>)> {
@@ -95,7 +99,7 @@ async fn uncertain(l: &Ledger, tenant: FixtureIds, deployment: DeploymentId, n: 
         .collect();
     let lease = l
         .repo
-        .dispatch(&ids, InstanceId::new(Ulid::new()))
+        .dispatch(&ids, InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -155,14 +159,31 @@ async fn backlog_blocks_only_the_offending_org_on_that_deployment() {
         uncertain(&l, b, d, 5).await;
         uncertain(&l, l.tenant, d2, 5).await;
         let stop = CancellationToken::new();
-        let (guard, refresh) = BacklogGuard::new(l.repo.clone(), config(100, 1000), stop.clone());
+        let (guard, refresh) = BacklogGuard::new(
+            l.repo.clone(),
+            config(100, 1000),
+            Arc::new(RecordedLoops::default()),
+            stop.clone(),
+        );
         tokio::spawn(refresh);
         let (a, b) = (OrgId::new(l.tenant.org), OrgId::new(b.org));
         eventually(&guard, a, Some(d), false, Err(BacklogBlocked::Org)).await;
         assert_eq!(guard.check(b, Some(d), false), Ok(()));
         assert_eq!(guard.check(a, Some(d2), false), Ok(()));
         // The guard alerts once per (org, deployment) and UTC hour, whatever the refreshes.
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        let pool = &l.pool;
+        wait::until(
+            "the uncertain_backlog alert",
+            Duration::from_secs(10),
+            move || async move { !backlog_alerts(pool).await.is_empty() },
+        )
+        .await;
+        wait::holds_for(
+            "a single uncertain_backlog alert across refreshes",
+            Duration::from_millis(350),
+            move || async move { backlog_alerts(pool).await.len() == 1 },
+        )
+        .await;
         let alerts = backlog_alerts(&l.pool).await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].0, Some(to_uuid(a.ulid())));
@@ -186,7 +207,12 @@ async fn platform_threshold_blocks_deployment_for_all() {
         uncertain(&l, l.tenant, d, 80).await;
         uncertain(&l, b, d, 80).await;
         let stop = CancellationToken::new();
-        let (guard, refresh) = BacklogGuard::new(l.repo.clone(), config(100, 150), stop.clone());
+        let (guard, refresh) = BacklogGuard::new(
+            l.repo.clone(),
+            config(100, 150),
+            Arc::new(RecordedLoops::default()),
+            stop.clone(),
+        );
         tokio::spawn(refresh);
         let c = OrgId::new(Ulid::new());
         eventually(&guard, c, Some(d), false, Err(BacklogBlocked::Platform)).await;
@@ -195,7 +221,19 @@ async fn platform_threshold_blocks_deployment_for_all() {
             Err(BacklogBlocked::Platform)
         );
         assert_eq!(guard.check(c, Some(d2), false), Ok(()));
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        let pool = &l.pool;
+        wait::until(
+            "the uncertain_backlog alert",
+            Duration::from_secs(10),
+            move || async move { !backlog_alerts(pool).await.is_empty() },
+        )
+        .await;
+        wait::holds_for(
+            "a single uncertain_backlog alert across refreshes",
+            Duration::from_millis(350),
+            move || async move { backlog_alerts(pool).await.len() == 1 },
+        )
+        .await;
         let alerts = backlog_alerts(&l.pool).await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].0, None);
@@ -235,7 +273,7 @@ async fn contract_pause_blocks_only_hard_budget_admissions() {
         let op = l.repo.admit(batch).await.unwrap().ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -261,7 +299,12 @@ async fn contract_pause_blocks_only_hard_budget_admissions() {
             .unwrap();
         assert!(l.repo.contract_pauses().await.unwrap().contains(&d));
         let stop = CancellationToken::new();
-        let (guard, refresh) = BacklogGuard::new(l.repo.clone(), config(100, 1000), stop.clone());
+        let (guard, refresh) = BacklogGuard::new(
+            l.repo.clone(),
+            config(100, 1000),
+            Arc::new(RecordedLoops::default()),
+            stop.clone(),
+        );
         tokio::spawn(refresh);
         let a = OrgId::new(l.tenant.org);
         eventually(
@@ -274,7 +317,7 @@ async fn contract_pause_blocks_only_hard_budget_admissions() {
         .await;
         assert_eq!(guard.check(a, Some(d), false), Ok(()));
         l.repo
-            .clear_contract_pause(d, UserId::new(l.tenant.user))
+            .clear_contract_pause(d, UserId::new(l.tenant.user), None)
             .await
             .unwrap();
         eventually(&guard, a, Some(d), true, Ok(())).await;
@@ -335,6 +378,12 @@ fn billing_errors_map_explicitly() {
             "persistence_unavailable",
             true,
         ),
+        (
+            BillingError::CommitUnconfirmed("lost".to_owned()),
+            "persistence_unavailable",
+            true,
+        ),
+        (BillingError::WorkerFactsChanged, "invalid_plan", false),
     ];
     for (error, code, unavailable) in cases {
         let failure = AdmissionFailure::from(error.clone());
@@ -525,6 +574,7 @@ fn every_failure_has_its_p3_code() {
             AdmissionFailure::EndUserAutoCreateDisabled,
             "end_user_auto_create_disabled",
         ),
+        (AdmissionFailure::EndUserRequired, "end_user_required"),
         (
             AdmissionFailure::PtuShareExceeded(PtuShareExceeded {
                 estimate: 300,
@@ -760,6 +810,37 @@ fn a_batch_over_its_queued_token_cap_is_refused_without_a_retry_time() {
     }
 }
 
+/// A new async job of an organization at its cap of pending async jobs is a 429 on the
+/// organization's `async_pending_jobs` scope, with no retry time (only a job that ends frees a
+/// slot), whatever team the refused call came from (ruling 212).
+#[test]
+fn an_async_job_over_its_organizations_pending_cap_is_429_without_a_retry_time() {
+    let org = OrgId::new(Ulid::new());
+    let team = LimitScope::owner(ScopeKind::Team, "team-1".to_owned());
+    let failure = AdmissionFailure::from_admit(
+        AdmitError::Effect(EffectError::AsyncPendingExceeded { org, cap: 10_000 }),
+        &team,
+    );
+    let AdmissionFailure::RateLimited(rejection) = &failure else {
+        panic!("{failure:?}")
+    };
+    assert_eq!(
+        rejection.scope,
+        LimitScope::owner(ScopeKind::AsyncPendingJobs, org.to_string())
+    );
+    assert_eq!(rejection.kind, LimitKind::Requests);
+    assert_eq!((rejection.retry_after, rejection.reset_at), (None, None));
+    assert!(!rejection.limit_is_zero);
+    assert!(
+        rejection.message.contains("Limit: 10000"),
+        "{}",
+        rejection.message
+    );
+    assert!(rejection.message.contains(&rejection.scope.to_string()));
+    assert_eq!(failure.code(), "rate_limited");
+    assert!(!failure.unavailable());
+}
+
 /// Each failure reads as the message its log line and error body carry.
 #[test]
 fn failures_read_as_their_messages() {
@@ -777,6 +858,10 @@ fn failures_read_as_their_messages() {
         (
             AdmissionFailure::EndUserAutoCreateDisabled,
             "end-user auto-creation is disabled".to_owned(),
+        ),
+        (
+            AdmissionFailure::EndUserRequired,
+            "end_user_required: the request names no end user".to_owned(),
         ),
         (
             AdmissionFailure::ConcurrencyUnavailable,
@@ -894,13 +979,14 @@ fn degraded_group_request(group: &LimitScope, precheck_only: bool) -> AdmitReque
 fn degraded_limiter_enforces_and_compensates_priority_classes() {
     let (_live_tx, live) = watch::channel(1_u32);
     let local = LocalLimiter::new(live);
+    let now = Timestamp::from_second(1_800_000_030).unwrap();
     let group = LimitScope::owner(ScopeKind::ModelGroup, Ulid::new().to_string());
     // A precheck admits and writes nothing: the class still has its one request left after it.
     assert!(matches!(
-        local.admit(&degraded_group_request(&group, true)),
+        local.admit(&degraded_group_request(&group, true), now),
         AdmitOutcome::Admitted(_)
     ));
-    let grants = match local.admit(&degraded_group_request(&group, false)) {
+    let grants = match local.admit(&degraded_group_request(&group, false), now) {
         AdmitOutcome::Admitted(grants) => grants,
         other => panic!("{other:?}"),
     };
@@ -910,7 +996,7 @@ fn degraded_limiter_enforces_and_compensates_priority_classes() {
     assert_eq!(class.tpm_window, grants[0].window_index);
     // The class share of 2 rpm at 0.5 is 1 request; the scope's own rpm of 1 is not enforced
     // (no upstream pressure), so the second request is refused by the class share alone.
-    match local.admit(&degraded_group_request(&group, false)) {
+    match local.admit(&degraded_group_request(&group, false), now) {
         AdmitOutcome::Rejected {
             scope,
             kind,
@@ -928,7 +1014,7 @@ fn degraded_limiter_enforces_and_compensates_priority_classes() {
     // Rolling the grant back frees the class request again.
     local.compensate(&grants);
     assert!(matches!(
-        local.admit(&degraded_group_request(&group, false)),
+        local.admit(&degraded_group_request(&group, false), now),
         AdmitOutcome::Admitted(_)
     ));
     // Below its saturation threshold a group enforces no share, and a dimension without a
@@ -940,13 +1026,78 @@ fn degraded_limiter_enforces_and_compensates_priority_classes() {
             priority.saturation_threshold = Decimal::ONE;
             priority.capacity_rpm = None;
         }
-        match local.admit(&request) {
+        match local.admit(&request, now) {
             AdmitOutcome::Admitted(grants) => {
                 assert_eq!(grants[0].priority.as_ref().unwrap().class, "low");
             }
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// The degraded limiter judges at the time the admission service gives it (its injected clock),
+/// never the wall clock: a minute window frees its request two minutes on, and the daily tokens
+/// start again at 00:00 UTC of that time.
+#[test]
+fn degraded_limiter_windows_turn_with_the_time_it_is_given() {
+    let (_live_tx, live) = watch::channel(1_u32);
+    let local = LocalLimiter::new(live);
+    let request = |scope: &LimitScope, limits: RateLimits| AdmitRequest {
+        request_token: Ulid::new().to_string(),
+        scopes: vec![ScopeRequest {
+            scope: scope.clone(),
+            limits,
+            rpm_cost: 1,
+            tpm_cost: 60,
+            take_permit: false,
+            priority: None,
+        }],
+        precheck_only: false,
+        upstream_pressure: false,
+    };
+    let refusal = |outcome: AdmitOutcome| match outcome {
+        AdmitOutcome::Admitted(_) => None,
+        AdmitOutcome::Rejected {
+            kind, retry_after, ..
+        } => Some((kind, retry_after)),
+    };
+    let evening: Timestamp = "2027-03-01T23:59:00Z".parse().unwrap();
+    let rpm = LimitScope::owner(ScopeKind::Key, Ulid::new().to_string());
+    let one_rpm = RateLimits {
+        rpm: Some(1),
+        ..RateLimits::default()
+    };
+    assert_eq!(refusal(local.admit(&request(&rpm, one_rpm), evening)), None);
+    assert_eq!(
+        refusal(local.admit(&request(&rpm, one_rpm), evening)).map(|r| r.0),
+        Some(LimitKind::Requests)
+    );
+    let two_minutes_on = evening + jiff::SignedDuration::from_secs(120);
+    assert_eq!(
+        refusal(local.admit(&request(&rpm, one_rpm), two_minutes_on)),
+        None
+    );
+    let tpd = LimitScope::owner(ScopeKind::Key, Ulid::new().to_string());
+    let hundred_a_day = RateLimits {
+        tpd: Some(100),
+        ..RateLimits::default()
+    };
+    assert_eq!(
+        refusal(local.admit(&request(&tpd, hundred_a_day), evening)),
+        None
+    );
+    assert_eq!(
+        refusal(local.admit(&request(&tpd, hundred_a_day), evening)),
+        Some((
+            LimitKind::DailyTokens,
+            Some(RetryAfter::from_millis_ceil(60_000))
+        ))
+    );
+    let next_day = evening + jiff::SignedDuration::from_secs(90);
+    assert_eq!(
+        refusal(local.admit(&request(&tpd, hundred_a_day), next_day)),
+        None
+    );
 }
 
 /// D9 under failures: an alert write that fails (its connection cut while it waited on the
@@ -978,9 +1129,16 @@ async fn backlog_failures_are_logged_and_alerts_retried() {
             Arc::new(UlidGen),
         );
         let stop = CancellationToken::new();
-        let (guard, refresh) = BacklogGuard::new(repo, config(1, 1000), stop.clone());
+        let loops = Arc::new(RecordedLoops::default());
+        let (guard, refresh) = BacklogGuard::new(
+            repo,
+            config(1, 1000),
+            Arc::clone(&loops) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+            stop.clone(),
+        );
         let refresh = tokio::spawn(refresh);
         eventually(&guard, org, Some(d), false, Err(BacklogBlocked::Org)).await;
+        loops.reported(LoopName::BacklogRefresh, 1, 0).await;
         wait_for_lock_waiters(&l.pool, 1).await;
         terminate_own_backends(&l.db, LEDGER_APP).await.unwrap();
         logged_times(&logs, "uncertain_backlog_alert_failed", 1).await;
@@ -996,6 +1154,8 @@ async fn backlog_failures_are_logged_and_alerts_retried() {
 
         let (closed, _) = l.db.close_to_new_connections().await.unwrap();
         logged_times(&logs, "billing_backlog_refresh_failed", 1).await;
+        // The failed refresh is a failed pass of the guard (§8.9).
+        loops.reported(LoopName::BacklogRefresh, 1, 1).await;
         assert_eq!(guard.check(org, Some(d), false), Err(BacklogBlocked::Org));
         closed.reopen().await.unwrap();
         stop.cancel();
@@ -1010,7 +1170,12 @@ async fn backlog_failures_are_logged_and_alerts_retried() {
             refresh: Duration::from_secs(60),
             ..config(1, 1000)
         };
-        let (guard, refresh) = BacklogGuard::new(l.repo.clone(), slow, stop.clone());
+        let (guard, refresh) = BacklogGuard::new(
+            l.repo.clone(),
+            slow,
+            Arc::new(RecordedLoops::default()),
+            stop.clone(),
+        );
         let refresh = tokio::spawn(refresh);
         eventually(
             &guard,
@@ -1064,7 +1229,7 @@ async fn org_level_backlog_blocks_only_operations_without_deployment() {
             .collect();
         let lease = l
             .repo
-            .dispatch(&ids, InstanceId::new(Ulid::new()))
+            .dispatch(&ids, InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -1082,13 +1247,30 @@ async fn org_level_backlog_blocks_only_operations_without_deployment() {
             .await
             .unwrap();
         let stop = CancellationToken::new();
-        let (guard, refresh) = BacklogGuard::new(l.repo.clone(), config(2, 1000), stop.clone());
+        let (guard, refresh) = BacklogGuard::new(
+            l.repo.clone(),
+            config(2, 1000),
+            Arc::new(RecordedLoops::default()),
+            stop.clone(),
+        );
         tokio::spawn(refresh);
         let a = OrgId::new(l.tenant.org);
         eventually(&guard, a, None, false, Err(BacklogBlocked::OrgUnplaced)).await;
         assert_eq!(guard.check(a, Some(d), true), Ok(()));
         assert_eq!(guard.check(OrgId::new(Ulid::new()), None, false), Ok(()));
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        let pool = &l.pool;
+        wait::until(
+            "the uncertain_backlog alert",
+            Duration::from_secs(10),
+            move || async move { !backlog_alerts(pool).await.is_empty() },
+        )
+        .await;
+        wait::holds_for(
+            "a single uncertain_backlog alert across refreshes",
+            Duration::from_millis(350),
+            move || async move { backlog_alerts(pool).await.len() == 1 },
+        )
+        .await;
         let alerts = backlog_alerts(&l.pool).await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].0, Some(to_uuid(a.ulid())));
@@ -1153,7 +1335,13 @@ async fn d_p4_unlicensed_priority_reservation_falls_back_to_fair_share() {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (pool, first) = (&s.fx.h.pool, &alerts);
+        wait::holds_for(
+            "no further license_feature_skipped alert",
+            Duration::from_millis(200),
+            move || async move { license_alerts(pool, "license_feature_skipped").await == *first },
+        )
+        .await;
         let alerts_after = license_alerts(&s.fx.h.pool, "license_feature_skipped").await;
         assert_eq!(
             alerts, alerts_after,

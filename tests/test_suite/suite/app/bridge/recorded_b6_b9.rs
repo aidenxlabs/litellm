@@ -22,7 +22,7 @@ type UsageCase = (&'static str, (u64, u64), Box<dyn Fn() -> Value>);
 
 const CREATED: u64 = 1_700_000_000;
 
-fn with_cx<T>(
+pub(crate) fn with_cx<T>(
     policy: UnsupportedPolicy,
     ids: &IdRestore,
     run: impl FnOnce(&ReplyCx<'_>) -> T,
@@ -774,17 +774,21 @@ fn inconsistent_usage_fails_closed() {
 
 // ---- streams --------------------------------------------------------------------------------
 
-fn feed<T: DeserializeOwned>(events: Vec<Value>) -> impl Stream<Item = Result<T, StreamFault>> {
+pub(crate) fn feed<T: DeserializeOwned>(
+    events: Vec<Value>,
+) -> impl Stream<Item = Result<T, StreamFault>> {
     stream::iter(events.into_iter().map(|event| Ok(parse::<T>(event))))
 }
 
-struct Outcome<T> {
-    events: Vec<T>,
-    report: Option<LossyReport>,
-    fault: Option<StreamFault>,
+pub(crate) struct Outcome<T> {
+    pub(crate) events: Vec<T>,
+    pub(crate) report: Option<LossyReport>,
+    pub(crate) fault: Option<StreamFault>,
 }
 
-async fn collect<T>(items: impl Stream<Item = Result<Streamed<T>, StreamFault>>) -> Outcome<T> {
+pub(crate) async fn collect<T>(
+    items: impl Stream<Item = Result<Streamed<T>, StreamFault>>,
+) -> Outcome<T> {
     let items: Vec<_> = items.collect().await;
     let mut outcome = Outcome {
         events: Vec::new(),
@@ -1132,6 +1136,41 @@ async fn unknown_stream_content_is_refused_or_counted() {
     })
     .await;
     assert_eq!(out.fault, Some(StreamFault::Unsupported));
+}
+
+#[tokio::test]
+async fn a_stream_output_item_without_a_type_is_refused_or_reported_as_output_item() {
+    let events = || {
+        vec![
+            json!({"type": "response.created", "response": {"id": "r", "model": "m"}}),
+            json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"id": "item_1", "status": "in_progress"}}),
+            json!({"type": "response.completed", "response": {"id": "r", "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}),
+        ]
+    };
+    let out = with_cx(Reject, &none(), |cx| {
+        collect(b8::stream_from_responses(
+            feed::<responses::StreamEvent>(events()),
+            cx,
+        ))
+    })
+    .await;
+    assert_eq!(out.fault, Some(StreamFault::Unsupported));
+    let out = with_cx(Drop, &none(), |cx| {
+        collect(b8::stream_from_responses(
+            feed::<responses::StreamEvent>(events()),
+            cx,
+        ))
+    })
+    .await;
+    assert_eq!(out.fault, None);
+    let report = out.report.unwrap();
+    assert!(
+        has(&report, "output_item", Fidelity::Unsupported),
+        "{report:?}"
+    );
+    assert!(has(&report, "output_item", Fidelity::Lossy), "{report:?}");
 }
 
 #[tokio::test]

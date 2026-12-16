@@ -3,6 +3,8 @@
   "additionalProperties": false,
   "properties": {
     "backfill_days": {
+      "maximum": 31,
+      "minimum": 0,
       "type": "integer"
     },
     "connection_id": {

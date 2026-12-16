@@ -163,6 +163,50 @@ async fn a_listen_holds_one_server_permit_and_refuses_servers_the_caller_may_not
     .await;
 }
 
+/// A dropped listen permit gives its server permit back on the call tracker shutdown waits for,
+/// not on a bare task: the tracker counts the return until it has run.
+#[tokio::test]
+async fn a_dropped_listen_returns_its_permit_on_the_call_tracker() {
+    use litellm_app::mcp::McpPrincipal;
+    use litellm_app::mcp::features::{GatewayListenAdmission, ListenAdmission};
+    use litellm_domain::mcp::permission::Effective;
+    use tokio_util::task::TaskTracker;
+    bounded(async {
+        let s = Stack::open(
+            "adm_listen_tracked",
+            super::tool_limits_setup(Some(10), Some(1)),
+        )
+        .await;
+        let calls = TaskTracker::new();
+        let admission = GatewayListenAdmission::new(Arc::new(s.service_with(s.cfg)), calls.clone());
+        let principal = McpPrincipal {
+            principal: s.principal().await,
+            access: Effective {
+                servers: [s.server].into_iter().collect(),
+                ..Effective::default()
+            },
+            upstream_credential: None,
+            consumed: std::collections::HashSet::new(),
+            headers: http::HeaderMap::new(),
+            client_ip: None,
+            agent: None,
+        };
+        let permit = admission.admit(&principal, s.server).await.unwrap();
+        assert_eq!(s.counters(&s.server_scope()).await, (1, 0, 1));
+        assert!(calls.is_empty());
+
+        drop(permit);
+        assert_eq!(calls.len(), 1, "the permit return runs on the tracker");
+        calls.close();
+        tokio::time::timeout(Duration::from_secs(10), calls.wait())
+            .await
+            .expect("the return finishes and the tracker drains");
+        s.counters_become(&s.server_scope(), (0, 0, 0)).await;
+        s.close().await;
+    })
+    .await;
+}
+
 /// A session call whose iteration counter cannot be asked is refused (`RateLimiterUnavailable`)
 /// before any operation exists; a session without an iteration cap never asks the limiter.
 #[tokio::test]

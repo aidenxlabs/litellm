@@ -4,8 +4,9 @@ File: `gpt2/tokenizer.json` of `https://huggingface.co/openai-community/gpt2`, r
 `607a30d783dfa663caf39e06633721c8d4cfcd7e` (resolved 2026-11-10), licence MIT, 1355256 bytes,
 SHA-256 `8414cab924d8b9b33013f0d221c5862f365ee9be39c5c2bfae8a5a9e970478a6`.
 Download URL: `https://huggingface.co/openai-community/gpt2/resolve/607a30d783dfa663caf39e06633721c8d4cfcd7e/tokenizer.json`.
-The file is not committed. It lives in a directory outside the tree, named by
-`LITELLM_TEST_HF_TOKENIZER_DIR` (tests) or `[tokenizers] dir` (server), as `gpt2/tokenizer.json`.
+The file is committed next to this note as `tokenizer.json` (ruling 270, 2026-12-15; downloaded
+from the URL above, SHA-256 and size checked); the tests read `fixtures/tokenizer/hf` as the
+directory that holds `gpt2/tokenizer.json`. The server reads it from `[tokenizers] dir`.
 
 Reference ids: the OpenAI tiktoken repository publishes the `gpt2` encoding's result for
 `hello world` as `[31373, 995]` in `tests/test_simple_public.py` (line 10), commit

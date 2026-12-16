@@ -115,8 +115,8 @@ fn content_filter<'a>(name: &'a str, patterns: &Value, policy: &'a str, extra: V
 /// back until the tail has arrived, so the connection never carries a byte of it, and the rest
 /// of the answer arrives whole and in order.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn secret_split_across_chunks_stays_masked_through_the_real_http_stream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = ScriptedUpstream::start(&[
         "write to bob@exa",
         "mple.com today and the answer goes on for a good while",
@@ -150,8 +150,8 @@ async fn secret_split_across_chunks_stays_masked_through_the_real_http_stream() 
 /// with the protocol's in-stream error and no `[DONE]`, and the chunks the upstream still had to
 /// send never reach the client.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn sampled_checks_stop_the_stream_on_a_violation_with_a_protocol_error() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = ScriptedUpstream::with_timing(
         &[
             "one ",
@@ -190,8 +190,8 @@ async fn sampled_checks_stop_the_stream_on_a_violation_with_a_protocol_error() {
 /// cost of the upstream call that happened is settled, and the stream that was refused before its
 /// first byte has the status of the plain call instead of a 200 with an error inside.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn post_call_rejection_and_stream_chunk_rejection_with_real_drivers() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream =
         ScriptedUpstream::start(&[&format!("the number is {SSN} "), "and the tail"]).await;
     let ssn = json!([{"pattern_type": "prebuilt", "pattern_name": "us_ssn", "action": "BLOCK"}]);

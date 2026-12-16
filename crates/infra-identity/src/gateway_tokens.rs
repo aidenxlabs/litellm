@@ -104,10 +104,13 @@ impl GatewayKeys {
     ) -> Result<GatewayKeys, KeyLoadError> {
         let mut keys = Vec::with_capacity(entries.len());
         for (index, (kid, reference)) in entries.iter().enumerate() {
-            let secret = resolver
-                .resolve(reference)
-                .await
-                .map_err(|_| KeyLoadError::Unresolved(index))?;
+            let secret = resolver.resolve(reference).await.map_err(|e| {
+                litellm_ports::cause::unexpected(
+                    "gateway_tokens",
+                    &e,
+                    KeyLoadError::Unresolved(index),
+                )
+            })?;
             let key = SigningKey::from_pem(secret.expose()).ok_or(KeyLoadError::NotPem(index))?;
             keys.push((kid.clone(), key));
         }

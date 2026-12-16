@@ -29,7 +29,6 @@ use litellm_test_suite::pg::test_pool_sizes;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
-use serial_test::serial;
 use sqlx::PgPool;
 use ulid::Ulid;
 
@@ -258,8 +257,8 @@ async fn insert_resource(
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn deleted_team_key_is_shredded_and_its_data_is_unreadable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_unreadable").await;
         let (org, team, sealed) = e.sealed_team().await;
@@ -303,9 +302,86 @@ async fn deleted_team_key_is_shredded_and_its_data_is_unreadable() {
     .await;
 }
 
+/// A request log body the writer sealed under its team's key reads back until the team is deleted
+/// and the key shredded; after that the stored ciphertext cannot be opened (design §8.26.3).
 #[tokio::test]
-#[serial(pg_heavy)]
+async fn body_is_unreadable_after_the_team_dek_is_removed() {
+    use std::sync::Arc;
+
+    use litellm_domain::request_log::Outcome;
+    use litellm_ports::request_log::{BodyPayload, RequestLogSink};
+
+    use crate::infra_postgres::request_log_writer::{fast, record, start_writer};
+
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let e = env("dek_shred_request_log_body").await;
+        let (org, team) = e.team().await;
+        let writer = start_writer(&e.h.pool, Arc::new(e.sealer().await), 10, fast());
+        let mut logged = record(Outcome::Success, 200);
+        logged.org_id = Some(org);
+        logged.team_id = Some(team);
+        logged.body_stored = true;
+        let id = logged.request_id.to_string();
+        writer.sink.try_record(
+            logged,
+            Some(BodyPayload {
+                team_id: team,
+                request: b"the question".to_vec(),
+                response: b"the answer".to_vec(),
+                upstream_request: None,
+                truncated: false,
+                redactions: serde_json::json!({}),
+            }),
+        );
+        let mut stored = None;
+        for _ in 0..200 {
+            stored = sqlx::query!(
+                "SELECT team_id, dek_id, request_body, response_body, upstream_request, truncated FROM request_log_bodies WHERE request_id = $1",
+                id
+            )
+            .fetch_optional(&e.h.pool)
+            .await
+            .unwrap();
+            if stored.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        writer.stop.cancel();
+        writer.task.await.unwrap();
+        let body = stored.expect("the writer stored the body");
+        assert_eq!(body.team_id, to_uuid(team.ulid()));
+        let sealed = body.request_body.unwrap();
+        assert_ne!(sealed.as_slice(), b"the question".as_slice());
+        let aad = format!("request_log:{id}:request");
+        assert_eq!(
+            e.sealer()
+                .await
+                .open(team, aad.as_bytes(), &sealed)
+                .await
+                .unwrap()
+                .as_slice(),
+            b"the question",
+            "readable under the team's key"
+        );
+
+        e.delete(team).await;
+        e.run(&job(&e.h.pools, 10)).await.unwrap();
+
+        assert_eq!(e.dek_rows(team).await, 0);
+        assert!(matches!(
+            e.sealer().await.open(team, aad.as_bytes(), &sealed).await,
+            Err(SealError::Dek(TeamDekError::TeamDeleted))
+        ));
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn organization_deletion_shreds_the_key_of_its_system_team() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org").await;
         let org = e.h.org("doomed").await;
@@ -336,8 +412,8 @@ async fn organization_deletion_shreds_the_key_of_its_system_team() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn every_open_operation_state_blocks_the_shred_until_it_settles() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_open_ops").await;
         let job = job(&e.h.pools, 10);
@@ -371,8 +447,8 @@ async fn every_open_operation_state_blocks_the_shred_until_it_settles() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_resource_that_is_not_deleted_or_orphaned_blocks_the_shred() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_resources").await;
         let job = job(&e.h.pools, 10);
@@ -405,8 +481,8 @@ async fn a_resource_that_is_not_deleted_or_orphaned_blocks_the_shred() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_resource_written_concurrently_with_the_job_blocks_the_shred() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_concurrent").await;
         let (org, team, sealed) = e.sealed_team().await;
@@ -465,8 +541,8 @@ async fn a_resource_written_concurrently_with_the_job_blocks_the_shred() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_rolled_back_concurrent_write_does_not_block_the_shred() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_rollback").await;
         let (org, team, _) = e.sealed_team().await;
@@ -515,8 +591,8 @@ async fn insert_resource_in(
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn repeated_runs_shred_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_idempotent").await;
         let (_, team, sealed) = e.sealed_team().await;
@@ -553,8 +629,8 @@ async fn completed_at(pool: &PgPool, team: TeamId) -> Option<i64> {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_failed_completion_rolls_the_key_destruction_back() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_atomic").await;
         let (_, team, sealed) = e.sealed_team().await;
@@ -606,8 +682,8 @@ async fn a_failed_completion_rolls_the_key_destruction_back() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_recorded_effect_survives_a_restart_and_is_shredded_by_the_next_leader() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_restart").await;
         let (_, team, _) = e.sealed_team().await;
@@ -654,8 +730,8 @@ async fn a_recorded_effect_survives_a_restart_and_is_shredded_by_the_next_leader
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_deposed_leader_shreds_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_fenced").await;
         let (_, team, _) = e.sealed_team().await;
@@ -681,8 +757,8 @@ async fn a_deposed_leader_shreds_nothing() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn only_deleted_and_settled_teams_lose_their_keys() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_isolation").await;
         let (_, gone, _) = e.sealed_team().await;
@@ -736,8 +812,8 @@ async fn only_deleted_and_settled_teams_lose_their_keys() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_deleted_team_gets_no_new_key_and_a_live_team_still_does() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_no_new_key").await;
         let (_, gone) = e.team().await;
@@ -758,8 +834,8 @@ async fn a_deleted_team_gets_no_new_key_and_a_live_team_still_does() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_team_that_never_had_a_key_completes_its_effect() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_keyless").await;
         let (_, team) = e.team().await;
@@ -776,8 +852,8 @@ async fn a_team_that_never_had_a_key_completes_its_effect() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn blocked_teams_do_not_starve_later_ones() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_paging").await;
         let mut teams = Vec::new();
@@ -897,8 +973,8 @@ impl Env {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn organization_deletion_shreds_its_private_credentials_and_leaves_other_orgs_readable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials").await;
         let doomed = e.h.org(&format!("doomed-{}", Ulid::new())).await;
@@ -930,8 +1006,8 @@ async fn organization_deletion_shreds_its_private_credentials_and_leaves_other_o
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn org_credentials_outlive_a_team_whose_shred_is_blocked_and_go_with_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_wait").await;
         let (org, team) = e.team().await;
@@ -966,8 +1042,8 @@ async fn org_credentials_outlive_a_team_whose_shred_is_blocked_and_go_with_it() 
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn repeated_runs_shred_org_credentials_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_idempotent").await;
         let org = e.h.org(&format!("org-{}", Ulid::new())).await;
@@ -1010,8 +1086,8 @@ async fn repeated_runs_shred_org_credentials_once() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_failed_org_completion_rolls_the_credential_shred_back() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_atomic").await;
         let org = e.h.org(&format!("org-{}", Ulid::new())).await;
@@ -1056,8 +1132,8 @@ async fn a_failed_org_completion_rolls_the_credential_shred_back() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_locked_or_live_org_keeps_its_credentials() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_blocked").await;
         let busy = e.h.org(&format!("busy-{}", Ulid::new())).await;
@@ -1107,8 +1183,8 @@ async fn a_locked_or_live_org_keeps_its_credentials() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_deposed_leader_shreds_no_org_credential() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_fenced").await;
         let org = e.h.org(&format!("org-{}", Ulid::new())).await;
@@ -1133,8 +1209,8 @@ async fn a_deposed_leader_shreds_no_org_credential() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_shredded_credential_is_left_out_of_the_kek_rewrap() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_org_credentials_rewrap").await;
         let doomed = e.h.org(&format!("doomed-{}", Ulid::new())).await;
@@ -1237,8 +1313,8 @@ impl Env {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn org_deletion_is_refused_while_a_private_deployment_holds_a_live_binding() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("org_delete_bound_deployments").await;
         for state in ["creating", "active", "deleting"] {
@@ -1269,8 +1345,8 @@ async fn org_deletion_is_refused_while_a_private_deployment_holds_a_live_binding
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn bindings_that_ended_or_belong_to_other_orgs_do_not_block_an_org_deletion() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("org_delete_bound_other").await;
         let (blocked, _) = e.bound_org("active").await;
@@ -1339,8 +1415,8 @@ impl Env {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_pending_lost_copy_holds_the_team_key_shred_until_it_ends() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_lost_copy_team").await;
         let (org, team, sealed) = e.sealed_team().await;
@@ -1378,8 +1454,8 @@ async fn a_pending_lost_copy_holds_the_team_key_shred_until_it_ends() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_pending_lost_copy_on_the_org_credentials_holds_the_org_credential_shred() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("dek_shred_lost_copy_org").await;
         let doomed = e.h.org(&format!("doomed-{}", Ulid::new())).await;
@@ -1416,8 +1492,8 @@ async fn a_pending_lost_copy_on_the_org_credentials_holds_the_org_credential_shr
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn a_pending_lost_copy_on_a_private_deployment_refuses_the_org_deletion() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("org_delete_lost_copy").await;
         let (org, team) = e.team().await;

@@ -7,6 +7,7 @@
 use litellm_domain::cost::bound::PRICE_REQUIRED;
 use litellm_domain::ids::OrgId;
 use litellm_infra_providers_google::agent_engine::{ALIAS, AgentEngineAdapter, PROVIDER_ID};
+use litellm_ports::provider::TokenSourceError;
 
 use super::super::agent_platforms::prices;
 use super::*;
@@ -247,7 +248,10 @@ async fn an_organizations_engine_never_borrows_the_hosts_identity() {
     let mut row = target("https://us-central1-aiplatform.googleapis.com", ENGINE).row;
     row.owner_org = Some(OrgId::new(Ulid::new()));
     let pending = Provider::host_credentials(&adapter, &row).expect("a host source exists");
-    assert!(pending.await.is_err());
+    assert_eq!(
+        pending.await.err(),
+        Some(TokenSourceError("a google access token cannot be obtained"))
+    );
 }
 
 #[test]

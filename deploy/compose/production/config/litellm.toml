@@ -1,0 +1,43 @@
+[server]
+listen = "0.0.0.0:4000"
+public_base_url = "https://gateway.example.com"
+shutdown_grace = "30s"
+drain_token = "secret://file/run/secrets/litellm_drain_token"
+drain_timeout = "30s"
+
+[server.trusted_proxies]
+cidrs = ["172.30.0.10/32"]
+xff_hops = 1
+
+[log]
+level = "info"
+
+[postgres]
+durability = "sync_replicated"
+url = "secret://file/run/secrets/litellm_pg_url"
+listen_url = "secret://file/run/secrets/litellm_pg_url"
+
+[postgres.pools]
+close_timeout = "30s"
+
+[redis]
+mode = "single"
+url = "secret://file/run/secrets/litellm_redis_url"
+
+[[kek]]
+id = "k1"
+source = "secret://file/run/secrets/litellm_kek_k1"
+
+[auth]
+master_key = "secret://file/run/secrets/litellm_master_key"
+
+# The image ships the PDF worker at /litellm-pdf-worker: every extraction runs in a child process
+# that is killed when its time is up (startup is refused without a worker unless in-process
+# parsing is accepted explicitly).
+[rag]
+pdf_worker_path = "/litellm-pdf-worker"
+
+[telemetry.metrics]
+listen = "0.0.0.0:9464"
+bearer_token_ref = "secret://file/run/secrets/litellm_metrics_token"
+allow_plaintext = true

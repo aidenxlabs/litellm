@@ -26,7 +26,6 @@ use litellm_test_suite::server::{ServerProcess, free_port};
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
 use rand::Rng;
 use rand::distributions::Alphanumeric;
-use serial_test::serial;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -42,7 +41,7 @@ const CHAT: &str = "/v1/chat/completions";
 const GROUP: &str = "chat-main";
 pub(crate) const DEFAULT_UPSTREAM_MODEL: &str = "mistral-small-latest";
 pub(crate) const UPSTREAM_KEY: &str = "sk-upstream-test-credential";
-const NATIVE_PROVIDERS: [&str; 43] = [
+const NATIVE_PROVIDERS: [&str; 45] = [
     "a2a",
     "langgraph",
     "langflow",
@@ -51,6 +50,7 @@ const NATIVE_PROVIDERS: [&str; 43] = [
     "ollama",
     "manus",
     "anthropic",
+    "anthropic_text",
     "openai",
     "azure",
     "gemini",
@@ -63,6 +63,7 @@ const NATIVE_PROVIDERS: [&str; 43] = [
     "agentcore",
     "azure_ai",
     "azure_ai_agents",
+    "bing_grounding",
     "cohere",
     "petals",
     "replicate",
@@ -785,8 +786,8 @@ impl Gateway {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn inference_request_is_served_through_the_real_serve_path() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p3_serve", Setup::default()).await;
     let reply = live.chat().await;
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -825,8 +826,8 @@ async fn inference_request_is_served_through_the_real_serve_path() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn pipeline_services_have_production_resolver_and_capability_source() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p3_services", Setup::default()).await;
     let ready = live
         .server
@@ -859,8 +860,8 @@ async fn pipeline_services_have_production_resolver_and_capability_source() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_capability_in_the_platform_table_allows_its_control() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_capability",
         Setup {
@@ -894,8 +895,8 @@ async fn a_capability_in_the_platform_table_allows_its_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn the_upstream_receives_only_headers_the_adapter_sets() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p3_headers", Setup::default()).await;
     let reply = send(
         live.server.port(),
@@ -941,8 +942,8 @@ async fn the_upstream_receives_only_headers_the_adapter_sets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_configured_record_dir_receives_the_tagged_exchange_without_credentials() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let dir = dist_dir("server_p3_record").unwrap();
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_configured(
@@ -1005,8 +1006,8 @@ async fn a_configured_record_dir_receives_the_tagged_exchange_without_credential
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn recording_is_off_by_default_and_the_server_says_nothing_about_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p3_record_off", Setup::default()).await;
     let reply = live.chat().await;
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -1021,8 +1022,8 @@ async fn recording_is_off_by_default_and_the_server_says_nothing_about_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_client_that_disconnects_leaves_no_open_reservation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_disconnect",
         Setup {
@@ -1045,8 +1046,8 @@ async fn a_client_that_disconnects_leaves_no_open_reservation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_unauthenticated_body_is_never_read() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p3_unauth_body", Setup::default()).await;
     let mut stream = TcpStream::connect(("127.0.0.1", live.server.port()))
         .await
@@ -1067,8 +1068,8 @@ async fn an_unauthenticated_body_is_never_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_body_that_goes_silent_times_out() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_silent_body",
         Setup {
@@ -1101,8 +1102,8 @@ async fn a_body_that_goes_silent_times_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn event_logging_limit_comes_from_the_configuration() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_event_logging",
         Setup {
@@ -1128,8 +1129,8 @@ async fn event_logging_limit_comes_from_the_configuration() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_drains_a_call_in_flight_and_settles_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open(
         "server_p3_sigterm_drain",
         Setup {
@@ -1192,8 +1193,8 @@ async fn sigterm_drains_a_call_in_flight_and_settles_it() {
 /// the upstream when the grace period ends cannot be settled by this instance: it is reported and
 /// left to the lease recovery of the ledger, and shutdown still completes.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_past_the_grace_period_leaves_unfinished_calls_to_recovery() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open(
         "server_p3_sigterm_cancel",
         Setup {
@@ -1267,8 +1268,8 @@ fn fail_open_down(config: &mut toml::Table) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fail_open_uses_local_limiter_when_redis_down() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_fail_open",
         Setup {
@@ -1292,8 +1293,8 @@ async fn fail_open_uses_local_limiter_when_redis_down() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fail_closed_when_redis_is_down_is_the_default() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_fail_closed",
         Setup {
@@ -1309,19 +1310,27 @@ async fn fail_closed_when_redis_is_down_is_the_default() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn live_instances_feed_local_share() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_live_instances",
         Setup {
             rpm: Some(10),
-            tune: fail_open_down,
+            tune: |config| {
+                fail_open_down(config);
+                set(
+                    config,
+                    "log.level",
+                    text("info,litellm_app::ops::heartbeat=debug"),
+                );
+            },
             ..Setup::default()
         },
     )
     .await;
     // A second instance over the same database; the first one learns of it with its next read
-    // of the live instances (the heartbeat period is one second).
+    // of the live instances (the heartbeat period is one second) and logs the count it read
+    // after handing it to its local limiter. Waiting on that line spends no call of the window.
     let mut config = live.fx.config();
     fail_open_down(&mut config);
     let second = live
@@ -1332,7 +1341,16 @@ async fn live_instances_feed_local_share() {
         .await
         .unwrap();
     live.wait_for_group(&second).await;
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    live.server
+        .wait_for_log(
+            |line| {
+                line["message"] == "live_instances_refreshed"
+                    && line["fields"]["live_instances"] == 2
+            },
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
     let mut admitted = 0;
     for _ in 0..10 {
         if live.chat().await.status == 200 {
@@ -1343,8 +1361,8 @@ async fn live_instances_feed_local_share() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_role_serves_no_inference_routes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p3_admin_role");
     let server = fx.spawn("server_p3_admin_role", &fx.config(), &["--role", "admin"]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -1378,13 +1396,17 @@ fn drain_request(token: &str, source: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn wrong_drain_tokens_are_throttled_and_the_right_one_never_is() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p3_drain_throttle");
     let token = format!("drain-{}", random_alnum(24));
     let wrong = "wrong-wrong-wrong-wrong";
     let mut config = fx.config();
-    set(&mut config, "server.drain_token", text(&token));
+    set(
+        &mut config,
+        "server.drain_token",
+        text(&fx.secret_file("drain_token", &token)),
+    );
     set(
         &mut config,
         "server.trusted_proxies.cidrs",
@@ -1435,8 +1457,8 @@ fn config_exit(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn inference_sections_reject_unknown_and_out_of_range_values() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p3_ranges");
     let cases: Vec<(&str, toml::Value, &str)> = vec![
         ("inference.bogus", toml::Value::Integer(1), "bogus"),
@@ -1579,8 +1601,8 @@ async fn inference_sections_reject_unknown_and_out_of_range_values() {
         ),
         (
             "server.drain_token",
-            text("short"),
-            "at least 16 characters",
+            text("an-inline-drain-token-of-good-length"),
+            "not a secret:// reference",
         ),
         ("ratelimit.bogus", toml::Value::Boolean(true), "bogus"),
         ("cache.lookup_timeout", text("0s"), "must not be zero"),
@@ -1664,8 +1686,8 @@ fn lease(ttl: &str) -> impl FnOnce(&mut toml::Table) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn lease_ttl_below_pre_dispatch_bound_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p3_lease_startup");
     // The bound is 200ms + 2 x 2s = 4.2s; the lease must be at least ten times it.
     let (code, stderr) = config_exit(&fx, "server_p3_lease_short", lease("3s"));
@@ -1700,8 +1722,8 @@ async fn lease_ttl_below_pre_dispatch_bound_exits_2() {
 /// when malformed, and RDS IAM authentication over a URL without TLS refuses to start: the token
 /// would travel in clear, and nothing falls back to the URL's own credential.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rds_iam_and_watchdog_rules_exit_2_and_iam_without_tls_refuses_to_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_rds_iam_rules");
     let iam = |key: &'static str, value: &'static str| {
         move |config: &mut toml::Table| {
@@ -1765,8 +1787,8 @@ async fn rds_iam_and_watchdog_rules_exit_2_and_iam_without_tls_refuses_to_start(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn unknown_inference_key_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p3_unknown_key");
     let mut config = fx.config();
     set(&mut config, "inference.bogus", toml::Value::Integer(1));
@@ -1777,8 +1799,8 @@ async fn unknown_inference_key_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_body_over_the_configured_limit_is_413() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_body_limit",
         Setup {
@@ -1838,8 +1860,8 @@ async fn drip_feed(port: u16, head: &str) -> (u16, Duration) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_body_dripped_byte_by_byte_hits_the_total_read_limit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_drip",
         Setup {
@@ -1868,8 +1890,8 @@ async fn a_body_dripped_byte_by_byte_hits_the_total_read_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_event_logging_body_dripped_byte_by_byte_hits_its_own_limit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_drip_events",
         Setup {
@@ -1903,8 +1925,8 @@ fn redis_down_with_mcp_host(config: &mut toml::Table) {
 /// authenticated caller on an allowed host is refused as unavailable and opens no session: the
 /// gateway fails closed, it never serves a session without its store.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn mcp_session_operations_are_refused_while_redis_is_down() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p3_mcp_redis_down",
         Setup {

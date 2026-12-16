@@ -5,12 +5,12 @@ use litellm_cli::oauth::now_seconds;
 use litellm_cli::store::{CredentialStore as _, FileStore, StoredCredentials};
 use litellm_util::secret::SecretValue;
 
-use super::{Home, run_cli, stderr, stdout};
+use super::{Home, run_cli, run_cli_with_key, stderr, stdout};
 use crate::client::fixture::{Reply, Script};
 
 const ACCESS: &str = "at-redaction-aaaa1111";
 const REFRESH: &str = "rt-redaction-bbbb2222";
-const ENV_KEY: &str = "sk-redaction-env-cccc3333";
+const FILE_KEY: &str = "sk-redaction-file-cccc3333";
 const STDIN_KEY: &str = "sk-redaction-stdin-dddd4444";
 
 fn login(home: &Home) {
@@ -30,7 +30,7 @@ fn login(home: &Home) {
 
 fn no_secret_in(output: &std::process::Output, what: &str) {
     for text in [stdout(output), stderr(output)] {
-        for secret in [ACCESS, REFRESH, ENV_KEY, STDIN_KEY] {
+        for secret in [ACCESS, REFRESH, FILE_KEY, STDIN_KEY] {
             assert!(
                 !text.contains(secret),
                 "{what} printed a credential: {text}"
@@ -73,15 +73,8 @@ async fn secrets_never_reach_output_except_print_token() {
         "the stored login was what the commands sent: {used:?}"
     );
 
-    let env_key = run_cli(
-        &home,
-        base.as_str(),
-        &[("LITELLM_API_KEY", ENV_KEY)],
-        None,
-        &["whoami"],
-    )
-    .await;
-    no_secret_in(&env_key, "whoami with LITELLM_API_KEY");
+    let file_key = run_cli_with_key(&home, base.as_str(), FILE_KEY, &[], None, &["whoami"]).await;
+    no_secret_in(&file_key, "whoami with --api-key-file");
     let stdin_key = run_cli(
         &home,
         base.as_str(),

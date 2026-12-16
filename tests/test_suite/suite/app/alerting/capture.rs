@@ -7,15 +7,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use jiff::civil::Date;
-use litellm_app::alerting::{ProviderBill, SpendCaptureCheck};
+use litellm_app::alerting::{CAPTURE_AT, CAPTURE_JOB, ProviderBill, SpendCaptureCheck};
+use litellm_app::jobs::{Job, Schedule};
+use litellm_domain::ids::InstanceId;
 use litellm_infra_alerting::OpenAiCosts;
-use litellm_infra_alerting::openai_costs::{COSTS_URL, check_endpoint, parse_total};
+use litellm_infra_alerting::openai_costs::{COSTS_URL, OpenError, check_endpoint, parse_total};
 use litellm_infra_postgres::alerting::PgAlerts;
 use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_infra_postgres::spend_alerts::PgSpendAlerts;
 use litellm_ports::alerting::{BillingSource, BillingSourceError};
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::{Egress, EgressError, EgressResponse};
+use litellm_ports::jobs::{LeaderEpoch, LeaderLease};
 use litellm_ports::telemetry::ServiceMetrics;
 use litellm_test_suite::fake_guardrail_vendor::{
     Behavior, FakeGuardrailVendor, LoopbackEgressProvider,
@@ -23,6 +26,7 @@ use litellm_test_suite::fake_guardrail_vendor::{
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use ulid::Ulid;
 use url::Url;
 
 use crate::infra_alerting::basic::Db;
@@ -442,9 +446,18 @@ fn admin_key_is_only_sent_to_endpoints_that_cannot_leak_it() {
         "https://api.example.com/costs#frag",
     ] {
         let url = Url::parse(refused).unwrap();
-        assert!(check_endpoint(&url).is_err(), "{refused}");
+        assert!(
+            matches!(check_endpoint(&url), Err(OpenError::Endpoint)),
+            "{refused}"
+        );
         let egress = Arc::new(Canned(Mutex::new(Vec::new()), 200, "{}"));
-        assert!(OpenAiCosts::new(egress, url, SecretValue::new("k")).is_err());
+        assert!(
+            matches!(
+                OpenAiCosts::new(egress, url, SecretValue::new("k")),
+                Err(OpenError::Endpoint)
+            ),
+            "{refused}"
+        );
     }
     for accepted in [
         COSTS_URL,
@@ -526,6 +539,63 @@ async fn costs_are_read_from_a_configured_endpoint_through_the_platform_egress()
         assert!(query.contains("bucket_width=1d"), "{query}");
         assert_eq!(first.headers["authorization"], "Bearer sk-admin-loopback");
         assert!(!query.contains("sk-admin-loopback"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_check_is_an_admin_only_daily_job_and_its_leader_run_checks_yesterday() {
+    bounded(async {
+        let rig = rig("capture_job").await;
+        rig.rollup("openai", "2026-11-20", "10").await;
+        let check = rig.check(
+            vec![ProviderBill {
+                provider: "openai".to_owned(),
+                source: billed("10"),
+            }],
+            "0.95",
+        );
+        assert_eq!(check.name(), CAPTURE_JOB);
+        assert_eq!(check.schedule(), Schedule::DailyAt(CAPTURE_AT));
+        assert!(check.admin_only());
+        let lease = LeaderLease {
+            job: CAPTURE_JOB,
+            epoch: LeaderEpoch(1),
+            instance: InstanceId::new(Ulid::new()),
+            last_started: None,
+        };
+        check.run_once(&lease).await.unwrap();
+        assert_eq!(
+            rig.rows().await,
+            [("openai".to_owned(), dec("10"), dec("10"), Some(dec("1")))]
+        );
+        assert_eq!(rig.gauge.get("openai"), Some(Some(1.0)));
+        rig.db.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn captured_spend_that_cannot_be_read_leaves_no_row_gauge_or_alert() {
+    bounded(async {
+        let rig = rig("capture_spend_unreadable").await;
+        let check = rig.check(
+            vec![ProviderBill {
+                provider: "openai".to_owned(),
+                source: billed("10"),
+            }],
+            "0.95",
+        );
+        rig.db.pools.close().await.unwrap();
+        check.run().await.unwrap();
+        assert_eq!(
+            rig.gauge.get("openai"),
+            None,
+            "a day whose capture was not read reports no ratio"
+        );
+        assert!(rig.rows().await.is_empty());
+        assert!(rig.alerts().await.is_empty());
+        rig.db.close().await;
     })
     .await;
 }

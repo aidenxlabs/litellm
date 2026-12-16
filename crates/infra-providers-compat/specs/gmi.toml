@@ -1,5 +1,11 @@
 # GMI (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/gmi (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL follows the reference.
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): G1 = https://docs.gmicloud.ai/inference-engine/api-reference/llm-api-reference.md,
+# the parameter table row "max_tokens | integer | No | 2000 | Max output tokens (1-128)" (the range contradicts the default
+# of 2000; only the meaning "Max output tokens" is relied on) and "Streaming responses include usage stats in final chunk".
+# "Max output tokens" is a definition, not a statement that generation stops at the cap (coordinator evidence rule, 2026-12-11: only a text saying generation stops at the cap, or a hard cap, proves enforcement), and the
+# spec renames max_completion_tokens to max_tokens without any text that the cap bounds reasoning tokens: no public evidence
+# (2026-12-11), output_cap_enforced stays false (矩阵未核实). The streamed usage statement [G1] is kept.
 schema_version = 1
 id = "gmi"
 display_name = "GMI"
@@ -19,10 +25,10 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# The final stream chunk carries the usage [G1].
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
 
 [params.chat]
 output_cap = "max_tokens"

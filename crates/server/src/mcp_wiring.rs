@@ -85,7 +85,10 @@ pub(crate) fn admin_routes(parts: McpAdminParts<'_>) -> Router {
     mcp_sessions::router(auth(), Arc::new(admin), edge())
         .merge(mcp_servers::router(
             identity.admin_auth(),
-            Arc::new(ServerService::new(PgMcpServerRepo::new(pools), UlidGen)),
+            Arc::new(
+                ServerService::new(PgMcpServerRepo::new(pools), UlidGen)
+                    .with_required_fields(cfg.submission_required_fields.clone()),
+            ),
             identity.edge(),
         ))
         .merge(mcp_toolsets::router(

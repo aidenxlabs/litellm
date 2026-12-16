@@ -22,6 +22,7 @@ use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG;
 use litellm_infra_postgres::billing::{BillingConfig, PgBillingRepo};
+use litellm_infra_postgres::billing_ops::PgBillingOpsRepo;
 use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
 use litellm_infra_postgres::pools::{PgPools, PoolSizes, PoolsConfig};
@@ -29,6 +30,7 @@ use litellm_ports::billing::{
     AdmissionBatch, Attribution, BillingError, BillingRepo, BudgetScope, Lease, OperationKey,
     OperationSpec, PeriodAnchor, SettleItem, SettleOutcome, SettlementBatch,
 };
+use litellm_ports::billing_ops::{BillingOpsRepo, WorkerFacts};
 use litellm_ports::catalog::{CatalogStore, DocKind};
 use litellm_test_suite::pg::{TestDb, sqlstate, test_pool_sizes};
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
@@ -40,31 +42,38 @@ use ulid::Ulid;
 
 use super::bounded;
 
+mod accrual_edges;
 mod admit;
+mod admit_edges;
+mod async_job_edges;
 mod async_jobs;
 mod backlog_check;
 mod concurrency;
 mod effects;
 mod metrics;
-mod p8_events;
 pub(crate) mod payload_txn;
+mod repo_edges;
 mod schema;
 mod session_accounts;
 mod settle_and_arm;
+mod settle_edges;
 mod transitions;
+mod usage_events;
 
 /// Lease length granted by the test repositories.
 pub(crate) const LEASE_TTL: Duration = Duration::from_secs(600);
 
-/// Activates the real embedded price catalog in `db` (P1 `upsert_embedded`) and returns its
+/// Activates the real embedded price catalog with the stub providers' derived rows
+/// (`support::stub_priced_catalog`, ruling 228) in `db` (P1 `upsert_embedded`) and returns its
 /// `catalog_versions.id`, which every `billing_operations` row references.
 pub(crate) async fn activate_embedded_catalog(db: &TestDb) -> Uuid {
     let pools = PgPools::connect(&pools_config(db, test_pool_sizes()))
         .await
         .unwrap();
-    let doc = parse_document(EMBEDDED_PRICE_CATALOG).unwrap();
+    let bytes = crate::support::stub_priced_catalog();
+    let doc = parse_document(bytes).unwrap();
     let outcome = PgCatalogStore::new(&pools, Arc::new(UlidGen))
-        .upsert_embedded(DocKind::PriceCatalog, EMBEDDED_PRICE_CATALOG, &doc, &[])
+        .upsert_embedded(DocKind::PriceCatalog, bytes, &doc, &[])
         .await
         .unwrap();
     pools.close().await.unwrap();
@@ -100,6 +109,15 @@ pub(crate) fn monthly(hard: &str) -> Budget {
         hard_limit: Some(money(hard)),
         soft_limit: None,
         period: BudgetPeriod::Month,
+    }
+}
+
+/// A bound of `amount` without units under `price`.
+pub(crate) fn upper_bound(amount: &str, price: PriceVersion) -> UpperBound {
+    UpperBound {
+        amount: money(amount),
+        units: BTreeMap::new(),
+        price_version: price,
     }
 }
 
@@ -464,6 +482,47 @@ impl Ledger {
         .await
         .unwrap();
         DeploymentId::new(id)
+    }
+
+    /// Moves the lease of `op` one second into the past (PostgreSQL time cannot be set in a test),
+    /// so recovery may take it over at once.
+    pub(crate) async fn expire_lease_now(&self, op: OperationId) {
+        let moved = sqlx::query!(
+            "UPDATE billing_operations SET lease_until = clock_timestamp() - interval '1 second'
+              WHERE id = $1 AND lease_until IS NOT NULL",
+            to_uuid(op.ulid())
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(moved, 1);
+    }
+
+    /// The `last_stale_write_at` of `op` (ruling 211): when a holder whose lease was taken over
+    /// last tried to write.
+    pub(crate) async fn stale_write_at(&self, op: OperationId) -> Option<String> {
+        sqlx::query_scalar!(
+            "SELECT last_stale_write_at::text FROM billing_operations WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The worker facts of `op` as the management API reads them (ruling 211): what a manual
+    /// take-over must present; nobody's facts for an operation that does not exist.
+    pub(crate) async fn worker_facts(&self, op: OperationId) -> WorkerFacts {
+        PgBillingOpsRepo::new(&self.pools)
+            .worker_facts(op)
+            .await
+            .unwrap()
+            .unwrap_or(WorkerFacts {
+                owner: None,
+                taken_over_at: None,
+                last_stale_write_at: None,
+            })
     }
 
     /// The `state` column of `op`.

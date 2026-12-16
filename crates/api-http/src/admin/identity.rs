@@ -172,7 +172,9 @@ where
         )
         .route(
             "/admin/v1/jwt-key-mappings/{id}",
-            axum::routing::patch(update_jwt_mapping::<Au, P>).delete(delete_jwt_mapping::<Au, P>),
+            get(get_jwt_mapping::<Au, P>)
+                .patch(update_jwt_mapping::<Au, P>)
+                .delete(delete_jwt_mapping::<Au, P>),
         )
         .route(
             "/admin/v1/platform-settings/auth",
@@ -432,6 +434,16 @@ async fn list_jwt_mappings<Au: AdminAuthority, P: ProviderFlows>(
         .list_jwt_key_mappings(&caller.actor, provider)
         .await?;
     Ok(page.reply(rows, |row| row.id.to_string(), jwt_mapping_json))
+}
+
+async fn get_jwt_mapping<Au: AdminAuthority, P: ProviderFlows>(
+    State(st): ProviderState<Au, P>,
+    caller: AdminCaller,
+    Path(id): Path<String>,
+) -> Result<Response, AdminError> {
+    let id: JwtKeyMappingId = path_id(&id)?;
+    let row = st.service.get_jwt_key_mapping(&caller.actor, id).await?;
+    Ok(ok(&jwt_mapping_json(&row)))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -751,6 +763,7 @@ async fn create_group_link<Au: AdminAuthority, S: ScimAdminFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let provider: IdentityProviderId = path_id(&id)?;
@@ -758,7 +771,13 @@ async fn create_group_link<Au: AdminAuthority, S: ScimAdminFlows>(
     let body: CreateGroupLinkBody = json_body(&parts.headers, body).await?;
     let link = st
         .service
-        .create_group_link(&caller.actor, provider, &body.external_group, body.team_id)
+        .create_group_link(
+            &caller.actor,
+            provider,
+            &body.external_group,
+            body.team_id,
+            idem.0.as_deref(),
+        )
         .await?;
     Ok(created(&group_link_json(&link)))
 }
@@ -907,13 +926,14 @@ pub(crate) struct ClaimBody {
 async fn open_claim<Au: AdminAuthority, D: EmailDomainFlows>(
     State(st): State<Group<Au, D>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
     let body: ClaimBody = json_body(&parts.headers, body).await?;
     let info = st
         .service
-        .claim(&caller.actor, body.org_id, &body.domain)
+        .claim(&caller.actor, body.org_id, &body.domain, idem.0.as_deref())
         .await?;
     Ok(created(&shape(&DomainClaimOpened {
         id: info.id.to_string(),
@@ -994,8 +1014,11 @@ async fn list_links<Au: AdminAuthority, I: IdentityLinkFlows>(
 ) -> Result<Response, AdminError> {
     let user: Option<UserId> = query_param(&query, "user_id")?;
     let org: Option<OrgId> = query_param(&query, "org_id")?;
-    let rows = st.service.list(&caller.actor, user, org).await?;
-    Ok(page.reply(rows, |row| row.id.to_string(), link_json))
+    let rows = st
+        .service
+        .list(&caller.actor, user, org, page.after()?, page.fetch())
+        .await?;
+    Ok(page.reply_fetched(rows, |row| row.id.to_string(), link_json))
 }
 
 async fn unlink<Au: AdminAuthority, I: IdentityLinkFlows>(
@@ -1204,6 +1227,7 @@ pub struct ScimTokenView {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct ScimTokenIssued {
     pub id: String,
+    #[schema(format = Password)]
     pub token: String,
     pub prefix: String,
     pub expires_at: String,

@@ -104,13 +104,16 @@ fn render_is_deterministic_for_equal_inputs() {
 
 #[test]
 fn template_cannot_read_process_environment() {
-    for src in [
-        "{{ env }}",
-        "{{ environ }}",
-        "{{ ENV.HOME }}",
-        "{{ getenv('HOME') }}",
+    for (src, refusal) in [
+        ("{{ env }}", TemplateError::MissingVariable),
+        ("{{ environ }}", TemplateError::MissingVariable),
+        ("{{ ENV.HOME }}", TemplateError::MissingVariable),
+        (
+            "{{ getenv('HOME') }}",
+            TemplateError::Syntax { line: Some(1) },
+        ),
     ] {
-        assert!(render(src, json!({})).is_err(), "{src}");
+        assert_eq!(render(src, json!({})), Err(refusal), "{src}");
     }
 }
 
@@ -186,7 +189,11 @@ fn captured_output_and_macros_are_refused_at_compile() {
 #[test]
 fn repeating_a_string_beyond_the_limit_stops() {
     let repeat = "{{ \"xxxxxxxx\" * 100000000 }}".to_owned();
-    assert!(within_seconds(5, move || render(&repeat, json!({}))).is_err());
+    assert_eq!(
+        within_seconds(5, move || render(&repeat, json!({}))),
+        Err(TemplateError::TooManyInstructions),
+        "fuel bounds what an operator builds, before any output is written"
+    );
 }
 
 #[test]
@@ -323,7 +330,7 @@ fn only_the_listed_filters_exist() {
         "bool",
     ] {
         let result = render(&format!("{{{{ x | {name} }}}}"), json!({"x": "abc"}));
-        assert!(result.is_err(), "{name}: {result:?}");
+        assert_eq!(result, Err(TemplateError::Failed), "{name}");
     }
     for call in [
         "upper",

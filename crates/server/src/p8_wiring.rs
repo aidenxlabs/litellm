@@ -13,6 +13,9 @@ use litellm_api_http::guardrail_lists::{self as guardrail_lists_http, GuardrailL
 use litellm_api_http::guardrails::{self as guardrails_http, GuardrailsApi};
 use litellm_api_http::integrations::{self as integrations_http, IntegrationsApi};
 use litellm_app::alerting::{
+    AdminRepoFilters, CelExpressionSweeper, CelRefusalSource, CelRefusals, CelSweep, CelSweepParts,
+};
+use litellm_app::alerting::{
     AlertAdmin, AlertAdminParts, AlertPipelineWatchdog, AlertRouter, AlertSidecar, ChannelEnv,
     ChannelSender, DailyReport, DeprecationDetector, DetectorSettings, EgressChannelEnv,
     EmailInvitationDelivery, FallbackReport, HangingDetector, JobFailureWatch, OutageDetector,
@@ -63,7 +66,7 @@ use litellm_infra_alerting::{
 };
 use litellm_infra_guardrails_local::cel::PolicyCelRunner;
 use litellm_infra_guardrails_local::content_filter::data::BuiltinCatalog;
-use litellm_infra_http::HttpClients;
+use litellm_infra_http::{HttpClients, PolicyLookup};
 use litellm_infra_integrations_core::schema::ManifestSchemas;
 use litellm_infra_integrations_core::{DriverDeps, EgressConfig, EgressFactory};
 use litellm_infra_postgres::alerting::PgAlerts;
@@ -97,8 +100,8 @@ use litellm_ports::clock::{Clock, IdGen, RandomDraw};
 use litellm_ports::egress::{DriverRegistry, EgressProvider, EndpointPolicy, GuardrailRegistry};
 use litellm_ports::guardrail::RoutePins;
 use litellm_ports::integration::{
-    ConfigSchemas, DeferredLimits, DeliveryEntitlement, ExportDriver, ExportRequestStore,
-    ExportRowSource, ExportRunStore, IntegrationDriver, IntegrationRepo,
+    ConfigSchemas, CursorRepo, DeferredLimits, DeliveryEntitlement, ExportDriver,
+    ExportRequestStore, ExportRowSource, ExportRunStore, IntegrationDriver, IntegrationRepo,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::ops::Role;
@@ -139,6 +142,7 @@ pub(crate) type MailDelivery = EmailInvitationDelivery<PlatformMailer>;
 pub(crate) struct PlatformMailer {
     channels: Arc<dyn AlertAdminRepo>,
     env: Arc<dyn ChannelEnv>,
+    smtp_lookup: PolicyLookup,
 }
 
 impl EmailSender for PlatformMailer {
@@ -148,7 +152,7 @@ impl EmailSender for PlatformMailer {
                 .channels
                 .channels(&AdminReach::All)
                 .await
-                .map_err(|_| EmailError::Retryable)?;
+                .map_err(|e| EmailError::from_cause(&e))?;
             let row = rows
                 .into_iter()
                 .find(|row| row.kind == ChannelKind::Smtp && row.owner_org.is_none() && row.active)
@@ -162,7 +166,9 @@ impl EmailSender for PlatformMailer {
             let config: SmtpConfig =
                 serde_json::from_value(row.config).map_err(|_| EmailError::NotConfigured)?;
             let settings = SmtpSettings::from_config(&config, &resources.secrets)?;
-            SmtpSender::new(&settings)?.send(mail).await
+            SmtpSender::new(&settings, self.smtp_lookup.clone())?
+                .send(mail)
+                .await
         })
     }
 }
@@ -253,6 +259,8 @@ pub(crate) struct Core {
     egress: Arc<EgressFactory>,
     secrets: Arc<dyn IntegrationSecrets>,
     env: Arc<EgressChannelEnv>,
+    /// The platform SMTP host resolves under the platform URL policy (SMTP channels are gateway-wide).
+    smtp_lookup: PolicyLookup,
 }
 
 pub(crate) struct CoreParts<'a> {
@@ -269,7 +277,7 @@ pub(crate) fn core(parts: CoreParts<'_>) -> Core {
     let egress = Arc::new(EgressFactory::new(
         Arc::new(parts.http.clone()),
         EgressConfig {
-            allow_private: parts.cfg.http.allow_private_nets(),
+            allow_private: parts.cfg.http.private_networks(),
             request_timeout: parts.cfg.integrations.request_timeout,
         },
     ));
@@ -287,6 +295,7 @@ pub(crate) fn core(parts: CoreParts<'_>) -> Core {
         )),
         egress,
         secrets,
+        smtp_lookup: parts.http.policy_lookup(parts.cfg.http.global_url_policy()),
     }
 }
 
@@ -302,6 +311,7 @@ impl Core {
             PlatformMailer {
                 channels: Arc::clone(&self.alerts) as Arc<dyn AlertAdminRepo>,
                 env: Arc::clone(&self.env) as Arc<dyn ChannelEnv>,
+                smtp_lookup: self.smtp_lookup.clone(),
             },
             Arc::clone(&self.alerts) as Arc<dyn EmailEventSettings>,
             gate,
@@ -323,6 +333,8 @@ pub(crate) struct P8Parts<'a> {
     pub(crate) openai_bill_key: Option<SecretValue>,
     /// Samples the settled user turns for shadow evaluations; `None` without smart routing.
     pub(crate) shadow_consumer: Option<Arc<dyn InternalConsumer>>,
+    /// Ends the harness sessions of a revoked or blocked parent key; `None` without a runner.
+    pub(crate) harness_consumer: Option<Arc<dyn InternalConsumer>>,
     /// Seals the originals behind the retrieve tool a guardrail adds.
     pub(crate) sealer: Arc<dyn ChunkSealer>,
     /// The model the retrieve tool is answered through, bound once the pipeline services exist.
@@ -350,7 +362,11 @@ pub(crate) struct P8 {
     logging_only: Arc<LoggingOnlyChecks>,
     smart_rollup: Arc<SmartRollupConsumer<PgSmartRollupStore>>,
     shadow_consumer: Option<Arc<dyn InternalConsumer>>,
+    harness_consumer: Option<Arc<dyn InternalConsumer>>,
     worker: Arc<PgDelivery>,
+    /// The checks of a stored alert filter, and the counts of the stored CEL expression sweep.
+    cel_filter: Arc<dyn litellm_ports::alerting::AlertFilter>,
+    cel_refusals: CelRefusals,
     integrations: PgIntegrations,
     sidecar: Arc<AlertSidecar>,
     targets: Arc<SidecarTargets>,
@@ -368,30 +384,6 @@ pub(crate) struct P8 {
     event_log_retention: Duration,
     deferred: DeferredLimits,
     lock_timeout: Duration,
-}
-
-fn detector_settings(rows: &[litellm_ports::alerting::DetectorSetting]) -> DetectorSettings {
-    let mut settings = DetectorSettings::default();
-    let seconds = |detector: &str, key: &str| {
-        rows.iter()
-            .find(|row| row.detector == detector && row.org.is_none())
-            .and_then(|row| row.settings.get(key))
-            .and_then(serde_json::Value::as_u64)
-            .map(Duration::from_secs)
-    };
-    if let Some(every) = seconds("outage", "every_s") {
-        settings.outage_every = every;
-    }
-    if let Some(every) = seconds("slow", "every_s") {
-        settings.slow_every = every;
-    }
-    if let Some(every) = seconds("hanging", "every_s") {
-        settings.hanging_every = every;
-    }
-    if let Some(after) = seconds("hanging", "after_s") {
-        settings.hanging_after = after;
-    }
-    settings
 }
 
 /// The policy resolver of the request path and of the previews: production versions from the
@@ -441,6 +433,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         Arc::new(SmtpChannel::new(
             Arc::clone(&alerts) as Arc<dyn RecipientRepo>,
             Arc::clone(&alerts) as Arc<dyn AlertRepo>,
+            core.smtp_lookup.clone(),
         )),
         Arc::new(PagerDutyChannel),
         Arc::new(SendGridChannel),
@@ -462,6 +455,12 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         .with_email_events(Arc::clone(&alerts) as Arc<dyn EmailEventSettings>),
     );
     let filter = Arc::new(litellm_infra_guardrails_local::cel::CelAlertFilter::new());
+    let cel_filter = Arc::clone(&filter) as Arc<dyn litellm_ports::alerting::AlertFilter>;
+    let cel_refusals = CelRefusals::default();
+    parts.metrics.register_source(
+        "cel_expressions_refused",
+        Arc::new(CelRefusalSource::new(cel_refusals.clone())),
+    );
     let router = Arc::new(
         AlertRouter::new(
             Arc::clone(&alerts) as Arc<dyn AlertRepo>,
@@ -548,6 +547,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             ]
             .into_iter()
             .chain(parts.shadow_consumer.clone())
+            .chain(parts.harness_consumer.clone())
             .collect(),
             egress: Arc::clone(&egress_provider),
             secrets: Arc::clone(&core.secrets),
@@ -688,7 +688,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
     }));
 
     let detectors = match alerts.detector_settings(&AdminReach::All).await {
-        Ok(rows) => detector_settings(&rows),
+        Ok(rows) => DetectorSettings::from_rows(&rows),
         Err(error) => {
             tracing::warn!(%error, "detector_settings_unavailable: the designed defaults are used");
             DetectorSettings::default()
@@ -732,7 +732,10 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         logging_only,
         smart_rollup,
         shadow_consumer: parts.shadow_consumer,
+        harness_consumer: parts.harness_consumer,
         worker,
+        cel_filter,
+        cel_refusals,
         integrations,
         sidecar,
         targets,
@@ -927,6 +930,8 @@ impl P8 {
                         secrets: Arc::clone(&self.secrets),
                         entitlement: Arc::clone(&self.entitlement),
                         clock: clock(),
+                        cursors: Arc::new(self.integrations.clone()) as Arc<dyn CursorRepo>,
+                        ops: ops(),
                     },
                 )
                 .with_requests(Arc::clone(&exports) as Arc<dyn ExportRequestStore>),
@@ -938,6 +943,18 @@ impl P8 {
             Box::new(JobFailureWatch::new(
                 Arc::clone(&self.alerts) as Arc<dyn FailedJobs>,
                 ops(),
+            )),
+            Box::new(CelExpressionSweeper::new(
+                self.snapshot.clone(),
+                CelSweep::new(CelSweepParts {
+                    filters: Arc::new(AdminRepoFilters::new(
+                        Arc::clone(&self.alerts) as Arc<dyn AlertAdminRepo>
+                    )),
+                    checker: Arc::clone(&self.cel_filter),
+                    ops: ops(),
+                    audit: Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&self.pools)),
+                    refusals: self.cel_refusals.clone(),
+                }),
             )),
             Box::new(WatchdogJob(AlertPipelineWatchdog::new(
                 Arc::clone(&self.alerts) as Arc<dyn ConsumerLag>,
@@ -980,6 +997,7 @@ impl P8 {
         ]
         .into_iter()
         .chain(self.shadow_consumer.as_deref())
+        .chain(self.harness_consumer.as_deref())
         .collect();
         for consumer in consumers {
             if let Err(error) = ensure_internal_consumer(&self.integrations, consumer).await {

@@ -13,7 +13,6 @@ use litellm_test_suite::http_fixture::{LocalHttp, LocalReply};
 use litellm_test_suite::oauth_fixture::{FakeOAuthConfig, FakeOAuthServer};
 use litellm_test_suite::server::{ServerProcess, free_port};
 use serde_json::{Value, json};
-use serial_test::serial;
 use url::Url;
 
 use super::config::check_config;
@@ -27,8 +26,8 @@ fn mcp_config(fx: &Fixture, key: &str, value: toml::Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn mcp_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_check");
     let cases: [(&str, toml::Value); 27] = [
         ("mcp.replay_window_secs", 0.into()),
@@ -86,8 +85,8 @@ async fn mcp_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn mcp_defaults_and_boundary_values_are_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_ok");
     let (code, stderr) = check_config(
         "server_mcp_defaults",
@@ -130,8 +129,8 @@ async fn mcp_defaults_and_boundary_values_are_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_logs_the_effective_mcp_settings() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_log");
     let mut config = fx.config();
     set(&mut config, "mcp.per_owner_session_cap", 7.into());
@@ -161,8 +160,8 @@ fn table(raw: &str) -> toml::Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn oauth_authorization_server_keys_are_checked_offline() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_oauth_check");
     let keys = |kids: [&str; 2]| {
         toml::Value::Array(vec![
@@ -229,8 +228,8 @@ async fn oauth_authorization_server_keys_are_checked_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn public_catalog_limits_are_checked_offline() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_public_catalog_check");
     for (n, (key, value)) in [
         ("public_catalog.rate_limit_per_window", toml::Value::from(0)),
@@ -285,8 +284,8 @@ async fn public_catalog_limits_are_checked_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_logs_the_effective_public_catalog_limit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_public_catalog_log");
     let mut config = fx.config();
     set(
@@ -317,8 +316,8 @@ async fn startup_logs_the_effective_public_catalog_limit() {
 /// The configured address limit reaches the running binary: with two requests allowed per window
 /// the third catalog request from the same address is refused with `429` and `Retry-After`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn public_catalog_rate_limit_from_the_config_file_refuses_the_third_request() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_public_catalog_limit");
     let mut config = fx.config();
     set(
@@ -353,8 +352,8 @@ async fn public_catalog_rate_limit_from_the_config_file_refuses_the_third_reques
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn bad_mcp_config_exits_2_with_only_the_key_path() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_bad_config");
     for (case, key, value) in [
         (
@@ -393,8 +392,8 @@ const MCP_JOBS: [&str; 4] = [
 ];
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn jobs_are_registered_and_elected_on_every_role() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     for role in ["all", "data-plane", "admin"] {
         let case = format!("server_mcp_jobs_{}", role.replace('-', "_"));
         let fx = Fixture::new(&case);
@@ -709,8 +708,8 @@ async fn assert_signing_key_published(rig: &AuthorizationRig) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn without_a_served_console_the_draft_relay_refuses_before_the_upstream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = AuthorizationRig::start(
         "server_draft_relay_no_console",
         RigSetup {
@@ -749,8 +748,8 @@ async fn without_a_served_console_the_draft_relay_refuses_before_the_upstream() 
 /// then gets is the configured console page is pinned in-process
 /// (`http_mcp::admin_servers::draft_oauth::forwarded_host_headers_never_change_the_console_callback_a_draft_flow_sends`).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_served_console_lets_a_draft_flow_past_the_console_check_to_the_egress_policy() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = AuthorizationRig::start(
         "server_draft_relay_console",
         RigSetup {
@@ -772,8 +771,8 @@ async fn a_served_console_lets_a_draft_flow_past_the_console_check_to_the_egress
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn without_an_authorization_server_the_draft_relay_is_not_served() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = AuthorizationRig::start(
         "server_draft_relay_no_oauth",
         RigSetup {
@@ -794,8 +793,8 @@ async fn without_an_authorization_server_the_draft_relay_is_not_served() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_draft_relay_request_without_the_creators_live_credential_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = AuthorizationRig::start(
         "server_draft_relay_credentials",
         RigSetup {

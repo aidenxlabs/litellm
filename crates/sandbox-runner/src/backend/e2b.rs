@@ -157,11 +157,20 @@ impl CodeSandbox for E2bBackend {
             .and_then(Value::as_str)
             .filter(|id| valid_sandbox_id(id))
             .ok_or(CodeSandboxError::Unavailable)?;
-        let domain = data
+        // The reply must not choose the authority that receives the sandbox's access tokens: a domain
+        // other than the configured one is refused (the id is checked by `valid_sandbox_id`).
+        let domain = match data
             .get("domain")
             .and_then(Value::as_str)
             .filter(|d| !d.is_empty())
-            .unwrap_or(&self.cfg.domain);
+        {
+            None => self.cfg.domain.as_str(),
+            Some(d) if d.eq_ignore_ascii_case(&self.cfg.domain) => self.cfg.domain.as_str(),
+            Some(_) => {
+                tracing::warn!("e2b_reply_domain_refused");
+                return Err(CodeSandboxError::Unavailable);
+            }
+        };
         let mut access = Vec::new();
         for (field, key) in [
             ("envdAccessToken", TOKEN_KEY),

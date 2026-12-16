@@ -1,4 +1,5 @@
 # Voyage AI (plan P5 follow-up to Task 38). Evidence: litellm/llms/voyage/common_utils.py, embedding/transformation.py and rerank/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.voyageai.com/v1, Bearer auth, /embeddings with encoding_format and dimensions sent as output_dimension, and /rerank with top_n sent as top_k and the results in data. The reference reads usage.total_tokens for both. The reference picks https://ai.mongodb.com/v1 for a key that starts with al-: here the deployment writes that base, a key never picks a host. Contextual and multimodal embeddings are not declared.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): embeddings and rerank only, so the output-cap cells do not apply. https://docs.voyageai.com/docs/pricing prices tokens; usage.total_tokens is reported by both endpoints (https://docs.voyageai.com/reference/embeddings-api, /reference/reranker-api). No status is stated as not billed (https://docs.voyageai.com/docs/error-codes).
 schema_version = 1
 id = "voyage"
 display_name = "Voyage AI"

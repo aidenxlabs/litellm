@@ -5,22 +5,25 @@
 
 use jiff::Timestamp;
 use litellm_domain::billing::{BillingEvent, BillingOpState, SettlementContract, transition};
-use litellm_domain::ids::OperationId;
+use litellm_domain::ids::{OperationId, OrgId};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::state::async_job::{
     AsyncJobEvent, AsyncJobState, transition as job_transition,
 };
 use litellm_domain::state::managed_resource::{BindingState, MinBindings, ResourceState};
 use litellm_ports::async_jobs::{NewAsyncJob, NewDerivedResource, StreamedRun};
-use litellm_ports::billing::{BillingError, Lease, Suspension};
+use litellm_ports::billing::{
+    AdmitError, AdmittedOp, BillingError, EffectError, Lease, Suspension,
+};
 use litellm_ports::resources::{NewBinding, NewResource, ResourceStoreError};
 use litellm_ports::responses::SealedBytes;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 
+use super::enqueued::failed;
 use super::{Statements, generation_of, parse_state, persistence};
-use crate::ids::{duration_to_micros, to_uuid, ts_to_micros};
+use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_to_micros};
 use crate::resources::{insert_in, put_binding_in};
 
 const JOB_STATES: [AsyncJobState; 9] = [
@@ -47,6 +50,75 @@ fn job_state(raw: &str) -> Result<AsyncJobState, BillingError> {
         .into_iter()
         .find(|state| state.name() == raw)
         .ok_or_else(|| persistence(format!("async_jobs.state holds `{raw}`")))
+}
+
+/// Holds a pending async job slot of the organization of the job-creating operation (design
+/// §8.7.1 积压隔离, ruling 212). The organization's count is judged under its own advisory lock,
+/// so two creations of one organization cannot both take the last slot: it counts the
+/// organization's `async_pending` operations and the creations admitted before them that have not
+/// handed off yet (`reserved` or `dispatched` and holding a slot). A creation whose submission
+/// fails settles or is cancelled, and a hand-off moves it to `async_pending`, so no path keeps a
+/// slot it no longer needs. An operation that already holds its slot (a replayed admission)
+/// keeps it.
+pub(super) async fn reserve_pending(
+    tx: &mut Transaction<'static, Postgres>,
+    admitted: &[AdmittedOp],
+    cap: u64,
+    n: &mut Statements,
+) -> Result<(), AdmitError> {
+    let [op] = admitted else {
+        return Err(AdmitError::InvalidBatch(
+            "a pending async job slot is held for one operation",
+        ));
+    };
+    let op = to_uuid(op.id.ulid());
+    n.sent();
+    let org = sqlx::query_scalar!("SELECT org_id FROM billing_operations WHERE id = $1", op)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)?;
+    n.sent();
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        format!("async_pending:{org}")
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    n.sent();
+    let held = sqlx::query!(
+        r#"SELECT count(*) FILTER (WHERE id <> $2) AS "others!",
+                  COALESCE(bool_or(id = $2), false) AS "mine!"
+             FROM billing_operations
+            WHERE org_id = $1
+              AND (state = 'async_pending'
+                   OR (holds_async_slot AND state IN ('reserved', 'dispatched')))"#,
+        org,
+        op
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(failed)?;
+    if held.mine {
+        return Ok(());
+    }
+    let others =
+        u64::try_from(held.others).map_err(|_| failed("the pending async jobs are negative"))?;
+    if others >= cap {
+        return Err(AdmitError::Effect(EffectError::AsyncPendingExceeded {
+            org: OrgId::new(from_uuid(org)),
+            cap,
+        }));
+    }
+    n.sent();
+    sqlx::query!(
+        "UPDATE billing_operations SET holds_async_slot = true WHERE id = $1",
+        op
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 /// `BEGIN` + the operation locked + the resource and the job inserted + the operation moved to

@@ -1,5 +1,11 @@
 # Amazon Bedrock Mantle (plan P5 Task 36). Evidence: https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html and .../inference-chat-completions.html (read 2026-11-21, doc, not recorded) for the host https://bedrock-mantle.{region}.api.aws, POST /v1/chat/completions (a few models sit under /openai/v1 instead, the page says a wrong prefix is a 400, so the deployment's base names the prefix and the region) and a Bedrock API key as Authorization: Bearer.
-# The page documents the request and response only as OpenAI compatible. The matrix is therefore the smallest common set, the cap name is max_tokens and unverified, the usage object is read as OpenAI's and settles at the admission bound when it cannot be read, and streamed usage is estimated. NOT implemented: SigV4 (the service name is stated as bedrock-mantle by one source and as bedrock by an AWS example), the Anthropic-shaped /anthropic/v1/messages and the Responses API (their bodies and usage are not on the pages read). The deployment's region host is the only credential target, a Bedrock key is never sent elsewhere.
+# The page documents the request and response only as OpenAI compatible. The matrix is therefore the smallest common set, the cap name is max_tokens and unverified, the usage object is read as OpenAI's and settles at the admission bound when it cannot be read, and streamed usage is estimated. NOT implemented: SigV4 (the service name is stated as bedrock-mantle by one source and as bedrock by an AWS example). The deployment's region host is the only credential target, a Bedrock key is never sent elsewhere.
+# Responses and Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 142] follow the reference litellm/llms/bedrock_mantle/{responses,messages}/transformation.py and bedrock/messages/mantle_transformation.py (read 2026-12-07, not recorded). Responses: POST {base}/responses with the OpenAI Responses body, the base naming /v1 or /openai/v1 as the model needs (the reference picks /openai/v1 for the gpt frontier models); service_tier is not declared. Messages: the host serves them at /anthropic/v1/messages, so a messages deployment writes the base https://bedrock-mantle.{region}.api.aws/anthropic/v1 and the path is /messages; the same Bearer key with anthropic-version 2023-06-01 in the header, never in the body; the reference moves a client anthropic_beta into the header, here betas are not forwarded. Streamed usage of both is estimated. The passthrough of the reference (bedrock_mantle/passthrough) sends InvokeModel and Converse to bedrock-runtime, not to the mantle host, so it is the bedrock passthrough of the closed table, not a mantle route. The catalog prices no mantle model, so every mantle call is refused at admission unless the deployment's price override names one.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources read:
+# https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.md ("For complete API details, see the
+# OpenAI Chat Completions documentation") and https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-mantle.md:
+# neither describes max_tokens, max_output_tokens or streamed usage, and OpenAI's text is not evidence for Bedrock.
+# Conclusion: no public evidence (2026-12-11), every cell stays conservative (matrix unverified).
 schema_version = 1
 id = "bedrock_mantle"
 display_name = "Amazon Bedrock Mantle"
@@ -11,13 +17,27 @@ base_url_override = "required"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+messages = "/messages"
 
 [auth]
 kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
+[auth.messages]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
 [protocols.chat]
+stream = true
+stream_usage = "none"
+
+[protocols.responses]
+stream = true
+
+[protocols.messages]
 stream = true
 stream_usage = "none"
 
@@ -25,6 +45,17 @@ stream_usage = "none"
 output_cap = "max_tokens"
 supported = ["max_tokens", "temperature", "top_p", "stop", "stream"]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
+
+[params.messages]
+supported = ["stop_sequences", "stream", "temperature", "top_p", "top_k", "thinking", "tools", "tool_choice", "metadata"]
 
 [usage]
 source = "upstream"

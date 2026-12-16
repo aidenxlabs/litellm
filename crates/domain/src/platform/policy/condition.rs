@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use cel_parser::Parser;
-use cel_parser::ast::{Expr, IdedExpr};
+use cel::common::ast::{Expr, IdedExpr};
+use cel::parser::Parser;
 use regex::RegexBuilder;
 use serde_json::{Map, Value};
 
@@ -67,6 +67,10 @@ pub enum CelFailure {
     OverLimit,
     #[error("the expression did not give true or false")]
     NotBoolean,
+    /// A stored expression the write-time checks refuse with the current CEL engine (ruling 190):
+    /// it was saved under another engine, or the checks have changed since.
+    #[error("the stored expression fails the write-time checks")]
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -200,10 +204,13 @@ pub fn validate_condition(condition: &Condition) -> Result<(), ConditionInvalid>
             return Err(ConditionInvalid::PythonOnlyRegex(construct));
         }
     }
-    condition.cel.as_deref().map_or(Ok(()), validate_cel)
+    condition.cel.as_deref().map_or(Ok(()), check_cel)
 }
 
-fn validate_cel(source: &str) -> Result<(), ConditionInvalid> {
+/// The write-time checks of a condition's CEL expression: run when it is saved, and again by the
+/// runner when it first loads a stored expression, so one saved under an older engine that no
+/// longer passes is refused rather than run (ruling 190).
+pub fn check_cel(source: &str) -> Result<(), ConditionInvalid> {
     if source.len() > CEL_MAX_SOURCE_BYTES {
         return Err(ConditionInvalid::CelTooLarge);
     }

@@ -16,6 +16,7 @@ disallowed-methods = [
     { path = "sqlx::query_as_with", reason = "use sqlx::query_as! (compile-time checked)", allow-invalid = true },
     { path = "sqlx::query_scalar_with", reason = "use sqlx::query_scalar! (compile-time checked)", allow-invalid = true },
     { path = "sqlx::raw_sql", reason = "dynamic SQL is forbidden", allow-invalid = true },
+    { path = "rsa::PrivateKey::decrypt", reason = "RSA private-key operations stay blinded: use decrypt_blinded with getrandom::SysRng (RUSTSEC-2023-0071)", allow-invalid = true },
 ]
 disallowed-types = [
     { path = "reqwest::Client", reason = "build clients only in infra-http", allow-invalid = true },

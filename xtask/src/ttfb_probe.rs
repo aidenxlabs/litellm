@@ -25,7 +25,7 @@ use url::Url;
 use crate::XtaskError;
 
 /// Usage line of `xtask ttfb-probe`.
-pub const USAGE: &str = "usage: xtask ttfb-probe --gateway URL --direct URL --rate N --duration DUR --out FILE [--model NAME] [--api-key-env VAR]";
+pub const USAGE: &str = "usage: xtask ttfb-probe --gateway URL --direct URL --rate N --duration DUR --out FILE [--model NAME] [--api-key-file FILE]";
 
 /// Highest accepted `--rate` (requests per second per target).
 pub const MAX_RATE: u32 = 10_000;
@@ -46,12 +46,13 @@ fn bench_error(message: impl std::fmt::Display) -> XtaskError {
 /// Command-line input of `xtask ttfb-probe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeArgs {
-    /// Probe settings; `api_key` stays empty until resolved from `api_key_env`.
+    /// Probe settings; `api_key` stays empty until read from `api_key_file`.
     pub config: ProbeConfig,
     /// Report file. The raw samples go to [`samples_path`] of it.
     pub out: PathBuf,
-    /// Environment variable holding the bearer token sent to both targets.
-    pub api_key_env: Option<String>,
+    /// File holding the bearer token sent to both targets (read by [`read_api_key_file`]); a
+    /// path, so the key is never on the command line nor in the environment (ruling 248).
+    pub api_key_file: Option<PathBuf>,
 }
 
 impl ProbeArgs {
@@ -63,7 +64,7 @@ impl ProbeArgs {
         let mut duration = None;
         let mut out = None;
         let mut model = None;
-        let mut api_key_env = None;
+        let mut api_key_file = None;
         let mut iter = flags.iter();
         while let Some(flag) = iter.next() {
             let value = iter
@@ -76,7 +77,7 @@ impl ProbeArgs {
                 "--duration" => duration.replace(parse_duration(value)?).is_some(),
                 "--out" => out.replace(PathBuf::from(value)).is_some(),
                 "--model" => model.replace(value.clone()).is_some(),
-                "--api-key-env" => api_key_env.replace(value.clone()).is_some(),
+                "--api-key-file" => api_key_file.replace(PathBuf::from(value)).is_some(),
                 other => return Err(bench_error(format!("unknown flag `{other}`"))),
             };
             if taken {
@@ -94,9 +95,24 @@ impl ProbeArgs {
                 api_key: None,
             },
             out: out.ok_or_else(|| missing("--out"))?,
-            api_key_env,
+            api_key_file,
         })
     }
+}
+
+/// The bearer token in `path`: the file's text without its trailing line break. An unreadable or
+/// empty file is an error that names the path, never the content.
+pub fn read_api_key_file(path: &Path) -> Result<String, XtaskError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| bench_error(format!("`--api-key-file` {}: {err}", path.display())))?;
+    let key = text.trim_end_matches(['\n', '\r']);
+    if key.is_empty() {
+        return Err(bench_error(format!(
+            "`--api-key-file` {} is empty",
+            path.display()
+        )));
+    }
+    Ok(key.to_owned())
 }
 
 fn parse_url(value: &str) -> Result<Url, XtaskError> {
@@ -126,7 +142,7 @@ fn validate_rate(rate: u32) -> Result<u32, XtaskError> {
 }
 
 fn parse_duration(value: &str) -> Result<Duration, XtaskError> {
-    match humantime::parse_duration(value) {
+    match litellm_util::duration::parse_duration(value) {
         Ok(duration) if !duration.is_zero() => Ok(duration),
         Ok(_) => Err(bench_error("duration must be positive")),
         Err(err) => Err(bench_error(format!("invalid duration `{value}`: {err}"))),

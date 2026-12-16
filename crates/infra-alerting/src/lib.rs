@@ -7,7 +7,9 @@
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, Request};
+use litellm_domain::credential::webhook_url;
 use litellm_domain::integrations::DeliveryError;
+pub use litellm_domain::integrations::binding::WEBHOOK_URL_SECRET;
 use litellm_domain::integrations::binding::endpoint_of;
 use litellm_infra_integrations_core::classify;
 use litellm_ports::alerting::ChannelCx;
@@ -42,6 +44,29 @@ pub(crate) async fn post_json(
     headers: Vec<(HeaderName, HeaderValue)>,
 ) -> Result<(), DeliveryError> {
     let endpoint = endpoint_of(cx.config).ok_or(permanent("endpoint_invalid"))?;
+    post_json_to(cx, &endpoint, body, headers).await
+}
+
+/// Posts to the incoming webhook URL of the channel's `webhook_url` credential (Slack, Teams;
+/// ruling 147, C1-1). The egress was bound to that URL's origin when the channel was opened.
+pub(crate) async fn post_to_webhook_url(
+    cx: &ChannelCx<'_>,
+    body: Vec<u8>,
+) -> Result<(), DeliveryError> {
+    let url = cx
+        .secrets
+        .get(WEBHOOK_URL_SECRET)
+        .and_then(|url| webhook_url(url.expose()).ok())
+        .ok_or(permanent("missing_secret"))?;
+    post_json_to(cx, &url, body, Vec::new()).await
+}
+
+async fn post_json_to(
+    cx: &ChannelCx<'_>,
+    endpoint: &url::Url,
+    body: Vec<u8>,
+    headers: Vec<(HeaderName, HeaderValue)>,
+) -> Result<(), DeliveryError> {
     let mut builder = Request::builder()
         .method(Method::POST)
         .uri(endpoint.as_str())

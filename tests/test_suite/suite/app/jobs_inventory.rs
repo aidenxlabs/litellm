@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::workspace_root;
-use serial_test::serial;
 use xtask::parity::rows::{RowStatus, extract_a3_a4};
 
 use crate::server::{Fixture, STARTUP};
@@ -60,7 +59,7 @@ const A3_10: [(u8, Backing); 22] = [
 
 /// Every `JobName` of the code base with the words of the design row that owns it (a part of the
 /// first cell of a section 8.16 table row, or the section that defines it).
-const OWNERSHIP: [(&str, &str); 54] = [
+const OWNERSHIP: [(&str, &str); 56] = [
     ("partition_maintenance", "分区预创建"),
     ("partition_maintenance", "分区清理"),
     ("billing_archive", "billing 归档"),
@@ -88,6 +87,7 @@ const OWNERSHIP: [(&str, &str); 54] = [
     ("alert_detector_failed_tracking", "告警检测器"),
     ("alert_state_sweeper", "告警检测器"),
     ("alert_job_failures", "告警检测器"),
+    ("cel_expression_sweeper", "告警检测器"),
     ("alert_pipeline_watchdog", "告警检测器"),
     ("spend_capture_check", "spend 捕获率核对"),
     ("responses_cleanup", "Responses 清理"),
@@ -114,6 +114,7 @@ const OWNERSHIP: [(&str, &str); 54] = [
     ("provider_spec_review", "provider spec 复核"),
     ("platform_retention", "平台数据保留"),
     ("shadow_eval_close", "shadow eval 收尾"),
+    ("autorouter_baseline_publish", "autorouter baseline 发布"),
     ("agent_session_budget_reclaim", "agent 会话预算回收"),
 ];
 
@@ -201,8 +202,8 @@ fn the_design_table_still_has_the_22_rows_the_mapping_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_a3_10_job_is_registered_or_documented_not_applicable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let design = design();
     let rows = extract_a3_a4(&design).unwrap();
     let (_fx, _server, registered) = running_server("app_jobs_inventory_a3_10").await;
@@ -251,8 +252,8 @@ async fn every_a3_10_job_is_registered_or_documented_not_applicable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn no_registered_job_is_missing_from_the_ownership_list() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let design = design();
     let (_fx, _server, registered) = running_server("app_jobs_inventory_owned").await;
     let owned: BTreeSet<&str> = OWNERSHIP.iter().map(|(job, _)| *job).collect();
@@ -315,8 +316,8 @@ fn every_section_8_16_row_is_a_job_or_explicitly_not_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_registered_job_is_elected_with_an_epoch_by_the_single_instance() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (fx, _server, registered) = running_server("app_jobs_inventory_election").await;
     let pool = fx.db.pool().await.unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);

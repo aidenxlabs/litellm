@@ -236,6 +236,7 @@ pub(super) async fn admit<F: McpFlows>(
             principal,
             scope: scope.clone(),
             client_ip: ctx.client_ip,
+            challenge: challenge(config, parts),
         },
         ctx.client_ip,
     ))
@@ -246,11 +247,18 @@ fn challenge(config: &McpHttpConfig, parts: &Parts) -> HeaderValue {
         Some(base) => format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource{}\"",
             base.trim_end_matches('/'),
-            parts.uri.path().trim_end_matches('/')
+            quoted_string_safe(parts.uri.path().trim_end_matches('/'))
         ),
         None => "Bearer".to_owned(),
     };
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("Bearer"))
+}
+
+/// A request path inside a quoted-string parameter (RFC 9110 §5.6.4): the http crate accepts a raw
+/// `"` and `\` in paths, so both are percent-encoded and the path cannot close the quote or add a
+/// parameter of its own.
+fn quoted_string_safe(path: &str) -> String {
+    path.replace('\\', "%5C").replace('"', "%22")
 }
 
 fn auth_refusal(config: &McpHttpConfig, parts: &Parts, error: &AuthError) -> Response {
@@ -273,10 +281,14 @@ fn auth_refusal(config: &McpHttpConfig, parts: &Parts, error: &AuthError) -> Res
             refusal(StatusCode::FORBIDDEN, "forbidden")
         }
         AuthError::NotReady | AuthError::Unavailable | AuthError::Persistence(_) => {
+            // The same log line every other surface writes for a storage failure (reaudit S13).
+            crate::error::log_internal(&litellm_app::error::AppError::Auth(error.clone()));
             refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
         }
+        // A client fault keeps the status and code of every other surface (409, 400).
         AuthError::Conflict | AuthError::Validation(_) => {
-            refusal(StatusCode::INTERNAL_SERVER_ERROR, "internal")
+            let (status, code) = crate::error::auth_status_and_code(error);
+            refusal(status, code)
         }
     }
 }
@@ -341,7 +353,10 @@ async fn serve<F: McpFlows>(
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
             return refusal(StatusCode::PAYLOAD_TOO_LARGE, "message_too_large");
         }
-        Err(_) => return refusal(StatusCode::BAD_REQUEST, "unreadable_body"),
+        Err(error) => {
+            tracing::debug!(event = "mcp_body_unreadable", %error);
+            return refusal(StatusCode::BAD_REQUEST, "unreadable_body");
+        }
     };
     let kind = if parts.method == Method::POST {
         body_kind(&body)

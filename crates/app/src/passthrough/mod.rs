@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::headers::RateLimitHeaders;
@@ -42,14 +41,12 @@ use litellm_domain::passthrough::usage::{
     BatchCreated, Exchange, MAX_BODY_BYTES, UsageParser, parser,
 };
 use litellm_domain::ratelimit::InputTokens;
-use litellm_domain::ratelimit::LimitCheck;
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::Usage;
 use litellm_ports::billing::OperationKey;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::config::DeploymentRow;
-use litellm_ports::limits::{AuthFailureScope, RateLimiter};
 use litellm_ports::passthrough::{
     EndpointAuth, FaultKind, PassthroughCredentials, PassthroughRepo, PassthroughUpstream,
     UpstreamFault, UpstreamRequest, UpstreamResponse, UpstreamScope,
@@ -70,6 +67,7 @@ use crate::error::AppError;
 use crate::inference::CallAdmission;
 use crate::jobs::async_jobs::{Adoption, AsyncJobService};
 use crate::jobs::batches::{BatchesEndpoint, reserve_enqueued};
+use crate::ops::edge::{IpGate, IpVerdict};
 use crate::resources::{IdRewriter, ManagedResourceService};
 use forward::{Charge, End, Forward, Ledger};
 use litellm_ports::billing::AdmitEffect;
@@ -206,51 +204,6 @@ impl std::fmt::Debug for PassthroughResponse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnonymousVerdict {
-    Admit,
-    Limited { retry_after: Option<Duration> },
-    Unavailable,
-}
-
-/// The per-IP request throttle of the endpoints that need no key.
-pub trait AnonymousGate: Send + Sync {
-    fn check(&self, ip: IpAddr) -> BoxFuture<'_, AnonymousVerdict>;
-}
-
-pub struct AnonymousThrottle<L: RateLimiter> {
-    limiter: Arc<L>,
-    per_minute: u64,
-}
-
-impl<L: RateLimiter> AnonymousThrottle<L> {
-    pub fn new(limiter: Arc<L>, per_minute: u64) -> AnonymousThrottle<L> {
-        AnonymousThrottle {
-            limiter,
-            per_minute,
-        }
-    }
-}
-
-impl<L: RateLimiter + 'static> AnonymousGate for AnonymousThrottle<L> {
-    fn check(&self, ip: IpAddr) -> BoxFuture<'_, AnonymousVerdict> {
-        Box::pin(async move {
-            let scope = AuthFailureScope::PassthroughIp(ip);
-            match self.limiter.hit_counter(&scope, self.per_minute).await {
-                Ok(LimitCheck::Admit) => AnonymousVerdict::Admit,
-                Ok(LimitCheck::LimitIsZero) => AnonymousVerdict::Limited { retry_after: None },
-                Ok(LimitCheck::Rejected { retry_after_ms }) => AnonymousVerdict::Limited {
-                    retry_after: retry_after_ms.map(Duration::from_millis),
-                },
-                Err(error) => {
-                    tracing::warn!(%error, "the passthrough throttle is unavailable, refusing");
-                    AnonymousVerdict::Unavailable
-                }
-            }
-        })
-    }
-}
-
 pub struct PassthroughParts {
     /// Where provider batches announced by a passthrough response are registered; without it
     /// they are billed at the declared bound.
@@ -263,7 +216,9 @@ pub struct PassthroughParts {
     pub snapshot: SnapshotHandle,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
-    pub gate: Arc<dyn AnonymousGate>,
+    /// The per-address throttle of the endpoints that need no key ([`crate::ops::edge::IpThrottle`]
+    /// over [`crate::ops::edge::IpCounter::Passthrough`]).
+    pub gate: Arc<dyn IpGate>,
     pub table: Arc<RouteTable>,
     pub tasks: TaskTracker,
     pub cfg: PassthroughConfig,
@@ -561,11 +516,11 @@ impl PassthroughService {
                     return Err(AppError::Auth(AuthError::Unauthenticated));
                 }
                 match self.p.gate.check(*ip).await {
-                    AnonymousVerdict::Admit => Ok(()),
-                    AnonymousVerdict::Limited { retry_after } => {
+                    IpVerdict::Admit => Ok(()),
+                    IpVerdict::Limited { retry_after } => {
                         Err(AppError::EdgeRateLimited { retry_after })
                     }
-                    AnonymousVerdict::Unavailable => Err(AppError::LimiterUnavailable),
+                    IpVerdict::Unavailable => Err(AppError::LimiterUnavailable),
                 }
             }
         }
@@ -1256,7 +1211,7 @@ impl PassthroughService {
         if !parser(*handler).batch_request(method, url.path()) {
             return Ok(None);
         }
-        let (Caller::Keyed(principal), Some(deployment), Some(_)) =
+        let (Caller::Keyed(principal), Some(deployment), Some(jobs)) =
             (caller, target.deployment, &self.p.jobs)
         else {
             return Err(invalid(
@@ -1269,7 +1224,11 @@ impl PassthroughService {
         }
         let tokens =
             u64::try_from(body.len()).map_err(|_| invalid("the batch request is too large"))?;
-        Ok(Some(BatchIntent { placement, tokens }))
+        Ok(Some(BatchIntent {
+            placement,
+            tokens,
+            pending_slot: jobs.pending_slot(),
+        }))
     }
 
     async fn register_batch(
@@ -1404,12 +1363,20 @@ struct Served {
 struct BatchIntent {
     placement: Vec<ModelGroupId>,
     tokens: u64,
+    /// The organization's pending async job slot the announced batch takes (ruling 212).
+    pending_slot: AdmitEffect,
 }
 
+/// The effects a passthrough call admits with: a provider batch it announces reserves its queued
+/// tokens, then takes a pending async job slot of the organization, as a batch created through the
+/// batches endpoint does.
 fn reservation(principal: &Principal, batch: Option<&BatchIntent>) -> Vec<AdmitEffect> {
-    batch
-        .and_then(|batch| reserve_enqueued(&principal.facts, batch.tokens))
+    let Some(batch) = batch else {
+        return Vec::new();
+    };
+    reserve_enqueued(&principal.facts, batch.tokens)
         .into_iter()
+        .chain([batch.pending_slot.clone()])
         .collect()
 }
 

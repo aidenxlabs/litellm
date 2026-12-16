@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::sync::Arc;
 
+use litellm_domain::admin::settings::WebsearchInterceptionSettings;
 use litellm_domain::admission::end_user::EndUserSource;
 use litellm_domain::admission::models::{
     ModelGroupKind, WildcardPolicy, names_wildcard_group, validate_group_name,
@@ -89,7 +90,7 @@ impl PgSnapshotSource {
     }
 
     /// Reports the latency of each configuration notification this source's subscriptions
-    /// receive to `metrics`.
+    /// receive, and each configuration entry its loads isolate, to `metrics`.
     pub fn with_metrics(mut self, metrics: Arc<dyn PlatformMetrics>) -> PgSnapshotSource {
         self.metrics = metrics;
         self
@@ -127,7 +128,7 @@ impl SnapshotSource for PgSnapshotSource {
             .await
             .map_err(db)?;
         let ids: Vec<OrgId> = live.into_iter().map(org_id).collect();
-        let loaded = load_entities(&mut tx, true, &ids).await?;
+        let loaded = load_entities(&mut tx, true, &ids, &*self.metrics).await?;
         tx.commit().await.map_err(db)?;
         let global = loaded.global.ok_or_else(|| {
             SnapshotError::Db("global configuration missing from a full load".to_owned())
@@ -158,7 +159,7 @@ impl SnapshotSource for PgSnapshotSource {
             .collect();
         let mut tx = self.begin().await?;
         let revisions = read_revisions(&mut tx).await?;
-        let loaded = load_entities(&mut tx, want_global, &ids).await?;
+        let loaded = load_entities(&mut tx, want_global, &ids, &*self.metrics).await?;
         tx.commit().await.map_err(db)?;
         Ok(PartialSnapshotData {
             revisions,
@@ -283,6 +284,7 @@ async fn load_entities(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[OrgId],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<Loaded, SnapshotError> {
     let uuids: Vec<Uuid> = org_ids.iter().map(|o| to_uuid(o.ulid())).collect();
     let orgs = fetch_orgs(conn, &uuids).await?;
@@ -290,20 +292,21 @@ async fn load_entities(
     let mut projects = fetch_projects(conn, &uuids).await?;
     let mut tags = fetch_tags(conn, &uuids).await?;
     let mut grants = fetch_grants(conn, &uuids).await?;
-    let mut mcp = crate::mcp::fetch_mcp(conn, want_global, org_ids).await?;
+    let mut mcp = crate::mcp::fetch_mcp(conn, want_global, org_ids, metrics).await?;
     let mut guardrails = fetch_guardrails(conn, want_global, &uuids).await?;
     let mut policies = fetch_policies(conn, want_global, &uuids).await?;
     let (g_profiles, mut o_profiles) = partition(
-        fetch_router_profiles(conn, want_global, &uuids).await?,
+        fetch_router_profiles(conn, want_global, &uuids, metrics).await?,
         |r| r.owner_org,
     );
-    let (g_groups, mut o_groups) = partition(fetch_groups(conn, want_global, &uuids).await?, |r| {
-        r.owner_org
-    });
-    let (g_deps, mut o_deps) =
-        partition(fetch_deployments(conn, want_global, &uuids).await?, |r| {
-            r.owner_org
-        });
+    let (g_groups, mut o_groups) = partition(
+        fetch_groups(conn, want_global, &uuids, metrics).await?,
+        |r| r.owner_org,
+    );
+    let (g_deps, mut o_deps) = partition(
+        fetch_deployments(conn, want_global, &uuids, metrics).await?,
+        |r| r.owner_org,
+    );
     let (g_creds, mut o_creds) =
         partition(fetch_credentials(conn, want_global, &uuids).await?, |r| {
             r.owner_org
@@ -323,6 +326,7 @@ async fn load_entities(
             guardrails: guardrails.global,
             policies: policies.global,
             router_profiles: g_profiles,
+            websearch_interception: fetch_websearch_interception(conn).await?,
         })
     } else {
         None
@@ -452,7 +456,7 @@ async fn fetch_teams(
 ) -> Result<BTreeMap<OrgId, Vec<TeamRow>>, SnapshotError> {
     let rows = sqlx::query!(
         "SELECT id, org_id, name, COALESCE(limit_policy, (SELECT p.policy FROM limit_policy_templates p WHERE p.id = teams.limit_template_id AND p.deleted_at IS NULL)) AS limit_policy, version, allowed_models, allowed_prompts, allowed_search_tools, policies, \
-         model_aliases, blocked, allowed_tags, default_tags, end_user_sources, priority_class, ptu_share, logging_policy, \
+         model_aliases, blocked, allowed_tags, default_tags, end_user_sources, end_user_required, enforced_params, priority_class, ptu_share, logging_policy, \
          store_policy, body_retention_days, is_system, allow_request_modification, disable_global_guardrails, opted_out_global_guardrails FROM teams WHERE org_id = ANY($1) AND deleted_at IS NULL ORDER BY id",
         org_ids
     )
@@ -477,6 +481,8 @@ async fn fetch_teams(
             allowed_tags: tag_names("teams", r.id, "allowed_tags", r.allowed_tags)?,
             default_tags: tag_names("teams", r.id, "default_tags", r.default_tags)?,
             end_user_sources: end_user_sources(r.id, &r.end_user_sources)?,
+            end_user_required: r.end_user_required,
+            enforced_params: r.enforced_params,
             priority_class: r.priority_class,
             ptu_share: r.ptu_share,
             logging_policy: logging_policy("teams", r.id, r.logging_policy)?,
@@ -609,6 +615,7 @@ async fn fetch_groups(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[Uuid],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<Vec<ModelGroupRow>, SnapshotError> {
     let rows = sqlx::query_as!(
         GroupRecord,
@@ -622,7 +629,7 @@ async fn fetch_groups(
     .fetch_all(conn)
     .await
     .map_err(db)?;
-    rows.into_iter().map(group_row).collect()
+    rows.into_iter().map(|r| group_row(r, metrics)).collect()
 }
 
 struct GroupRecord {
@@ -644,10 +651,14 @@ const GROUPS: &str = "model_groups";
 
 /// A group whose settings do not decode stays as an unavailable placeholder under its name
 /// (E-T9-1); the table's CHECK keeps `kind` valid, the name decides it otherwise.
-fn group_row(r: GroupRecord) -> Result<ModelGroupRow, SnapshotError> {
-    let settings = isolate_failed("model_group", group_settings(&r));
+fn group_row(
+    r: GroupRecord,
+    metrics: &dyn PlatformMetrics,
+) -> Result<ModelGroupRow, SnapshotError> {
+    let settings = isolate_failed(metrics, "model_group", group_settings(&r));
     let routing_preferences = r.routing_preferences.clone().and_then(|raw| {
         isolate_failed(
+            metrics,
             "model_group_preferences",
             json::<GroupPreferences>(GROUPS, r.id, "routing_preferences", raw),
         )
@@ -708,6 +719,7 @@ async fn fetch_router_profiles(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[Uuid],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<Vec<RouterProfileRow>, SnapshotError> {
     let rows = sqlx::query!(
         "SELECT id, owner_org, name, kind, config, default_target, tags, version \
@@ -727,6 +739,7 @@ async fn fetch_router_profiles(
                 .parse::<RouterKind>()
                 .map_err(|e| decode(PROFILES, from_uuid(r.id), format!("kind: {e}")))?;
             let config = isolate_failed(
+                metrics,
                 "router_profile",
                 profile_config(r.id, kind, r.config, r.default_target.as_deref()),
             );
@@ -777,12 +790,19 @@ fn profile_config(
     Ok(config)
 }
 
-/// Entry failure isolation (E-T9-1): ERROR `config_entry_isolated` with the entry `kind`. A
-/// deployment is left out; a group keeps an unavailable placeholder. P3 has no metrics facility
-/// yet, so `config_entry_isolated_total{kind}` is not emitted.
-fn isolate_failed<T>(kind: &'static str, entry: Result<T, SnapshotError>) -> Option<T> {
+/// Entry failure isolation (E-T9-1): ERROR `config_entry_isolated` with the entry `kind` and
+/// `config_entry_isolated_total{kind}` counted once per isolated entry per load. A deployment or
+/// an MCP server is left out; a group keeps an unavailable placeholder.
+pub(crate) fn isolate_failed<T>(
+    metrics: &dyn PlatformMetrics,
+    kind: &'static str,
+    entry: Result<T, SnapshotError>,
+) -> Option<T> {
     entry
-        .inspect_err(|error| tracing::error!(%error, kind, "config_entry_isolated"))
+        .inspect_err(|error| {
+            tracing::error!(%error, kind, "config_entry_isolated");
+            metrics.config_entry_isolated(kind);
+        })
         .ok()
 }
 
@@ -792,6 +812,7 @@ async fn fetch_deployments(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[Uuid],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<Vec<DeploymentRow>, SnapshotError> {
     let rows = sqlx::query_as!(
         DeploymentRecord,
@@ -813,7 +834,7 @@ async fn fetch_deployments(
     .map_err(db)?;
     Ok(rows
         .into_iter()
-        .filter_map(|r| isolate_failed("deployment", deployment_row(r)))
+        .filter_map(|r| isolate_failed(metrics, "deployment", deployment_row(r)))
         .collect())
 }
 
@@ -938,6 +959,34 @@ async fn fetch_kek(conn: &mut PgConnection) -> Result<Option<KekState>, Snapshot
             .map_err(|reason| decode("kek_state", 1, reason))
     })
     .transpose()
+}
+
+/// The platform row of the `websearch-interception` settings, read on the snapshot's connection so a
+/// write and the revision it bumps arrive together; the defaults (off) when there is no row. A row
+/// that does not read or validate fails the load, so the previous snapshot stays in force.
+async fn fetch_websearch_interception(
+    conn: &mut PgConnection,
+) -> Result<WebsearchInterceptionSettings, SnapshotError> {
+    let row = sqlx::query_scalar!(
+        "SELECT value FROM settings WHERE namespace = 'websearch-interception' AND owner_org IS NULL AND owner_team IS NULL"
+    )
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?;
+    let Some(value) = row else {
+        return Ok(WebsearchInterceptionSettings::default());
+    };
+    let settings: WebsearchInterceptionSettings = serde_json::from_value(value).map_err(|e| {
+        decode(
+            "settings",
+            "websearch-interception",
+            value_free_de_message(&e.to_string()),
+        )
+    })?;
+    settings
+        .validate()
+        .map_err(|e| decode("settings", "websearch-interception", e.reason))?;
+    Ok(settings)
 }
 
 /// The newest price-override revision (the one the pricing of a new operation uses) with its

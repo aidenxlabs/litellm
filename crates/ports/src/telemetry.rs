@@ -222,18 +222,51 @@ pub trait Metrics: Send + Sync {
     fn cache(&self, l: &RequestLabels, hit: bool);
 }
 
-/// The per-instance background loops that report their last success (design §8.9).
+/// The per-instance background loops that report their last success (design §8.9, the
+/// per-instance loop list of §8.16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopName {
     ModelInfoRefresh,
+    BillingRecovery,
+    InstanceHeartbeat,
+    LicenseEvaluate,
+    RequestLogWriter,
+    AdaptiveRouterFlush,
+    ShadowEvalFunnelFlush,
+    BacklogRefresh,
+    BudgetWindowSync,
+    LiveInstances,
+    ManagedResourceReconcile,
 }
 
 impl LoopName {
-    pub const ALL: [LoopName; 1] = [LoopName::ModelInfoRefresh];
+    pub const ALL: [LoopName; 11] = [
+        LoopName::ModelInfoRefresh,
+        LoopName::BillingRecovery,
+        LoopName::InstanceHeartbeat,
+        LoopName::LicenseEvaluate,
+        LoopName::RequestLogWriter,
+        LoopName::AdaptiveRouterFlush,
+        LoopName::ShadowEvalFunnelFlush,
+        LoopName::BacklogRefresh,
+        LoopName::BudgetWindowSync,
+        LoopName::LiveInstances,
+        LoopName::ManagedResourceReconcile,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             LoopName::ModelInfoRefresh => "model_info_refresh",
+            LoopName::BillingRecovery => "billing_recovery",
+            LoopName::InstanceHeartbeat => "instance_heartbeat",
+            LoopName::LicenseEvaluate => "license_evaluate",
+            LoopName::RequestLogWriter => "request_log_writer",
+            LoopName::AdaptiveRouterFlush => "adaptive_router_flush",
+            LoopName::ShadowEvalFunnelFlush => "shadow_eval_funnel_flush",
+            LoopName::BacklogRefresh => "backlog_refresh",
+            LoopName::BudgetWindowSync => "budget_window_sync",
+            LoopName::LiveInstances => "live_instances",
+            LoopName::ManagedResourceReconcile => "managed_resource_reconcile",
         }
     }
 }
@@ -242,6 +275,16 @@ pub trait LoopMetrics: Send + Sync {
     fn success(&self, name: LoopName, at: jiff::Timestamp);
 
     fn failure(&self, name: LoopName);
+
+    /// Records one pass of `name`: a success at the current time, or a failure. A pass with
+    /// nothing to do is a success, so the last success time of an idle instance stays fresh.
+    fn pass(&self, name: LoopName, succeeded: bool) {
+        if succeeded {
+            self.success(name, jiff::Timestamp::now());
+        } else {
+            self.failure(name);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +443,11 @@ pub trait ServiceMetrics: Send + Sync {
 
     fn ratelimit_rejected(&self, scope_type: &'static str, shape: ShapeLabel);
 
+    /// A limiter write admission had to undo that stayed in Redis
+    /// (`litellm_ratelimit_compensation_failures_total{step}`, ruling 225); `step` is a
+    /// `ports::billing::CompensationStep` name.
+    fn ratelimit_compensation_failed(&self, _step: &'static str) {}
+
     fn dependency_latency(&self, dependency: &'static str, took: Duration);
 
     fn overhead_with_guardrails(&self, l: &RequestLabels, took: Duration);
@@ -439,7 +487,30 @@ pub trait ServiceMetrics: Send + Sync {
     /// A smart router decided (`litellm_smart_route_total{router_type,cause}`); both labels come
     /// from closed sets (`RouterKind::name`, `Cause::name`), never from tenant text.
     fn smart_route(&self, _router_type: &'static str, _cause: &'static str) {}
+
+    /// A managed resource was created for a client (`litellm_managed_file_created_total` for
+    /// [`MANAGED_FILE`], `litellm_managed_batch_created_total` for [`MANAGED_BATCH`], by
+    /// `provider`; any other kind records nothing). `org` is the owner of an
+    /// organization-private deployment, whose provider folds like every per-deployment series.
+    fn managed_created(&self, _kind: &'static str, _org: Option<OrgId>, _provider: &str) {}
+
+    /// A client's managed file deletion ended with `result` ([`MANAGED_DELETE_SUCCESS`] or
+    /// [`MANAGED_DELETE_FAILED`], `litellm_managed_file_deleted_total{result}`).
+    fn managed_file_deleted(&self, _result: &'static str) {}
 }
+
+/// The `kind` of [`ServiceMetrics::managed_created`] for a managed file.
+pub const MANAGED_FILE: &str = "file";
+
+/// The `kind` of [`ServiceMetrics::managed_created`] for a managed batch.
+pub const MANAGED_BATCH: &str = "batch";
+
+/// The `result` of [`ServiceMetrics::managed_file_deleted`] when the deletion was carried out.
+pub const MANAGED_DELETE_SUCCESS: &str = "success";
+
+/// The `result` of [`ServiceMetrics::managed_file_deleted`] when the deletion was refused or
+/// failed after the caller was authorized.
+pub const MANAGED_DELETE_FAILED: &str = "failed";
 
 /// Discards every sample: the [`ServiceMetrics`] of a process whose registry does not yet
 /// implement the family.
@@ -613,6 +684,12 @@ pub trait PlatformMetrics: Send + Sync {
 
     /// The configuration `LISTEN` session was established again after a loss.
     fn config_listen_reconnect(&self);
+
+    /// A snapshot load left out (or kept as an unavailable placeholder) one configuration entry
+    /// that does not decode (design §8.12 E-T9-1). `kind` is the entry kind, a closed set of
+    /// static names (`model_group`, `model_group_preferences`, `router_profile`, `deployment`,
+    /// `mcp_server`), never tenant text.
+    fn config_entry_isolated(&self, kind: &'static str);
 }
 
 /// Discards every measurement.
@@ -631,6 +708,8 @@ impl PlatformMetrics for NoopPlatformMetrics {
     fn config_notify_latency(&self, _took: Duration) {}
 
     fn config_listen_reconnect(&self) {}
+
+    fn config_entry_isolated(&self, _kind: &'static str) {}
 }
 
 /// The `server` label value of every MCP series of an organization's private server: the name of
@@ -642,6 +721,10 @@ pub const MCP_ORG_PRIVATE: &str = "org_private";
 pub trait McpMetrics: Send + Sync {
     /// One finished tool call, by the outcome the model sees.
     fn tool_call(&self, server: &str, outcome: &'static str);
+
+    /// The spend one finished tool call was booked at (`litellm_mcp_tool_call_spend_metric`).
+    /// `tool` is the upstream tool name of a global server's tool or [`MCP_ORG_PRIVATE`].
+    fn tool_call_spend(&self, server: &str, tool: &str, spend: Decimal);
 
     /// The time one tool call spent with its upstream, connect included.
     fn upstream_latency(&self, server: &str, took: Duration);
@@ -660,7 +743,16 @@ pub trait McpMetrics: Send + Sync {
 
     /// An upstream OAuth token refresh finished with `result` (`ok`, `failed`, `rejected`).
     fn oauth_refresh(&self, result: &'static str);
+
+    /// A tool call met an upstream fault that needs an operator (design §8.10.19, ruling 209):
+    /// `fault` is [`MCP_FAULT_CREDENTIAL_REJECTED`] or [`MCP_FAULT_RUNNER_UNAVAILABLE`].
+    fn upstream_fault(&self, fault: &'static str);
 }
+
+/// The `fault` of a server's own credential the upstream refused.
+pub const MCP_FAULT_CREDENTIAL_REJECTED: &str = "credential_rejected";
+/// The `fault` of a stdio server whose sandbox runner could not be reached.
+pub const MCP_FAULT_RUNNER_UNAVAILABLE: &str = "runner_unavailable";
 
 /// Discards every measurement.
 #[derive(Debug, Clone, Copy, Default)]
@@ -668,6 +760,8 @@ pub struct NoopMcpMetrics;
 
 impl McpMetrics for NoopMcpMetrics {
     fn tool_call(&self, _server: &str, _outcome: &'static str) {}
+
+    fn tool_call_spend(&self, _server: &str, _tool: &str, _spend: Decimal) {}
 
     fn upstream_latency(&self, _server: &str, _took: Duration) {}
 
@@ -680,4 +774,6 @@ impl McpMetrics for NoopMcpMetrics {
     fn replay_gap(&self) {}
 
     fn oauth_refresh(&self, _result: &'static str) {}
+
+    fn upstream_fault(&self, _fault: &'static str) {}
 }

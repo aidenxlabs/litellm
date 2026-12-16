@@ -2,7 +2,9 @@
 //! input, so every parse runs on a thread of its own and a panic is a parse failure, never a
 //! crash of the caller. A parsed program runs on a second thread with a hard deadline, and the
 //! number of evaluations in flight is capped, so an evaluation the interpreter cannot interrupt
-//! is abandoned and still counted until its thread ends.
+//! is abandoned and still counted until its thread ends. A stored condition is checked again
+//! with the write-time checks when it is first loaded (ruling 190), and its `&&` and `||` are
+//! rewritten so that an error is never absorbed into a verdict.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,18 +13,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use cel_interpreter::{Context, Value};
-use cel_parser::Parser;
-use cel_parser::ast::IdedExpr;
+use cel::Value;
+use cel::common::ast::IdedExpr;
+use cel::parser::Parser;
 use litellm_domain::guardrails::cel_cost::CelLimits;
 use litellm_domain::platform::policy::condition::{
-    CEL_MAX_SOURCE_BYTES, CelFailure, CelRunner, CelVars,
+    CEL_MAX_SOURCE_BYTES, CelFailure, CelRunner, CelVars, ConditionInvalid, check_cel,
 };
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value as Json};
 
-use super::functions::{Library, register, serialize_json};
-use super::{PARSE_STACK_BYTES, guard_ranges};
+use super::functions::{Library, register, serialize_json, standard_context};
+use super::{PARSE_STACK_BYTES, strict_logic};
 
 const EVAL_STACK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CACHED_PROGRAMS: usize = 1024;
@@ -95,6 +97,17 @@ impl PolicyCelRunner {
         {
             return Ok(Arc::clone(found));
         }
+        check_cel(source).map_err(|why| match why {
+            ConditionInvalid::CelParse => CelFailure::Parse,
+            refused => {
+                tracing::error!(
+                    event = "cel_stored_expression_refused",
+                    reason = %refused,
+                    "a stored policy condition fails the checks of the current CEL engine"
+                );
+                CelFailure::Refused
+            }
+        })?;
         let parse = self.parse;
         let parsed = thread::scope(|scope| {
             thread::Builder::new()
@@ -109,7 +122,7 @@ impl PolicyCelRunner {
                 .map_err(|ParseRefused| CelFailure::Parse)
         })?;
         let mut expr = parsed.0;
-        guard_ranges(&mut expr);
+        strict_logic(&mut expr);
         let expr = Arc::new(expr);
         let mut cache = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() >= MAX_CACHED_PROGRAMS {
@@ -171,8 +184,8 @@ fn text(value: Option<String>) -> Value {
 }
 
 fn run(program: &IdedExpr, library: &Arc<Library>, vars: OwnedVars) -> Result<bool, CelFailure> {
-    let mut ctx = Context::default();
-    register(&mut ctx, library);
+    let mut ctx = standard_context();
+    register(&mut ctx, library).map_err(|_| CelFailure::Execution)?;
     ctx.add_variable_from_value("model", text(vars.model));
     ctx.add_variable_from_value("team", text(vars.team));
     ctx.add_variable_from_value("key", text(vars.key));

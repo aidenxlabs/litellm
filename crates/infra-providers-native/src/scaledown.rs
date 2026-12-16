@@ -36,6 +36,11 @@
 //! answer that is not JSON, an empty native payload, a decisions answer without `answers` and an
 //! invalid token count fail as server errors that were sent. Streaming is not offered (the
 //! reference fakes a stream from the one answer).
+//!
+//! Cost bound evidence (read 2026-12-11):
+//! https://docs.scaledown.ai/api-reference/summarize-overview.md does not mention `max_tokens`, no
+//! vendor page states an enforced output cap: the cap is not treated as enforced (matrix
+//! unverified).
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;

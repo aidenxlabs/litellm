@@ -6,6 +6,9 @@
 macro_rules! persisted_names {
     ($ty:ident, $method:ident, { $($variant:ident => $name:literal),+ $(,)? }) => {
         impl $ty {
+            /// Every persisted name, in declaration order (the column CHECK lists mirror it).
+            pub const NAMES: &[&str] = &[$($name),+];
+
             pub fn $method(&self) -> &'static str {
                 match self {
                     $($ty::$variant => $name,)+
@@ -51,6 +54,7 @@ pub mod license;
 pub mod limits;
 pub mod managed;
 pub mod mcp;
+pub mod messages;
 pub mod money;
 pub mod net;
 pub mod oauth;

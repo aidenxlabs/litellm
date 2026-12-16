@@ -63,7 +63,7 @@ async fn admitted(
     let batch = l.batch(vec![l.budget(ScopeKind::Team, monthly(hard))], bound);
     let op = repo.admit(batch).await.unwrap().ops[0].id;
     let lease = repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -153,7 +153,13 @@ async fn resolution_and_adjustment_ids_come_from_idgen() {
             }],
         };
         ManualResolution::new(repo.clone(), InstanceId::new(Ulid::new()))
-            .resolve_as(&admin, op, money("0.20"), serde_json::json!({}))
+            .resolve_as(
+                &admin,
+                op,
+                &l.worker_facts(op).await,
+                money("0.20"),
+                serde_json::json!({}),
+            )
             .await
             .unwrap();
         let resolution = sqlx::query_scalar!("SELECT id FROM billing_resolutions")

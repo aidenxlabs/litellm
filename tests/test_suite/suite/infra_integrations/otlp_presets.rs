@@ -1001,6 +1001,73 @@ async fn presets_agree_with_their_manifest_blocks() {
     }
 }
 
+/// The default path each preset adds to the tenant's base url is the one its manifest block
+/// documents for `endpoint`: the expectation is read from the manifest, not pinned here, so a
+/// preset whose code and manifest disagree fails.
+#[tokio::test]
+async fn preset_endpoint_defaults_come_from_the_manifest() {
+    const ADDED: &str = "the path ";
+    const ADDED_END: &str = " is added when missing";
+    let dest = FakeDestination::start().await.unwrap();
+    let mut documented_paths = 0;
+    for case in cases(&dest) {
+        let entry = manifest_entry(case.id);
+        let description = entry
+            .schema
+            .get("properties")
+            .and_then(|node| node.get("endpoint"))
+            .and_then(|node| node.get("description"))
+            .and_then(|node| node.as_str())
+            .unwrap()
+            .to_owned();
+        let default_path = match description.find(ADDED) {
+            Some(at) => {
+                let rest = &description[at + ADDED.len()..];
+                let end = rest.find(ADDED_END).unwrap();
+                documented_paths += 1;
+                rest[..end].to_owned()
+            }
+            None => {
+                assert!(
+                    description.contains("used as written"),
+                    "{}: the manifest documents no endpoint default: {description}",
+                    case.id
+                );
+                String::new()
+            }
+        };
+        assert!(
+            default_path.is_empty() || default_path.starts_with('/'),
+            "{}: {default_path}",
+            case.id
+        );
+        let parsed = PresetConfig::parse(
+            case.preset,
+            &case.tenant_config(),
+            &IntegrationScope::Global,
+        )
+        .unwrap();
+        let expected = Url::parse(&format!("{TENANT_HOST}{default_path}")).unwrap();
+        assert_eq!(parsed.endpoint, expected, "{}: {description}", case.id);
+        assert_eq!(
+            parsed.endpoint.path(),
+            expected.path(),
+            "{}: the send path of the preset",
+            case.id
+        );
+        assert_eq!(
+            expected.path(),
+            case.path,
+            "{}: the shared case table agrees with the manifest",
+            case.id
+        );
+    }
+    assert!(
+        documented_paths > 0,
+        "at least one preset documents a default path"
+    );
+}
+
 #[tokio::test]
 async fn langfuse_masking_applies_to_every_destination_not_only_langfuse() {
     let dest = FakeDestination::start().await.unwrap();

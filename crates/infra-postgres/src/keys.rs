@@ -5,7 +5,9 @@
 //! order; the state change goes through `domain::state::api_key::transition`. Only the key's
 //! hash and prefix are written; a successor row is copied from its predecessor row.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
+use std::time::Duration;
 
 use ipnet::IpNet;
 use jiff::Timestamp;
@@ -19,7 +21,7 @@ use litellm_domain::state::api_key::{
 use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::keys::{
-    DueKey, IssuedSecret, KeyError, KeyNetworkUse, KeyOwner, KeyRepo, KeyWrite, NewKey,
+    DueKey, IssuedSecret, KeyCeiling, KeyError, KeyNetworkUse, KeyOwner, KeyRepo, KeyWrite, NewKey,
     ReplaceScope, ServiceAccountInfo, StoredKey, TeamTags,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -447,7 +449,10 @@ async fn insert_successor(
                                end_user_sources, priority_class, kind,
                                origin, expires_at, predecessor_key_id, claim_expires_at,
                                rotation_interval_s, next_rotation_at, allowed_cidrs,
-                               allowed_routes, agent_id, allowed_cache_controls)
+                               allowed_routes, agent_id, allowed_cache_controls, allowed_vector_stores,
+                               allowed_agents, allowed_passthrough_routes, denied_passthrough_routes,
+                               logging_policy, disable_global_guardrails, allowed_plugins, allowed_harnesses,
+                               enforced_params, oauth_grant_id)
          SELECT $1, lineage_root_id, org_id, team_id, project_id,
                 CASE WHEN $4::bigint IS NULL THEN 'pending_claim' ELSE 'active' END,
                 owner_user_id, owner_service_account_id, bound_role, name, $2, $3,
@@ -457,7 +462,10 @@ async fn insert_successor(
                 timestamptz 'epoch' + $5::bigint * interval '1 microsecond', rotation_interval_s,
                 timestamptz 'epoch' + $4::bigint * interval '1 microsecond'
                   + rotation_interval_s * interval '1 second',
-                allowed_cidrs, allowed_routes, agent_id, allowed_cache_controls
+                allowed_cidrs, allowed_routes, agent_id, allowed_cache_controls, allowed_vector_stores,
+                allowed_agents, allowed_passthrough_routes, denied_passthrough_routes,
+                logging_policy, disable_global_guardrails, allowed_plugins, allowed_harnesses,
+                enforced_params, oauth_grant_id
            FROM api_keys WHERE id = $6
          ON CONFLICT (predecessor_key_id) WHERE state = 'pending_claim' DO NOTHING
          RETURNING id",
@@ -528,6 +536,56 @@ impl KeyRepo for PgKeyRepo {
             default_tags: row.default_tags,
             allowed_cidrs: row.allowed_cidrs,
             allowed_routes: row.allowed_routes,
+        })
+    }
+
+    /// The authentication record of the key (the one principal read, `principal_keys`, so the
+    /// lineage limit is the one admission enforces) and the columns it leaves out.
+    async fn ceiling(&self, id: ApiKeyId) -> Result<KeyCeiling, KeyError> {
+        let mut conn = self.pool.acquire().await.map_err(persistence)?;
+        let key = crate::auth::lookup_id(&mut conn, id)
+            .await
+            .map_err(persistence)?
+            .ok_or(KeyError::NotFound)?
+            .key;
+        let r = sqlx::query!(
+            "SELECT rotation_interval_s, allowed_passthrough_routes, denied_passthrough_routes,
+                    allowed_agents, allowed_vector_stores
+               FROM api_keys WHERE id = $1 AND deleted_at IS NULL",
+            to_uuid(id.ulid())
+        )
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(persistence)?
+        .ok_or(KeyError::NotFound)?;
+        let rotation_interval = r
+            .rotation_interval_s
+            .map(|s| u64::try_from(s).map(Duration::from_secs))
+            .transpose()
+            .map_err(persistence)?;
+        Ok(KeyCeiling {
+            team: key.team,
+            project: key.project,
+            scopes: key.scopes,
+            allowed_models: key.allowed_models,
+            allowed_prompts: key.allowed_prompts,
+            allowed_search_tools: key.allowed_search_tools,
+            policies: key.policies,
+            limit_policy: key.limit_policy,
+            expires_at: key.expires_at,
+            rotation_interval,
+            allowed_cidrs: key.allowed_cidrs,
+            allowed_routes: key.allowed_routes,
+            allowed_cache_controls: key.allowed_cache_controls,
+            enforced_params: key.enforced_params,
+            allowed_passthrough_routes: r.allowed_passthrough_routes,
+            denied_passthrough_routes: r.denied_passthrough_routes,
+            allowed_agents: r.allowed_agents.map(|ids| {
+                ids.into_iter()
+                    .map(|id| AgentId::new(from_uuid(id)))
+                    .collect()
+            }),
+            allowed_vector_stores: r.allowed_vector_stores,
         })
     }
 
@@ -696,6 +754,7 @@ impl KeyRepo for PgKeyRepo {
         s: &IssuedSecret,
         scope: ReplaceScope,
         next_write: &(dyn Fn() -> KeyWrite + Send + Sync),
+        idem: Option<&IdempotencyKey>,
     ) -> Result<Vec<ApiKeyId>, KeyError> {
         let KeyOwner::User(owner) = k.owner else {
             return Err(KeyError::Validation(
@@ -703,6 +762,9 @@ impl KeyRepo for PgKeyRepo {
             ));
         };
         let mut tx = begin(&self.pool).await?;
+        if let Some(idem) = idem {
+            take_slot(&mut tx, idem, k.id).await?;
+        }
         // One issue per owner and name (and team, for `SameTeam`) at a time: the second waits and
         // then revokes the first's key.
         let lock = match scope {
@@ -743,6 +805,42 @@ impl KeyRepo for PgKeyRepo {
             .await?;
             revoked.push(other);
         }
+        commit(tx).await?;
+        Ok(revoked)
+    }
+
+    async fn issue_grant_key(
+        &self,
+        w: &KeyWrite,
+        k: &NewKey,
+        s: &IssuedSecret,
+    ) -> Result<Vec<ApiKeyId>, KeyError> {
+        let Some(grant) = k.kind.grant() else {
+            return Err(KeyError::Validation(
+                "an oauth_session key names its grant family".to_owned(),
+            ));
+        };
+        if !matches!(k.owner, KeyOwner::User(_)) {
+            return Err(KeyError::Validation(
+                "an oauth_session key belongs to a user".to_owned(),
+            ));
+        }
+        let grant = to_uuid(grant.ulid());
+        let mut tx = begin(&self.pool).await?;
+        // The family head first (lock order: grant → parents → keys). A revocation holds it
+        // `FOR UPDATE`: either it commits first and this issue finds the family revoked, or it
+        // waits for this issue and then revokes the key written here.
+        sqlx::query_scalar!(
+            "SELECT id FROM oauth_grants WHERE id = $1 AND revoked_at IS NULL FOR SHARE",
+            grant
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(persistence)?
+        .ok_or(KeyError::NotFound)?;
+        insert_key(&mut tx, w, k, s).await?;
+        let revoked =
+            revoke_grant_keys(&mut tx, &[grant], Some(to_uuid(k.id.ulid())), w.now).await?;
         commit(tx).await?;
         Ok(revoked)
     }
@@ -1030,6 +1128,58 @@ pub(crate) async fn change_in(
     Ok(())
 }
 
+/// Revokes the live keys of the grant families `grants` (but `keep`) inside the caller's
+/// transaction, which holds the families' head rows (ruling 262): each key is locked in id order,
+/// moved as a revocation cascade moves it (a pending claim is cancelled) and gets its
+/// `key_lifecycle` event, so the key caches drop it; each organization's revision is bumped once.
+/// A job-like write: the audit row, if any, is the caller's (the grant revocation's). Returns the
+/// keys it revoked.
+pub(crate) async fn revoke_grant_keys(
+    conn: &mut PgConnection,
+    grants: &[Uuid],
+    keep: Option<Uuid>,
+    now: Timestamp,
+) -> Result<Vec<ApiKeyId>, KeyError> {
+    let rows = sqlx::query!(
+        r#"SELECT id, org_id, team_id, predecessor_key_id, state, block_reasons
+           FROM api_keys
+          WHERE oauth_grant_id = ANY($1) AND id IS DISTINCT FROM $2 AND deleted_at IS NULL
+            AND state IN ('active', 'rotating', 'blocked', 'pending_claim')
+          ORDER BY id FOR UPDATE"#,
+        grants,
+        keep
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(persistence)?;
+    let mut revoked = Vec::with_capacity(rows.len());
+    let mut orgs = BTreeSet::new();
+    for row in rows {
+        let from = key_state(&row.state, &row.block_reasons)?;
+        let event = KeyCascade::Revoke.event(&from);
+        let to = moved(&from, &event)?;
+        set_state(&mut *conn, row.id, &to, None).await?;
+        let key = key_id(row.id);
+        let e = Lifecycle {
+            id: EventId::new(ulid::Ulid::new()),
+            org: row.org_id,
+            team: row.team_id,
+            key,
+            predecessor: row.predecessor_key_id.map(key_id),
+            revoked: &[],
+            event: event.name(),
+            at: now,
+        };
+        lifecycle(&mut *conn, e).await?;
+        orgs.insert(row.org_id);
+        revoked.push(key);
+    }
+    for org in orgs {
+        bump_org(&mut *conn, OrgId::new(from_uuid(org))).await?;
+    }
+    Ok(revoked)
+}
+
 /// Writes `k` as an `active` key with its `key_lifecycle` event and audit row inside the
 /// caller's transaction.
 pub(crate) async fn insert_key(
@@ -1090,14 +1240,14 @@ pub(crate) async fn insert_key(
                                    default_tags,
                                    limit_policy, expires_at, rotation_interval_s,
                                    next_rotation_at, allowed_cidrs, allowed_routes, kind, origin, agent_id,
-                                   allowed_cache_controls)
+                                   allowed_cache_controls, enforced_params, oauth_grant_id)
              VALUES ($1, $1, $2, $3, $4, 'active', $5, $6, $7, $8, $9, $10,
                      timestamptz 'epoch' + $11::bigint * interval '1 microsecond',
                      $12, $13, $14, $23, $15, $16, $17, $18,
                      timestamptz 'epoch' + $19::bigint * interval '1 microsecond', $20,
                      timestamptz 'epoch' + $11::bigint * interval '1 microsecond'
                        + $20::bigint * interval '1 second',
-                     $21::text[]::cidr[], $22, $24, $25, $26, $27)",
+                     $21::text[]::cidr[], $22, $24, $25, $26, $27, $28, $29)",
         to_uuid(k.id.ulid()),
         p.org,
         p.team,
@@ -1124,7 +1274,9 @@ pub(crate) async fn insert_key(
         k.kind.name(),
         k.origin.name(),
         k.agent.map(|a| to_uuid(a.ulid())),
-        k.allowed_cache_controls.as_deref()
+        k.allowed_cache_controls.as_deref(),
+        &k.enforced_params,
+        k.kind.grant().map(|grant| to_uuid(grant.ulid()))
     )
     .execute(&mut *tx)
     .await

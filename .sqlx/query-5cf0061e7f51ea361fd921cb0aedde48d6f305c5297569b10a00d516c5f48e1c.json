@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "controls?",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_cache_controls"
+          }
+        }
       }
     ],
     "parameters": {

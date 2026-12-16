@@ -15,7 +15,9 @@ use serde_json::json;
 use super::inference::{Site, request, with_headers};
 use super::send;
 use crate::app::admission::e2e::Setup;
-use crate::app::passthrough::{Capture, Reply, Wiring, credential, draft, equip, wire};
+use crate::app::passthrough::{
+    Capture, Reply, Wiring, credential, draft, equip, price_for_providers, wire,
+};
 use crate::support::bounded;
 
 struct Fixture {
@@ -645,15 +647,16 @@ const UNNAMED: [(&str, &str); 18] = [
 async fn builtin_provider_routes_serve_the_group_the_request_names_after_authentication() {
     bounded(async {
         let mut s = open("http_pt_builtin_named", 100).await;
-        for provider in [
-            "anthropic",
-            "openai",
-            "cohere",
-            "bespoke",
-            "eu_jev",
-            "laya",
-            "gemini",
-            "vertex_ai",
+        // Each deployment serves a model its provider's own catalog rows price (ruling 228).
+        for (provider, model) in [
+            ("anthropic", "claude-haiku-4-5-20251001"),
+            ("openai", "gpt-4o"),
+            ("cohere", "command-nightly"),
+            ("bespoke", "nimble"),
+            ("eu_jev", "eu-jeff-1.0.0"),
+            ("laya", "english"),
+            ("gemini", "gemini-2.5-flash"),
+            ("vertex_ai", "gemini-2.5-flash"),
         ] {
             let group = s
                 .site
@@ -672,7 +675,7 @@ async fn builtin_provider_routes_serve_the_group_the_request_names_after_authent
                     group,
                     provider,
                     url::Url::parse(&s.capture.url()).unwrap(),
-                    "gpt-4o",
+                    model,
                 )
                 .await;
             equip(&s.site.rig, dep, Some(cred), 1).await;
@@ -772,6 +775,32 @@ async fn sweep(app: &axum::Router, key: &str) -> Vec<(&'static str, StatusCode, 
     replies
 }
 
+/// Whether the built-in route of `path` refuses this request as an unmetered write: a non-GET
+/// request its handler's usage parser does not claim.
+fn unmetered_write(method: &str, path: &str, body: &str) -> bool {
+    use litellm_domain::passthrough::route::HttpMethod;
+    use litellm_domain::passthrough::usage::{Exchange, parser};
+    let method = match method {
+        "GET" => HttpMethod::Get,
+        "POST" => HttpMethod::Post,
+        "PUT" => HttpMethod::Put,
+        "DELETE" => HttpMethod::Delete,
+        other => panic!("no case for {other}"),
+    };
+    let (handler, _) = litellm_domain::passthrough::provider::route_of(path).unwrap();
+    let headers = [("content-type".to_owned(), "application/json".to_owned())];
+    let metered = parser(handler).applies(&Exchange {
+        method,
+        path,
+        query: None,
+        request_headers: &headers,
+        request_body: body.as_bytes(),
+        request_truncated: false,
+        status: 0,
+    });
+    method != HttpMethod::Get && !metered
+}
+
 #[tokio::test]
 async fn builtin_provider_routes_without_a_readable_model_are_refused_before_any_upstream_call() {
     bounded(async {
@@ -818,12 +847,23 @@ async fn builtin_provider_routes_without_a_readable_model_are_refused_before_any
             let (status, _, _) = send(&s.app, call(None)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
             let (status, _, answer) = send(&s.app, call(Some(&key))).await;
-            assert_eq!(
-                status,
-                StatusCode::BAD_REQUEST,
-                "{method} {path}: {}",
-                String::from_utf8_lossy(&answer)
-            );
+            let answer = String::from_utf8_lossy(&answer);
+            // Ruling 119 (ruling 114, ruling 118 price presence first): a write the handler's
+            // parser does not meter is refused price_required before its model is read; every
+            // other request without a readable model is refused 400.
+            if unmetered_write(method, path, body) {
+                assert_eq!(
+                    status,
+                    StatusCode::PAYMENT_REQUIRED,
+                    "{method} {path}: {answer}"
+                );
+                assert!(
+                    answer.contains("price_required"),
+                    "{method} {path}: {answer}"
+                );
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {answer}");
+            }
         }
         for path in ["/transcribe", "/comprehendmedical"] {
             let (status, _, _) = send(
@@ -962,6 +1002,14 @@ async fn cloud_provider_routes_serve_the_deployment_after_authentication_and_nev
             equip(&s.site.rig, dep, Some(cred), 1).await;
         }
         s.site.rig.publish().await;
+        // nvidia_nim, openrouter and hosted_vllm file no catalog row of gpt-4o: the operator
+        // prices it for them (ruling 228).
+        price_for_providers(
+            &s.site.rig,
+            &["nvidia_nim", "openrouter", "hosted_vllm"],
+            "gpt-4o",
+        )
+        .await;
         let key = s.site.key().to_owned();
         let json = [("content-type", "application/json")];
 

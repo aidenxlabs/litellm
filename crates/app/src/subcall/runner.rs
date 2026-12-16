@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use litellm_domain::admission::models::ResolvedModel;
-use litellm_domain::billing::{Slot, UsageOrigin};
+use litellm_domain::billing::{CallEnd, Slot, UsageOrigin};
 use litellm_domain::controls::RequestControls;
 use litellm_domain::ids::{DeploymentId, ModelGroupId, OrgId, RequestId};
 use litellm_domain::money::Money;
-use litellm_domain::router::Timeouts;
 use litellm_domain::router::timeouts::RequestBudget;
+use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::Usage;
 use litellm_ports::billing::OperationKey;
 use litellm_ports::provider::{
@@ -37,7 +37,8 @@ use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::controls::call_policy;
 use crate::inference::{
     CallPipeline, CallResponse, ChatEndpoint, EmbeddingsEndpoint, Inbound, InternalCall,
-    MessagesEndpoint, OcrEndpoint, PipelineServices, ResponseBody, deployment_url,
+    MessagesEndpoint, OcrEndpoint, PipelineServices, ResponseBody, deployment_url, failed,
+    proven_zero_of,
 };
 use crate::platform::decisions::SystemOneEndpoint;
 use crate::resources::ResourceRefSet;
@@ -111,6 +112,15 @@ pub enum SubCallError {
     Cancelled,
     #[error("the subcall failed: {0}")]
     Internal(&'static str),
+}
+
+impl SubCallError {
+    /// A collaborator failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`SubCallError::Internal`] with the fixed `reason`.
+    pub fn from_cause(reason: &'static str, cause: &dyn std::fmt::Display) -> SubCallError {
+        litellm_ports::cause::report("subcall", litellm_ports::cause::Severity::Transient, cause);
+        SubCallError::Internal(reason)
+    }
 }
 
 impl From<AppError> for SubCallError {
@@ -209,6 +219,7 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
             guarded: false,
             run_gateway_plugins: false,
             job_budget,
+            deadline: None,
         }
     }
 
@@ -381,6 +392,31 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
             "anthropic-beta".to_owned(),
             litellm_domain::smart_routing::complexity::compaction::COMPACTION_BETA.to_owned(),
         )];
+        self.messages_with(parent, request, opts, headers).await
+    }
+
+    /// A non-streamed Messages call as a child of `parent` (the summary of the
+    /// `compact_20260112` polyfill, §8.18.11): the whole answer, and what the call cost as the
+    /// ledger priced it.
+    pub async fn messages(
+        &self,
+        parent: &SubCallParent,
+        request: messages::Request,
+        opts: SubCallOpts,
+    ) -> Result<(messages::Response, Option<Money>), SubCallError> {
+        self.messages_with(parent, request, opts, Vec::new()).await
+    }
+
+    async fn messages_with(
+        &self,
+        parent: &SubCallParent,
+        request: messages::Request,
+        opts: SubCallOpts,
+        headers: Vec<(String, String)>,
+    ) -> Result<(messages::Response, Option<Money>), SubCallError> {
+        if request.stream == Some(true) {
+            return Err(SubCallError::Internal("streaming_not_supported"));
+        }
         let CallResponse { headers, body, .. } = self
             .run_with::<MessagesEndpoint>(parent, request, opts, (None, headers))
             .await?;
@@ -512,6 +548,49 @@ pub struct UnbookedReply {
     pub model: String,
 }
 
+/// The deployment an unbooked call was sent to, what the operation that pays for it is priced as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnbookedServed {
+    pub deployment: DeploymentId,
+    pub provider: String,
+    pub model: String,
+}
+
+impl UnbookedServed {
+    fn of(deployment: &litellm_ports::config::DeploymentRow) -> UnbookedServed {
+        UnbookedServed {
+            deployment: deployment.id,
+            provider: deployment.provider.clone(),
+            model: upstream_model_of(deployment, None).into_owned(),
+        }
+    }
+}
+
+/// Why an unbooked call gave no answer, and how the attached operation that pays for it ends
+/// (§8.7.1, user ruling 254): not invoked when nothing was sent; for a failure of the upstream,
+/// and for the request's deadline reached while the call was out, as
+/// [`crate::inference::failed`] judges it against the deployment's declared statuses, so a
+/// failure before any answer ends partial; with no evidence for any other failure after the send
+/// (a cancellation, an answer the gateway could not read).
+#[derive(Debug)]
+pub struct UnbookedFailure {
+    pub error: SubCallError,
+    pub end: CallEnd,
+    /// The deployment the call was sent to; `None` when nothing was sent.
+    pub served: Option<Box<UnbookedServed>>,
+}
+
+impl UnbookedFailure {
+    /// A failure before anything was sent.
+    fn unsent(error: SubCallError) -> UnbookedFailure {
+        UnbookedFailure {
+            error,
+            end: CallEnd::NotInvoked,
+            served: None,
+        }
+    }
+}
+
 /// What [`SubCallRunner::rerank_unbooked`] needs of the request it ranks for. The model of
 /// `request` is replaced by the upstream model of the deployment the router picks.
 pub struct UnbookedRerank<'a> {
@@ -604,7 +683,7 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
                 None,
             )
             .await
-            .map_err(|_| SubCallError::Internal("model_unavailable"))?;
+            .map_err(|e| SubCallError::from_cause("model_unavailable", &e))?;
         if decision.bridge.is_some() {
             return Err(SubCallError::Internal("model_unavailable"));
         }
@@ -628,20 +707,20 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
         request: Req,
         (cancel, deadline): (&CancellationToken, Instant),
         (operation, invoke): (&'static str, F),
-    ) -> Result<(Resp, Usage), SubCallError>
+    ) -> Result<(Resp, Usage), UnbookedFailure>
     where
         F: for<'a> FnOnce(&'a ProviderPorts, Call<'a, Req>) -> Option<UnaryResult<'a, Resp>>,
     {
         let deployment = &routed.decision.deployment;
-        let ports = self
-            .services
-            .providers
+        let providers = &self.services.providers;
+        let ports = providers
             .get(&ProviderId(deployment.provider.clone()))
-            .ok_or(SubCallError::Internal("model_unavailable"))?;
+            .ok_or_else(|| UnbookedFailure::unsent(SubCallError::Internal("model_unavailable")))?;
         let view = DeploymentView {
             row: deployment,
             captured_model: None,
             base_url: &routed.base,
+            client_base: false,
             provider_params: &deployment.params.provider,
             flags: None,
         };
@@ -665,13 +744,37 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
                 client_headers: ClientHeaders::default(),
             },
         )
-        .ok_or(SubCallError::Internal("model_unavailable"))?;
-        tokio::select! {
+        .ok_or_else(|| UnbookedFailure::unsent(SubCallError::Internal("model_unavailable")))?;
+        let outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => Err(SubCallError::Cancelled),
             () = tokio::time::sleep(routed.left) => Err(SubCallError::Timeout),
             result = pending => result.map_err(SubCallError::Upstream),
-        }
+        };
+        outcome.map_err(|error| {
+            let proven_zero = || proven_zero_of(providers, deployment, None);
+            let end = match &error {
+                SubCallError::Upstream(failure) => failed(failure, &proven_zero()),
+                // The request's deadline was reached with the call out and no answer: the
+                // upstream timed out on it as far as the gateway can tell.
+                SubCallError::Timeout => failed(
+                    &UpstreamError {
+                        class: UpstreamErrorClass::Timeout,
+                        status: None,
+                        provider_code: None,
+                        retry_after: None,
+                        sent: true,
+                    },
+                    &proven_zero(),
+                ),
+                _ => CallEnd::NoEvidence,
+            };
+            UnbookedFailure {
+                error,
+                end,
+                served: Some(Box::new(UnbookedServed::of(deployment))),
+            }
+        })
     }
 
     /// The embeddings of `call.texts` from the model group `call.group`, run on the provider
@@ -683,7 +786,7 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
     pub async fn embed_unbooked(
         &self,
         call: UnbookedEmbed<'_>,
-    ) -> Result<UnbookedReply, SubCallError> {
+    ) -> Result<UnbookedReply, UnbookedFailure> {
         let chars: usize = call.texts.iter().map(String::len).sum();
         let routed = self
             .route_unbooked(
@@ -695,12 +798,13 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
                 ),
                 call.deadline,
             )
-            .await?;
+            .await
+            .map_err(UnbookedFailure::unsent)?;
         let deployment = &routed.decision.deployment;
         let request: embeddings::Request = serde_json::from_value(
             json!({ "model": upstream_model_of(deployment, None), "input": call.texts }),
         )
-        .map_err(|_| SubCallError::Internal("rejected"))?;
+        .map_err(|_| UnbookedFailure::unsent(SubCallError::Internal("rejected")))?;
         let (response, usage) = self
             .call_unbooked(
                 &routed,
@@ -711,7 +815,11 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
                 }),
             )
             .await?;
-        let mut reply = reply_of_embeddings(response)?;
+        let mut reply = reply_of_embeddings(response).map_err(|error| UnbookedFailure {
+            error,
+            end: CallEnd::NoEvidence,
+            served: Some(Box::new(UnbookedServed::of(deployment))),
+        })?;
         reply.tokens_in = reply
             .tokens_in
             .max(usage.input_uncached.saturating_add(usage.cache_read));
@@ -729,7 +837,7 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
     pub async fn rerank_unbooked(
         &self,
         call: UnbookedRerank<'_>,
-    ) -> Result<UnbookedRerankReply, SubCallError> {
+    ) -> Result<UnbookedRerankReply, UnbookedFailure> {
         let mut request = call.request;
         let chars: usize = request
             .documents
@@ -744,7 +852,8 @@ impl<A: ApiAuthentication + 'static> SubCallRunner<A> {
                 (Protocol::Rerank, u64::try_from(chars).unwrap_or(u64::MAX)),
                 call.deadline,
             )
-            .await?;
+            .await
+            .map_err(UnbookedFailure::unsent)?;
         let deployment = &routed.decision.deployment;
         let documents = request.documents.len();
         request.model = upstream_model_of(deployment, None).into_owned();

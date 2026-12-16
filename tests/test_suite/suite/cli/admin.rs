@@ -8,14 +8,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rand::RngCore as _;
 use serde_json::Value;
-use serial_test::serial;
 
 use super::login_e2e::Gateway;
-use super::{Home, run_cli, stderr, stdout};
+use super::{Home, run_cli_with_key, stderr, stdout};
 use crate::server::p6_wiring::{MASTER, with_master_key};
 use crate::server::{Fixture, STARTUP, set};
 
-const MASTER_KEY: &[(&str, &str)] = &[("LITELLM_API_KEY", MASTER)];
 /// The fixture's secret file of the material of the second KEK `k2`.
 const SECOND_KEK_SECRET: &str = "litellm_kek_k2";
 
@@ -49,16 +47,17 @@ async fn kek_with_instances(gateway: &Gateway, count: usize) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn kek_status_prints_phase_and_instances_without_key_material() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_master_key("cli_admin_kek_status").await;
     gateway.bootstrap().await;
     kek_with_instances(&gateway, 1).await;
     let home = Home::new("cli_admin_kek_status_home");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         gateway.base.as_str(),
-        MASTER_KEY,
+        MASTER,
+        &[],
         None,
         &["admin", "kek", "status"],
     )
@@ -82,8 +81,8 @@ async fn kek_status_prints_phase_and_instances_without_key_material() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn kek_rotate_requires_confirmation_and_surfaces_missing_instances() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("cli_admin_kek_rotate");
     let mut second = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut second);
@@ -140,10 +139,11 @@ async fn kek_rotate_requires_confirmation_and_surfaces_missing_instances() {
     let home = Home::new("cli_admin_kek_rotate_home");
     let base = gateway.base.as_str();
     for answer in [None, Some("no\n"), Some("\n")] {
-        let declined = run_cli(
+        let declined = run_cli_with_key(
             &home,
             base,
-            MASTER_KEY,
+            MASTER,
+            &[],
             answer,
             &["admin", "kek", "rotate", "--target", "k2"],
         )
@@ -159,10 +159,11 @@ async fn kek_rotate_requires_confirmation_and_surfaces_missing_instances() {
         "no rotation starts without a confirmation"
     );
 
-    let rotate = run_cli(
+    let rotate = run_cli_with_key(
         &home,
         base,
-        MASTER_KEY,
+        MASTER,
+        &[],
         None,
         &["admin", "kek", "rotate", "--target", "k2", "--yes"],
     )

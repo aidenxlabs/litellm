@@ -6,17 +6,30 @@
       {
         "ordinal": 0,
         "name": "client_id!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_oauth_clients",
+            "name": "client_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "issuer!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_oauth_clients",
+            "name": "issuer"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "linked!",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {

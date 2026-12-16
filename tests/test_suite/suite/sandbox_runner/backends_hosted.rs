@@ -12,7 +12,7 @@ use litellm_sandbox_runner::backend::code_sandbox::{
     cap_output,
 };
 use litellm_sandbox_runner::backend::e2b::{E2bBackend, E2bConfig};
-use litellm_sandbox_runner::backend::hosted_http::HostedHttp;
+use litellm_sandbox_runner::backend::hosted_http::{HostedHttp, HostedHttpError};
 use litellm_sandbox_runner::backend::opensandbox::{OpenSandboxBackend, OpenSandboxConfig};
 use litellm_sandbox_runner::code_exec::{CodeExecConfig, CodeExecRuntime};
 use litellm_test_suite::fake_e2b::FakeE2b;
@@ -106,6 +106,46 @@ async fn e2b_and_opensandbox_pass_the_backend_conformance_suite_against_their_fa
     let fake_os = FakeOpenSandbox::start(KEY).await.unwrap();
     conformance(&opensandbox(&fake_os, 30)).await;
     assert_eq!(fake_os.deleted(), vec!["os1".to_owned(); 1]);
+}
+
+#[tokio::test]
+async fn a_sandbox_id_or_domain_that_changes_the_authority_is_refused() {
+    let fake = FakeE2b::start(KEY).await.unwrap();
+    // The fake answers `domain: e2b.app`; a backend configured for another domain refuses it
+    // rather than sending the sandbox's access token to an authority the reply chose.
+    let elsewhere = E2bBackend::new(E2bConfig {
+        api_key: SecretValue::new(KEY),
+        api_base: fake.api_base(),
+        template: "code-interpreter-v1".to_owned(),
+        domain: "sandbox.acme.test".to_owned(),
+        sandbox_url_template: Some(fake.sandbox_url_template()),
+        allow_plain_http: true,
+        request_timeout_secs: 30,
+    });
+    assert!(matches!(
+        elsewhere.create(&spec(false)).await,
+        Err(CodeSandboxError::Unavailable)
+    ));
+    assert!(fake.executes().is_empty());
+}
+
+#[tokio::test]
+async fn hosted_http_refuses_metadata_and_link_local_addresses() {
+    let http = HostedHttp::new(Duration::from_secs(20), true);
+    for url in [
+        "http://169.254.169.254/latest/meta-data",
+        "http://[fe80::1]/",
+        "http://100.100.100.200/",
+        "http://0.0.0.0:9/",
+    ] {
+        assert_eq!(
+            http.request(Method::GET, &Url::parse(url).unwrap(), &[], None, 1024)
+                .await
+                .map(|reply| reply.status),
+            Err(HostedHttpError::Refused),
+            "{url}"
+        );
+    }
 }
 
 async fn assert_truncated(backend: &dyn CodeSandbox) {

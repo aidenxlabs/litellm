@@ -6,42 +6,90 @@
       {
         "ordinal": 0,
         "name": "principal_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "principal_kind"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "turns",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "turns"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "covered_turns",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "covered_turns"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "cache_hits",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "cache_hits"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "total_tokens",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "total_tokens"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "cost!: rust_decimal::Decimal",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "cost"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "saved!: rust_decimal::Decimal",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "saved_cost"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "last_group",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "last_group"
+          }
+        }
       }
     ],
     "parameters": {

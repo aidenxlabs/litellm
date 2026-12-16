@@ -16,7 +16,7 @@ use litellm_infra_http::record::{
 };
 use litellm_infra_http::{
     Egress, HttpClients, HttpConfig, HttpError, OrgHostnameTargets, PolicyViolation, PoolKey,
-    TlsProfile, UrlPolicy,
+    TargetScope, TlsProfile, UrlPolicy,
 };
 use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by, stream_by};
 use litellm_infra_providers_core::error::{ErrorRule, classify};
@@ -97,6 +97,7 @@ async fn send(
         row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -440,7 +441,7 @@ async fn provider_stream_outlives_the_client_request_timeout() {
     let url = format!("http://127.0.0.1:{}/chunks", plain.port());
     let mut cut = Box::pin(client.send(get(&url)).await.unwrap().into_stream());
     assert_eq!(cut.next().await.unwrap().unwrap(), chunk(0));
-    tokio::time::sleep(slow_gap).await;
+    tokio::time::sleep(slow_gap).await; // scenario sleep: a stall between chunks longer than the 300 ms client request timeout
     plain.release_chunks(CHUNK_COUNT);
     assert!(matches!(cut.next().await, Some(Err(HttpError::Timeout))));
 
@@ -450,7 +451,7 @@ async fn provider_stream_outlives_the_client_request_timeout() {
     let resp = send(http, loopback(), &row, "chunks").await.unwrap();
     let mut body = Box::pin(resp.into_stream());
     assert_eq!(body.next().await.unwrap().unwrap(), chunk(0));
-    tokio::time::sleep(slow_gap).await;
+    tokio::time::sleep(slow_gap).await; // scenario sleep: the same stall, which the provider stream must outlive
     fixture.release_chunks(CHUNK_COUNT);
     for i in 1..CHUNK_COUNT {
         assert_eq!(body.next().await.unwrap().unwrap(), chunk(i));
@@ -466,6 +467,7 @@ fn base_url_without_origin_is_a_server_error() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -484,6 +486,7 @@ async fn malformed_outbound_request_is_a_server_error() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -543,7 +546,7 @@ async fn ttft_deadline_bounds_the_first_item_only() {
     );
 
     let spaced = stream::iter([1u8, 2, 3]).then(|i| async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: items spaced 100 ms, inside the 150 ms ttft and idle limits
         Ok::<_, UpstreamError>(i)
     });
     let first_by = Instant::now() + Duration::from_millis(150);
@@ -558,7 +561,7 @@ async fn ttft_deadline_bounds_the_first_item_only() {
 async fn ttft_waits_for_content_not_for_the_first_event() {
     let first_by = Instant::now() + Duration::from_millis(300);
     let pings = stream::iter([0u8, 0, 0]).then(|i| async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await; // scenario sleep: content-free pings spaced 150 ms against a 300 ms ttft
         Ok::<_, UpstreamError>(i)
     });
     let started = Instant::now();
@@ -580,7 +583,7 @@ async fn ttft_waits_for_content_not_for_the_first_event() {
 
     let first_by = Instant::now() + Duration::from_millis(400);
     let late_content = stream::iter([0u8, 7]).then(|i| async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: a ping then content, each 100 ms apart, longer than the 50 ms idle limit
         Ok::<_, UpstreamError>(i)
     });
     let items: Vec<_> = stream_by(late_content, first_by, Duration::from_millis(50), |item| {
@@ -850,6 +853,7 @@ async fn org_deployment_connects_directly_with_the_checked_answer() {
         row: &org,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &org.params.provider,
         flags: None,
     };
@@ -888,10 +892,15 @@ async fn org_hostname_targets_refused_behind_a_required_proxy() {
     .unwrap();
 
     let ip_literal = Url::parse(&format!("http://{PUBLIC_UNREACHABLE}:9/")).unwrap();
-    assert_eq!(required.org_egress(&ip_literal).unwrap(), Egress::Direct);
+    assert_eq!(
+        required
+            .egress_for(&TargetScope::Tenant, &ip_literal)
+            .unwrap(),
+        (UrlPolicy::public_only(), Egress::Direct)
+    );
     let hostname = Url::parse("http://Rebind.Example/").unwrap();
     assert!(matches!(
-        required.org_egress(&hostname),
+        required.egress_for(&TargetScope::Tenant, &hostname),
         Err(HttpError::Policy(PolicyViolation::HostnameBehindProxy(host))) if host == "rebind.example"
     ));
 
@@ -909,7 +918,115 @@ async fn org_hostname_targets_refused_behind_a_required_proxy() {
         ..HttpConfig::default()
     })
     .unwrap();
-    assert_eq!(default.org_egress(&hostname).unwrap(), Egress::Direct);
+    assert_eq!(
+        default.egress_for(&TargetScope::Tenant, &hostname).unwrap(),
+        (UrlPolicy::public_only(), Egress::Direct)
+    );
+    assert_eq!(
+        default
+            .egress_for(&TargetScope::Platform(loopback()), &hostname)
+            .unwrap(),
+        (loopback(), Egress::Configured)
+    );
+}
+
+/// One GET to `client_base` as a request's own `api_base` (BYOK) on `row`.
+async fn send_to_client_base(
+    http: HttpClients,
+    global_policy: UrlPolicy,
+    row: &DeploymentRow,
+    client_base: &str,
+) -> Result<litellm_infra_http::OutboundResponse, UpstreamError> {
+    let base = Url::parse(client_base).unwrap();
+    let view = DeploymentView {
+        row,
+        captured_model: None,
+        base_url: &base,
+        client_base: true,
+        provider_params: &row.params.provider,
+        flags: None,
+    };
+    let transport = Transport::new(http, global_policy, &view, NO_SESSION)?;
+    transport
+        .send(get(base.as_str()), &Timeouts::default())
+        .await
+        .map(|sent| sent.response)
+}
+
+#[tokio::test]
+async fn a_request_api_base_reaching_an_allowed_private_cidr_is_refused() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let http = HttpClients::new(HttpConfig::default()).unwrap();
+    let url = format!("http://127.0.0.1:{}/", fixture.port());
+    let global = row(None, &url);
+    let own = send(http.clone(), loopback(), &global, "").await.unwrap();
+    assert_eq!(
+        own.status,
+        http::StatusCode::OK,
+        "the deployment's own base"
+    );
+    let before = fixture.connections();
+
+    let err = send_to_client_base(http, loopback(), &global, &url)
+        .await
+        .unwrap_err();
+    assert_refused(&err);
+    assert_eq!(
+        fixture.connections(),
+        before,
+        "the platform's private allowance never covers a request's api_base"
+    );
+}
+
+#[tokio::test]
+async fn a_request_api_base_never_goes_through_the_outbound_proxy() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let (proxy, http) = behind_proxy(&fixture).await;
+    let global = row(None, "http://upstream.example/");
+    let own = send(http.clone(), loopback(), &global, "").await.unwrap();
+    assert_eq!(
+        own.status,
+        http::StatusCode::OK,
+        "the deployment's own base, proxied"
+    );
+    assert_eq!(fixture.connections(), 1);
+
+    // `private.example` resolves to 127.0.0.1: connected directly, the answer is checked
+    // against the public-only policy and refused; through the proxy it would have reached
+    // the fixture unchecked.
+    let err = send_to_client_base(http, loopback(), &global, "http://private.example/")
+        .await
+        .unwrap_err();
+    assert_refused(&err);
+    assert_eq!(fixture.connections(), 1, "nothing went through the proxy");
+    drop(proxy);
+}
+
+#[tokio::test]
+async fn a_request_api_base_host_name_is_refused_while_the_proxy_is_required() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let target = format!("127.0.0.1:{}", fixture.port()).parse().unwrap();
+    let proxy = FaultProxy::start(target, Fault::Passthrough).await.unwrap();
+    let resolver = Arc::new(RebindingResolver::default());
+    let required = HttpClients::with_resolver(
+        HttpConfig {
+            proxy: Some(Url::parse(&format!("http://{}", proxy.addr())).unwrap()),
+            org_hostname_targets: OrgHostnameTargets::Refuse,
+            ..HttpConfig::default()
+        },
+        resolver.clone(),
+    )
+    .unwrap();
+    let global = row(None, "http://upstream.example/");
+    let err = send_to_client_base(required, loopback(), &global, "http://rebind.example/")
+        .await
+        .unwrap_err();
+    assert_refused(&err);
+    assert_eq!(
+        resolver.lookups.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert_eq!(fixture.connections(), 0, "refused, not proxied");
 }
 
 const TENANT_SECRET: &str = "tenant-secret-eee555";
@@ -925,6 +1042,7 @@ async fn send_credentialed(http: HttpClients, scope: Option<RequestId>) -> Deplo
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -1067,6 +1185,7 @@ async fn send_to_vendor_url(http: HttpClients, request_id: RequestId, path_and_q
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

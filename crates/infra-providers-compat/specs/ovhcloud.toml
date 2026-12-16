@@ -1,5 +1,7 @@
 # OVHcloud AI Endpoints (plan P5 Task 30, batch D1). Evidence: reference litellm/llms/ovhcloud (pre-rewrite gateway) for the base URL https://oai.endpoints.kepler.ai.cloud.ovh.net/v1, the /chat/completions path and the reasoning field migration, and https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started (checked 2026-11-16, doc, first 100000 of 250585 characters read) which says the LLM APIs are compatible with the OpenAI specifications, names 403 for a revoked key and 429 for a rate limit, and gives no base URL, auth header, parameter list or usage fields. The model pages were not read.
 # The hook renames a string `reasoning` in a message or a streamed delta to `reasoning_content` as the reference does for the stream (its migration deadline of 2026-05-11 has passed, so upstreams now send `reasoning`), here also for a complete response, as the same field migration applies to both. An error object inside a stream is the engine's own data-error-object handling. The reference merges a client extra_body into the request, which the typed request does not carry and is not declared. The parameter table is the OpenAI-shaped union of the other config-only specs, unverified. Nothing settles at zero on a status (403 and 429 are named but not as not-run), the output cap is not documented as enforced.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: H1 = https://oai.endpoints.kepler.ai.cloud.ovh.net/openapi.json ("OpenAI Compatible API" 0.3.14), max_tokens: "The maximum number of tokens that can be generated in the completion. The token count of your prompt plus `max_tokens` cannot exceed the model's context length."; FinishReason is only an enum ("stop","length",...) with no description tying length to max_tokens. Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): a stated maximum is not an enforcement statement. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://oai.endpoints.kepler.ai.cloud.ovh.net/openapi.json, max_completion_tokens: "An upper bound for the number of tokens that can be generated for a completion, including visible output tokens and reasoning tokens"; max_tokens: "This parameter cannot be used together with `max_completion_tokens`." The chat cap is sent as max_completion_tokens. FinishReason is only an enum: output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "ovhcloud"
 display_name = "OVHcloud AI Endpoints"
@@ -13,6 +15,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+embeddings = "/embeddings"
 audio_transcriptions = "/audio/transcriptions"
 
 [auth]
@@ -24,14 +27,17 @@ format = "Bearer {key}"
 stream = true
 stream_usage = "none"
 
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/ovhcloud/embedding/transformation.py): POST {base}/embeddings with the Bearer key, OpenAI shaped. The reference passes no parameter (get_supported_openai_params is empty), so any field besides model and input is refused before sending; the hook acts on chat only. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "parallel_tool_calls", "response_format", "seed", "user", "logprobs", "top_logprobs", "logit_bias",
   "presence_penalty", "frequency_penalty", "reasoning_effort",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [usage]
 source = "upstream"

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oauth_clients (client_id, redirect_uris) VALUES ($1, ARRAY['http://127.0.0.1:7777/cb'])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b6d0f43b9666b95fb41f68adc77bda8bc1a0f5b5bb9fa2476d84ad7331f46f29"
+}

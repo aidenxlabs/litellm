@@ -14,6 +14,7 @@ use litellm_infra_redis::{
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::live;
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 
 fn single_config() -> RedisConfig {
@@ -241,7 +242,16 @@ async fn backoff_keeps_the_original_outage_start() {
     let RedisStatus::Down { since: first, .. } = client.status() else {
         panic!("a fresh unreachable client must be down");
     };
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    wait::holds_for(
+        "the outage start staying put across reconnect backoff",
+        Duration::from_millis(1300),
+        || {
+            std::future::ready(
+                matches!(client.status(), RedisStatus::Down { since, .. } if since == first),
+            )
+        },
+    )
+    .await;
     let RedisStatus::Down { since: later, .. } = client.status() else {
         panic!("still unreachable");
     };

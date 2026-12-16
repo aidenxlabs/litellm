@@ -43,6 +43,7 @@ use litellm_ports::secrets::{KekId, KekState, KekStore, RewrapPhase};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -1117,7 +1118,17 @@ async fn l2_hit_is_promoted_with_the_lifetime_it_has_left() {
         )
         .await;
 
-        tokio::time::sleep(Duration::from_millis(1300)).await;
+        // Let the L2 entry age until at most two whole seconds of its lifetime are left.
+        let l2_key = key_of(rig.team_a, &req);
+        wait::until(
+            "the L2 entry to have at most 2 s left",
+            Duration::from_secs(10),
+            || {
+                let (rig, l2_key) = (&rig, &l2_key);
+                async move { rig.pttl_ms(l2_key).await <= 2000 }
+            },
+        )
+        .await;
         let (cold, l1) = rig.cold_cache_with_l1(&world).await;
         let read = cold.lookup(&p, &req, &CacheControls::default()).await;
         assert!(matches!(read, CacheDecision::Hit { .. }));
@@ -1191,7 +1202,7 @@ async fn ordinary_llm_settlement_records_groups_without_cache_hit() {
             .clone();
         let lease = l
             .repo
-            .dispatch(&[admitted.id], InstanceId::new(Ulid::new()))
+            .dispatch(&[admitted.id], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;

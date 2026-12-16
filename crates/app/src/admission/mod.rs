@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use litellm_domain::admission::end_user::RequestIdentities;
+use litellm_domain::admission::end_user::{RequestIdentities, pick_end_user};
 use litellm_domain::admission::headers::{
     LimitKind as MessageKind, RateLimitHeaders, ScopeUsage, rate_limit_message, render,
 };
@@ -68,8 +68,8 @@ use litellm_ports::alerting::SettlementObserver;
 use litellm_ports::async_jobs::{NewAsyncJob, StreamedRun};
 use litellm_ports::billing::{
     AdmissionBatch, AdmitEffect, AdmitEffectResult, AdmitError, Admitted, AdmittedOp, BillingError,
-    BillingRepo, Dispatched, EffectError, Lease, OperationKey, OperationSpec, SettleEffect,
-    SettleItem, Settled, SettledItem, SettlementBatch,
+    BillingRepo, CompensationStep, Dispatched, EffectError, Lease, OperationKey, OperationSpec,
+    RoutedOp, SettleEffect, SettleItem, Settled, SettledItem, SettlementBatch,
 };
 use litellm_ports::budget_window::{DeploymentSpend, SettledSpend};
 use litellm_ports::clock::{Clock, IdGen};
@@ -82,12 +82,16 @@ use litellm_ports::telemetry::{ServiceMetrics, ShapeLabel};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::auth::{KeyAdmission, Principal};
-use crate::billing::{LeaseKeeper, LeaseKeeperHandle, lease_renewal, to_port_batch};
+use crate::billing::{
+    LeaseKeeper, LeaseKeeperHandle, lease_renewal, ledger_retry_pause, to_port_batch,
+};
 use crate::config::{Snapshot, SnapshotHandle};
-use crate::end_users::{EndUserCache, EndUserResolution, effective_policy};
+use crate::end_users::{EndUserCache, EndUserResolution, effective_policy, effective_sources};
+use crate::inference::SettlementSubmitter;
 use crate::license::{RuntimeDecision, RuntimeGate};
 use backlog::{BacklogBlocked, BacklogGuard};
-use degrade::{DegradedAlarm, LocalLimiter};
+use degrade::{AlertPacer, LocalLimiter};
+use gate::CompensationAlarm;
 
 /// Smallest permit renewal period; `tokio::time::interval` rejects a zero period.
 const MIN_RENEWAL: Duration = Duration::from_millis(1);
@@ -407,6 +411,10 @@ pub enum AdmissionFailure {
     EndUserCapacityExceeded,
     #[error("end-user auto-creation is disabled")]
     EndUserAutoCreateDisabled,
+    /// 400 `end_user_required`: the team requires an end user and the request carries none
+    /// through its sources (ruling 152); refused before anything is granted.
+    #[error("end_user_required: the request names no end user")]
+    EndUserRequired,
     /// 400 `request_exceeds_ptu_share`.
     #[error(transparent)]
     PtuShareExceeded(PtuShareExceeded),
@@ -472,9 +480,11 @@ impl AdmissionFailure {
             AdmissionFailure::PtuShareExceeded(e) => Some(DomainError::InvalidRequest {
                 reason: e.to_string(),
             }),
-            AdmissionFailure::TagNotAllowed { .. } => Some(DomainError::InvalidRequest {
-                reason: self.to_string(),
-            }),
+            AdmissionFailure::TagNotAllowed { .. } | AdmissionFailure::EndUserRequired => {
+                Some(DomainError::InvalidRequest {
+                    reason: self.to_string(),
+                })
+            }
             AdmissionFailure::Unboundable(_) => Some(DomainError::Unboundable),
             AdmissionFailure::PreviousResponseNotFound => Some(DomainError::InvalidRequest {
                 reason: self.to_string(),
@@ -527,6 +537,7 @@ impl AdmissionFailure {
             AdmissionFailure::Forbidden => "forbidden",
             AdmissionFailure::EndUserCapacityExceeded => "end_user_capacity_exceeded",
             AdmissionFailure::EndUserAutoCreateDisabled => "end_user_auto_create_disabled",
+            AdmissionFailure::EndUserRequired => "end_user_required",
             AdmissionFailure::PtuShareExceeded(_) => "request_exceeds_ptu_share",
             AdmissionFailure::BacklogBlocked(BacklogBlocked::ContractPaused) => {
                 "deployment_contract_paused"
@@ -566,6 +577,9 @@ impl AdmissionFailure {
             AdmitError::Effect(EffectError::EnqueuedExceeded { scope, cap }) => {
                 AdmissionFailure::enqueued_exceeded(&scope, cap)
             }
+            AdmitError::Effect(EffectError::AsyncPendingExceeded { org, cap }) => {
+                AdmissionFailure::async_pending_exceeded(org, cap)
+            }
             AdmitError::Fenced | AdmitError::RootMissing | AdmitError::InvalidBatch(_) => {
                 AdmissionFailure::InvalidPlan(e.to_string())
             }
@@ -584,6 +598,22 @@ impl AdmissionFailure {
             message: format!("Batch enqueued token limit exceeded for {scope}. Limit: {cap}"),
             headers: RateLimitHeaders::default(),
             kind: LimitKind::Tokens,
+            retry_after: None,
+            reset_at: None,
+            limit_is_zero: cap == 0,
+            scope,
+        }))
+    }
+
+    /// The 429 of a new async job of `org` while the organization already has `cap` jobs pending
+    /// or being created (design §8.7.1 积压隔离, ruling 212). Only a job that ends frees a slot,
+    /// so there is no retry time; synchronous calls are not affected.
+    fn async_pending_exceeded(org: OrgId, cap: u64) -> AdmissionFailure {
+        let scope = LimitScope::owner(ScopeKind::AsyncPendingJobs, org.to_string());
+        AdmissionFailure::RateLimited(Box::new(RateLimitRejection {
+            message: format!("Pending async job limit exceeded for {scope}. Limit: {cap}"),
+            headers: RateLimitHeaders::default(),
+            kind: LimitKind::Requests,
             retry_after: None,
             reset_at: None,
             limit_is_zero: cap == 0,
@@ -612,13 +642,29 @@ impl From<BillingError> for AdmissionFailure {
             | BillingError::InvalidBatch(_)
             | BillingError::AccountNotFound(_)
             | BillingError::IdempotencyMismatch
-            | BillingError::Fenced(_) => defect,
+            | BillingError::Fenced(_)
+            | BillingError::WorkerFactsChanged => defect,
             BillingError::Forbidden => AdmissionFailure::Forbidden,
-            BillingError::Conflict | BillingError::Persistence(_) => {
-                AdmissionFailure::PersistenceUnavailable
-            }
+            BillingError::Conflict
+            | BillingError::Persistence(_)
+            | BillingError::CommitUnconfirmed(_) => AdmissionFailure::PersistenceUnavailable,
         }
     }
+}
+
+/// A team that requires an end user refuses an inference request whose sources carry none, before
+/// anything is counted or granted (`end_user_required`, ruling 152; old `enforce_user_param`). MCP
+/// tool calls are not inference and are not held to it.
+fn require_end_user(
+    p: &Principal,
+    team: &TeamRow,
+    identities: &RequestIdentities,
+) -> Result<(), AdmissionFailure> {
+    let sources = effective_sources(Some(p.key_admission.end_user_sources.as_slice()), team);
+    if team.end_user_required && pick_end_user(sources, identities).is_none() {
+        return Err(AdmissionFailure::EndUserRequired);
+    }
+    Ok(())
 }
 
 /// E-T20-1: an organization that no longer exists is `Forbidden`.
@@ -797,21 +843,26 @@ impl Limited {
 
 /// Undoes a ticket's limiter writes: a request that never reached the upstream (`counted =
 /// false`) counts nowhere (compensation, which also removes its permits, D-C2); one that did
-/// keeps its counts and only gives its permits back. Failures are logged; windows and permit
-/// TTLs bound what is left.
-async fn release_limits<L: RateLimiter + ConcurrencyLimiter>(
+/// keeps its counts and only gives its permits back. Failures are logged and raise
+/// `rate_limit_compensation_failed` (ruling 216); windows and permit TTLs bound what is left.
+async fn release_limits<B, L>(
     limiter: &L,
     local: &LocalLimiter,
+    alarm: &CompensationAlarm<B>,
     limited: &Limited,
     token: &str,
     counted: bool,
-) {
+) where
+    B: BillingRepo + Clone + 'static,
+    L: RateLimiter + ConcurrencyLimiter,
+{
     match (limited.via, counted) {
         (Via::Nowhere, _) | (Via::Local, true) => {}
         (Via::Local, false) => local.compensate(&limited.grants),
         (Via::Redis, false) => {
             if let Err(error) = limiter.compensate(&limited.grants, token).await {
                 tracing::warn!(event = "ratelimit_compensation_failed", %error);
+                alarm.raise(CompensationStep::Compensate);
             }
         }
         (Via::Redis, true) => {
@@ -820,6 +871,7 @@ async fn release_limits<L: RateLimiter + ConcurrencyLimiter>(
                 && let Err(error) = limiter.release(&scopes, token).await
             {
                 tracing::warn!(event = "concurrency_release_failed", %error);
+                alarm.raise(CompensationStep::Release);
             }
         }
     }
@@ -884,11 +936,17 @@ pub struct Ticket {
     /// settlement and the abandonment write them together with the call's own items.
     recorded: BTreeMap<OperationId, SettleItem>,
     dispatched: BTreeSet<OperationId>,
+    /// The deployment each operation admitted before routing was routed to ([`Ticket::route`]);
+    /// its dispatch writes it onto the operation (ruling 232).
+    routed: Vec<RoutedOp>,
     /// The operations reserved at zero: a placeholder bound admitted for a reason other than a
     /// missing price, with no hard budget (§8.4.2.3). Their settlement never lands at the
     /// reservation (user ruling 2026-12-06, see [`Ticket::fail_closed`]).
     zero_reserved: BTreeSet<OperationId>,
     lease: Option<Lease>,
+    /// The length of the leases the ledger grants (`billing.lease_ttl`): what an unconfirmed
+    /// settlement of a dispatched ticket waits in the request at most (ruling 148).
+    lease_ttl: Duration,
     keeper: Option<LeaseKeeperHandle>,
     renewal: Option<DropGuard>,
     headers: RateLimitHeaders,
@@ -922,6 +980,23 @@ impl Ticket {
     pub fn is_dispatched(&self, key: &OperationKey) -> bool {
         self.operation(key)
             .is_some_and(|op| self.dispatched.contains(&op))
+    }
+
+    /// Names the deployment the operations of `keys` were routed to (ruling 232). An operation
+    /// admitted before routing has no deployment on its row; its dispatch writes this one there,
+    /// so its usage event and the rollups name the deployment and provider that served it.
+    pub fn route(&mut self, keys: &[OperationKey], deployment: DeploymentId, provider: &str) {
+        for key in keys {
+            let Some(op) = self.operation(key) else {
+                continue;
+            };
+            self.routed.retain(|r| r.op != op);
+            self.routed.push(RoutedOp {
+                op,
+                deployment,
+                provider: provider.to_owned(),
+            });
+        }
     }
 
     /// What each effect of the plan's `admit_effects` did, in plan order.
@@ -981,6 +1056,11 @@ impl Ticket {
     /// The lease of the dispatched operations.
     pub fn lease(&self) -> Option<Lease> {
         self.lease
+    }
+
+    /// The length of the leases the ledger grants (`billing.lease_ttl`, D7).
+    pub fn lease_ttl(&self) -> Duration {
+        self.lease_ttl
     }
 
     /// Whether the lease keeper found the lease lost (E-T11-1).
@@ -1188,10 +1268,12 @@ pub struct AdmissionService<
     ids: G,
     gate: Arc<dyn RuntimeGate>,
     cfg: AdmissionConfig,
-    alarm: DegradedAlarm,
+    alarm: AlertPacer,
+    compensation: Arc<CompensationAlarm<B>>,
     settlements: Option<Arc<dyn SettlementObserver>>,
     settled_spend: Option<Arc<dyn SettledSpend>>,
     refusals: Option<Arc<dyn ServiceMetrics>>,
+    background: Option<Arc<SettlementSubmitter>>,
 }
 
 impl<B, L, E, C, G> AdmissionService<B, L, E, C, G>
@@ -1203,6 +1285,11 @@ where
     G: IdGen,
 {
     pub fn new(parts: AdmissionParts<B, L, E, C, G>, cfg: AdmissionConfig) -> Self {
+        let compensation = Arc::new(CompensationAlarm::new(
+            parts.repo.clone(),
+            parts.instance,
+            None,
+        ));
         AdmissionService {
             repo: parts.repo,
             instance: parts.instance,
@@ -1215,10 +1302,33 @@ where
             ids: parts.ids,
             gate: parts.gate,
             cfg,
-            alarm: DegradedAlarm::default(),
+            alarm: AlertPacer::default(),
+            compensation,
             settlements: None,
             settled_spend: None,
             refusals: None,
+            background: None,
+        }
+    }
+
+    /// Hands the settlements whose in-request retries reached their lease-TTL deadline to
+    /// `submitter` (ruling 148, [`AdmissionService::settle_later`]).
+    pub fn with_background_settlement(mut self, submitter: Arc<SettlementSubmitter>) -> Self {
+        self.background = Some(submitter);
+        self
+    }
+
+    /// Takes over a settlement PostgreSQL has not confirmed for one lease TTL (ruling 148): the
+    /// ticket and its measured usage go on in the background (`SettlementSubmitter`). Without a
+    /// submitter, or one no longer serving, they are handed back for the request to keep.
+    pub fn settle_later(
+        &self,
+        again: Box<SettleRetry>,
+        actual_tokens: u64,
+    ) -> Result<(), Box<SettleRetry>> {
+        match &self.background {
+            Some(submitter) => submitter.submit(again, actual_tokens),
+            None => Err(again),
         }
     }
 
@@ -1234,8 +1344,15 @@ where
         self
     }
 
-    /// Counts every rate-limit refusal in `litellm_ratelimit_rejections_total{scope_type, shape}`.
+    /// Counts every rate-limit refusal in `litellm_ratelimit_rejections_total{scope_type, shape}`
+    /// and every limiter write admission could not undo in
+    /// `litellm_ratelimit_compensation_failures_total{step}` (ruling 225).
     pub fn with_refusal_metrics(mut self, metrics: Arc<dyn ServiceMetrics>) -> Self {
+        self.compensation = Arc::new(CompensationAlarm::new(
+            self.repo.clone(),
+            self.instance,
+            Some(Arc::clone(&metrics)),
+        ));
         self.refusals = Some(metrics);
         self
     }
@@ -1426,6 +1543,7 @@ where
         let snap = self.ready(p, &Action::Inference)?;
         self.refuse_in_maintenance()?;
         let (org, team) = chain(&snap, p)?;
+        require_end_user(p, team, &plan.end_user)?;
         if let Some(session) = session {
             self.count_iteration(p, session)
                 .await
@@ -1623,7 +1741,9 @@ where
             effects: Vec::new(),
             recorded: BTreeMap::new(),
             dispatched: BTreeSet::new(),
+            routed: Vec::new(),
             lease: None,
+            lease_ttl: self.repo.lease_ttl(),
             keeper: None,
             renewal,
             cleanup,
@@ -1753,7 +1873,20 @@ where
         if ids.is_empty() {
             return Ok(());
         }
-        let dispatched = self.repo.dispatch(&ids, self.instance).await?;
+        let routed: Vec<RoutedOp> = t
+            .routed
+            .iter()
+            .filter(|r| ids.contains(&r.op))
+            .cloned()
+            .collect();
+        let dispatched = match self.repo.dispatch(&ids, self.instance, &routed).await {
+            Ok(dispatched) => dispatched,
+            Err(BillingError::CommitUnconfirmed(error)) => {
+                tracing::warn!(event = "dispatch_commit_unconfirmed", token = %t.token, %error);
+                self.read_back_dispatch(&ids).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
         t.dispatched.extend(ids);
         t.lease = Some(dispatched.lease);
         if let Some(previous) = t.keeper.take() {
@@ -1768,13 +1901,59 @@ where
         Ok(())
     }
 
+    /// The outcome of a dispatch whose `COMMIT` was not confirmed (§8.7: 提交结果不明时先按
+    /// operation_id 查询权威状态): `ids` are read back, again with [`ledger_retry_pause`] while
+    /// PostgreSQL does not answer, for at most one lease TTL (longer than any failover, D7, and no
+    /// recovery takes a committed dispatch over before its lease expires). Dispatched under this
+    /// instance: the commit happened and the call goes on under that lease, so an operation never
+    /// sent is not left to become uncertain. Still reserved: nothing was dispatched
+    /// (`PersistenceUnavailable`; the caller abandons and the reservations are released). No
+    /// answer within the TTL leaves the outcome to recovery (an ERROR).
+    async fn read_back_dispatch(
+        &self,
+        ids: &[OperationId],
+    ) -> Result<Dispatched, AdmissionFailure> {
+        let deadline = tokio::time::Instant::now() + self.repo.lease_ttl();
+        let mut retry: u32 = 0;
+        loop {
+            match self.repo.dispatch_read_back(ids, self.instance).await {
+                Ok(Some(dispatched)) => {
+                    tracing::warn!(
+                        event = "dispatch_confirmed_by_read_back",
+                        generation = dispatched.lease.generation
+                    );
+                    return Ok(dispatched);
+                }
+                Ok(None) => {
+                    tracing::warn!(event = "dispatch_not_committed", operations = ids.len());
+                    return Err(AdmissionFailure::PersistenceUnavailable);
+                }
+                Err(BillingError::Persistence(error)) if tokio::time::Instant::now() < deadline => {
+                    tracing::warn!(event = "dispatch_read_back_retry", retry, %error);
+                    tokio::time::sleep(ledger_retry_pause(retry)).await;
+                    retry = retry.saturating_add(1);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        event = "dispatch_read_back_failed",
+                        operations = ids.len(),
+                        %error
+                    );
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+
     /// Raises the bound of the operation of `key` to `new_bound` after a `pre_call` step changed
     /// the request (§8.18.8): only the increase is reserved, and a budget that cannot hold it
-    /// refuses the call with nothing changed.
+    /// refuses the call with nothing changed. An operation admitted at zero that now holds a
+    /// reservation is no longer zero-reserved (audit B4): its settlement at the reservation lands
+    /// at what it holds, not on the `Unknown` basis.
     pub async fn rebound(
         &self,
         p: &Principal,
-        t: &Ticket,
+        t: &mut Ticket,
         key: &OperationKey,
         new_bound: UpperBound,
     ) -> Result<(), AdmissionFailure> {
@@ -1782,10 +1961,15 @@ where
             AdmissionFailure::InvalidPlan(format!("operation {key:?} was not admitted"))
         })?;
         let lease = t.lease.filter(|_| t.dispatched.contains(&op));
+        let reserves = new_bound.amount > Money::ZERO;
         self.repo
             .rebound(op, new_bound, lease)
             .await
-            .map_err(|error| AdmissionFailure::from_admit(error, &p.facts.team.scope))
+            .map_err(|error| AdmissionFailure::from_admit(error, &p.facts.team.scope))?;
+        if reserves {
+            t.zero_reserved.remove(&op);
+        }
+        Ok(())
     }
 
     /// The continuation of an asynchronous job that waits for input (§8.18.6.8): the bound of the
@@ -2017,6 +2201,7 @@ where
                                 item.usage_detail.clone(),
                                 item.cost.clone(),
                                 evidence,
+                                item.settle_at_reservation,
                             )
                             .await?;
                         settled.push(SettledItem {
@@ -2046,6 +2231,7 @@ where
     async fn finish_settled(&self, mut t: Ticket, actual_tokens: u64) {
         t.finish().await;
         let limiter = Arc::clone(&self.limiter);
+        let alarm = Arc::clone(&self.compensation);
         let limited = t.limited.clone();
         let token = t.token.clone();
         let settle_tokens = t.shape.counts_tpm && limited.via == Via::Redis;
@@ -2065,6 +2251,7 @@ where
                     && let Err(error) = limiter.release(&scopes, &token).await
                 {
                     tracing::warn!(event = "concurrency_release_failed", %error);
+                    alarm.raise(CompensationStep::Release);
                 }
             };
             tokio::join!(settle, release);
@@ -2110,7 +2297,15 @@ where
                 dispatched = t.dispatched.len()
             );
         }
-        release_limits(&*self.limiter, &self.local, &t.limited, &t.token, counted).await;
+        release_limits(
+            &*self.limiter,
+            &self.local,
+            &self.compensation,
+            &t.limited,
+            &t.token,
+            counted,
+        )
+        .await;
     }
 
     /// Maintenance mode refuses every admission that would create an operation; the lightweight
@@ -2213,12 +2408,13 @@ where
     fn cleanup(&self, limited: &Limited, token: &str) -> Cleanup {
         let limiter = Arc::clone(&self.limiter);
         let local = Arc::clone(&self.local);
+        let alarm = Arc::clone(&self.compensation);
         let limited = limited.clone();
         let token = token.to_owned();
         Box::new(move |counted| match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(async move {
-                    release_limits(&*limiter, &local, &limited, &token, counted).await;
+                    release_limits(&*limiter, &local, &alarm, &limited, &token, counted).await;
                 });
             }
             Err(_) => tracing::error!(event = "ticket_cleanup_without_runtime", token = %token),

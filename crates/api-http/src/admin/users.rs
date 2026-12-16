@@ -23,13 +23,15 @@ use serde_json::{Value, json};
 
 use super::error::AdminError;
 use super::etag::with_etag;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::identity::present;
 use super::openapi::IdReply;
 use super::paging::{decode_cursor, encode_cursor, paged};
 use super::{
     LimitPolicyBody, count, created, id_reply, no_content, ok, parsed, path_id, query_param, shape,
-    tenancy_error, version_reply,
+    tenancy_error, vector_store_list, version_reply,
 };
 use crate::session::PublicEdge;
 
@@ -128,6 +130,7 @@ fn user_json(row: &UserRow) -> Value {
         status: row.status.clone(),
         platform_role: row.platform_role.map(|r| r.name().to_owned()),
         display_name: row.display_name.clone(),
+        allowed_vector_stores: row.allowed_vector_stores.clone(),
         version: row.version,
     })
 }
@@ -202,6 +205,7 @@ impl NewUserBody {
 async fn create_user<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -209,7 +213,7 @@ async fn create_user<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     let id = st
         .service
         .users
-        .create_user(&caller.actor, body.into_new()?)
+        .create_user(&caller.actor, body.into_new()?, idem.0.as_deref())
         .await
         .map_err(tenancy_error)?;
     Ok(created(&id_reply(&id)))
@@ -239,6 +243,11 @@ pub(crate) struct UserPatchBody {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>)]
     platform_role: Option<Option<String>>,
+    /// Absent: unchanged; null: no restriction; a list of vector store ids: the stores the user's
+    /// calls may address (platform administrators only).
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<Vec<String>>)]
+    allowed_vector_stores: Option<Option<Vec<String>>>,
 }
 
 impl UserPatchBody {
@@ -253,6 +262,7 @@ impl UserPatchBody {
                         .transpose()
                 })
                 .transpose()?,
+            allowed_vector_stores: vector_store_list(self.allowed_vector_stores)?,
         })
     }
 }
@@ -344,6 +354,7 @@ pub(crate) struct BulkCreateBody {
 async fn bulk_create<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -356,7 +367,7 @@ async fn bulk_create<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     let ids = st
         .service
         .users
-        .bulk_create_users(&caller.actor, items)
+        .bulk_create_users(&caller.actor, items, idem.0.as_deref())
         .await
         .map_err(bulk_error)?;
     Ok(created(&shape(&UserBulkCreateReply {
@@ -464,6 +475,7 @@ pub(crate) struct NewServiceAccountBody {
 async fn create_service_account<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -478,6 +490,7 @@ async fn create_service_account<Au: AdminAuthority, U: UserFlows, E: EndUserFlow
                 name: body.name,
                 role: parsed::<Role>(&body.role, "role")?,
             },
+            idem.0.as_deref(),
         )
         .await
         .map_err(tenancy_error)?;
@@ -589,6 +602,7 @@ pub(crate) struct NewTagBody {
 async fn create_tag<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -603,6 +617,7 @@ async fn create_tag<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
                 name: body.name,
                 policy: body.policy,
             },
+            idem.0.as_deref(),
         )
         .await
         .map_err(tenancy_error)?;
@@ -704,6 +719,7 @@ pub(crate) struct NewEndUserBody {
 async fn create_end_user<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -715,6 +731,7 @@ async fn create_end_user<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
             &caller.actor,
             parsed::<OrgId>(&body.org_id, "org_id")?,
             body.external_id,
+            idem.0.as_deref(),
         )
         .await
         .map_err(tenancy_error)?;
@@ -803,6 +820,8 @@ pub struct UserView {
     pub status: String,
     pub platform_role: Option<String>,
     pub display_name: Option<String>,
+    /// The vector stores the user's calls may address; null is unrestricted.
+    pub allowed_vector_stores: Option<Vec<String>>,
     pub version: u64,
 }
 

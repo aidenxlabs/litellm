@@ -163,6 +163,9 @@ pub async fn count_tokens(env: Option<&RouteEnv>, text: String) -> Option<u64> {
             tracing::debug!(%error, "the request could not be counted; context placement skipped");
             None
         }
-        Err(_) => None,
+        Err(error) => {
+            tracing::error!(%error, "the token count task failed; context placement skipped");
+            None
+        }
     }
 }

@@ -110,7 +110,7 @@ fn view(ns: Namespace, setting: &SettingView) -> Response {
     resp
 }
 
-#[utoipa::path(get, path = "/admin/v1/settings/{namespace}", tag = "settings", operation_id = "settings_read", params(("namespace" = String, Path, description = "pricing, routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub"), ("org_id" = Option<String>, Query, description = "an organization override, request-logging only"), ("team_id" = Option<String>, Query, description = "a team override inside org_id, request-logging only")), responses((status = 200, body = crate::admin::openapi::SettingReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(get, path = "/admin/v1/settings/{namespace}", tag = "settings", operation_id = "settings_read", params(("namespace" = String, Path, description = "routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub"), ("org_id" = Option<String>, Query, description = "an organization override, request-logging only"), ("team_id" = Option<String>, Query, description = "a team override inside org_id, request-logging only")), responses((status = 200, body = crate::admin::openapi::SettingReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn read<Au: AdminAuthority, S: SettingsFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
@@ -268,7 +268,10 @@ async fn public<S: SettingsFlows>(service: &S, kind: AssetKind, headers: &Header
     let asset = match service.public_asset(kind).await {
         Ok(Some(asset)) => asset,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(error) => {
+            tracing::warn!(event = "public_asset_unavailable", %error);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     };
     let unchanged = headers
         .get(IF_NONE_MATCH)

@@ -1,0 +1,61 @@
+# Settings of the test suite (ruling 248). Copy this file to tests/test_suite/test-env.toml, which
+# git ignores, and set the values of this machine there. The suite, xtask db-reset and
+# xtask sqlx-prepare read that file; nothing is read from environment variables.
+#
+# Every key is optional. Without the file every value is unset and the mode is "local". A file
+# that does not parse, an unknown key or a [live] name that is not upper case fails every test
+# that reads the settings: it is never taken as unset. See tests/test_suite/ENVIRONMENT.md.
+#
+# A strict release run (xtask release) does not use this file directly: it writes these settings
+# with mode = "release" to <target>/release/test-env.run.toml, which the suite it builds reads
+# first, and removes that file when the run ends.
+
+# How a test treats a missing live dependency: "local" skips it and records the skip in
+# dist/test_suite/skipped.tsv, "release" and "record" fail it ("record" also keeps every live
+# exchange). Default: "local".
+# mode = "local"
+
+# Tests that need outbound network (the SDK and console cases, the public HTTPS, DNS and identity
+# probes) may run. Default: false (they skip in "local" mode and fail in the other modes).
+# network = false
+
+# The Playwright browser tests of the console may run (Chromium installed with
+# "cd console && npx playwright install chromium"). Default: false.
+# browser = false
+
+[services]
+# Admin URL of the dedicated PostgreSQL maintenance database (never the "postgres" database).
+# Unset: every test that needs PostgreSQL fails. Also used by xtask db-reset and sqlx-prepare.
+# pg_admin_url = "postgres:///litellm_rust_test?host=/tmp&port=5432&user=litellm_rust"
+
+# Single-node Redis URL. Unset: every test that needs Redis fails.
+# redis_url = "redis://127.0.0.1:6379"
+
+[drills]
+# Directory of pg_dump and pg_restore of the test server's major version, for the dump and
+# restore drills. Unset: the programs are taken from PATH.
+# pg_client_bin_dir = "/opt/homebrew/opt/postgresql@16/bin"
+
+[live]
+# The values of the live tests by name: credentials, endpoints, models and switches of the live,
+# recorded and drill cases (the names in the tables of ENVIRONMENT.md, for example the Redis
+# Cluster node list of the cluster cases). A test whose names are not all here is skipped in
+# "local" mode and fails in "release" and "record" mode. Files hold the larger secrets; the
+# entries name those files.
+# LITELLM_TEST_REDIS_CLUSTER_URLS = "redis://127.0.0.1:7000,redis://127.0.0.1:7001,redis://127.0.0.1:7002"
+# LITELLM_TEST_OPENAI_API_KEY = "sk-..."
+# LITELLM_TEST_KEYCLOAK_URL = "http://127.0.0.1:8180"
+
+# Vault live cases (infra_secrets::live_vault_cyberark::vault_*) against a local OpenBao dev server
+# (ruling 256). The tests never start it, as with PostgreSQL and Redis: start it yourself, seed it,
+# then set these keys; without them the cases skip in "local" mode. The dev root token is a local
+# value: keep it only in your ignored test-env.toml. Steps: tests/test_suite/ENVIRONMENT.md,
+# "Vault live cases (OpenBao)".
+# LITELLM_TEST_VAULT_ADDR = "http://127.0.0.1:8200"
+# LITELLM_TEST_VAULT_TOKEN = "<the -dev-root-token-id you started bao with>"
+# LITELLM_TEST_VAULT_MOUNT = "secret"
+# LITELLM_TEST_VAULT_PATH = "litellm-test"
+# LITELLM_TEST_VAULT_FIELD = "password"
+# LITELLM_TEST_VAULT_EXPECTED = "<the value you wrote to that field>"
+# LITELLM_TEST_VAULT_ROLE_ID = "<role_id of the litellm-test AppRole>"
+# LITELLM_TEST_VAULT_SECRET_ID = "<a secret_id of that role>"

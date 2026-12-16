@@ -50,8 +50,6 @@ pub enum PromptError {
     TemplateRejected { line: Option<usize> },
     #[error("only an inline or dotprompt prompt takes its versions from the API")]
     SourceNotAuthored,
-    #[error("this kind of source is not available")]
-    SourceKindNotSupported,
     #[error("{0}")]
     InvalidSource(SourceInvalid),
     #[error("a credential is not available to this prompt")]
@@ -76,6 +74,15 @@ pub enum PromptError {
     NoMessages,
     #[error("the service is unavailable")]
     Unavailable,
+}
+
+impl PromptError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`PromptError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> PromptError {
+        litellm_ports::cause::report("prompts", litellm_ports::cause::Severity::Transient, cause);
+        PromptError::Unavailable
+    }
 }
 
 impl From<PromptRepoError> for PromptError {
@@ -476,13 +483,8 @@ where
         if !valid_name(&request.name) {
             return Err(PromptError::InvalidName);
         }
-        let config =
-            SourceConfig::from_value(request.source_kind, &request.config).map_err(|reason| {
-                match reason {
-                    SourceInvalid::NotExternal => PromptError::SourceKindNotSupported,
-                    other => PromptError::InvalidSource(other),
-                }
-            })?;
+        let config = SourceConfig::from_value(request.source_kind, &request.config)
+            .map_err(PromptError::InvalidSource)?;
         let refs_valid = request.tracked_refs.len() <= TRACKED_REFS_MAX
             && request
                 .tracked_refs
@@ -500,7 +502,7 @@ where
                 .credentials
                 .owner(credential)
                 .await
-                .map_err(|_| PromptError::Unavailable)?
+                .map_err(|e| PromptError::from_cause(&e))?
                 .is_some_and(|owner| owner.user.is_none() && owner.org == request.owner_org);
             if !usable {
                 return Err(PromptError::CredentialUnavailable);

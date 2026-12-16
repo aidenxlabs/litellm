@@ -152,7 +152,7 @@ async fn create<Au: AdminAuthority, P: PluginFlows>(
     };
     match st.service.create(&caller.actor, &idem, draft).await? {
         Created::New(row) => Ok(with_etag(created(&plugin_json(&row)), row.version)),
-        Created::Replay(original) => Ok(ok(&original)),
+        Created::Replay(row) => Ok(with_etag(ok(&plugin_json(&row)), row.version)),
     }
 }
 

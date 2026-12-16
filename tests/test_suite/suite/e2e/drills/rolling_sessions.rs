@@ -32,8 +32,8 @@ use litellm_ports::config::ConfigScope;
 use litellm_test_suite::mcp_client::{McpSession, McpTestClient, Opened, Transport};
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::sql_checks::backlog;
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
-use serial_test::serial;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -146,8 +146,8 @@ async fn wait_for_spend_events(gateway: &Gateway, expected: i64) {
 /// settled once on its usage, the window armed for the next turn settles at zero, and no operation
 /// is reserved or dispatched afterwards.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_ends_a_realtime_session_and_settles_its_turn_once() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let ws = WsUpstream::start().await;
     let mut gateway = Gateway::open_seeded_configured(
         "e2e_drills_rolling_realtime",
@@ -334,8 +334,8 @@ fn mcp_client(server: &ServerProcess, key: &str) -> McpTestClient {
 /// event id and no event id repeats. A replacement then serves the session, and so does the last
 /// instance after the second one has left.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_resumes_an_mcp_stream_on_another_instance_without_duplicates() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(Duration::ZERO).await;
     let mut gateway = Gateway::open_configured(
         "e2e_drills_rolling_mcp",
@@ -501,8 +501,8 @@ async fn job_state(gateway: &Gateway) -> String {
 /// original instances are replaced, then polled to completion by the replacement. It finishes
 /// once: one settlement, and nothing more happens after the finish.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_keeps_an_async_job_and_finishes_it_once() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let video = VideoUpstream::start().await;
     // A video deployment declares how a failed job is billed and has no default (user ruling 76):
     // the seed's one deployment, its last table, states it.
@@ -571,7 +571,10 @@ async fn rolling_restart_keeps_an_async_job_and_finishes_it_once() {
     let polls = video.state.polls.load(Ordering::SeqCst);
     assert!(polls >= 1, "the provider was never polled");
 
-    tokio::time::sleep(QUIET_AFTER_FINISH).await;
+    wait::holds_for("no poll of the finished job", QUIET_AFTER_FINISH, || {
+        std::future::ready(video.state.polls.load(Ordering::SeqCst) == polls)
+    })
+    .await;
     assert_eq!(
         video.state.polls.load(Ordering::SeqCst),
         polls,

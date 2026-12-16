@@ -3,7 +3,6 @@
 use litellm_infra_postgres::schema::verify_schema;
 use litellm_test_suite::pg::TestDb;
 use litellm_test_suite::server::{free_port, run};
-use serial_test::serial;
 
 use super::{Fixture, STARTUP, set};
 
@@ -19,8 +18,8 @@ fn empty_fixture(case: &str) -> Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cli_exits_0_on_empty_and_on_repeat_2_on_foreign_4_on_unreachable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = empty_fixture("db_init_codes");
     let (code, output) = init_code(&fx, "db_init_codes_first").await;
     assert_eq!(code, Some(0), "{output}");
@@ -57,8 +56,8 @@ async fn cli_exits_0_on_empty_and_on_repeat_2_on_foreign_4_on_unreachable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn config_flag_is_accepted_after_the_subcommand() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = empty_fixture("db_init_flag");
     let mut first = fx.spawn("db_init_flag_before", &fx.config(), &["db", "init"]);
     let status = first.wait_exit(STARTUP).await.unwrap();
@@ -74,8 +73,8 @@ async fn config_flag_is_accepted_after_the_subcommand() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn needs_the_full_config_and_its_resolvable_secrets() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = empty_fixture("db_init_full_config");
     // A secret reference whose file does not exist: the same resolution as startup (exit 4).
     let mut unresolved = fx.config();

@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "evidence",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "billing_resolutions",
+            "name": "evidence"
+          }
+        }
       }
     ],
     "parameters": {

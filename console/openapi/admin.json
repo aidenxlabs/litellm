@@ -46,6 +46,17 @@
         ],
         "summary": "access-groups: create",
         "operationId": "post_admin_v1_access_groups",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -635,6 +646,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1469,7 +1489,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AlertSilenceViewData"
+                  "$ref": "#/components/schemas/AlertSilenceViewDataPage"
                 }
               }
             }
@@ -4559,6 +4579,20 @@
           "pricing"
         ],
         "operationId": "cost_adjustments_create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers the first adjustment",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4590,6 +4624,7 @@
             }
           },
           "422": {
+            "description": "idempotency_mismatch or validation_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -5802,6 +5837,17 @@
         ],
         "summary": "end-users: create",
         "operationId": "post_admin_v1_end_users",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -6193,6 +6239,17 @@
         ],
         "summary": "grants: create",
         "operationId": "post_admin_v1_grants",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7505,6 +7562,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -8974,6 +9040,45 @@
       }
     },
     "/admin/v1/jwt-key-mappings/{id}": {
+      "get": {
+        "tags": [
+          "jwt-key-mappings"
+        ],
+        "summary": "jwt-key-mappings: get jwt mapping",
+        "operationId": "get_admin_v1_jwt_key_mappings_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JwtKeyMappingView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "jwt-key-mappings"
@@ -10020,6 +10125,17 @@
         ],
         "summary": "limit-policy-templates: create",
         "operationId": "post_admin_v1_limit_policy_templates",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10379,6 +10495,17 @@
         ],
         "summary": "mcp-grants: create grant",
         "operationId": "post_admin_v1_mcp_grants",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10483,6 +10610,17 @@
         ],
         "summary": "mcp-openapi-specs: create spec",
         "operationId": "post_admin_v1_mcp_openapi_specs",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10991,6 +11129,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -11570,6 +11717,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -11733,6 +11889,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -11874,7 +12039,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/McpUserCredentialList"
+                  "$ref": "#/components/schemas/McpUserCredentialViewPage"
                 }
               }
             }
@@ -12342,6 +12507,17 @@
         ],
         "summary": "mcp-stdio-specs: create spec",
         "operationId": "post_admin_v1_mcp_stdio_specs",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12617,6 +12793,17 @@
         ],
         "summary": "mcp-toolsets: create toolset",
         "operationId": "post_admin_v1_mcp_toolsets",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12816,6 +13003,20 @@
           "me"
         ],
         "operationId": "cli_login_key",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12838,6 +13039,26 @@
             }
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "secret_already_issued, with the key id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "idempotency_mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -13289,6 +13510,20 @@
           "me"
         ],
         "operationId": "playground_key",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13311,6 +13546,26 @@
             }
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "secret_already_issued, with the key id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "idempotency_mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -14490,6 +14745,71 @@
         }
       }
     },
+    "/admin/v1/oauth-clients": {
+      "get": {
+        "tags": [
+          "oauth-clients"
+        ],
+        "summary": "oauth-clients: list oauth grants",
+        "operationId": "get_admin_v1_oauth_clients",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OauthGrantsReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/oauth-clients/{grant_id}": {
+      "delete": {
+        "tags": [
+          "oauth-clients"
+        ],
+        "summary": "oauth-clients: revoke oauth grant",
+        "operationId": "delete_admin_v1_oauth_clients_grant_id",
+        "parameters": [
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/openapi.json": {
       "get": {
         "tags": [
@@ -14558,6 +14878,17 @@
         ],
         "summary": "org-email-domains: open claim",
         "operationId": "post_admin_v1_org_email_domains",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -15337,6 +15668,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -17008,6 +17348,17 @@
         ],
         "summary": "policy-attachments: create attachment",
         "operationId": "post_admin_v1_policy_attachments",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -17524,6 +17875,20 @@
           "pricing"
         ],
         "operationId": "price_overrides_create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers the first revision",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -17555,6 +17920,7 @@
             }
           },
           "422": {
+            "description": "idempotency_mismatch or validation_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -18629,6 +18995,17 @@
         ],
         "summary": "provider-budgets: create budget",
         "operationId": "post_admin_v1_provider_budgets",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -18836,6 +19213,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers as the first and writes nothing",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -18887,6 +19276,7 @@
             }
           },
           "422": {
+            "description": "idempotency_mismatch or validation_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -20052,6 +20442,17 @@
         ],
         "summary": "sandbox-profiles: create profile",
         "operationId": "post_admin_v1_sandbox_profiles",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -20271,6 +20672,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -20385,6 +20795,17 @@
         ],
         "summary": "sandbox-tools: create tool",
         "operationId": "post_admin_v1_sandbox_tools",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -20586,6 +21007,17 @@
         ],
         "summary": "search-tools: create tool",
         "operationId": "post_admin_v1_search_tools",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -20867,6 +21299,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -21022,6 +21463,17 @@
         ],
         "summary": "service-accounts: create",
         "operationId": "post_admin_v1_service_accounts",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -21355,7 +21807,7 @@
           {
             "name": "namespace",
             "in": "path",
-            "description": "pricing, routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub",
+            "description": "routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub",
             "required": true,
             "schema": {
               "type": "string"
@@ -21554,6 +22006,20 @@
           "shadow-evals"
         ],
         "operationId": "shadow_evals_start",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of the same request answers the first job",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -21594,6 +22060,7 @@
             }
           },
           "422": {
+            "description": "idempotency_mismatch or validation_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -22805,6 +23272,17 @@
         ],
         "summary": "tags: create",
         "operationId": "post_admin_v1_tags",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -23348,6 +23826,15 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -23601,6 +24088,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -24352,6 +24848,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -25187,6 +25692,17 @@
         ],
         "summary": "users: create",
         "operationId": "post_admin_v1_users",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -25228,6 +25744,17 @@
         ],
         "summary": "users: bulk create",
         "operationId": "post_admin_v1_users_bulk_create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -25821,6 +26348,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 bytes; a retry of a finished ingest answers its reply without ingesting or billing again",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -25864,6 +26403,17 @@
             }
           },
           "409": {
+            "description": "idempotency_in_progress, or a state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "idempotency_mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -26683,7 +27233,9 @@
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "format": "password",
+            "description": "The kill switch; its header, query and body values are masked on read."
           },
           "limit_policy": {
             "type": [
@@ -26718,7 +27270,8 @@
           "static_headers": {
             "type": "object",
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "format": "password"
             },
             "propertyNames": {
               "type": "string"
@@ -27690,10 +28243,11 @@
           }
         }
       },
-      "AlertSilenceViewData": {
+      "AlertSilenceViewDataPage": {
         "type": "object",
         "required": [
-          "data"
+          "data",
+          "next_cursor"
         ],
         "properties": {
           "data": {
@@ -27701,6 +28255,12 @@
             "items": {
               "$ref": "#/components/schemas/AlertSilenceView"
             }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -28145,7 +28705,8 @@
             "type": "string"
           },
           "password": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         },
         "additionalProperties": false
@@ -28345,6 +28906,10 @@
                 "type": "null"
               }
             ]
+          },
+          "system_messages_first": {
+            "type": "boolean",
+            "description": "Move the system and developer messages before the others on chat requests sent to an\n`openai` or `azure` deployment, keeping their order."
           },
           "ttl_s": {
             "type": "integer",
@@ -28735,7 +29300,8 @@
             }
           },
           "secret": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -29157,6 +29723,13 @@
               "type": "string"
             }
           },
+          "enforced_params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The body parameters every inference request through the key must carry, on top of its\nteam's: `name` or `name.field`. A non-empty list needs the `enforced_params` license."
+          },
           "expires_at": {
             "type": [
               "string",
@@ -29292,6 +29865,7 @@
           },
           "payload": {
             "type": "object",
+            "format": "password",
             "description": "The JSON document of the kind; accepted here and never returned."
           }
         },
@@ -29311,6 +29885,7 @@
               "object",
               "null"
             ],
+            "format": "password",
             "description": "Replaces the payload; write-only."
           }
         },
@@ -29689,7 +30264,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "endpoint": {
             "type": "object"
@@ -30700,6 +31276,12 @@
       "FallbackChainsBody": {
         "type": "object",
         "properties": {
+          "budget": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "content_policy": {
             "type": "array",
             "items": {
@@ -30752,9 +31334,17 @@
           "general",
           "context_window",
           "content_policy",
+          "budget",
           "version"
         ],
         "properties": {
+          "budget": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The budget chain: tried when a budget on this group refuses the first admission."
+          },
           "content_policy": {
             "type": "array",
             "items": {
@@ -32644,7 +33234,8 @@
             "type": "string"
           },
           "secret": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -33105,6 +33696,7 @@
           "allowed_models",
           "allowed_tags",
           "default_tags",
+          "enforced_params",
           "origin",
           "version",
           "deleted"
@@ -33138,6 +33730,16 @@
               "type": "string"
             }
           },
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The vector stores the key may address; null is unrestricted."
+          },
           "default_tags": {
             "type": "array",
             "items": {
@@ -33146,6 +33748,13 @@
           },
           "deleted": {
             "type": "boolean"
+          },
+          "enforced_params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The body parameters every inference request through the key must carry, on top of its\nteam's."
           },
           "expires_at": {
             "type": [
@@ -34521,7 +35130,8 @@
         ],
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         },
         "additionalProperties": false
@@ -34969,7 +35579,7 @@
               "string",
               "null"
             ],
-            "description": "The server's default per-call price as a decimal string, so no precision is lost (Python\n`mcp_server_cost_info.default_cost_per_query`): its `*` price row, the price of every tool\nwithout its own row. A create, submission, import or draft save must state it (`\"0\"` for a\nfree server, user ruling 2026-12-06, ruling 108); an update that leaves it out keeps the\nprice there is."
+            "description": "The server's default per-call price as a decimal string, so no precision is lost (Python\n`mcp_server_cost_info.default_cost_per_query`): its `*` price row, the price of every tool\nwithout its own row. A create, submission, import or draft save must state it (`\"0\"` for a\nfree server, coordinator ruling 108); an update that leaves it out keeps the\nprice there is."
           },
           "forward_headers": {
             "type": "array",
@@ -35035,7 +35645,8 @@
           "static_headers": {
             "type": "object",
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "format": "password"
             },
             "propertyNames": {
               "type": "string"
@@ -35194,7 +35805,7 @@
           },
           "price_unstated": {
             "type": "boolean",
-            "description": "True for a server stored before every server had to state a default price (user ruling\n2026-12-06, ruling 108): a call of a tool without its own price row is refused with\n`price_missing` until an update or a `*` tool price states one."
+            "description": "True for a server stored before every server had to state a default price (coordinator\nruling 108): a call of a tool without its own price row is refused with\n`price_missing` until an update or a `*` tool price states one."
           },
           "protocol_version": {
             "type": "string"
@@ -35706,20 +36317,6 @@
           }
         }
       },
-      "McpUserCredentialList": {
-        "type": "object",
-        "required": [
-          "items"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/McpUserCredentialView"
-            }
-          }
-        }
-      },
       "McpUserCredentialView": {
         "type": "object",
         "description": "The credential of one user for a server, as an administrator sees it.",
@@ -35754,6 +36351,27 @@
           },
           "user_id": {
             "type": "string"
+          }
+        }
+      },
+      "McpUserCredentialViewPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpUserCredentialView"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -35807,7 +36425,8 @@
           "values": {
             "type": "object",
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "format": "password"
             },
             "propertyNames": {
               "type": "string"
@@ -36679,6 +37298,55 @@
           }
         }
       },
+      "OauthGrantView": {
+        "type": "object",
+        "description": "One grant family: which client a user authorized, of which kind (`mcp`, `cli` or `proxy_api`), for which\nscopes, and whether it is revoked.",
+        "required": [
+          "id",
+          "client_id",
+          "kind",
+          "scopes",
+          "created_at",
+          "revoked"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OauthGrantsReply": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OauthGrantView"
+            }
+          }
+        }
+      },
       "OpenapiCatalogEntryView": {
         "type": "object",
         "description": "An entry of the built-in catalog of OpenAPI specs.",
@@ -36806,6 +37474,12 @@
       "OrgPatchBody": {
         "type": "object",
         "properties": {
+          "agent_access_default_deny": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "allowed_models": {
             "type": [
               "array",
@@ -36848,6 +37522,12 @@
               "string",
               "null"
             ]
+          },
+          "vector_store_deny_by_default": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -36886,9 +37566,15 @@
           "allowed_models",
           "end_user_auto_create",
           "end_user_cap",
-          "blocked_end_users"
+          "blocked_end_users",
+          "agent_access_default_deny",
+          "vector_store_deny_by_default"
         ],
         "properties": {
+          "agent_access_default_deny": {
+            "type": "boolean",
+            "description": "A caller whose key and team leave agents unrestricted reaches none (ruling 152)."
+          },
           "allowed_models": {
             "type": "array",
             "items": {
@@ -36913,6 +37599,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "vector_store_deny_by_default": {
+            "type": "boolean",
+            "description": "A caller whose key, team and user leave vector stores unrestricted reaches none (ruling\n157)."
           },
           "version": {
             "type": "integer",
@@ -37145,10 +37835,12 @@
         ],
         "properties": {
           "current_password": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           },
           "new_password": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         },
         "additionalProperties": false
@@ -37255,6 +37947,16 @@
               "type": "string"
             }
           },
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Absent: unchanged; null: no restriction; a list of vector store ids: the stores the key may\naddress."
+          },
           "default_tags": {
             "type": [
               "array",
@@ -37278,6 +37980,16 @@
               "boolean",
               "null"
             ]
+          },
+          "enforced_params": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Absent: unchanged; a list (empty requires none): the body parameters the key requires. A\nnon-empty list needs the `enforced_params` license."
           },
           "name": {
             "type": [
@@ -37397,7 +38109,8 @@
             "type": "string"
           },
           "secret": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -40865,7 +41578,6 @@
           "allowed_harnesses",
           "price_per_second",
           "price_per_session",
-          "price_unstated",
           "created_at",
           "updated_at",
           "version"
@@ -40955,10 +41667,6 @@
           },
           "price_per_session": {
             "type": "string"
-          },
-          "price_unstated": {
-            "type": "boolean",
-            "description": "The profile was written before prices were required and bills 0 until it is repriced."
           },
           "updated_at": {
             "type": "string"
@@ -41277,7 +41985,8 @@
             "type": "string"
           },
           "token": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -43901,6 +44610,8 @@
           "allowed_tags",
           "default_tags",
           "end_user_sources",
+          "end_user_required",
+          "enforced_params",
           "joinable",
           "policies",
           "allowed_prompts",
@@ -43961,6 +44672,16 @@
               "type": "string"
             }
           },
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The vector stores the team's callers may address; null is unrestricted."
+          },
           "blocked": {
             "type": "boolean"
           },
@@ -43976,17 +44697,37 @@
           "disable_global_guardrails": {
             "type": "boolean"
           },
+          "end_user_required": {
+            "type": "boolean",
+            "description": "A request must carry an end user through one of the sources (ruling 152)."
+          },
           "end_user_sources": {
             "type": "array",
             "items": {
               "type": "string"
             }
           },
+          "enforced_params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Body parameters every inference request must carry (ruling 152)."
+          },
           "id": {
             "type": "string"
           },
           "joinable": {
             "type": "boolean"
+          },
+          "member_key_max_duration_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The longest lifetime a member's key of the team may have, in seconds; null is no team cap\n(ruling 262).",
+            "minimum": 0
           },
           "model_aliases": {
             "type": "object"
@@ -44142,6 +44883,16 @@
               "type": "string"
             }
           },
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Absent: unchanged; null: no restriction; a list of vector store ids: the stores the team's\ncallers may address."
+          },
           "blocked": {
             "type": [
               "boolean",
@@ -44163,7 +44914,22 @@
               "null"
             ]
           },
+          "end_user_required": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "end_user_sources": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "enforced_params": {
             "type": [
               "array",
               "null"
@@ -44177,6 +44943,15 @@
               "boolean",
               "null"
             ]
+          },
+          "member_key_max_duration_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent: unchanged; null: no team cap; a positive number of seconds: the longest lifetime a\nmember's key of the team may have (ruling 262). Alone in a patch it needs `keys:write` at\nthe team, so a team admin may set it; setting or raising it needs `key_duration_policy`.",
+            "minimum": 0
           },
           "model_aliases": {
             "type": [
@@ -45017,6 +45792,16 @@
       "UserPatchBody": {
         "type": "object",
         "properties": {
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Absent: unchanged; null: no restriction; a list of vector store ids: the stores the user's\ncalls may address (platform administrators only)."
+          },
           "display_name": {
             "type": [
               "string",
@@ -45060,6 +45845,16 @@
           "version"
         ],
         "properties": {
+          "allowed_vector_stores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The vector stores the user's calls may address; null is unrestricted."
+          },
           "display_name": {
             "type": [
               "string",

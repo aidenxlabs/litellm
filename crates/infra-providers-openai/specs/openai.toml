@@ -1,6 +1,27 @@
 # OpenAI (design section 7.3.8 row 1, cost-bound matrix rows "openai . chat / resp / tc / emb",
 # evidence O1 to O11 of the matrix, checked 2026-11-02; O1 = chat create reference, O2 = responses
 # create reference, O3 = completions create reference, O4 = embeddings create reference).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12):
+# https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create:
+# max_completion_tokens "An upper bound for the number of tokens that can be generated for a completion,
+# including visible output tokens and reasoning tokens"; finish_reason "length if the maximum number of
+# tokens specified in the request was reached". https://developers.openai.com/api/reference/resources/completions/methods/create:
+# finish_reason "length if the maximum number of tokens specified in the request was reached".
+# https://developers.openai.com/api/docs/guides/reasoning: "you can limit the total number of tokens the
+# model generates, including reasoning tokens, visible output tokens, and non-visible formatting tokens,
+# by using the max_output_tokens parameter" and "If the generated tokens reach the context window limit
+# or the max_output_tokens value you've set, you'll receive a response with a status of incomplete and
+# incomplete_details with reason set to max_output_tokens." All three caps stay enforced, reasoning in
+# them. proven_zero: https://developers.openai.com/api/docs/guides/error-codes gives causes only, no
+# "not billed" text; the value follows the design §7.3.8 "rejected before execution 4xx" rule
+# (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Sources read 2026-12-12: https://raw.githubusercontent.com/openai/openai-python/main/README.md
+# ("Error codes are as follows": 400 BadRequestError, 401 AuthenticationError, 403 PermissionDeniedError, 404
+# NotFoundError, 429 RateLimitError) and https://developers.openai.com/api/docs/guides/error-codes: "BadRequestError
+# Cause: Your request was malformed or missing some required parameters"; "AuthenticationError Cause: Your API key or
+# token was invalid, expired, or revoked."; "PermissionDeniedError Cause: You don’t have access to the requested
+# resource."; "NotFoundError Cause: Requested resource does not exist."; "429 - Rate limit reached for requests Cause:
+# You are sending requests too quickly." (the families adapter adds 409 and 422 from the same pages).
 schema_version = 1
 id = "openai"
 display_name = "OpenAI"

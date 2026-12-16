@@ -5,7 +5,7 @@ use jiff::civil::Date;
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_domain::limits::{LimitScope, ScopeKind};
 use litellm_domain::resource::ResourceKind;
-use litellm_ports::limits::AuthFailureScope;
+use litellm_ports::limits::{AuthFailureScope, FixedWindowScope};
 
 use crate::keys::KeySpace;
 
@@ -71,8 +71,9 @@ fn resource_tag(kind: ResourceKind) -> &'static str {
     }
 }
 
-/// `authfail:{ip:<ip>}`, `authfail_prefix:{prefix:<prefix8>}` (D35) or `eventlog:{ip:<ip>}`, a
-/// windowed counter hash.
+/// `authfail:{ip:<ip>}`, `authfail_prefix:{prefix:<prefix8>}` (D35), or the per-address counter of an
+/// unauthenticated route (`eventlog`, `ptanon`, `skillsanon`, `oauthanon`, `oauthdcr`), a windowed
+/// counter hash. `<ip>` is the [`litellm_ports::limits::IpBucket`]: an IPv4 address or an IPv6 /64.
 pub fn auth_failure_key(space: &KeySpace, scope: &AuthFailureScope) -> String {
     match scope {
         AuthFailureScope::Ip(ip) => space.scoped("authfail", "ip", &ip.to_string(), &[]),
@@ -84,9 +85,28 @@ pub fn auth_failure_key(space: &KeySpace, scope: &AuthFailureScope) -> String {
         }
         AuthFailureScope::PassthroughIp(ip) => space.scoped("ptanon", "ip", &ip.to_string(), &[]),
         AuthFailureScope::SkillsIp(ip) => space.scoped("skillsanon", "ip", &ip.to_string(), &[]),
+        AuthFailureScope::OAuthIp(ip) => space.scoped("oauthanon", "ip", &ip.to_string(), &[]),
+        AuthFailureScope::OAuthRegisterIp(ip) => {
+            space.scoped("oauthdcr", "ip", &ip.to_string(), &[])
+        }
         AuthFailureScope::AdminPrincipal { principal, class } => {
             let id: String = principal.iter().map(|b| format!("{b:02x}")).collect();
             space.scoped("adminrl", class.name(), &id, &[])
+        }
+    }
+}
+
+/// `fileup:{caller:<caller>}:<window>` and `filedl:{caller:<caller>}:<file>:<window>`: the count of
+/// one fixed window of a file use limit (ruling 182); the window index makes every window a key of
+/// its own, which expires when the window ends.
+pub fn fixed_window_key(space: &KeySpace, scope: &FixedWindowScope, window: u64) -> String {
+    let window = window.to_string();
+    match scope {
+        FixedWindowScope::BatchFileUploads { caller } => {
+            space.scoped("fileup", "caller", caller, &[&window])
+        }
+        FixedWindowScope::FileDownloads { caller, file } => {
+            space.scoped("filedl", "caller", caller, &[file, &window])
         }
     }
 }

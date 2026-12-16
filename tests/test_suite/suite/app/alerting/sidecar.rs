@@ -170,6 +170,72 @@ async fn redis_down_dedups_per_instance_only() {
     .await;
 }
 
+/// Redis that takes the claim and never answers: stuck, not down.
+struct StuckClaims;
+
+impl SidecarClaims for StuckClaims {
+    fn claim<'a>(
+        &'a self,
+        _class: &'a str,
+        _window: i64,
+        _ttl: Duration,
+    ) -> BoxFuture<'a, Result<bool, ClaimError>> {
+        Box::pin(futures_util::future::pending())
+    }
+}
+
+/// What the failing path does is `observe`: it neither touches PostgreSQL nor waits on the
+/// delivery of earlier windows, so a request whose transaction failed is not held up even while
+/// PostgreSQL is gone and a flush is stuck on Redis. Ten times the queue of failures go in within
+/// a fixed bound and the queue stays bounded.
+#[tokio::test]
+async fn sidecar_never_blocks_or_slows_the_failing_request() {
+    bounded(async {
+        let (w, channel) = world_with_platform_channel("sidecar_never_blocks").await;
+        let s = sidecar_of(&w, "instance-a", Arc::new(StuckClaims), SIDECAR_QUEUE).await;
+        let (closed, _) = w.db().close_to_new_connections().await.unwrap();
+        s.observe(failure(&w.clock, "settle", "connection refused"));
+        w.clock.advance(120);
+        let mut flush = std::pin::pin!(s.flush());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), flush.as_mut())
+                .await
+                .is_err(),
+            "the flush is parked on the stuck claim"
+        );
+        let started = std::time::Instant::now();
+        let mut slowest = Duration::ZERO;
+        for _ in 0..(SIDECAR_QUEUE * 10) {
+            let one = std::time::Instant::now();
+            s.observe(failure(&w.clock, "settle", "connection refused"));
+            slowest = slowest.max(one.elapsed());
+        }
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "{} failures took {took:?}",
+            SIDECAR_QUEUE * 10
+        );
+        assert!(
+            slowest < Duration::from_millis(50),
+            "one failure waited {slowest:?}"
+        );
+        assert_eq!(s.queued(), SIDECAR_QUEUE);
+        assert_eq!(
+            s.dropped(),
+            u64::try_from(SIDECAR_QUEUE * 9).unwrap(),
+            "the oldest entries made room instead of the caller waiting"
+        );
+        assert!(
+            w.channel.to(channel).is_empty(),
+            "nothing was delivered past the stuck claim"
+        );
+        closed.reopen().await.unwrap();
+        w.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn route_comes_from_the_last_snapshot_when_pg_is_unreachable() {
     bounded(async {
@@ -317,7 +383,11 @@ async fn transaction_errors_are_classified_by_what_they_say_about_the_database()
             ("23505", None),
             ("22012", None),
         ] {
-            let error = w.pool.execute(raise(code).as_str()).await.unwrap_err();
+            let error = w
+                .pool
+                .execute(sqlx::AssertSqlSafe(raise(code)))
+                .await
+                .unwrap_err();
             assert_eq!(failure_class(&error), class, "{code}");
         }
         let (closed, _) = w.db().close_to_new_connections().await.unwrap();

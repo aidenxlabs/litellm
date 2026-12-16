@@ -205,3 +205,59 @@ fn the_cost_term_is_the_same_for_every_candidate_so_quality_alone_orders_them() 
         "the neutral cost adds the same to all, so the best draw still wins"
     );
 }
+
+#[test]
+fn while_a_classified_tier_model_is_unobserved_one_of_those_is_drawn() {
+    let ladder = ladder();
+    let weights = weights(1.0, 0.0);
+    let cold = |model: &str, tier: &str| SoftCandidate {
+        observed: false,
+        ..candidate(model, weak(), tier)
+    };
+    let candidates = [
+        candidate("observed", strong(), "MEDIUM"),
+        cold("cold_a", "MEDIUM"),
+        cold("cold_other_tier", "SIMPLE"),
+        cold("cold_b", "MEDIUM"),
+    ];
+    let input = SoftInput {
+        ladder: &ladder,
+        classified_tier: "MEDIUM",
+        eligible: AdaptiveEligible::All,
+        weights: &weights,
+        tier_distance_penalty: 0.0,
+        hard_floor: None,
+        hard_ceiling: None,
+    };
+    // The first word of SplitMix64(7) is odd, so of the two cold MEDIUM models the second is
+    // drawn; the observed strong model and the cold model of another tier are not considered.
+    let picked = pick(&candidates, &input, &mut SplitMix64(7)).map(|found| found.model.as_str());
+    assert_eq!(picked, Some("cold_b"));
+}
+
+#[test]
+fn eligibility_of_the_classified_tier_only_ignores_a_stronger_model_of_another_tier() {
+    let ladder = ladder();
+    let weights = weights(1.0, 0.0);
+    let candidates = [
+        candidate("lower", strong(), "SIMPLE"),
+        candidate("classified", middling(), "MEDIUM"),
+    ];
+    let input = |eligible| SoftInput {
+        ladder: &ladder,
+        classified_tier: "MEDIUM",
+        eligible,
+        weights: &weights,
+        tier_distance_penalty: 0.0,
+        hard_floor: None,
+        hard_ceiling: None,
+    };
+    let picked = |eligible| {
+        pick(&candidates, &input(eligible), &mut SplitMix64(7)).map(|found| found.model.clone())
+    };
+    assert_eq!(picked(AdaptiveEligible::All).as_deref(), Some("lower"));
+    assert_eq!(
+        picked(AdaptiveEligible::ClassifiedTier).as_deref(),
+        Some("classified")
+    );
+}

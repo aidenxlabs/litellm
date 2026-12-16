@@ -1,4 +1,7 @@
-# Sail (plan P5 follow-up to Task 32). Evidence: litellm/llms/sail/chat/transformation.py and common_utils.py plus openai_like/providers.json (reference gateway, read 2026-11-25, not recorded) for the base https://api.sailresearch.com/v1, the fields Sail rejects (stop, seed, penalties, logit_bias, logprobs, top_logprobs) and the two it accepts beyond them (reasoning_effort, user). The reference turns service_tier into metadata.completion_window to pick speed and price: that translation is not carried, so service_tier and metadata are refused before sending and no request runs in a window the gateway does not price. Responses and messages are not declared.
+# Sail (plan P5 follow-up to Task 32). Evidence: litellm/llms/sail/chat/transformation.py and common_utils.py plus openai_like/providers.json (reference gateway, read 2026-11-25, not recorded) for the base https://api.sailresearch.com/v1, the fields Sail rejects (stop, seed, penalties, logit_bias, logprobs, top_logprobs) and the two it accepts beyond them (reasoning_effort, user). The reference turns service_tier into metadata.completion_window to pick speed and price: that translation is not carried, so service_tier and metadata are refused before sending and no request runs in a window the gateway does not price. Responses and messages are declared below.
+# Responses and Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10356-10359 picks SailResponsesAPIConfig (sail/responses/transformation.py, the providers.json OpenAI-shaped config at {base}/responses with the Bearer key; service_tier is never sent, line 47, and is not declared here, metadata neither, so no request runs in a completion window the gateway does not price); openai_like/providers.json lists /v1/messages for sail, so utils.py:10159-10167 forwards the Anthropic body untranslated through openai_like/messages/transformation.py (Bearer key and anthropic-version 2023-06-01, lines 54-57, at the base with /v1 removed plus /v1/messages, i.e. {base}/messages, lines 105-120). Anthropic metadata is not declared for messages either (it is where Sail reads a completion window). Both are priced from the catalog by their token counts like chat; streamed messages usage is estimated.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://docs.sailresearch.com/api-reference/chat-completions-api/create-a-chat-completion.md, .../responses-api/create-a-response.md, .../messages-api/create-an-anthropic-message.md. Conclusion: no public evidence (2026-12-11). The chat schema lists max_completion_tokens (not max_tokens), the responses schema max_output_tokens and the messages schema a required max_tokens, each with a type and a minimum of 1 but no description of enforcement. output_cap_enforced stays false (矩阵未核实).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.sailresearch.com/api-reference/chat-completions-api/create-a-chat-completion.md, the chat request schema lists max_completion_tokens ("max_completion_tokens: oneOf: - type: integer minimum: 1") and no max_tokens, so the chat cap is sent as max_completion_tokens. No description of enforcement: output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "sail"
 display_name = "Sail Research"
@@ -11,22 +14,46 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+messages = "/messages"
 
 [auth]
 kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
+[auth.messages]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
 [protocols.chat]
 stream = true
 stream_usage = "none"
 
+[protocols.responses]
+stream = true
+
+[protocols.messages]
+stream = true
+stream_usage = "none"
+
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stream", "tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort", "user",
+  "max_completion_tokens", "temperature", "top_p", "n", "stream", "tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort", "user",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "user",
+]
+
+[params.messages]
+supported = ["stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice"]
 
 [usage]
 source = "upstream"

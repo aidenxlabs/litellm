@@ -52,7 +52,9 @@ fn creatable(kind: CredentialKind) -> bool {
 fn service_failure(error: CredentialServiceError) -> AdminFailure {
     match error {
         CredentialServiceError::Validation(
-            e @ (CredentialError::OriginsRequired | CredentialError::InvalidOrigin),
+            e @ (CredentialError::OriginsRequired
+            | CredentialError::InvalidOrigin
+            | CredentialError::WebhookUrlOriginNotAllowed),
         ) => field("allowed_origins", &e.to_string()),
         CredentialServiceError::Validation(e) | CredentialServiceError::Payload(e) => {
             field("payload", &e.to_string())

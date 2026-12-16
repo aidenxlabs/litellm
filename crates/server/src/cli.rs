@@ -44,15 +44,17 @@ pub(crate) enum Command {
         action: DbAction,
     },
     /// Exits 0 when the instance at `server.listen` answers `/health/live` (`--ready`:
-    /// `/health/ready`), 1 otherwise. Reads only the `[server]` table of `--config`.
+    /// `/health/ready`), 1 otherwise. Reads only the `[server]` table of `--config`, whose
+    /// `server.listen` must name a fixed port (port 0 exits 2).
     Healthcheck {
         /// Probe readiness instead of liveness.
         #[arg(long)]
         ready: bool,
     },
     /// Calls `/health/drain` of the instance at `server.listen` with `server.drain_token` of
-    /// `--config` (inline or `secret://env/<VAR>`; a pre-stop hook). Reads only the `[server]`
-    /// table of `--config`.
+    /// `--config` (`secret://env/<VAR>` or `secret://file/<path>`; a pre-stop hook). Reads only
+    /// the `[server]` table of `--config`, whose `server.listen` must name a fixed port (port 0
+    /// exits 2).
     Drain,
     /// Re-applies the key revocations and response deletions the original timeline recorded after
     /// the restore point (JSON lines). Runs only with `billing.maintenance = true`; idempotent.

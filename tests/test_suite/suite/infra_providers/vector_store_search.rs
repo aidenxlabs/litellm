@@ -963,6 +963,34 @@ async fn valkey_address_outside_the_deployment_policy_is_refused_before_connecti
 }
 
 #[tokio::test]
+async fn global_valkey_is_refused_while_an_outbound_proxy_is_set() {
+    let resp = Resp::start(SEARCH_REPLY).await;
+    let proxied = VectorDeps {
+        http: litellm_infra_http::HttpClients::new(litellm_infra_http::HttpConfig {
+            proxy: Some("http://127.0.0.1:9".parse().unwrap()),
+            ..litellm_infra_http::HttpConfig::default()
+        })
+        .unwrap(),
+        ..deps()
+    };
+    let error = search(
+        &ValkeyAdapter::new(&proxied),
+        &target("valkey", &resp.base(), &[]),
+        STORE,
+        json!({"query": "q"}),
+        &password("pw"),
+    )
+    .await
+    .unwrap_err();
+    assert!(!error.sent);
+    assert_eq!(
+        resp.connections.load(Ordering::SeqCst),
+        0,
+        "a gateway-wide Valkey cannot go through the proxy, so it is not dialed"
+    );
+}
+
+#[tokio::test]
 async fn valkey_userinfo_database_path_query_or_other_scheme_endpoints_are_misconfigured() {
     for base in [
         "rediss://user:pw@127.0.0.1:6380",

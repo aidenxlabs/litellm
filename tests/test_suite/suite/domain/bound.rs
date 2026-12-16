@@ -12,7 +12,7 @@ use litellm_domain::cost::meter::{
     CacheReadMode, CacheTtl, Feature, InputUnit, Meter, OutputUnit, TokenKind,
 };
 use litellm_domain::cost::price::Prices;
-use litellm_domain::money::{MoneyError, Quantity};
+use litellm_domain::money::{Money, MoneyError, Quantity};
 use litellm_domain::usage::normalize::UsageError;
 use litellm_domain::usage::{
     GuardrailUnitName, ImageQuality, ImageSize, SearchTier, ServerToolKind, ServiceTier,
@@ -1310,4 +1310,24 @@ fn every_billed_unit_is_refused_as_price_missing_against_an_entry_with_no_price(
         assert_eq!(refused.reason, PRICE_MISSING, "{name}");
     }
     assert_eq!(require(&none, &billed()), Ok(()), "nothing billed");
+}
+
+#[test]
+fn two_phase_bounds_whose_sum_overflows_are_unboundable() {
+    let overflow = Err(Unboundable {
+        unit: "cost",
+        reason: "overflow",
+    });
+    let max_units = UpperBound {
+        units: [(Meter::TEXT_INPUT, Quantity::new(Decimal::MAX).unwrap())]
+            .into_iter()
+            .collect(),
+        ..upper(&[])
+    };
+    assert_eq!(max_units.checked_plus(&max_units), overflow);
+    let max_amount = UpperBound {
+        amount: Money::new(Decimal::MAX),
+        ..upper(&[(Meter::TEXT_INPUT, 1)])
+    };
+    assert_eq!(max_amount.checked_plus(&max_amount), overflow);
 }

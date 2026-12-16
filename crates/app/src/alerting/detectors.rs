@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use litellm_domain::alerting::{AlertType, Level, Tier, hanging_cutoff, outage_tier};
 use litellm_ports::alerting::{
-    AlertWindows, HangingRepo, OpsAlert, OpsAlertWriter, WindowCell, WindowKind,
+    AlertWindows, DetectorSetting, HangingRepo, OpsAlert, OpsAlertWriter, WindowCell, WindowKind,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
@@ -43,6 +43,36 @@ impl Default for DetectorSettings {
             hanging_every: Duration::from_secs(30),
             hanging_after: Duration::from_secs(300),
         }
+    }
+}
+
+impl DetectorSettings {
+    /// The settings the stored detector rows give (design §8.22.6 `alert-detectors`): a
+    /// platform row (no org) of `outage`, `slow` or `hanging` overrides that detector's
+    /// `every_s`, and `hanging` also its `after_s`, in whole seconds; organization rows, values
+    /// that are not whole seconds and keys left out keep the designed defaults.
+    pub fn from_rows(rows: &[DetectorSetting]) -> DetectorSettings {
+        let mut settings = DetectorSettings::default();
+        let seconds = |detector: &str, key: &str| {
+            rows.iter()
+                .find(|row| row.detector == detector && row.org.is_none())
+                .and_then(|row| row.settings.get(key))
+                .and_then(serde_json::Value::as_u64)
+                .map(Duration::from_secs)
+        };
+        if let Some(every) = seconds("outage", "every_s") {
+            settings.outage_every = every;
+        }
+        if let Some(every) = seconds("slow", "every_s") {
+            settings.slow_every = every;
+        }
+        if let Some(every) = seconds("hanging", "every_s") {
+            settings.hanging_every = every;
+        }
+        if let Some(after) = seconds("hanging", "after_s") {
+            settings.hanging_after = after;
+        }
+        settings
     }
 }
 

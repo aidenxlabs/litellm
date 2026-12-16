@@ -14,6 +14,7 @@ use litellm_ports::upload::{
     BodyError, BodyStream, CHUNK_BYTES, FilePart, TEXT_FIELDS_BYTES, UploadError, UploadLimits,
     UploadParser, UploadSource,
 };
+use litellm_test_suite::wait;
 
 const BOUNDARY: &str = "X-TEST-BOUNDARY";
 const MIB: u64 = 1024 * 1024;
@@ -243,9 +244,27 @@ async fn parser_reads_no_further_than_the_channel_holds_while_the_consumer_waits
         .unwrap();
     source.next_text_fields(TEXT_FIELDS_BYTES).await.unwrap();
     let part = source.next_file_part().await.unwrap().unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The parser has filled the channel once its pulled count stays put for 100 ms.
+    let mut last = (0, tokio::time::Instant::now());
+    wait::until(
+        "the parser to stop pulling with nobody consuming",
+        Duration::from_secs(10),
+        || {
+            let now = pulled.load(Ordering::SeqCst);
+            if now != last.0 {
+                last = (now, tokio::time::Instant::now());
+            }
+            std::future::ready(now > 0 && last.1.elapsed() >= Duration::from_millis(100))
+        },
+    )
+    .await;
     let held = pulled.load(Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait::holds_for(
+        "the parser pulling nothing more",
+        Duration::from_millis(300),
+        || std::future::ready(pulled.load(Ordering::SeqCst) == held),
+    )
+    .await;
     assert_eq!(
         held,
         pulled.load(Ordering::SeqCst),
@@ -276,7 +295,12 @@ async fn file_over_limit_ends_the_read_at_the_first_byte_over() {
     let part = source.next_file_part().await.unwrap().unwrap();
     let error = drain(part).await.unwrap_err();
     assert_eq!(error, UploadError::TooLarge { limit_bytes: MIB });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait::until(
+        "the source to be dropped after the limit",
+        Duration::from_secs(10),
+        || std::future::ready(dropped.load(Ordering::SeqCst)),
+    )
+    .await;
     let read = pulled.load(Ordering::SeqCst);
     assert!(
         read <= MIB + 2 * 64 * 1024 + 4096,
@@ -542,5 +566,8 @@ async fn a_truncated_body_never_completes_a_file() {
     let body = encode(&[Part::Text("purpose", "assistants"), file(&[b'a'; 5000])]);
     let cut = body[..body.len() - 400].to_vec();
     let mut source = open(chunks(cut, 512), None, limits()).await.unwrap();
-    assert!(upload(&mut *source).await.is_err());
+    assert_eq!(
+        upload(&mut *source).await.unwrap_err(),
+        UploadError::Malformed
+    );
 }

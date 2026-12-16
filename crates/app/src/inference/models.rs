@@ -12,9 +12,11 @@ use litellm_domain::cost::catalog::{CatalogDocument, CatalogEntry};
 use litellm_domain::cost::meter::{InputUnit, Meter, OutputUnit, TokenKind};
 use litellm_domain::cost::price::{Price, When};
 use litellm_domain::ids::DeploymentId;
+use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::CAPTURE_PLACEHOLDER;
 use litellm_ports::clock::Clock;
 use litellm_ports::config::{DeploymentRow, ModelGroupRow};
+use litellm_ports::health::HealthKey;
 use litellm_ports::models::DiscoveryRepo;
 use litellm_ports::provider::upstream_model_of;
 use rust_decimal::Decimal;
@@ -25,6 +27,7 @@ use crate::auth::{Principal, resolve_requested_model};
 use crate::catalog::{lookup, prices_capture};
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::error::AppError;
+use crate::router::health::HealthView;
 use crate::router::{group_deployments, group_row};
 
 const TOKENS_PER_MTOK: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
@@ -38,13 +41,29 @@ pub struct XLitellm {
     pub supported_endpoints: Vec<String>,
     pub max_input_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
+    #[serde(serialize_with = "price_number")]
     pub input_cost_per_mtok: Option<Decimal>,
+    #[serde(serialize_with = "price_number")]
     pub output_cost_per_mtok: Option<Decimal>,
     pub capabilities: Vec<String>,
     /// The capabilities the catalog states the model does not have; one the catalog does not mention
     /// is in neither list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unsupported_capabilities: Vec<String>,
+}
+
+/// A price as a JSON number, exact to its last digit: the `x_litellm` prices are numbers on the
+/// wire (`litellm_protocol::models::LitellmModelInfo`, §8.27.2), and `Decimal` serializes as a string.
+fn price_number<S: serde::Serializer>(price: &Option<Decimal>, out: S) -> Result<S::Ok, S::Error> {
+    match price {
+        Some(price) => price
+            .normalize()
+            .to_string()
+            .parse::<serde_json::Number>()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(out),
+        None => out.serialize_none(),
+    }
 }
 
 /// One base-tier online rate of the catalog entry.
@@ -123,6 +142,9 @@ pub struct Models<D: DiscoveryRepo> {
     snapshot: SnapshotHandle,
     discovery: Arc<D>,
     clock: Arc<dyn Clock>,
+    /// Set by `[router] model_list_healthy_only`: the listings hide a model every deployment of
+    /// which is cooling down.
+    healthy_only: Option<Arc<HealthView>>,
 }
 
 impl<D: DiscoveryRepo> Models<D> {
@@ -131,12 +153,51 @@ impl<D: DiscoveryRepo> Models<D> {
             snapshot,
             discovery,
             clock,
+            healthy_only: None,
         }
     }
 
+    /// Hides from the listings a model every deployment of which `health` reports cooling down
+    /// for the caller's organization (legacy `general_settings.model_list_healthy_only`). The
+    /// filter is presentation only: a hidden model is still served when asked for.
+    pub fn with_healthy_only(mut self, health: Arc<HealthView>) -> Models<D> {
+        self.healthy_only = Some(health);
+        self
+    }
+
+    /// Whether the healthy-only filter is on and every one of `deployments` is cooling down for
+    /// `p`'s organization (for the `captured` model of a wildcard). It fails open: no deployment,
+    /// a probing deployment, or a health store that cannot answer (the view keeps the last known
+    /// state, healthy when there is none) hides nothing.
+    async fn all_cooling_down(
+        &self,
+        p: &Principal,
+        deployments: &[DeploymentRow],
+        captured: Option<&str>,
+    ) -> bool {
+        let Some(health) = &self.healthy_only else {
+            return false;
+        };
+        if deployments.is_empty() {
+            return false;
+        }
+        for deployment in deployments {
+            let key = HealthKey {
+                deployment: deployment.id,
+                captured: captured.map(str::to_owned),
+                org: Some(p.org),
+            };
+            if !matches!(health.state(&key).await, HealthState::CoolingDown { .. }) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The models `p` may use: its organization's private groups and the granted global groups
-    /// that every `allowed_models` layer of its chain admits. A group whose settings do not load
-    /// is left out; a wildcard group is replaced by the models it serves.
+    /// that every `allowed_models` layer of its chain admits, and its team's model aliases (see
+    /// [`Models::team_aliases`]). A group whose settings do not load is left out; a wildcard group
+    /// is replaced by the models it serves.
     pub async fn list(&self, p: &Principal, expand: bool) -> Result<ModelList, AppError> {
         let snapshot = self.snapshot.load();
         let groups = accessible_groups(&snapshot, p);
@@ -151,25 +212,80 @@ impl<D: DiscoveryRepo> Models<D> {
             .iter()
             .filter_map(|group| Some((*group, group.settings.as_ref()?)))
             .partition(|(group, _)| group.kind != ModelGroupKind::Wildcard);
-        let exact_models = exact.iter().map(|(group, _)| {
+        let mut models = Vec::with_capacity(exact.len());
+        for (group, _) in &exact {
             let deployments = group_deployments(&snapshot, p, group.id);
-            view.model(&group.name, deployments.first(), None)
-        });
-        let wildcard_models = wildcard.iter().flat_map(|(group, settings)| {
+            if self.all_cooling_down(p, &deployments, None).await {
+                continue;
+            }
+            models.push(view.model(&group.name, deployments.first(), None));
+        }
+        for (group, settings) in &wildcard {
             let policy = settings.wildcard.clone().unwrap_or_default();
-            let deployments = group_deployments(&snapshot, p, group.id);
-            expand_wildcard(&view, &group.name, &policy, &deployments, &discovered)
-        });
-        let data: BTreeMap<String, Model> = exact_models
-            .chain(wildcard_models.collect::<Vec<_>>())
-            .fold(BTreeMap::new(), |mut models, model| {
-                models.entry(model.id.clone()).or_insert(model);
-                models
-            });
+            let prefix = group.name.strip_suffix('*').unwrap_or(&group.name);
+            for deployment in group_deployments(&snapshot, p, group.id) {
+                let one = std::slice::from_ref(&deployment);
+                for model in expand_wildcard(&view, &group.name, &policy, one, &discovered) {
+                    let captured = model.id.strip_prefix(prefix);
+                    if self.all_cooling_down(p, one, captured).await {
+                        continue;
+                    }
+                    models.push(model);
+                }
+            }
+        }
+        let mut data: BTreeMap<String, Model> =
+            models
+                .into_iter()
+                .fold(BTreeMap::new(), |mut models, model| {
+                    models.entry(model.id.clone()).or_insert(model);
+                    models
+                });
+        for model in self.team_aliases(&snapshot, p, &view).await {
+            data.insert(model.id.clone(), model);
+        }
         Ok(ModelList {
             object: "list",
             data: data.into_values().collect(),
         })
+    }
+
+    /// The names of `p`'s team model aliases (legacy `use_team_public_model_name`, design §6.3,
+    /// A.3.14), listed beside the group names because both stay requestable: each alias that
+    /// resolves for `p` to a group it may use, with the facts of that group, as [`Models::get`]
+    /// answers the alias. Resolution takes an alias before a group of the same name, so the alias
+    /// entry replaces that group's. A stale or foreign alias, or one whose group is hidden by the
+    /// healthy-only filter, is not listed.
+    async fn team_aliases(
+        &self,
+        snapshot: &Snapshot,
+        p: &Principal,
+        view: &View<'_>,
+    ) -> Vec<Model> {
+        let aliases: Vec<String> = snapshot
+            .orgs
+            .get(&p.org)
+            .and_then(|org| org.teams.iter().find(|team| team.id == p.team))
+            .map(|team| team.model_aliases.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut models = Vec::with_capacity(aliases.len());
+        for alias in aliases {
+            let Some(group) = resolve_requested_model(snapshot, p, &alias)
+                .group()
+                .and_then(|group| group_row(snapshot, p, group))
+            else {
+                continue;
+            };
+            if group.settings.is_none() || group.kind == ModelGroupKind::Wildcard {
+                continue;
+            }
+            let deployments = group_deployments(snapshot, p, group.id);
+            if self.all_cooling_down(p, &deployments, None).await {
+                continue;
+            }
+            models.push(view.model(&alias, deployments.first(), None));
+        }
+        models
     }
 
     /// The model `id` names for `p`. A name `p` may not use and a name that does not exist both
@@ -191,6 +307,12 @@ impl<D: DiscoveryRepo> Models<D> {
         let deployments = group_deployments(&snapshot, p, group.id);
         if let Some(model) = &captured
             && !servable(&snapshot, &deployments, model)
+        {
+            return Err(AppError::ModelNotFound);
+        }
+        if self
+            .all_cooling_down(p, &deployments, captured.as_deref())
+            .await
         {
             return Err(AppError::ModelNotFound);
         }

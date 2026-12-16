@@ -1,4 +1,5 @@
-# fal.ai image generation (plan P5 follow-up to Task 39). Evidence: litellm/llms/fal_ai/image_generation (reference gateway, read 2026-11-27, not recorded). The reference calls the synchronous fal.run host, here the call goes through the queue host: POST https://queue.fal.run/{model} with Authorization Key answers status_url, response_url and cancel_url, the status_url is read until COMPLETED and then the response_url is read for the images. Both URLs must lie in the deployment's own origin and in one origin with the cancel_url, so the key never goes to another host. Only fal-ai/flux/dev, flux/schnell, flux-pro/v1.1 and flux-pro/v1.1-ultra are declared and every other model is refused. The reference's size fallbacks (landscape_4_3, 16:9) and its b64_json answered as a url are refused, and each family takes only the extra fields its model page documents. Images are metered by count at the number asked, a larger answer fails closed, and the result URLs are returned as they are, never fetched. The queue job is not cancelled when the call gives up.
+# fal.ai image generation (plan P5 follow-up to Task 39). Evidence: litellm/llms/fal_ai/image_generation (reference gateway, read 2026-11-27, not recorded). The reference calls the synchronous fal.run host, here the call goes through the queue host: POST https://queue.fal.run/{model} with Authorization Key answers status_url, response_url and cancel_url, the status_url is read until COMPLETED and then the response_url is read for the images. Both URLs must lie in the deployment's own origin and in one origin with the cancel_url, so the key never goes to another host. Only fal-ai/flux/dev, flux/schnell, flux-pro/v1.1 and flux-pro/v1.1-ultra are declared and every other model is refused. The reference's size fallbacks (landscape_4_3, 16:9) and its b64_json answered as a url are refused, and each family takes only the extra fields its model page documents. Images are metered by count at the number asked, a larger answer fails closed, and the result URLs are returned as they are, never fetched. The queue job is not cancelled when the call gives up. Image edit [协调方按推荐裁定 2026-12-07：ruling 153] follows litellm/llms/fal_ai/image_edit (read 2026-12-07, not recorded) through the same queue host and polling: an openai/gpt-image-* model at {model}/edit with image_urls data URLs (n, size, quality, background), fal-ai/flux-lora-depth with one image_url (n, size); a mask and every other model or field are refused. The catalog prices the edit models per output image and states no input image rate, so an edit is refused at admission unless the deployment's price override names one (native fal_ai_image_edit).
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): the spec declares no chat, responses, messages or text completion protocol, so the output cap cells do not apply; its services are bounded by their declared units and [cost_bound] keeps the safe values (the other cells are 矩阵未核实, no source was read for them). Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "fal_ai"
 display_name = "fal.ai"
@@ -11,6 +12,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 image_generations = "/"
+image_edits = "/"
 
 [auth]
 kind = "header"
@@ -41,6 +43,10 @@ file_input = "unbounded"
 [services.images_generate]
 units = "count"
 native = "fal_ai_images"
+
+[services.images_edit]
+units = "count"
+native = "fal_ai_image_edit"
 
 [capabilities]
 tools = false

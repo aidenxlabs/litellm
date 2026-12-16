@@ -226,6 +226,8 @@ async fn quota_exceeded_is_429_with_retry_after_per_org_and_per_user() {
         .await;
     assert_eq!(second.status(), 429);
     assert_eq!(second.headers()["retry-after"], "7");
+    let refused: serde_json::Value = serde_json::from_str(&second.text().await.unwrap()).unwrap();
+    assert_eq!(refused["error"], "quota_exceeded");
     org_rig.stop().await;
 
     let user_rig = RunnerRig::start(
@@ -474,6 +476,26 @@ fn production_config_rejects_local_backend() {
     );
 }
 
+#[test]
+fn config_type_error_never_echoes_value() {
+    const CANARY: &str = "sk-runnerconfigcanary0123456789";
+    let dir = std::path::Path::new("/nonexistent");
+    let development = config_text(&RigOptions::default(), dir, "postgres://x", "127.0.0.1:0");
+    let misplaced = development.replacen(
+        "retry_after_secs = 7",
+        &format!("retry_after_secs = \"{CANARY}\""),
+        1,
+    );
+    assert_ne!(misplaced, development);
+    let error = RunnerConfig::parse(&misplaced).unwrap_err();
+    let ConfigError::Parse(message) = &error else {
+        panic!("a type error is a parse error: {error:?}");
+    };
+    assert!(!message.contains(CANARY), "{message}");
+    assert!(!error.to_string().contains(CANARY), "{error}");
+    assert!(message.contains("invalid type"), "{message}");
+}
+
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
@@ -577,7 +599,7 @@ async fn envelope_with_a_duplicated_name_is_refused() {
 }
 
 #[test]
-fn runner_dependency_closure_holds_only_util_domain_ports_and_protocol_among_workspace_crates() {
+fn runner_dependency_closure_holds_only_the_workspace_crates_design_5_2_allows() {
     let output = std::process::Command::new("cargo")
         .args([
             "metadata",
@@ -615,12 +637,16 @@ fn runner_dependency_closure_holds_only_util_domain_ports_and_protocol_among_wor
             pending.extend(direct(&name));
         }
     }
+    // Design §5.2 ([协调方按推荐裁定 2026-12-07：ruling 147] security re-audit C1-4): the runner
+    // logs through infra-telemetry's redacting layer, which brings infra-http with it.
     let allowed: std::collections::BTreeSet<String> = [
         "litellm-sandbox-runner",
         "litellm-util",
         "litellm-domain",
         "litellm-ports",
         "litellm-protocol",
+        "litellm-infra-telemetry",
+        "litellm-infra-http",
     ]
     .into_iter()
     .map(str::to_owned)

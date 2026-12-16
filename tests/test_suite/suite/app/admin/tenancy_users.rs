@@ -51,6 +51,7 @@ async fn org_admin_cannot_modify_platform_or_multi_org_users() {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -70,6 +71,7 @@ async fn org_admin_cannot_modify_platform_or_multi_org_users() {
                 email: "pa@example.test".into(),
                 platform_role: Some(Role::PlatformAdmin),
             },
+            None,
         )
         .await
         .unwrap();
@@ -83,6 +85,7 @@ async fn org_admin_cannot_modify_platform_or_multi_org_users() {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -206,6 +209,7 @@ async fn last_platform_admin_cannot_be_removed_or_disabled() {
                 email: "second@example.test".into(),
                 platform_role: Some(Role::PlatformAdmin),
             },
+            None,
         )
         .await
         .unwrap();
@@ -223,6 +227,7 @@ async fn bulk_create_is_one_transaction_with_per_item_results() {
         .bulk_create_users(
             &rig.root,
             vec![plain("b1@example.test"), plain("b2@example.test")],
+            None,
         )
         .await
         .unwrap();
@@ -238,6 +243,7 @@ async fn bulk_create_is_one_transaction_with_per_item_results() {
                 plain("b4@example.test"),
                 plain("b1@example.test"),
             ],
+            None,
         )
         .await;
     assert!(matches!(
@@ -256,13 +262,42 @@ async fn bulk_create_is_one_transaction_with_per_item_results() {
     assert_eq!(exists, 0, "nothing of the failed batch was written");
 }
 
+/// A retried bulk create under its `Idempotency-Key` answers the first ids in item order instead
+/// of the conflict its unique emails would give, so nothing was inserted again; another body under
+/// the key is refused (design §8.11, ruling 145 C2).
+#[tokio::test]
+async fn bulk_create_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = rig("users_bulk_create_idempotent").await;
+    let batch = || vec![plain("i1@example.test"), plain("i2@example.test")];
+    let first = rig
+        .users
+        .bulk_create_users(&rig.root, batch(), Some("bulk-1"))
+        .await
+        .unwrap();
+    let replay = rig
+        .users
+        .bulk_create_users(&rig.root, batch(), Some("bulk-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first, "the replay wrote nothing");
+    assert!(matches!(
+        rig.users
+            .bulk_create_users(&rig.root, vec![plain("i3@example.test")], Some("bulk-1"))
+            .await,
+        Err(BulkFailure {
+            index: 0,
+            error: TenancyError::IdempotencyMismatch
+        })
+    ));
+}
+
 #[tokio::test]
 async fn bulk_over_cap_is_rejected_before_any_write() {
     let rig = rig("users_bulk_cap").await;
     let items: Vec<NewUser> = (0..=BULK_MAX)
         .map(|i| plain(&format!("cap{i}@example.test")))
         .collect();
-    let refused = rig.users.bulk_create_users(&rig.root, items).await;
+    let refused = rig.users.bulk_create_users(&rig.root, items, None).await;
     assert!(matches!(
         refused,
         Err(BulkFailure {
@@ -270,7 +305,10 @@ async fn bulk_over_cap_is_rejected_before_any_write() {
             error: TenancyError::Validation(_)
         })
     ));
-    let none = rig.users.bulk_create_users(&rig.root, Vec::new()).await;
+    let none = rig
+        .users
+        .bulk_create_users(&rig.root, Vec::new(), None)
+        .await;
     assert!(matches!(none, Err(BulkFailure { .. })));
     let created = sqlx::query_scalar!(
         r#"SELECT count(*) AS "n!" FROM users WHERE email LIKE 'cap%@example.test'"#
@@ -414,12 +452,12 @@ async fn service_account_writes_stay_inside_the_team_and_the_role_ceiling() {
     };
     let own = rig
         .tenancy
-        .create_service_account(&rig.root, account(rig.team_a, "own-bot"))
+        .create_service_account(&rig.root, account(rig.team_a, "own-bot"), None)
         .await
         .unwrap();
     let foreign = rig
         .tenancy
-        .create_service_account(&rig.root, account(rig.team_b, "foreign-bot"))
+        .create_service_account(&rig.root, account(rig.team_b, "foreign-bot"), None)
         .await
         .unwrap();
     let to_team_admin = ServiceAccountPatch {
@@ -514,6 +552,7 @@ async fn deleting_a_service_account_revokes_its_keys() {
                 name: "bot".into(),
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -546,7 +585,7 @@ async fn creating_a_user_audits_it_once_and_a_refused_duplicate_audits_nothing()
     let rig = rig("users_create_audit").await;
     let user = rig
         .tenancy
-        .create_user(&rig.root, plain("fresh@example.test"))
+        .create_user(&rig.root, plain("fresh@example.test"), None)
         .await
         .unwrap();
     let audits = sqlx::query_scalar!(
@@ -564,11 +603,11 @@ async fn creating_a_user_audits_it_once_and_a_refused_duplicate_audits_nothing()
     .fetch_one(&rig.pool)
     .await
     .unwrap();
-    assert!(
+    assert_eq!(
         rig.tenancy
-            .create_user(&rig.root, plain("fresh@example.test"))
-            .await
-            .is_err(),
+            .create_user(&rig.root, plain("fresh@example.test"), None)
+            .await,
+        Err(TenancyError::Conflict("users_email_live".to_owned())),
         "an email that is already registered is refused"
     );
     let after = sqlx::query_scalar!(
@@ -581,4 +620,74 @@ async fn creating_a_user_audits_it_once_and_a_refused_duplicate_audits_nothing()
         after, before,
         "the audit row is written in the failed insert's transaction"
     );
+}
+
+#[tokio::test]
+async fn user_allowed_vector_stores_is_a_platform_setting() {
+    let rig = rig("users_allowed_vector_stores").await;
+    let boss_user = rig
+        .member("boss@example.test", Role::OrgAdmin, rig.org_a, None)
+        .await;
+    let boss = actor(boss_user, Role::OrgAdmin, RoleScope::Org(rig.org_a));
+    let only_a = rig
+        .member(
+            "only-a@example.test",
+            Role::Member,
+            rig.org_a,
+            Some(rig.team_a),
+        )
+        .await;
+    let store = litellm_domain::managed::ManagedId::generate(
+        litellm_domain::managed::VECTOR_STORE_PREFIX,
+        ulid::Ulid::new(),
+    )
+    .unwrap();
+    let grant = |list: Option<Vec<litellm_domain::managed::ManagedId>>| UserPatch {
+        allowed_vector_stores: Some(list),
+        ..UserPatch::default()
+    };
+    let version = rig.user_version(only_a).await;
+    assert_eq!(
+        rig.users
+            .update_user(&boss, only_a, version, grant(Some(vec![store.clone()])))
+            .await,
+        Err(TenancyError::Forbidden),
+        "a user spans organizations: an organization administrator may not narrow it"
+    );
+    assert_eq!(
+        rig.user_version(only_a).await,
+        version,
+        "nothing was written"
+    );
+    assert_eq!(
+        rig.users
+            .get_user(&rig.root, only_a)
+            .await
+            .unwrap()
+            .allowed_vector_stores,
+        None,
+        "a user is unrestricted by default"
+    );
+    rig.users
+        .update_user(&rig.root, only_a, version, grant(Some(vec![store.clone()])))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.users
+            .get_user(&rig.root, only_a)
+            .await
+            .unwrap()
+            .allowed_vector_stores,
+        Some(vec![store.to_string()])
+    );
+    let version = rig.user_version(only_a).await;
+    let too_many: Vec<_> = (0..=litellm_domain::platform::limits::MAX_ALLOWED_VECTOR_STORES)
+        .map(|_| store.clone())
+        .collect();
+    assert!(matches!(
+        rig.users
+            .update_user(&rig.root, only_a, version, grant(Some(too_many)))
+            .await,
+        Err(TenancyError::Validation(_))
+    ));
 }

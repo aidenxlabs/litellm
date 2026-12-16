@@ -136,6 +136,7 @@ fn legacy_route_mappings_of_the_ledger_groups_name_served_operations() {
         "g22-prompts.toml",
         "g23-tools.toml",
         "g36-finops-exports.toml",
+        "g37-subscription-accounts.toml",
         "g39-callbacks.toml",
     ] {
         let rows = rows(fixture);

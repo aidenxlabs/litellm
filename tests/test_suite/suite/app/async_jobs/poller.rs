@@ -104,6 +104,134 @@ async fn finalize_failure_retries_inside_deadline() {
     .await;
 }
 
+/// The finalize error of an answered batch row without readable usage (ruling 207a).
+fn usage_unreadable() -> litellm_ports::provider::UpstreamError {
+    litellm_ports::provider::UpstreamError {
+        class: litellm_domain::router::UpstreamErrorClass::Server,
+        status: None,
+        provider_code: Some(litellm_ports::provider::BATCH_ROW_USAGE_UNREADABLE.to_owned()),
+        retry_after: None,
+        sent: true,
+    }
+}
+
+/// The audit records and the `job_failed` alerts the poller wrote for `job` under `event`.
+async fn announced(w: &super::World, event: &str, job: &str) -> (i64, i64) {
+    let audits = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = $1 AND target_id = $2"#,
+        event,
+        job
+    )
+    .fetch_one(&w.rig.stack.fx.h.pool)
+    .await
+    .unwrap();
+    let alerts = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM event_outbox
+                WHERE kind = 'ops' AND metadata->'detail'->>'event' = $1
+                  AND metadata->'detail'->>'job' = $2"#,
+        event,
+        job
+    )
+    .fetch_one(&w.rig.stack.fx.h.pool)
+    .await
+    .unwrap();
+    (audits, alerts)
+}
+
+/// Ruling 207a: the first finalize failure on an answered row without readable usage raises one
+/// `job_failed` alert (and its audit record); the retries until the deadline raise none, and the
+/// job then takes the deadline's path to `uncertain`. The deadline overwrites the job's last
+/// error, so a late poll after it that fails alike announces once more, and its retries do not.
+#[tokio::test]
+async fn an_answered_row_without_usage_alerts_once_per_job_across_finalize_retries() {
+    bounded(async {
+        let w = world("jobs_usage_unreadable_alert").await;
+        let owner = w.owner().await;
+        let row = w.create(&owner).await.unwrap();
+        let job = row.job.as_str();
+        *locked(&w.stub.finalize) = Err(usage_unreadable());
+        for _ in 0..3 {
+            w.stub.script([Poll::Terminal(JobTerminal::Completed)]);
+            w.due(&row.job).await;
+            w.pass().await;
+            let stuck = w.row(&row.job).await;
+            assert_eq!(stuck.state, AsyncJobState::Finalizing);
+            assert!(stuck.next_poll_at.is_some(), "it is tried again");
+            assert_eq!(
+                announced(&w, "async_job_usage_unreadable", job).await,
+                (1, 1),
+                "one audit record and one alert for the job, whatever the retries"
+            );
+        }
+        assert_eq!(w.stub.finalizes.load(Ordering::SeqCst), 3);
+        assert_eq!(w.op_state(row.operation).await, "async_pending");
+
+        sqlx::query!(
+            "UPDATE async_jobs SET deadline_at = now() - interval '1 minute' WHERE job_id = $1",
+            row.job.as_str()
+        )
+        .execute(&w.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        w.due(&row.job).await;
+        w.pass().await;
+        assert_eq!(w.row(&row.job).await.state, AsyncJobState::TimedOut);
+        assert_eq!(w.op_state(row.operation).await, "uncertain");
+
+        for _ in 0..2 {
+            w.stub.script([Poll::Terminal(JobTerminal::Completed)]);
+            w.due(&row.job).await;
+            w.pass().await;
+            assert_eq!(w.row(&row.job).await.state, AsyncJobState::TimedOut);
+            let (audits, alerts) = announced(&w, "async_job_usage_unreadable", job).await;
+            assert_eq!(
+                audits, 2,
+                "the late poll announces once after the deadline, its retries do not"
+            );
+            assert!(
+                (1..=2).contains(&alerts),
+                "the alert writer's hourly window may fold the second alert: {alerts}"
+            );
+        }
+        assert_eq!(w.op_state(row.operation).await, "uncertain");
+        w.close().await;
+    })
+    .await;
+}
+
+/// Ruling 207a: a finalize failure that is not an answered row without usage raises no alert,
+/// nor does a provider answer that carries the gateway's code beside an HTTP status.
+#[tokio::test]
+async fn a_finalize_failure_other_than_unreadable_usage_raises_no_alert() {
+    bounded(async {
+        let w = world("jobs_finalize_failure_no_alert").await;
+        let owner = w.owner().await;
+        let row = w.create(&owner).await.unwrap();
+        let forged = litellm_ports::provider::UpstreamError {
+            status: Some(500),
+            ..usage_unreadable()
+        };
+        let malformed = litellm_ports::provider::UpstreamError {
+            provider_code: None,
+            ..usage_unreadable()
+        };
+        for error in [leaky(None, true), malformed, forged] {
+            *locked(&w.stub.finalize) = Err(error);
+            w.stub.script([Poll::Terminal(JobTerminal::Completed)]);
+            w.due(&row.job).await;
+            w.pass().await;
+            assert_eq!(w.row(&row.job).await.state, AsyncJobState::Finalizing);
+        }
+        assert_eq!(w.stub.finalizes.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            announced(&w, "async_job_usage_unreadable", row.job.as_str()).await,
+            (0, 0)
+        );
+        w.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn cancel_keeps_reservation_until_finalize() {
     bounded(async {
@@ -257,6 +385,70 @@ async fn timed_out_job_still_polled_every_6h_and_late_usage_settles_via_submit_e
     .await;
 }
 
+/// Audit B3 (user rulings 39/42): a timed out job whose late result has an answered row with
+/// unreadable usage (`JobCharge::Reserved`) settles at the bound it was admitted with through
+/// the ledger's one settlement at the reservation, never at the readable partial sum.
+#[tokio::test]
+async fn late_usage_with_an_unreadable_row_settles_a_timed_out_job_at_its_admitted_bound() {
+    bounded(async {
+        let w = world("jobs_late_unreadable").await;
+        let owner = w.owner().await;
+        let row = w.create(&owner).await.unwrap();
+        sqlx::query!(
+            "UPDATE async_jobs SET deadline_at = now() - interval '1 minute' WHERE job_id = $1",
+            row.job.as_str()
+        )
+        .execute(&w.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        w.due(&row.job).await;
+        w.pass().await;
+        assert_eq!(w.row(&row.job).await.state, AsyncJobState::TimedOut);
+        assert_eq!(w.op_state(row.operation).await, "uncertain");
+        let admitted = sqlx::query_scalar!(
+            "SELECT upper_bound FROM billing_operations WHERE id = $1",
+            litellm_infra_postgres::ids::to_uuid(row.operation.ulid())
+        )
+        .fetch_one(&w.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        let readable = priced(&w, 10, 10);
+        assert!(
+            readable < admitted,
+            "the readable rows settle below the bound"
+        );
+
+        let mut finalized = completed_usage(10, 10);
+        finalized.charge = Some(litellm_app::jobs::async_jobs::JobCharge::Reserved);
+        *locked(&w.stub.finalize) = Ok(finalized);
+        w.due(&row.job).await;
+        w.stub.script([Poll::Terminal(JobTerminal::Completed)]);
+        w.pass().await;
+        assert_eq!(w.row(&row.job).await.state, AsyncJobState::Finished);
+        assert_eq!(w.op_state(row.operation).await, "settled");
+        assert_eq!(
+            w.settled_amount(row.operation).await,
+            Some(admitted),
+            "the late result settles at the reservation"
+        );
+        let bill_line = sqlx::query!(
+            r#"SELECT price_missing, evidence ->> 'settled_by' AS settled_by,
+                      evidence -> 'reported' ->> 'source' AS source
+                 FROM spend_events WHERE operation_id = $1 AND kind = 'usage'"#,
+            litellm_infra_postgres::ids::to_uuid(row.operation.ulid())
+        )
+        .fetch_one(&w.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (bill_line.price_missing, bill_line.settled_by.as_deref()),
+            (false, Some("unreadable_usage_reserved"))
+        );
+        w.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn provider_not_found_marks_lost_and_uncertain() {
     bounded(async {
@@ -386,6 +578,11 @@ async fn poll_metric_counts_each_poll_by_closed_outcome() {
                 && ["running", "terminal", "not_found", "error"].contains(outcome)),
             "labels come from a closed set: {counts:?}"
         );
+        // Only the job whose end settled reports a duration
+        // (`litellm_managed_batch_duration_seconds`, design 8.19.7).
+        let finished = w.metrics.finished();
+        assert_eq!(finished.len(), 1, "{finished:?}");
+        assert_eq!(finished[0].0, "batch");
         w.close().await;
     })
     .await;

@@ -26,7 +26,8 @@ pub struct Asset {
 }
 
 /// Where the built console comes from; `path` is relative to the build root, without a leading
-/// slash (`index.html`, `assets/app.1234.js`).
+/// slash (`index.html`, `assets/app.1234.js`). A lookup may block (a directory source reads
+/// files), so the routes call it on the blocking pool, never on an async worker.
 pub trait AssetSource: Send + Sync + 'static {
     fn get(&self, path: &str) -> Option<Asset>;
 }
@@ -156,7 +157,23 @@ async fn robots() -> Response {
 }
 
 async fn index(State(st): State<Arc<Shared>>, headers: HeaderMap) -> Response {
-    serve(&st, INDEX, &headers, "no-cache")
+    serve(&st, INDEX, &headers, "no-cache").await
+}
+
+/// The asset at `path`, looked up on the blocking pool.
+async fn fetch(st: &Shared, path: &str) -> Result<Option<Asset>, Box<Response>> {
+    let assets = Arc::clone(&st.assets);
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || assets.get(&path))
+        .await
+        .map_err(|failure| {
+            tracing::error!(%failure, "a console asset lookup did not finish");
+            Box::new(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error",
+            ))
+        })
 }
 
 async fn asset(
@@ -171,7 +188,11 @@ async fn asset(
     {
         return error(StatusCode::NOT_FOUND, "not_found", "not found");
     }
-    if let Some(found) = st.assets.get(&path) {
+    let found = match fetch(&st, &path).await {
+        Ok(found) => found,
+        Err(failed) => return *failed,
+    };
+    if let Some(found) = found {
         let cache = if path.starts_with("assets/") {
             IMMUTABLE
         } else {
@@ -183,13 +204,14 @@ async fn asset(
     if last.contains('.') {
         return error(StatusCode::NOT_FOUND, "not_found", "not found");
     }
-    serve(&st, INDEX, &headers, "no-cache")
+    serve(&st, INDEX, &headers, "no-cache").await
 }
 
-fn serve(st: &Shared, path: &str, headers: &HeaderMap, cache: &str) -> Response {
-    match st.assets.get(path) {
-        Some(found) => reply(found, headers, cache),
-        None => error(
+async fn serve(st: &Shared, path: &str, headers: &HeaderMap, cache: &str) -> Response {
+    match fetch(st, path).await {
+        Err(failed) => *failed,
+        Ok(Some(found)) => reply(found, headers, cache),
+        Ok(None) => error(
             StatusCode::SERVICE_UNAVAILABLE,
             "console_not_built",
             "the console has not been built",

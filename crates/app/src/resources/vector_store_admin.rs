@@ -28,6 +28,7 @@ use litellm_domain::managed::ownership::client_visible;
 use litellm_domain::responses::Viewer;
 use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::clock::{Clock, IdGen};
+use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, PendingRecords};
 use litellm_ports::resources::ResourceRow;
 use litellm_ports::tenancy::Actor;
 use litellm_protocol::vector_stores::SearchRequest;
@@ -39,6 +40,7 @@ use super::vector_store_api::VectorStoreResources;
 use super::vector_stores::{VectorStores, VectorStoresEndpoint, store_name};
 use super::{ManagedResourceService, ResourceEndpoint, store_error};
 use crate::admin::failure::AdminFailure;
+use crate::admin::idempotent::create_key;
 use crate::admin::scope::permit;
 use crate::admin::tenancy::audit_entry;
 use crate::auth::{AuthError, OwnerSeats, Principal, SeatOwner};
@@ -96,7 +98,6 @@ pub trait VectorStoreAdminFlows: Send + Sync + 'static {
 pub struct VectorStoreAdmin {
     resources: Arc<ManagedResourceService>,
     stores: Arc<VectorStores>,
-    audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
 }
@@ -105,14 +106,12 @@ impl VectorStoreAdmin {
     pub fn new(
         resources: Arc<ManagedResourceService>,
         stores: Arc<VectorStores>,
-        audit: Arc<dyn AuditSink>,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdGen>,
     ) -> VectorStoreAdmin {
         VectorStoreAdmin {
             resources,
             stores,
-            audit,
             clock,
             ids,
         }
@@ -204,18 +203,12 @@ impl VectorStoreAdmin {
             service_account: row.owner.service_account,
             grants: Vec::new(),
         };
+        let audit = audit_of(&*self.ids, actor, "vector_store.deleted", &row, Map::new());
         self.stores
-            .delete_as(&owner, row.id.as_str())
+            .delete_as(&owner, row.id.as_str(), Some(&audit))
             .await
-            .map_err(failure)?;
-        record_audit(
-            (&*self.audit, &*self.ids),
-            actor,
-            "vector_store.deleted",
-            &row,
-            Map::new(),
-        )
-        .await
+            .map(|_| ())
+            .map_err(failure)
     }
 }
 
@@ -241,13 +234,13 @@ fn live(clock: &dyn Clock, row: &ResourceRow) -> bool {
 }
 
 /// The audit row of an action on the store `row`: the owner's scope, then `extra`.
-async fn record_audit(
-    (audit, ids): (&dyn AuditSink, &dyn IdGen),
+fn audit_of(
+    ids: &dyn IdGen,
     actor: &Actor,
     action: &'static str,
     row: &ResourceRow,
     extra: Map<String, Value>,
-) -> Result<(), AdminFailure> {
+) -> AuditEntry {
     let who = audit_entry(actor, EventId::new(ids.ulid()));
     let mut details = Map::from_iter([
         ("team_id".to_owned(), json!(row.owner.team)),
@@ -258,17 +251,29 @@ async fn record_audit(
         ),
     ]);
     details.extend(extra);
+    AuditEntry {
+        id: who.id,
+        actor_kind: who.actor_kind,
+        actor_id: who.actor_id,
+        jwt_subject: who.jwt_subject,
+        action,
+        target_kind: "vector_store",
+        target_id: row.id.to_string(),
+        org: Some(row.owner.org),
+        details: Value::Object(details),
+    }
+}
+
+/// Records the audit row of an owner call ([`audit_of`]) once the call has answered.
+async fn record_audit(
+    (audit, ids): (&dyn AuditSink, &dyn IdGen),
+    actor: &Actor,
+    action: &'static str,
+    row: &ResourceRow,
+    extra: Map<String, Value>,
+) -> Result<(), AdminFailure> {
     audit
-        .record(AuditEntry {
-            id: who.id,
-            actor_kind: who.actor_kind,
-            actor_id: who.actor_id,
-            action,
-            target_kind: "vector_store",
-            target_id: row.id.to_string(),
-            org: Some(row.owner.org),
-            details: Value::Object(details),
-        })
+        .record(audit_of(ids, actor, action, row, extra))
         .await
         .map_err(|error| {
             tracing::error!(%error, action, "a vector store audit row was not written");
@@ -349,6 +354,7 @@ pub trait VectorStoreOwnerFlows: Send + Sync + 'static {
         actor: &Actor,
         id: &str,
         document: IngestDocument,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<IngestReply, OwnerCallFailure>> + Send;
 
     fn search(
@@ -422,6 +428,9 @@ pub struct VectorStoreOwnerCalls<D: OwnerDataPlane> {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
     tasks: TaskTracker,
+    /// The pending records of ingests sent with an `Idempotency-Key`; without them such an
+    /// ingest is refused as unavailable (ruling 150).
+    records: Option<Arc<dyn PendingRecords>>,
 }
 
 impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
@@ -440,6 +449,86 @@ impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
             clock,
             ids,
             tasks,
+            records: None,
+        }
+    }
+
+    /// Guards ingests sent with an `Idempotency-Key` by pending records (ruling 150).
+    pub fn with_pending_records(mut self, records: Arc<dyn PendingRecords>) -> Self {
+        self.records = Some(records);
+        self
+    }
+
+    /// Takes the pending record of an ingest sent with `idem_key` (ruling 150): `Ok(None)` runs
+    /// the ingest unguarded, `Ok(Some(Ok(k)))` runs it under `k`, `Ok(Some(Err(reply)))` is the
+    /// stored reply of the finished ingest.
+    async fn hold(
+        &self,
+        actor: &Actor,
+        idem_key: Option<&str>,
+        body: &Value,
+    ) -> Result<Option<Result<IdempotencyKey, IngestReply>>, AdminFailure> {
+        let Some(k) = create_key(actor, "vector-stores-ingest", idem_key, body)? else {
+            return Ok(None);
+        };
+        let Some(records) = &self.records else {
+            tracing::error!(event = "vector_store_ingest_pending_records_unwired");
+            return Err(AdminFailure::Persistence);
+        };
+        match records.hold(&k).await {
+            Err(error) => {
+                tracing::error!(event = "vector_store_ingest_hold_failed", %error);
+                Err(AdminFailure::Persistence)
+            }
+            Ok(IdemOutcome::Fresh) => Ok(Some(Ok(k))),
+            Ok(IdemOutcome::Mismatch) => Err(AdminFailure::IdempotencyMismatch),
+            Ok(IdemOutcome::Replay {
+                body: Some(body), ..
+            }) => stored_reply(&body)
+                .map(|reply| Some(Err(reply)))
+                .ok_or_else(|| {
+                    tracing::error!(event = "vector_store_ingest_record_unreadable");
+                    AdminFailure::Persistence
+                }),
+            Ok(IdemOutcome::Replay { body: None, .. }) => Err(AdminFailure::IdempotencyInProgress),
+        }
+    }
+
+    /// Settles the pending record `held` with the reply, or releases it after an ingest refused
+    /// before anything was stored or billed; any other failure may have stored the file or billed
+    /// the owner, so the record stays pending until it expires (ruling 150).
+    async fn conclude(
+        &self,
+        held: Option<IdempotencyKey>,
+        outcome: &Result<IngestReply, OwnerCallFailure>,
+    ) {
+        let (Some(k), Some(records)) = (held, &self.records) else {
+            return;
+        };
+        match outcome {
+            Ok(reply) => {
+                let body = json!({
+                    "id": reply.id.to_string(),
+                    "vector_store_id": reply.vector_store_id,
+                    "file_id": reply.file_id,
+                });
+                if let Err(error) = records.settle(&k, &reply.file_id, &body).await {
+                    tracing::error!(
+                        event = "vector_store_ingest_settle_failed",
+                        %error,
+                        "the document is ingested; the key stays pending until it expires"
+                    );
+                }
+            }
+            Err(OwnerCallFailure::Call(error)) if refused_before_work(error) => {
+                if let Err(release) = records.release(&k).await {
+                    tracing::error!(event = "vector_store_ingest_release_failed", error = %release);
+                }
+            }
+            Err(_) => tracing::warn!(
+                event = "vector_store_ingest_pending_kept",
+                "the ingest may have stored or billed; the key stays pending until it expires"
+            ),
         }
     }
 
@@ -484,14 +573,40 @@ impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
 
     /// Ingests the document into the store as the store's owner. The call runs on the task
     /// tracker, so a client that leaves does not cut it between the stored file and its attach.
+    /// With `idem_key` the ingest runs under a pending record (ruling 150): a retry of a finished
+    /// ingest answers its reply without ingesting or billing again, one still running is
+    /// `idempotency_in_progress`, another request under the key is a mismatch.
     pub async fn ingest(
         &self,
         actor: &Actor,
         id: &str,
         document: IngestDocument,
+        idem_key: Option<&str>,
     ) -> Result<IngestReply, OwnerCallFailure> {
         let (row, seat) = self.owner_seat(actor, id).await?;
-        let raw = serde_json::to_vec(&ingest_request(row.id.as_str(), &document))
+        let request = ingest_request(row.id.as_str(), &document);
+        let held = match self.hold(actor, idem_key, &request).await? {
+            None => None,
+            Some(Ok(k)) => Some(k),
+            Some(Err(reply)) => return Ok(reply),
+        };
+        let outcome = self
+            .run_ingest(actor, &row, seat, &request, &document)
+            .await;
+        self.conclude(held, &outcome).await;
+        outcome
+    }
+
+    /// The ingest itself, its audit row included.
+    async fn run_ingest(
+        &self,
+        actor: &Actor,
+        row: &ResourceRow,
+        seat: Arc<Principal>,
+        request: &Value,
+        document: &IngestDocument,
+    ) -> Result<IngestReply, OwnerCallFailure> {
+        let raw = serde_json::to_vec(request)
             .map_err(|_| AppError::Internal("the ingest request did not encode"))?;
         let call = IngestCall {
             request_id: RequestId::from_ulid(self.ids.ulid()),
@@ -502,7 +617,7 @@ impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
             .tasks
             .spawn(async move { plane.ingest(seat, call, raw).await })
             .await
-            .map_err(|_| AppError::Internal("the ingest task failed"))??;
+            .map_err(|e| AppError::from_fault("the ingest task failed", &e))??;
         let mut extra = Map::from_iter([("file_id".to_owned(), json!(reply.file_id))]);
         if let Some(model) = &document.ocr_model {
             extra.insert("ocr_model".to_owned(), json!(model));
@@ -511,7 +626,7 @@ impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
             (&*self.audit, &*self.ids),
             actor,
             "vector_store.ingested",
-            &row,
+            row,
             extra,
         )
         .await?;
@@ -537,7 +652,7 @@ impl<D: OwnerDataPlane> VectorStoreOwnerCalls<D> {
             .tasks
             .spawn(async move { plane.search(seat, store, request).await })
             .await
-            .map_err(|_| AppError::Internal("the search task failed"))??;
+            .map_err(|e| AppError::from_fault("the search task failed", &e))??;
         record_audit(
             (&*self.audit, &*self.ids),
             actor,
@@ -556,8 +671,9 @@ impl<D: OwnerDataPlane> VectorStoreOwnerFlows for VectorStoreOwnerCalls<D> {
         actor: &Actor,
         id: &str,
         document: IngestDocument,
+        idem_key: Option<&str>,
     ) -> Result<IngestReply, OwnerCallFailure> {
-        VectorStoreOwnerCalls::ingest(self, actor, id, document).await
+        VectorStoreOwnerCalls::ingest(self, actor, id, document, idem_key).await
     }
 
     async fn search(
@@ -586,6 +702,30 @@ fn seat_failure(error: AuthError) -> AdminFailure {
 
 /// The body of the data plane's `POST /v1/rag/ingest` that ingests `document` into `store`; the
 /// ingest checks it, so the management route has no rule of its own.
+/// The reply a finished ingest stored in its record (ruling 150); `None` when it is unreadable.
+fn stored_reply(body: &Value) -> Option<IngestReply> {
+    Some(IngestReply {
+        id: body.get("id")?.as_str()?.parse().ok()?,
+        vector_store_id: body.get("vector_store_id")?.as_str()?.to_owned(),
+        file_id: body.get("file_id")?.as_str()?.to_owned(),
+    })
+}
+
+/// Whether the data plane refused the ingest before it stored a file or billed the owner: the
+/// caller's or the request's refusal, or an admission refusal. Every other failure may follow a
+/// stored file or a settled charge.
+fn refused_before_work(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Auth(_)
+            | AppError::InvalidRequest { .. }
+            | AppError::Admission(_)
+            | AppError::ModelNotFound
+            | AppError::NotFound
+            | AppError::UnsupportedMediaType
+    )
+}
+
 fn ingest_request(store: &str, document: &IngestDocument) -> Value {
     let mut options = Map::new();
     options.insert(

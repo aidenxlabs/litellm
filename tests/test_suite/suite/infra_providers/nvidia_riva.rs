@@ -236,7 +236,7 @@ impl Rig {
         let adapter = RivaAdapter::new(RivaDeps {
             resolver: Arc::new(SystemResolver),
             global_policy: loopback(),
-            proxy_required: false,
+            egress: litellm_infra_http::EgressRules::default(),
             prices: Arc::new(RealCatalog),
             clock: Arc::new(FixedClock),
         });
@@ -633,4 +633,52 @@ async fn plaintext_is_allowed_for_a_global_deployment_without_a_credential() {
         assert_eq!(seen.streaming_calls, 1);
         assert_eq!(seen.authorization, None);
     });
+}
+
+/// Plan P5 Task 39: the NVCF function id names the caller's hosted Riva function; it is sent as
+/// the `function-id` metadata and appears in no log line, span field or error, whether the
+/// transcription succeeds or the server refuses it with a message that quotes it.
+#[tokio::test]
+async fn nvidia_riva_function_id_never_reaches_logs() {
+    const FUNCTION_ID: &str = "nvcf-fn-3f9a7c21-canary";
+    let (logs, _guard) = crate::support::capture_traces();
+    let target_on = |rig: &Rig| {
+        Target::owned(
+            PROVIDER_ID,
+            &rig.base,
+            MODEL,
+            None,
+            DeploymentParams {
+                provider: BTreeMap::from([(
+                    PARAM_NVCF_FUNCTION_ID.to_owned(),
+                    FUNCTION_ID.to_owned(),
+                )]),
+                ..DeploymentParams::default()
+            },
+        )
+    };
+    let rig = Rig::new(final_results()).await;
+    let target = target_on(&rig);
+    let (response, _) = rig
+        .transcribe(&target, wav(RATE, 0.2), "clip.wav", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(response.text, "hello world");
+    rig.seen(|seen| assert_eq!(seen.function_id.as_deref(), Some(FUNCTION_ID)));
+
+    let refusing = Rig::new(Answer::Fail(
+        Code::NotFound,
+        format!("function {FUNCTION_ID} is not deployed"),
+    ))
+    .await;
+    let target = target_on(&refusing);
+    let error = refusing
+        .transcribe(&target, wav(RATE, 0.1), "clip.wav", json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.sent);
+    refusing.seen(|seen| assert_eq!(seen.function_id.as_deref(), Some(FUNCTION_ID)));
+
+    let text = format!("{} {error} {error:?}", logs.text());
+    assert!(!text.contains(FUNCTION_ID), "{text}");
 }

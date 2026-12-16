@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`，并以 `lockf -k /Users/aidenpan/RustroverProjects/litellm/.worktrees/.cargo-compile.lock` 为前缀**（两轨共享一把锁，同一时刻只有一个编译）。
+- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`**（编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复）。
 - **唯一测试入口** `cargo test --profile release-fast --test test_suite`（package `litellm-test-suite`）；测试只在 `tests/test_suite/`；生产代码无 `#[cfg(test)]`；测试临时目录在 `dist/test_suite/<用例名>/`。test-suite 用到的 crate 放 `[dependencies]`（P1 PF3）。本阶段**不建** `litellm-test-support`：router 与 bridge 的纯入口就是 `litellm-app` 的 pub API（P-12）。
 - **不用模拟数据（D2）**：PG、Redis 一律真实服务；上游响应只来自本项目自己的真实录制（adr_010 §3）或 live 调用；上游故障只经网络层注入（`FaultProxy` 断流/延迟/复位、指向已关闭端口的 deployment），不伪造 provider 业务响应；价格来自内嵌目录经 P1 激活的版本。客户端请求由本项目编写（adr_010 §3 允许）；状态机测试可构造本项目协议类型的事件值（不是 provider 字节）。可替换的只有 `Clock`、`IdGen`。
 - 每个库 crate 根 `#![deny(warnings)]`、`#![forbid(unsafe_code)]`；`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`；生产代码禁止 `unwrap/expect/panic!/todo!/unreachable!`、禁止 `let _ = fallible()`、禁止索引切片；无 dead code（自己的改动产生的孤儿同步清理）；SSOT：同一能力只有一个实现（无 `_v2`、无并存旧入口）。
@@ -24,7 +24,7 @@
 - **Secret 纪律**：provider 凭证、请求级 BYOK key、key 明文只以 `SecretValue` 持有；绝不进入日志、span、错误文本、`Debug`、缓存键、录制文件（录制钩子捕获时即替换鉴权头，D22）。连接信息只在 git 排除的 `test-env.local.sh`。
 - 不得执行 Python；不得阅读或移植 `REF/enterprise/` 与 `REF/litellm/proxy/enterprise/`；`xtask zero-python` 零命中。
 - **xmlsec1 链接（P-25，已被 E-T21-0 取代）**：P6 的 SAML（P6 T21）改为纯 Rust 实现（bergshamra、uppsala、kryptering，vendored，见 adr_034），不再使用 samael，也**不链接 xmlsec1 与 libxml2**，P6 合入 A 之后的构建不增加系统库依赖与 bindgen 成本。xmlsec1 只出现在独立的交叉校验 CI 任务中，不进入 test-suite 的构建链。
-- **检查点 CP（每任务一次，用户指令"不要频繁编译，可以阶段性编译验证"）**：迭代期只用 `lockf -k … cargo check --profile release-fast -p <crate>`；红灯以 `cargo check --profile release-fast -p litellm-test-suite --tests` 的编译失败（引用了尚不存在的符号）确认，不跑测试。任务完成时依次：`cargo fmt --all -- --check` → `cargo clippy …` → `xtask sqlx-prepare --check`（仅含 `query!` 的任务）→ `xtask zero-python` → `xtask deps` → （需要 `ServerProcess` 的任务）`cargo build --profile release-fast -p litellm-server` 放在最后一个构建 → **一次**过滤测试 `cargo test --profile release-fast --test test_suite <filter>`；测试运行前若 `sysctl -n vm.loadavg` 的 1 分钟负载 ≥ 30 则等待（E-T25-1：高负载丢请求）。报错一次读完、统一修复后只重跑一次。控制方每个合并检查点跑一次全量门禁，不按任务跑。
+- **检查点 CP（每任务一次，用户指令"不要频繁编译，可以阶段性编译验证"）**：迭代期只用 `cargo check --profile release-fast -p <crate>`；红灯以 `cargo check --profile release-fast -p litellm-test-suite --tests` 的编译失败（引用了尚不存在的符号）确认，不跑测试。任务完成时依次：`cargo fmt --all -- --check` → `cargo clippy …` → `xtask sqlx-prepare --check`（仅含 `query!` 的任务）→ `xtask zero-python` → `xtask deps` → （需要 `ServerProcess` 的任务）`cargo build --profile release-fast -p litellm-server` 放在最后一个构建 → **一次**过滤测试 `cargo test --profile release-fast --test test_suite <filter>`；测试运行前若 `sysctl -n vm.loadavg` 的 1 分钟负载 ≥ 30 则等待（E-T25-1：高负载丢请求）。报错一次读完、统一修复后只重跑一次。控制方每个合并检查点跑一次全量门禁，不按任务跑。
 - **提交**：`<type>(<scope>): <subject>` + 空行 + 正文 + 空行 + `Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>`；subject 小写开头；只在本地 `feature/rust-rewrite` 提交，不 push。
 
 **编译次数预算**：Part A 代码任务（Task 1–9、11、11b、12–22、22b、23–31）每个 1 次 CP 测试运行（约 32 次增量编译 + 每任务若干 `cargo check`）；含 `query!` 的任务（2、9、11b、19、27）各加 1 次 `sqlx-prepare`；需要 server 子进程的任务（25、26、29）各加 1 次 `cargo build -p litellm-server`；Part B 每任务 1 次 CP（record 模式另跑 1 次，只在录制批次中）；Task 46 全量 clippy 1 + build 1 + test 1 + llvm-cov 1。超出时在该任务提交正文写明原因。
@@ -34,7 +34,7 @@
 - **轨 A（主工作树）**：1（已完成）→ 2 → 6 → 7 → 8 → 9（先 `chore(db)` 提交）→ 5 → 11 → 11b → 12 → 13 → 15 → 16 → 17 → 18 → 19 → 21 → 22 → 22b → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30。
 - **轨 B（`.worktrees/rust-rewrite-trackb`）**：3（进行中，范围不变）→ 4 → 10 → 14 → 20 → 31。
 - **跨轨依赖（门）**：3、4、14、20 → 1；20 → 9 且 20 → 5 合入（共用 `infra-http/src/client.rs`）；5 → 3、4 合入；11 → 10 合入；15 → 14 合入（共用 `ports/src/lib.rs`、`infra-redis/src/lib.rs`）；19 → 14；30 → 20、31 合入（共用 `infra-http/src/client.rs`、`xtask/src/{main.rs, lib.rs}`）；16 → 20 合入。6、7、8、10、17 不依赖 Task 1；7 → 6，8 → 7（`Timeouts` 定义在 7）；17 → 15 合入（P-8）。
-- **与 P6（轨 C，`feature/rust-rewrite-trackc`，自轨 A HEAD 建，只吸收 A）的跨计划门（P-19、P-24）**：P6 Task 9′ 在 **P3 Task 7 合入 A 之后**开工（`app/src/auth/mod.rs` 链：P3 T7 → P6 T9′ → P3 T21）；P6 Task 9′ 必须在 **P3 Task 16 开工之前**合入 A（P3 T16/T21/T25 消费其 keyless `Principal`、认证 trait、`RequestContext` 与提取函数）；P6 Task 15 在 P3 Task 7 之后（`suite/app/tenancy.rs`）；P6 Task 30 在 P3 Task 26 合入 A 之后（迁移 T26 的准入装配点，P-23）；P6 Task 31 在 P3 Task 26 合入 A 之后（`STARTUP_STEPS` 插入 `license_evaluation`）；P6 的 samael 只在 P6 阶段末合入 A（P-25）。三轨共用同一把 `lockf` 锁。
+- **与 P6（轨 C，`feature/rust-rewrite-trackc`，自轨 A HEAD 建，只吸收 A）的跨计划门（P-19、P-24）**：P6 Task 9′ 在 **P3 Task 7 合入 A 之后**开工（`app/src/auth/mod.rs` 链：P3 T7 → P6 T9′ → P3 T21）；P6 Task 9′ 必须在 **P3 Task 16 开工之前**合入 A（P3 T16/T21/T25 消费其 keyless `Principal`、认证 trait、`RequestContext` 与提取函数）；P6 Task 15 在 P3 Task 7 之后（`suite/app/tenancy.rs`）；P6 Task 30 在 P3 Task 26 合入 A 之后（迁移 T26 的准入装配点，P-23）；P6 Task 31 在 P3 Task 26 合入 A 之后（`STARTUP_STEPS` 插入 `license_evaluation`）；P6 的 samael 只在 P6 阶段末合入 A（P-25）。编译不用 `lockf` 锁，由协调者的唯一编译槽错开（2026-11-29、2026-12-01 用户裁定）。
 - **Part B** 按凭证到位顺序：32（ollama）最先，33 是录制流程，34–39 各 provider，40–43 依赖其录制，44 依赖基准环境与 11b；45、46 收尾。
 - **共享文件清单（P-9）**：可加法合并（只加 `mod`/`pub use`/members/依赖行，按 P1 流程机械合并后跑一次加锁的 `cargo check`）：根 `Cargo.toml`、`Cargo.lock`、`tests/test_suite/Cargo.toml`、`tests/test_suite/suite/main.rs`、`crates/ports/src/lib.rs`（5、9、14、15、16、17、18、19、21、27）、`crates/infra-redis/src/lib.rs`（14、15）、`crates/app/src/lib.rs`（15、18、19、21、27）、`crates/domain/src/lib.rs`（6、7、8、17）、`suite/domain/mod.rs`（6、7、8、17）、`suite/app/mod.rs`、`suite/infra_http/mod.rs`（5、20、30）、`xtask/Cargo.toml`；与 P6（轨 C）共享、按加法合并协议处理（P-24）：`scripts/schema.sql`（P6 只改尾部两块与 `event_outbox.kind`/`credentials.credential_kind` 的并集；两个 `chore(db)` 串行合入 A，控制方一次只做一个 `db-reset dev/tpl`，`.sqlx/` 冲突合并后重新 `sqlx-prepare`，`schema_meta` hash 用例合并后重跑）、根 `Cargo.toml`/`Cargo.lock`、`crates/server/src/startup.rs`（`STARTUP_STEPS` 由 P6 T31 在 P3 T26 之后修改）、`crates/api-http/src/lib.rs`、`crates/infra-http/src/lib.rs`（P6 只加 `txt.rs` 一行；`client.rs` 非加法链不变，P6 只消费 `OutboundClient` 公共 API）、`crates/infra-secrets/src/keyring.rs`（P6 T27 加 `SubkeyPurpose::Onboarding`，与 P3 T17 无文本冲突）。**非加法文件**（同一时刻只能有一个任务在改，已由上面的门保证）：`crates/infra-http/src/client.rs`（5 → 20 → 30）、`crates/app/src/router/mod.rs`（15 建 → 16 → 17）、`crates/app/src/auth/mod.rs`（P3 T7 → P6 T9′ → P3 T21）、`tests/test_suite/suite/app/tenancy.rs`（P3 T7 → P6 T15）、`xtask/src/{main.rs, lib.rs}`（31 → 30）、设计文档（10 → 45）、`crates/infra-postgres/src/catalog.rs`（2 → 11b）、`crates/infra-postgres/src/billing/settle.rs`（2 → 19）。**文件转目录**：`suite/domain/router.rs` → `suite/domain/router/mod.rs` 由 Task 6 完成；`suite/api_http.rs` → `suite/api_http/mod.rs` 由 Task 24 完成。
 
@@ -376,8 +376,8 @@
 - Produces: `protocol::Extra`（`BTreeMap<String, serde_json::Value>`，`#[serde(flatten)]`）；`chat::{Request, Message, ContentPart, Tool, ToolChoice, ResponseFormat, StreamOptions, Response, Choice, Chunk, ChunkChoice, Delta, Usage}`；`completions::{Request, Prompt, Response, Chunk}`；`embeddings::{Request, Input, EncodingFormat, Response, Embedding, Usage}`；`responses::{Request, InputItem, OutputItem, Response, StreamEvent, Usage}`；`models::{Model, ModelList, LitellmModelInfo}`（`x_litellm` 扩展，§8.27.2）；每个 Request 类型 `const KNOWN_FIELDS: &'static [&'static str]`（§7.4.3 规则 4 的参数名集合）；`sse::{encode_event(name: Option<&str>, data: &str) -> Bytes, DONE: &[u8]}`；大请求体透传字段为 `Box<RawValue>`（§5.3）
 
 - [x] **Step 1: 写失败测试**：`protocol::openai::chat_request_keeps_unknown_fields_in_extra`（`{"model":"m","messages":[…],"foo":{"x":1}}` → `extra["foo"]`，重序列化后键集合相同）；`chat_known_fields_cover_openai_params`（`KNOWN_FIELDS` ⊇ `temperature, top_p, max_tokens, max_completion_tokens, stop, tools, tool_choice, parallel_tool_calls, response_format, seed, stream, stream_options, user, n, reasoning_effort, logprobs, top_logprobs, logit_bias, presence_penalty, frequency_penalty, metadata, store, service_tier, modalities, audio, prediction, web_search_options`）；`completions_prompt_forms`（字符串、字符串数组、token 数组三种反序列化）；`embeddings_input_forms`；`responses_input_items_roundtrip`（`function_call_output`、`reasoning` 含 `encrypted_content`）；`large_body_parses_once`（1 MiB 消息内容以 `RawValue` 保留，`serde_json::to_string` 往返字节相等）。
-- [x] **Step 2: 确认失败。** - [ ] **Step 3: 实现。**
-- [x] **Step 4: CP**（过滤 `protocol::openai`）。 - [ ] **Step 5: Commit**：`feat(protocol): add openai-family wire types`。
+- [x] **Step 2: 确认失败。** - [x] **Step 3: 实现。**
+- [x] **Step 4: CP**（过滤 `protocol::openai`）。 - [x] **Step 5: Commit**：`feat(protocol): add openai-family wire types`。
 
 ### Task 4: `litellm-protocol`：messages、count_tokens 与外围协议子集（§7.1，D19）
 
@@ -390,7 +390,7 @@
 - Produces: `messages::{Request, Message, ContentBlock { Text, Image(ContentSource), Document(ContentSource), ToolUse, ToolResult, Thinking { thinking, signature }, RedactedThinking, ServerToolUse, SearchResult, … }, CacheControl, ThinkingConfig, Tool, Response, StreamEvent { MessageStart, ContentBlockStart, ContentBlockDelta, ContentBlockStop, MessageDelta, MessageStop, Ping, Error }, Usage, CountTokensRequest, CountTokensResponse}`；`generate_content::{Request, Content, Part, GenerationConfig, Response, UsageMetadata}`、`interactions::{Request, Response}`、`a2a::{Message, Part, Task}`（子集，未知字段进 `extra`）；同样提供 `KNOWN_FIELDS`
 
 - [x] **Step 1: 写失败测试**：`protocol::anthropic::stream_events_parse_all_kinds`（每种事件一个本项目编写的值，序列化名正确：`message_start`、`content_block_delta` 的 `text_delta`/`thinking_delta`/`input_json_delta`/`signature_delta`）；`thinking_signature_roundtrips`；`cache_control_ttl_1h`；`peripheral::generate_content_request_subset_keeps_extra`、`a2a_parts_text_data_file`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `protocol::anthropic protocol::peripheral`）。 - [ ] **Step 5: Commit**：`feat(protocol): add messages and peripheral protocol subsets`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `protocol::anthropic protocol::peripheral`）。 - [x] **Step 5: Commit**：`feat(protocol): add messages and peripheral protocol subsets`。
 
 ### Task 5: `ports::provider`、`infra-providers-core`、流式响应体与 `FaultProxy`（§7.2，ADR-001，D2，P-2、P-3、P-4）
 
@@ -419,7 +419,7 @@
 - test-suite：`litellm_test_suite::faults::{FaultProxy::start(target: SocketAddr, fault: Fault) -> Result<FaultProxy, SupportError>, Fault { CutAfterFrames(u32), DelayFirstByte(Duration), ResetOnConnect, CaptureThenReset, Passthrough }, FaultProxy::{addr(&self) -> SocketAddr, captured_requests(&self) -> Vec<Bytes>}}`（只做连接层故障，D2；`CaptureThenReset` 记录收到的请求字节后复位，供 Task 21 检查出站体）
 
 - [x] **Step 1: 写失败测试**：`harness::faults::fault_proxy_cuts_after_frames`（经 http_fixture 分块端点，第 2 块后断开 → 客户端读到 2 块后 EOF/复位）、`capture_then_reset_records_body`；`infra_providers::core::classify_default_table`（逐状态码断言上表）；`classify_rules_take_precedence`（`status=400, body 含 "context_length"` + 规则 → `ContextWindow`）；`retry_after_seconds_and_http_date`；`param_matrix_never_drops_n`（`drop` 策略下含 `n` → `UnsupportedParam { name: "n" }`）；`connect_refused_is_connection_not_sent`（向已关闭的回环端口发送 → `class = Connection, sent = false`）；`infra_http::stream::chunks_arrive_incrementally`（P1 `http_fixture` 新增分块端点，第一块在第二块前被读到）；`idle_timeout_fires`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::core infra_http::stream harness::faults`）。 - [ ] **Step 5: Commit**：`feat(ports): add provider ports, the provider core toolkit and the fault proxy`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::core infra_http::stream harness::faults`）。 - [x] **Step 5: Commit**：`feat(ports): add provider ports, the provider core toolkit and the fault proxy`。
 
 ### Task 6: domain 候选选择流水线、策略、连续性域与亲和键（§8.3，ADR-017/024，A.3.6）
 
@@ -436,8 +436,8 @@
   - `ContinuityDomain { Credential(CredentialId), ProviderFamily(String) }`（**唯一定义**，Task 16 的路由约束与 Task 17 的来源编码都用它，P-3）、`ContinuityPolicy { Strip, Fail }`、`continuity_outcome(domain: &ContinuityDomain, candidates, now_ms, ttft_remaining_ms) -> ContinuityOutcome { Proceed, WaitUntil(u64), Strip, PinnedUnavailable }`
   - `AffinityKey { Key(ApiKeyId), Session(String), PromptPrefix([u8; 32]) }`、`affinity_key(mode: AffinityMode, key: Option<ApiKeyId> /*P-21：keyless principal（P6 T9′）→ `Key` 模式不产生亲和键，退化为无亲和*/, session: Option<&str>, prefix_messages: &[&[u8]], n: usize) -> Option<AffinityKey>`（`prompt_prefix` = 前 N 条消息规范 JSON 的 sha256）
 
-- [x] **Step 1: 写失败测试**（表驱动，值取自 §8.3 与 A.3.6）：`select::order_is_fixed`（一个未授权但亲和命中的候选从不被选中；一个冷却中的亲和目标被忽略且 `affinity_hit = false`）；`continuity_filters_before_health`；`tag_filter_after_authorization`（A.3.13.1 安全约束）；`context_window_filter_drops_small_windows`；`protocol_unreachable_dropped`；`empty_reports_earliest_recovery_and_rate_limited_flag`；`strategy::weighted_random_respects_weights`（权重 3:1，`draw` 取 0..4 的四个值 → 3 次 A、1 次 B）；`least_busy_picks_min_in_flight`；`lowest_latency_uses_ewma`；`usage_based_v2_skips_exhausted`；`lowest_cost_ties_by_weight`；`continuity::wait_then_strip_or_fail`（域内全部冷却、最早恢复在 ttft 预算内 → `WaitUntil`；超出 → `Strip`/`PinnedUnavailable` 按策略）；`affinity::prompt_prefix_hash_is_stable`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::router`）。 - [ ] **Step 5: Commit**：`feat(domain): add candidate selection, strategies, continuity and affinity rules`。
+- [x] **Step 1: 写失败测试**（表驱动，值取自 §8.3 与 A.3.6）：`select::order_is_fixed`（一个未授权但亲和命中的候选从不被选中；一个冷却中的亲和目标被忽略且 `affinity_hit = false`）；`continuity_filters_before_health`；`tag_filter_after_authorization`（A.3.13.1 安全约束；[实现期回写 2026-12-11] 实名 `app::router::tag_routing::a_deployment_the_caller_may_not_use_never_widens_the_tag_pool` 与 `domain::router::select::authorization_precedes_continuity`）；`context_window_filter_drops_small_windows`；`protocol_unreachable_dropped`；`empty_reports_earliest_recovery_and_rate_limited_flag`；`strategy::weighted_random_respects_weights`（权重 3:1，`draw` 取 0..4 的四个值 → 3 次 A、1 次 B）；`least_busy_picks_min_in_flight`；`lowest_latency_uses_ewma`；`usage_based_v2_skips_exhausted`；`lowest_cost_ties_by_weight`；`continuity::wait_then_strip_or_fail`（域内全部冷却、最早恢复在 ttft 预算内 → `WaitUntil`；超出 → `Strip`/`PinnedUnavailable` 按策略）；`affinity::prompt_prefix_hash_is_stable`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::router`）。 - [x] **Step 5: Commit**：`feat(domain): add candidate selection, strategies, continuity and affinity rules`。
 
 ### Task 7: domain 重试、fallback、截止时间、全组不可用、提交点状态机与通配解析（§8.3、§8.4.2.2、§6.3 ④⑤）
 
@@ -463,7 +463,7 @@
 
 - [x] **Step 1: 写失败测试**：`retry::backoff_exponential_with_cap_and_jitter`；`retry_after_wins_over_backoff`；`budget_stops_retries`；`fallback_classified_before_generic`；`all_unavailable_429_when_all_rate_limited_else_503`（Retry-After = 最早恢复秒数向上取整）；`commit::meta_buffered_until_content`、`error_before_commit_is_retryable`（`push(Error)` 未提交 → `Drop` 且 `committed() == false`）、`error_after_commit_emits`；`models::wildcard_order_private_before_global`（§8.4.2.2 解析顺序 ①–⑤）、`wildcard_longest_prefix_wins`、`wildcard_deny_excludes`、`pattern_validation_single_trailing_star`、`alias_to_deleted_group_does_not_fall_through`（P2 行为保留）。
   - `app::auth` 迁移：调用新签名，`wildcards` 暂传空切片（快照组装 `WildcardCandidate` 的接线在 Task 21，P-11/scan R11）；用例 `error_class_names_roundtrip`。
-- [x] **Step 2–4**：确认失败 → 实现并迁移 `resolve_model_group` 调用点 → CP（过滤 `domain::router domain::models domain::admission app::auth app::tenancy`）。 - [ ] **Step 5: Commit**：`feat(domain): add retry, fallback, deadline, commit-point and wildcard rules`。
+- [x] **Step 2–4**：确认失败 → 实现并迁移 `resolve_model_group` 调用点 → CP（过滤 `domain::router domain::models domain::admission app::auth app::tenancy`）。 - [x] **Step 5: Commit**：`feat(domain): add retry, fallback, deadline, commit-point and wildcard rules`。
 
 ### Task 8: domain 请求级控制参数 `RequestControls`（§8.4.1，ADR-036，A.3.13，D9、D17）
 
@@ -481,8 +481,8 @@
   - `check_controls(c: &RequestControls, ctx: &ControlContext { capabilities: BTreeSet<Capability>, group_flags: BTreeSet<GroupFlag>, group_max_retries: u32, group_timeouts: domain::router::Timeouts, key_max_priority: Option<String>, key_regions: Option<BTreeSet<String>>, platform_allow_fault_injection: bool }) -> Result<Vec<UsedControl>, ControlError>`；`ControlError { Unknown { name }, Conflict { name }, Widening { name }, NotPermitted { name, rule }, Rejected { name }, TooLarge { name, max } }`
   - `legacy::replacement_of(root_field: &str) -> Option<&'static str>`（A.3.13 迁移表全部旧名 → 新参数名或 `"rejected"`；13.9 内部字段全部 `"rejected"`）
 
-- [x] **Step 1: 写失败测试**（逐行取 A.3.13）：`controls::legacy_root_fields_name_their_replacement`（`num_retries` → `litellm.num_retries`、`api_base` → `litellm.credentials.api_base`、`langfuse_public_key` → rejected、`_router_weights` → rejected，全表断言条数 = A.3.13 行中旧参数名总数）；`header_body_conflict_is_400`；`unknown_litellm_field_is_400`；`narrow_rejects_widening`（`num_retries` 大于 group 上限 → `Widening`，不截断）；`capability_without_grant_is_rejected`（`deployment_id`、`mock`、`credentials`、`logging.redact=false`）；`group_opt_requires_flag`（`fallbacks` 需 `request_fallbacks`）；`fault_injection_needs_platform_switch`；`priority_narrow_against_key_max`（D9）；`metadata_size_limits`（16 KiB、4 KiB 边界 ±1 字节）；`reserved_metadata_keys_rejected`（`attempted_fallbacks`、`user_api_key_*`）；`cloud_credential_fields_rejected`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::controls`）。 - [ ] **Step 5: Commit**：`feat(domain): parse and check request-level controls`。
+- [x] **Step 1: 写失败测试**（逐行取 A.3.13）：`controls::legacy_root_fields_name_their_replacement`（`num_retries` → `litellm.num_retries`、`api_base` → `litellm.credentials.api_base`、`langfuse_public_key` → rejected、`_router_weights` → rejected，全表断言条数 = A.3.13 行中旧参数名总数）；`header_body_conflict_is_400`；`unknown_litellm_field_is_400`；`narrow_rejects_widening`（`num_retries` 大于 group 上限 → `Widening`，不截断）；`capability_without_grant_is_rejected`（`deployment_id`、`mock`、`credentials`、`logging.redact=false`）；`group_opt_requires_flag`（`fallbacks` 需 `request_fallbacks`）；`fault_injection_needs_platform_switch`；`priority_narrow_against_key_max`（D9；[实现期回写 2026-12-11] 实名 `domain::controls::priority_accepted_iff_effective_class_applies_it`，覆盖 key class 上限、team 优先、超出即 `Widening`，body 与 header 两条路径）；`metadata_size_limits`（16 KiB、4 KiB 边界 ±1 字节）；`reserved_metadata_keys_rejected`（`attempted_fallbacks`、`user_api_key_*`）；`cloud_credential_fields_rejected`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::controls`）。 - [x] **Step 5: Commit**：`feat(domain): parse and check request-level controls`。
 
 ### Task 9: `schema.sql` 路由与缓存列、发现表、spec 表与 spend_events 扩展（§6.3、§7.4.3、§8.4.2、§8.5、§9，D26、D27）
 
@@ -525,7 +525,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Produces: `domain::router::policy::{RoutingPolicy { strategy: Strategy, retry: RetryPolicy, fallbacks: FallbackPolicy /*Task 7*/, cooldown: CooldownPolicy, affinity: Option<AffinityPolicy { mode: AffinityMode, ttl_s (默认 300), prefix_messages }>, timeouts: TimeoutPolicy { timeouts: Timeouts /*Task 7*/, max_retries: u32 }, continuity_unavailable: ContinuityPolicy, allow_lossy_fallback: bool, flags: BTreeSet<GroupFlag>, fastest_response: Option<Hedge { max_parallel, hedge_delay_ms }>, probe_interval_s: Option<u32> }, Endpoint { Url { base_url: Url }, K8sService(K8sEndpoint) }, K8sEndpoint { scheme: Http|Https, service_host, port, path_prefix, selection: RoundRobin|SessionAffinity, refresh_secs (默认 5), idle_evict_secs (默认 300), dns_timeout_ms (默认 2000), allowed_cidrs: Vec<IpNet> }（§8.14.1；Task 20 消费同一类型，P-11）, DeploymentParams { unsupported_params: UnsupportedPolicy, params_remove, extra_endpoints, forward_headers, clientside_credentials: Option<ClientCredentials { mode, allowed_origins }>, prompt_template, client_api_versions, forward_end_user_as_user, embeddings_max_batch: Option<u32> /*D45，只能收窄*/, provider: BTreeMap<String, String> /*region/project/location*/ }}`、`domain::cache::CachePolicy { enabled, ttl_s }`；通配策略用 Task 7 的 `domain::admission::models::WildcardPolicy`（不在本任务重复定义）；`ModelGroupRow` 加 `kind, routing: RoutingPolicy, cache: CachePolicy, wildcard: Option<WildcardPolicy>`；`DeploymentRow` 加 `upstream_model, protocol, weight, region, tags, params: DeploymentParams, endpoint: Endpoint`（替换原 `serde_json::Value`）；`ports::models::DiscoveryRepo::{discovered(&self, deployments: &[DeploymentId]) -> impl Future<Output = Result<Vec<DiscoveredModel { deployment, model_id, last_seen_at }>, DiscoveryError>> + Send, record(&self, lease: &LeaderLease, deployment: DeploymentId, models: &[String]) -> …}`（`record` 由 Task 32 的发现任务调用，`discovered` 由 Task 25 的 `/v1/models` 调用，P-7）；`tenant::ModelFixture::{group(&pool, org, name, kind, policy) , deployment(&pool, group, provider, endpoint, upstream_model, params)}`
 - [x] **Step 1: 写失败测试**：`infra_postgres::models::record_then_discovered_roundtrip`（两次 `record` 更新 `last_seen_at`、`first_seen_at` 不变；围栏 epoch 不符被拒）；`infra_postgres::snapshot_p3::group_and_deployment_policies_roundtrip`（写入含全部字段的行 → 快照行逐字段相等）；`invalid_policy_json_isolates_entry`（坏 jsonb → 该组被隔离并 ERROR，其他组正常，沿用 P1 条目失败隔离）；`wildcard_check_constraint`（`kind='wildcard'` 无 `wildcard` → 插入失败 SQLSTATE `23514`）；`adjustment_requires_adjusted_event`。
 - [x] **Step 2: 改 `schema.sql` → `xtask db-reset dev` → 提交 `chore(db): add p3 routing, cache, discovery and spec tables`。**
-- [x] **Step 3: 确认失败 → 实现 → `xtask sqlx-prepare`。** - [ ] **Step 4: CP**（过滤 `infra_postgres::snapshot_p3 infra_postgres::snapshot infra_postgres::models`）。
+- [x] **Step 3: 确认失败 → 实现 → `xtask sqlx-prepare`。** - [x] **Step 4: CP**（过滤 `infra_postgres::snapshot_p3 infra_postgres::snapshot infra_postgres::models`）。
 - [x] **Step 5: Commit**：`feat(config): load p3 routing and deployment settings into the snapshot`。
 
 ### Task 10: 样板 provider 费用上界与未知用量核对能力矩阵（§17、§8.2、§7.2，D30）——文档任务，轨 B
@@ -566,7 +566,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `BUILTIN_SPECS: &[(&str, &str)]`（`include_str!`）、`builtin_registry() -> QuirkRegistry`（6 个钩子）、`CompatAdapter::new(http: HttpClients, specs: Arc<SpecSet>, quirks: QuirkRegistry)` 实现 `ChatProvider`、`CompletionProvider`、`ResponsesProvider`、`MessagesProvider`、`EmbeddingsProvider`、`ModelListingProvider`、`CostBoundProvider`（按 spec `[protocols]` 声明）；`Capabilities.tokenizer` 取自 spec `cost_bound.input`（D33）；请求方向 = spec 参数矩阵 + 钩子 `rewrite_request`/`resolve_url`；响应方向的通用 OpenAI 形解析随本任务实现、各钩子的 `rewrite_response`/`rewrite_chunk`/`usage_extras` 在 Task 39 以录制验证
 - [x] **Step 1: 写失败测试**：`compat::builtin_specs_validate`（6 份全部通过、`spec_hash` 稳定，原 Task 11 用例）；`compat::<p>_quirk_<point>`（每个钩子每个请求改写点一个，客户端请求为本项目编写：mistral reasoning 提示注入、tool schema 清理、空内容；deepseek reasoning_content 回填、vision 裁剪；xai finish_reason 规则所需请求字段；groq `response_format` → tool、fake stream 标志；fireworks `#` 模型 id、tools 转换；together reasoning 开关、结构化输出）；`spec_matrix_parameterized`（同一请求方向用例集按 6 份 spec 参数化，§7.3.8）；`connection_refused_through_adapter`（deployment base_url 指向已关闭回环端口 → `UpstreamError { class: Connection, sent: false }`）；`outbound_body_via_fault_proxy`（`CaptureThenReset` 捕获的出站体等于参数矩阵结果）；`infra_postgres::catalog::catalog_activation_pins_specs`（激活目录版本后 `catalog_provider_specs` 有 6 行、hash 等于 `spec_hash`；改 spec 后再激活 → 新版本新 hash，旧版本行不变）。
-- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [ ] **Step 4: CP**（过滤 `infra_providers::compat infra_postgres::catalog`）。
+- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [x] **Step 4: CP**（过滤 `infra_providers::compat infra_postgres::catalog`）。
 - [x] **Step 5: Commit**：`feat(providers): add the compat adapter, six quirk hooks and pinned builtin specs`。
 
 ### Task 12: 桥接器 B1–B6 请求方向、目标选择 R1–R4 与有损拒绝 R5（§7.5，ADR-002/016，D18）
@@ -578,14 +578,14 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `bridge::{Bridge { B1, B2, B3, B4, B5, B6, B7a, B7b, B7c, B8a, B8b, B8c, B9a, B9b, B9c, B10a, B10b, B10c }, Fidelity { Exact, Mapped, Lossy, Unsupported }, LossyReport { fields: Vec<(String, Fidelity)> }, select_target(source: Protocol, native: ProtocolSet) -> Option<(Protocol, Option<Bridge>)> /*R1、R2、R4，单跳 R3*/, BridgeCx { target_model_caps: ModelCaps, same_provider_family: bool, unsupported: UnsupportedPolicy, catalog_max_output: Option<u64>, effort_table: &EffortTable }}`；每个桥接器 `request(src: &SrcReq, cx: &BridgeCx) -> Result<(DstReq, LossyReport), BridgeError { Unsupported { field } , NGreaterThanOne }>`；`EffortTable::{effort_to_budget(model, effort) -> u32, budget_to_effort(model, budget) -> Effort}`（档位表随目录能力）
 - [x] **Step 1: 写失败测试**（每张有损字段表每行至少一个本项目编写的客户端请求）：`bridge::select::r4_preferences`（7 行偏好表逐行）；`r2_peripheral_never_target`；`single_hop_or_none`（源 generateContent、目标只有 responses-only 以外无直连 → `None`）；`b1_*`（多 system 合并、mid-conversation system 降级 Lossy、`max_tokens` 缺省注入目录值、`tool_choice: required → any`、`parallel_tool_calls:false → disable_parallel_tool_use`、`stop` 5 个截 4 Lossy、`user → metadata.user_id`、`response_format json_schema` 强制工具 Lossy、`logit_bias` Unsupported 在 reject 下 400 / drop 下写 dropped）；`n_gt_1_to_messages_is_400`（drop 策略下仍 400）；`b2_*`、`b3_*`（跨族 thinking signature 剥离 Lossy、同族保留）、`b4_*`、`b5_*`、`b6_*` 同法。
-- [x] **Step 2–4**：确认失败 → 实现请求方向 → CP（过滤 `app::bridge`）。 - [ ] **Step 5: Commit**：`feat(bridge): add bridges b1-b6 request direction and target selection`。
+- [x] **Step 2–4**：确认失败 → 实现请求方向 → CP（过滤 `app::bridge`）。 - [x] **Step 5: Commit**：`feat(bridge): add bridges b1-b6 request direction and target selection`。
 
 ### Task 13: 桥接器 B7–B10 请求方向（§7.5.3，D18、D19）
 
-**Files:** Create: `crates/app/src/bridge/{b7.rs, b8.rs, b9.rs, b10.rs}`；Test: `tests/test_suite/suite/app/bridge/b7_b9.rs`
+**Files:** Create: `crates/app/src/bridge/{b7.rs, b8.rs, b9.rs, b10.rs}`（[用户裁定 2026-12-06：ruling 72] `b10.rs` 已随 B10 删除）；Test: `tests/test_suite/suite/app/bridge/b7_b9.rs`
 **Interfaces:** 同 Task 12 的桥接器形态；`b7::fan_out(prompts: &[String]) -> Vec<FanOutPart>`（字符串数组 → 每元素一个 part，D32 同一机制）。
-- [x] **Step 1: 写失败测试**：`b7_string_array_fans_out_in_order`、`b7_token_array_unsupported`、`b7_n_gt_1_only_to_chat`；`b8_safety_settings_unsupported_never_silent`、`b8_topk_only_to_messages`、`b8_gs_uri_unsupported`；`b9_agent_unsupported`、`b9_background_unsupported`；`b10_data_part_lossy_json_text`、`b10_push_notification_unsupported`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::bridge::b7_b9`）。 - [ ] **Step 5: Commit**：`feat(bridge): add bridges b7-b10 request direction`。
+- [x] **Step 1: 写失败测试**：`b7_string_array_fans_out_in_order`、`b7_token_array_unsupported`、`b7_n_gt_1_only_to_chat`；`b8_safety_settings_unsupported_never_silent`、`b8_topk_only_to_messages`、`b8_gs_uri_unsupported`；`b9_agent_unsupported`、`b9_background_unsupported`；`b10_data_part_lossy_json_text`、`b10_push_notification_unsupported`。[用户裁定 2026-12-06：ruling 72] B10 a2a↔chat 桥接已删除（设计 §7.5.2 矩阵后条目、§7.5.3 B10 行），两个 `b10_*` 用例随之移除；a2a→chat 由 §8.23.7.1 文本契约实现，用例见 P9。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::bridge::b7_b9`）。 - [x] **Step 5: Commit**：`feat(bridge): add bridges b7-b10 request direction`。
 
 ### Task 14: `CacheStore` 端口、L1 内存缓存与 L2 Redis 缓存（§8.5，§12 cache-memory 行，A.3.4 local/redis，D23 路线图）——轨 B
 
@@ -598,7 +598,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `ports::cache::{CacheKey { team: TeamId, digest: [u8; 32] }, CacheEntry { payload: Bytes /*L2 中为密文，加密在 app::cache（D41）*/, stored_at_ms: u64, ttl_s: u32 }, CacheStore::{get(&self, k: &CacheKey) -> impl Future<Output = Result<Option<CacheEntry>, CacheError>> + Send, put(&self, k, e) -> …, delete(&self, k) -> …}}`；`MemoryCache::new(capacity_bytes: u64)`（moka，按条目字节加权）；`RedisCache::new(client: RedisClient, keys: KeySpace)`：键 `cache:{team:<id>}:<hex digest>`（hash tag 保证 Cluster 同 slot），`SET … PX ttl`
 - [x] **Step 1: 写失败测试**：`infra_cache::memory::ttl_and_capacity_eviction`；`infra_cache::redis::payload_roundtrip_and_ttl`；`keys_carry_team_hash_tag`；`cluster_keys_share_slot`（同 team 两键 `CLUSTER KEYSLOT` 相等，`LITELLM_TEST_REDIS_CLUSTER_URLS` 缺失时 skipped）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_cache`）。 - [ ] **Step 5: Commit**：`feat(cache): add the cache store port with memory and redis backends`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_cache`）。 - [x] **Step 5: Commit**：`feat(cache): add the cache store port with memory and redis backends`。
 
 ### Task 15: `HealthStore`：共享熔断态、唯一探测权、批量计数、亲和映射与压力写入；建立 `app::router` 模块根（§8.3，P2 D39 写入方，P-8、P-11）
 
@@ -612,7 +612,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `ports::health::{HealthKey { deployment: DeploymentId, captured: Option<String> /*通配熔断键，§8.4.2.3*/, org: Option<OrgId> /*租户归因作用域*/ }, HealthStore::{snapshot(&self, keys: &[HealthKey]) -> … Result<Vec<HealthState>, HealthError>, report(&self, batch: &[(HealthKey, MinuteStats)]) -> … /*每秒批量*/, try_probe(&self, k: &HealthKey, ttl: Duration) -> … Result<bool, HealthError> /*SET NX probe:{deployment}*/, affinity_get(&self, key: &AffinityKey, group: ModelGroupId) -> …, affinity_set(&self, key, group, d: DeploymentId, ttl) -> …}}`；Redis 键 `hs:{deployment:<id>}:state`（熔断态与到期）、`hs:{deployment:<id>}:fail`（**复用 P2 `infra_redis::limiter::keys::pressure_key(space, deployment)` 与其窗口计数器脚本写入**，不新写键或计数器，P-11）、`probe:{deployment:<id>}`、`aff:{group:<id>}:<key digest>`；`report` 的 Lua 只做原子封装，迁移判定调用 domain `should_cooldown`/`transition`（表驱动对照，§11 单一算法）；`app::router::health::HealthView::{state(&self, k) -> HealthState /*本地缓存 1 s*/, record(&self, k, outcome)}`
 - [x] **Step 1: 写失败测试**：`infra_redis::health::lua_matches_domain_table`（P0 cooldown 测试表逐行经 `report` → Redis 态等于 domain `transition` 结果）；`only_one_probe_after_open_expires`（Review Focus 5：16 个并发 `try_probe` → 恰一个 `true`）；`tenant_attributed_failures_scope_to_org`（单组织失败占比 85% → 只写 `org` 作用域态）；`wildcard_key_isolated_by_captured_model`；`pressure_counter_written_and_read_by_p2_limiter`（写入后 `RateLimiter::upstream_pressure` 为真）；`app::router::health::local_cache_refreshes_each_second`（`Clock` 推进 999 ms 不回源、1000 ms 回源）；`counts_batched_per_second`（100 次 `record` → 1 次 `report` 调用，span 计数）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_redis::health app::router::health`）。 - [ ] **Step 5: Commit**：`feat(router): share deployment health, probe rights and affinity in redis`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_redis::health app::router::health`）。 - [x] **Step 5: Commit**：`feat(router): share deployment health, probe rights and affinity in redis`。
 
 ### Task 16: `app::router::Router`（§8.3、§6.3 fallback 重新授权，ADR-017，D16、D21；100% 覆盖）
 
@@ -626,7 +626,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Consumes: Task 5（`Provider::capabilities` → 协议过滤）、6、7、9、12（`Bridge`、`select_target`）、15、20（`K8sDiscovery`）；P2 `Principal`、`SnapshotHandle`、domain `authz`、`AllowedModels`
 - Produces: `ports::clock::RandomDraw: Send + Sync { fn draw(&self) -> u64 }`、`app::OsRandom`（D43）；`Router::new(snapshot: SnapshotHandle, providers: Arc<ProviderRegistry>, health: Arc<HealthView>, store: Arc<dyn HealthStore>, clock, rng: Arc<dyn RandomDraw>)`；`Router::route(&self, req: &RouteRequest { principal: &Principal, group: ResolvedModel, protocol: Protocol, controls: &RoutingControls, continuity: Option<ContinuityDomain>, affinity: Option<AffinityKey>, estimated_tokens: u64, tags, region, excluded: &BTreeSet<DeploymentId> /*本请求已失败的*/ }) -> impl Future<Output = Result<RouteDecision { deployment: DeploymentRow, target_protocol: Protocol, bridge: Option<Bridge>, affinity_hit: bool, probe: bool }, RouterError { Unavailable(Unavailable), PinnedTargetUnavailable, NoAuthorizedCandidate }>>`；`Router::fallback_targets(&self, p: &Principal, from: ModelGroupId, class, captured: Option<&str>, request_fallbacks: &[ModelGroupId]) -> Vec<ResolvedModel>`（每个目标重新授权 §6.3，未授权跳过并写 trace；通配目标要求 `captured` 匹配目标模式）；`Router::observe(&self, d: DeploymentId, outcome: AttemptOutcome)`（更新 EWMA、在途数、HealthView）
 - [x] **Step 1: 写失败测试**（真实 Redis + PG 快照 fixture）：`router::select::unauthorized_never_chosen`；`disabled_and_cooling_filtered`；`k8s_and_url_deployments_both_routable`；`probe_loser_routes_elsewhere`（Review Focus 5）；`fallback::fallback_target_without_grant_is_skipped`（Review Focus 2）；`fallback_classified_chain_first`；`wildcard_fallback_requires_matching_capture`；`all_cooling_without_fallback_is_429_or_503`（Retry-After = 最早恢复）；`all_cooling_with_fallback_switches`；`continuity::encrypted_reasoning_stays_on_credential`；`thinking_signature_stays_in_provider_family`；`continuity_wait_then_fail_409`、`continuity_strip_routes_normally`；`affinity::same_session_same_deployment`；`affinity_target_cooling_updates_mapping`；`weighted_random_draw_is_injectable`（固定 `RandomDraw` 序列 → 确定的选择）。（`affinity_read_concurrent_with_admission` 移到 Task 21，准入在管道层。）候选 deployment 指向 compat spec（Task 11b），Router 不发上游请求。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::router`）。 - [ ] **Step 5: Commit**：`feat(router): route calls through the fixed candidate pipeline`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::router`）。 - [x] **Step 5: Commit**：`feat(router): route calls through the fixed candidate pipeline`。
 
 ### Task 17: 连续性来源编码（§8.15 来源编码、ADR-024，D38，P-5）——轨 A，Task 15 合入后开始（P-8）
 
@@ -635,7 +635,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Consumes: Task 6 `ContinuityDomain`；P1 `KeyRing::derive_subkey(kek, SubkeyPurpose::SourceEncoding)`
 - Produces: `domain::continuity::{Provenance { domain: ContinuityDomain /*Task 6，P-3*/, team: TeamId, issued_at_ms: u64 }, encode_plain(&Provenance) -> Vec<u8>, decode_plain(&[u8]) -> Result<Provenance, ProvenanceError>}`；`ports::continuity::ProvenanceSealer::{seal(&self, team: TeamId, plain: &[u8]) -> Result<Vec<u8>, SealError>, open(&self, team: TeamId, sealed: &[u8]) -> Result<Vec<u8>, SealError>}`（AES-256-GCM，密钥 = P1 `KeyRing::derive_subkey(kek, SubkeyPurpose::SourceEncoding)`，AAD = team id，D38）；`app::router::provenance::{wrap(sealer, p, opaque: &str) -> String /*返回给客户端的包裹值*/, unwrap(sealer, team, wrapped: &str) -> Unwrapped { Valid { provenance, opaque }, NoProvenance { opaque_or_raw } }}`（失败按无来源处理，WARN `continuity_provenance_invalid`，不报错；指标计数在 Task 21 引入 `Metrics` 后由管道记录）
 - [x] **Step 1: 写失败测试**：`domain::continuity::plain_roundtrip`；`infra_secrets::provenance::key_is_source_encoding_subkey`（与 `KeyRing::derive_subkey(kek, SourceEncoding)` 派生的密钥加密的值可互解）；`infra_secrets::provenance::forged_provenance_is_ignored`（篡改 1 字节 → `NoProvenance`）；`other_team_cannot_open`；`no_deployment_or_credential_id_in_clear`（包裹值 base64 解码后不含 credential id 的 16 字节）；`old_kek_still_opens_during_rotation`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::continuity infra_secrets::provenance`）。 - [ ] **Step 5: Commit**：`feat(router): seal continuity provenance with a kek-derived key`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::continuity infra_secrets::provenance`）。 - [x] **Step 5: Commit**：`feat(router): seal continuity provenance with a kek-derived key`。
 
 ### Task 18: `ports::plugin` 与 `PluginChain`（§8.6，ADR-008，D20）
 
@@ -643,7 +643,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `ports::plugin::{Plugin::{id, hooks, pre_call, during_call, post_call, on_stream_chunk}（§8.6 签名，`BoxFuture`）, HookSet, PluginOutcome { Continue, Reject { status, code, message }, Modified }, PluginError, CallContextView /*只读：principal 摘要、frozen 请求、group*/, ResponseView, ChunkView}`；`app::plugins::{PluginBinding { plugin: Arc<dyn Plugin>, failure_mode: FailOpen|FailClosed, timeout: Duration, mode: Monitoring|Blocking, requires_full_response: bool, full_buffer_limit: Option<u64> }, PluginChain::{pre_call, during_call /*与上游并发，返回 JoinHandle*/, post_call, on_chunk, await_during(&self) -> Result<(), PluginRejection>}}`
 - [x] **Step 1: 写失败测试**：`plugins::ordered_execution`；`pre_call_cannot_widen_principal`（返回 `Modified` 改变模型 → 链报告 `RequiresReauthorization`）；`timeout_counts_as_failure_mode`（fail_closed 超时 → 拒绝；fail_open → 继续，§6.6 折算）；`during_blocking_reject_before_commit_cancels`；`during_monitoring_never_blocks`；`stream_chunk_reject_not_leaked`；`requires_full_response_rejected_for_stream_without_buffer`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::plugins`）。 - [ ] **Step 5: Commit**：`feat(app): add the pipeline plugin port and chain`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::plugins`）。 - [x] **Step 5: Commit**：`feat(app): add the pipeline plugin port and chain`。
 
 ### Task 19: `app::cache`：规范键、逐次授权、缓存控制与零费用命中（§8.5，ADR-015，§11 缓存授权行）
 
@@ -654,7 +654,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Produces（D41）：`ports::secrets::TeamDekRepo::{get_or_create(&self, team: TeamId, kek: &KekId, wrap: impl FnOnce() -> Result<SealedDek, EnvelopeError>) -> … Result<StoredTeamDek, TeamDekError>}`（P1 `team_deks` 表）；`app::secrets::TeamSealer::{seal(&self, team: TeamId, aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, SealError>, open(&self, team, aad, sealed) -> Result<Zeroizing<Vec<u8>>, SealError>}`（`Envelope` + `TeamDekRepo` + 带 TTL 的 zeroize 明文 DEK 缓存，§5.3）
 - Produces: `cache::key::{cache_key(team: TeamId, protocol: Protocol, group: ModelGroupId, captured: Option<&str>, routing_version: u64, plugin_policy_version: u64, normalized: &serde_json::Value) -> CacheKey}`（canonical JSON：键排序、去掉 `stream`、`stream_options`、`litellm`、`user`（除非插件声明影响结果））；`ResponseCache::{lookup(&self, p: &Principal, req: &CacheRequest, controls: &CacheControls) -> impl Future<Output = CacheDecision { Hit { entry, served_group, deployment }, Miss(MissReason) }>, store(&self, …)}`（L1 存明文条目、L2 存 `TeamSealer` 密文（AAD = cache key digest）；条目含 `CacheProvenance { requested_group, served_group, deployment, authorized_groups: Vec<ModelGroupId> }`；命中后按当前 principal 与快照重新检查 `authorized_groups` 每一个、`deployment` 仍启用、组未删除，任一失败 → `Miss(Unauthorized)`）；带请求凭证（BYOK）或组未开启缓存 → 不读不写
 - [x] **Step 1: 写失败测试**：`cache::l2_value_is_ciphertext`（Redis 原始值不含明文 prompt 字节）；`other_team_cannot_open_l2`（team B 打开 team A 的值 → `Miss(Undecryptable)` 并 WARN）；`cache::key_ignores_stream_options_and_litellm`；`cache_entry_from_unauthorized_fallback_is_a_miss`（Review Focus 2，§11 X/Y 行全部断言：第二把 key 未命中；撤销 grant 后第一把 key 也未命中；禁用来源 deployment 后未命中）；`byok_disables_cache`；`no_cache_no_store_ttl_max_age`（A.3.13.2）；`hit_settles_zero_cost_operation`（`spend_events.cache_hit = true`、`cost = 0`、basis `ProvenZero`、`requested_group_id`/`served_group_id` 保留来源）；`store_only_after_commit`（结算失败 → 无条目）。
-- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [ ] **Step 4: CP**（过滤 `app::cache`）。 - [ ] **Step 5: Commit**：`feat(cache): add the authorized exact response cache`。
+- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [x] **Step 4: CP**（过滤 `app::cache`）。 - [x] **Step 5: Commit**：`feat(cache): add the authorized exact response cache`。
 
 ### Task 20: K8s Service endpoint 连接层（§8.14.1，D25）——轨 B
 
@@ -665,7 +665,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Consumes: Task 9 `domain::router::policy::K8sEndpoint`（唯一类型名，P-11）
 - Produces: `k8s::{K8sDiscovery::new(resolver: Arc<dyn NameResolver>)`（生产实现 `HickoryResolver`）`, pods(&self, ep: &K8sEndpoint) -> impl Future<Output = Result<Vec<IpAddr>, HttpError>> /*惰性刷新、单刷新者、NXDOMAIN/NODATA 为空、其他错误保留旧集合、闲置驱逐*/, select(&self, deployment: DeploymentId, pods: &[IpAddr], session: Option<&str>, attempt_index: u16) -> Option<IpAddr>, rendezvous_rank(session: &str, ips: &[IpAddr]) -> Vec<IpAddr> /*blake2b-64(session‖0x00‖ip)，u64 大端降序*/, check_pinned(ip, ep: &K8sEndpoint, resolved: &[IpAddr]) -> Result<(), PolicyViolation> /*allowed_cidrs、属于解析集合、禁 metadata 与 loopback*/}`；`HttpClients::k8s_client(&self, ep: &K8sEndpoint, deployment: DeploymentId, pod: IpAddr) -> Result<OutboundClient, HttpError>`（按 `(deployment, pod)` 分池、保留 Service 主机名作 authority/SNI、直连不经代理）
 - [x] **Step 1: 写失败测试**：`k8s::rendezvous_matches_reference_vectors`（向量由本任务按 §8.14.1 公式计算并人工核对写入，不取参考仓库数据）；`retry_uses_attempt_index`；`round_robin_survives_set_change`；`nxdomain_is_empty_other_errors_keep_old`；`metadata_and_loopback_always_refused`；`pinned_ip_must_be_resolved`；`connects_to_pinned_pod_with_service_host`（D25：非回环接口地址上的 http_fixture，Host 头为 Service 主机名）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_http::k8s`）。 - [ ] **Step 5: Commit**：`feat(http): route k8s service endpoints to pinned pods`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_http::k8s`）。 - [x] **Step 5: Commit**：`feat(http): route k8s service endpoints to pinned pods`。
 
 ### Task 21: `CallPipeline` 非流式：步骤 1–10、逐 attempt operation、重试与 fallback、控制参数、结算与响应头（§4.2、§4.3、§8.4、§8.4.1，D7、D9、D17、D21）
 
@@ -693,7 +693,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
   - `pipeline::priority_header_lowers_class_only`（D9：`x-litellm-priority: low` 填入 `requested_class`；更高 class 不提升）。
   - `pipeline::client_disconnect_does_not_cancel_non_stream`（Review Focus 4 的 A 层：取消 token 触发后上游连接仍保持到 FaultProxy 计时结束；ticket 未被 drop）。
   - `controls::mock_response_settles_zero_without_upstream`（A.3.13.6：`Capability(mock)` → `cache_hit_settle` 迁移、`spend_events.mock = true`、无出站连接）、`fault_injection_rate_limit_triggers_fallback`（平台开关开）、`byok_requires_capability_and_deployment_opt_in`、`byok_api_base_without_key_400`、`num_retries_narrowed`、`deployment_pin_still_authorized`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference infra_telemetry::metrics`）。 - [ ] **Step 5: Commit**：`feat(inference): orchestrate the non-streaming call pipeline`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference infra_telemetry::metrics`）。 - [x] **Step 5: Commit**：`feat(inference): orchestrate the non-streaming call pipeline`。
 
 ### Task 22: 流式：提交点、协议错误写法、断开结算、usage 注入与剥离、对冲（§8.3 提交点、§8.4、ADR-018，D2、D39）
 
@@ -701,7 +701,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `stream::{Committer<E>::new(buffer: CommitBuffer) , StreamOutcome { Completed { usage }, ClientCancelled { evidence: PartialEvidence }, UpstreamFailedAfterCommit { evidence }, Rejected }, inject_include_usage(req: &mut chat::Request) -> bool /*客户端原本是否请求*/, strip_usage_chunk(chunk) -> Option<Chunk>, post_commit_error_frames(protocol: Protocol, e: &AppError) -> Vec<Bytes>}`：chat = 一行 `data: {"error":{…}}` 后关闭、不写 `[DONE]`；messages = `event: error`；responses = `response.failed`；keepalive 注释行由 `litellm.keepalive_seconds` 驱动（`GroupOpt(client_keepalive)`）；`fastest_response` 对冲（D39）的选择逻辑 `hedge::{Hedge::winner(attempts: &[AttemptState]) -> Option<usize>, losers_to_cancel(...)}`
 - [x] **Step 1: 写失败测试**（只在 Committer/domain 层：以本项目协议类型事件序列驱动，D2；需要真实流式上游的端到端用例——对冲落败者结算、FaultProxy 截断真实流——放 Task 32（ollama live）与 Task 42（录制），P-17）：`stream::post_commit_failure_never_sends_done`（chat）；`post_commit_failure_messages_writes_error_event`；`post_commit_failure_responses_writes_response_failed`；`pre_commit_meta_events_are_dropped_on_retry`；`pre_commit_failure_retries`（Committer 未提交时报告可重试）；`stream_disconnect_settles_partial_evidence`（取消 token → `ClientCancelled` 证据含已转发输出 tokens 与 `safety_factor`，`settle_item_partial` 结算、非 uncertain）；`include_usage_injected_and_stripped`（客户端未请求 → 注入、转发前剥离；请求了 → 保留）；`hedge_first_past_commit_wins`（D39：两个 attempt 的 Committer 状态序列 → 先提交者胜出、另一个列入取消；结算落到 Task 32 的 `hedge_loser_cancelled_and_settled_partial_live`）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference::stream`）。 - [ ] **Step 5: Commit**：`feat(inference): stream through the commit point with protocol error endings`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference::stream`）。 - [x] **Step 5: Commit**：`feat(inference): stream through the commit point with protocol error endings`。
 
 ### Task 22b: 提交点后的中途续写（continuation_prefill，A.3.6，§8.3 修订，P-18、D46）
 
@@ -742,7 +742,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
   - `continuation_admission_rejected_ends_in_protocol_error`（续写准入预算不足 → 402 映射为流内错误、无 `[DONE]`）。
   - `continuation_skips_targets_without_prefill`（同组只剩 `assistant_prefill=false` 的 deployment → 原错误结束）、`bridged_target_must_support_prefill`（responses-only 目标不可选）。
   - `continued_response_is_not_cached`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::router::continuation app::inference::continuation`）。 - [ ] **Step 5: Commit**：`feat(inference): continue a broken stream on another deployment via assistant prefill`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `domain::router::continuation app::inference::continuation`）。 - [x] **Step 5: Commit**：`feat(inference): continue a broken stream on another deployment via assistant prefill`。
 
 ### Task 22c: 对冲执行器、mock + 流式与适配器干净 EOF 判定（§8.3、A.3.13.6，E-T22-2 S-4/S-8、E-T22-3、E-T27-1）
 
@@ -768,7 +768,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `embeddings::{split(inputs: usize, max_batch: u32) -> Vec<Range<usize>>, merge(parts: Vec<(Range<usize>, embeddings::Response)>) -> embeddings::Response /*按原序、usage 求和*/, convert_encoding(resp, want: EncodingFormat)}`、`EmbeddingsEndpoint`（有效批大小 = `min(Capabilities.max_batch, DeploymentParams.embeddings_max_batch)`（D45）；fan-out part 计划：2048 输入 + 有效批大小 1 → 2048 个 `PlannedOp` part）；`count_tokens::CountTokens::run(…) -> Result<CountTokensResponse, AppError>`（`AdmissionShape::COUNT_TOKENS`，原生 provider 调 `CountTokensProvider`，否则 `Tokenizer` + 头 `x-litellm-token-count: estimated`）
 - [x] **Step 1: 写失败测试**：`embeddings::split_respects_max_batch`；`merge_keeps_order_and_sums_usage`；`base64_float_conversion`；`fan_out_plan_2048_parts_one_admission`（span：1 个 `billing.admit_txn`，ops = 2049）；`count_tokens::counts_rpm_only_no_operation`；`estimated_header_for_non_native`（compat deployment 的 `Capabilities.tokenizer = "o200k_base"`，`Tokenizer` 真实计数）；`deployment_may_narrow_max_batch_only`（D45：`embeddings_max_batch` 大于适配器值时取适配器值）。（上游成功路径在 Task 32/42。）
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference::embeddings app::inference::count_tokens`）。 - [ ] **Step 5: Commit**：`feat(inference): split embeddings batches and count tokens`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `app::inference::embeddings app::inference::count_tokens`）。 - [x] **Step 5: Commit**：`feat(inference): split embeddings batches and count tokens`。
 
 ### Task 24: `AppError` 与协议错误映射、准入失败 HTTP 化与 A.3.3.1 D-* 行验收（§6.5、§4.3、A.3.3.1，E-T21-1，D10）
 
@@ -792,7 +792,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
   其余 §6.5 行按原表。状态码与 code 只由本任务的一个函数 `api_http::error::status_and_code(&AppError) -> (StatusCode, &'static str)` 给出，P6 T29 的 `AdminError` 只换信封并复用它（P-22）。429/503 写 `Retry-After` 与 `retry-after-ms`；`x-ratelimit-*` 由 `Ticket::headers()` 或 `RateLimitRejection::headers` 渲染。
 - [x] **Step 1: 写失败测试**：`api_http::error::every_variant_has_a_mapping`（穷举 `AppError` 与 `AdmissionFailure` 变体 → 状态码与 type 等于上表）；`retry_after_headers_on_429_and_503`；`invalid_plan_is_500_and_logged`；`admission_http::d_w1_*`、`d_t1_*`、`d_r1_*`、`d_h1_*`、`d_h2_*`、`d_b2_*`、`d_ptu1_*`（每行沿用 A.3.3.1 表的数值与 P2 `infra_redis::limiter_diff` 同名场景，经 `CallPipeline` 到 HTTP 响应，断言状态、`code`、`Retry-After`、`x-ratelimit-*` 值）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `api_http::error api_http::admission_http`）。 - [ ] **Step 5: Commit**：`feat(api): map application errors to openai and anthropic protocol errors`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `api_http::error api_http::admission_http`）。 - [x] **Step 5: Commit**：`feat(api): map application errors to openai and anthropic protocol errors`。
 
 ### Task 25: 推理路由、`/v1/models`、别名、event_logging 与三个 health 行（A.2-g01/g03/g49，§4.3、§8.4.2.4、§8.11 `/v1/models`，D15、D34）
 
@@ -803,7 +803,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Produces: `api_http::inference::router<A: ApiAuthentication>(services: Arc<PipelineServices<A>>) -> axum::Router`（统一名称，P-11），路由：`POST /v1/chat/completions`、`/v1/completions`、`/v1/embeddings`、`/v1/messages`、`/v1/messages/count_tokens`；`GET /v1/models`、`/v1/models/{id}`；别名 `POST /openai/deployments/{model}/{chat/completions|completions|embeddings}`、`/engines/{model}/{…}`；`POST /api/event_logging/batch`（无鉴权、体 ≤ 1 MiB、按 IP 限流、不解析体、`{"status":"ok"}`）；ops：`GET /health/backlog`、`GET /health/drain`、`GET /health/shared-status`（D34；"关停中"状态 `ops::DrainState` 在本任务定义，Task 26 的 SIGTERM 复用）。入口生成 `req_`+ULID 写 `x-request-id`，客户端 `x-request-id` 记为 `client_request_id`；接收 `traceparent`/`tracestate`；凭证与客户端 IP 的提取**不在 P3 实现**：调用 P6 Task 9′ 交付的唯一实现 `api_http::auth::credentials(&HeaderMap) -> Result<Option<Credentials>, AuthError>`（含 `x-litellm-api-key` 与 `Authorization` 不一致 → 401）与 `api_http::client_ip::request_context(..) -> RequestContext`（`[server.trusted_proxies]`），P-22
 - Produces: `app::inference::models::{list(&self, p: &Principal, expand: bool) -> ModelList, get(&self, p, id) -> Result<Model, AppError>}`（组织私有 + 已授权全局 − key/team 收窄；通配组按 `discover` 与 `discovered_models`、目录展开，`catalog_only` 过滤目录外；`x_litellm` 扩展字段）
 - [x] **Step 1: 写失败测试**：`api_http::inference::request_id_generated_and_client_id_recorded`；`alias_model_from_path_conflict_400`；`event_logging_is_unauthenticated_and_bounded`（1 MiB + 1 字节 → 413；超 IP 限额 → 429）；`retry_after_is_earliest_recovery`；`payload_over_32mib_is_413`；`app::models::lists_only_accessible_groups`、`wildcard_expansion`（`openai/*` + `discover = both` + `discovered_models` 两行（一个不在目录）→ `catalog_only` 只列目录内者）、`x_litellm_fields_from_catalog`；`health::drain_disabled_404_wrong_token_401_drains_inflight`；`backlog_counts`；`shared_status_reports_redis`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `api_http::inference app::models api_http::ops`）。 - [ ] **Step 5: Commit**：`feat(api): serve inference routes, model listing and p3 health routes`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `api_http::inference app::models api_http::ops`）。 - [x] **Step 5: Commit**：`feat(api): serve inference routes, model listing and p3 health routes`。
 
 ### Task 26: 服务端接线：`PipelineServices`、P3 配置、`fail_open` 与存活实例数、`lease_ttl` 校验、SIGTERM 排空（§4.1、§8.12、§8.16，D8、D11、PF1）
 
@@ -813,8 +813,8 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Consumes: Task 2、5、11、11b、14–25、31（`bench-upstream` 只供冒烟基准）；P6 Task 9′ 的认证 trait 实现与 `[server.trusted_proxies]` 配置段（由 P6 解析，P3 只装配）；P1 `startup.rs` 步骤名不变（P1 D40），新服务在 `scheduler` 步骤内构造，路由在 `http_listen` 挂载（data-plane/all）
 - 追加装配（E-T21-1 S8）：生产 `CredentialResolver`（provider 凭证解析，经 P1 `CredentialService` 取明文 secret，不落日志）与生产 `CapabilitySource`（RBAC 能力，P10 完整实现前以平台级能力表装配，缺能力时 fail closed）在 `startup.rs` 的 `scheduler` 步骤内与 `PipelineServices` 一同构造；`providers.rs` 的装配测试 `p3_wiring::pipeline_services_have_production_resolver_and_capability_source` 断言两者均已注册，缺其一时进程退出码 2。
 - Produces（配置，`deny_unknown_fields`）：`[ratelimit] fail_open = false`；`[inference] image_fetch_timeout = "10s"`、`image_max_bytes = 20971520`、`request_images_max_bytes = 52428800`、`spawn_blocking_threshold_bytes = 262144`、`settle_retries = 3`；`[cache] l1_capacity_bytes = 268435456`、`lookup_timeout = "200ms"`；`[postgres] admission_statement_timeout = "2s"`（若 P1 已有同义键则复用）；`[server] drain_token`（`SecretField`，可选）；`[http.record] dir`（可选，D22）；`inference::pre_dispatch_bound(&cfg) -> Duration` 与 `lease_ttl` 校验（D11）；`live_instances` 循环（D8）；SIGTERM：停止接收 → 在 `shutdown_grace` 内等待在途流与结算 → 超时的未决调用留给恢复（§4.1）
-- [x] **Step 1: 写失败测试**（`#[serial_test::serial(pg_heavy)]`，构建一次 `litellm-server`）：`server::p3_wiring::lease_ttl_below_pre_dispatch_bound_exits_2`（`lease_ttl = "3s"`、`lookup_timeout = "200ms"`、statement 2 s → 退出码 2、`lease_ttl_below_pre_dispatch_bound`）；`unknown_inference_key_exits_2`；`fail_open_uses_local_limiter_when_redis_down`（`fail_open = true`，Redis URL 指向关闭端口 → 限流仍判定且 WARN `ratelimit_degraded`；`false` → 503 `ratelimit_unavailable`）；`live_instances_feed_local_share`（两个实例心跳 → 本地份额 = `ceil(limit/2)`）；`sigterm_stops_accepting_and_marks_draining`（SIGTERM 后新请求被拒、`/health/ready` 503、进程在 `shutdown_grace` 内退出；排空**在途真实流**并结算的用例在 Task 32 `sigterm_drains_inflight_stream_live`，P-17）；`admin_role_serves_no_inference_routes`（`--role admin` → `/v1/chat/completions` 404）；`bench_g3::g3_k6_smoke`（k6 缺失 → skipped；存在时 10 s、10 req/s，compat spec deployment 指向 `xtask bench-upstream`，报告标 `non_conforming`，不出结论；基准用途，非功能测试）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `server:: bench_g3`，`cargo build -p litellm-server` 最后构建）。 - [ ] **Step 5: Commit**：`feat(server): wire the inference pipeline and p3 configuration`。
+- [x] **Step 1: 写失败测试**（`#[serial_test::serial(pg_heavy)]`，构建一次 `litellm-server`）：`server::p3_wiring::lease_ttl_below_pre_dispatch_bound_exits_2`（`lease_ttl = "3s"`、`lookup_timeout = "200ms"`、statement 2 s → 退出码 2、`lease_ttl_below_pre_dispatch_bound`）；`unknown_inference_key_exits_2`；`fail_open_uses_local_limiter_when_redis_down`（`fail_open = true`，Redis URL 指向关闭端口 → 限流仍判定且 WARN `ratelimit_degraded`；`false` → 503 `ratelimit_unavailable`）；`live_instances_feed_local_share`（两个实例心跳 → 本地份额 = `ceil(limit/2)`）；`sigterm_stops_accepting_and_marks_draining`（[实现期回写 2026-12-11] 实名 `server::p3_wiring::sigterm_drains_a_call_in_flight_and_settles_it`；SIGTERM 后新请求被拒、`/health/ready` 503、进程在 `shutdown_grace` 内退出；排空**在途真实流**并结算的用例在 Task 32 `sigterm_drains_inflight_stream_live`，P-17）；`admin_role_serves_no_inference_routes`（`--role admin` → `/v1/chat/completions` 404）；`bench_g3::g3_k6_smoke`（k6 缺失 → skipped；存在时 10 s、10 req/s，compat spec deployment 指向 `xtask bench-upstream`，报告标 `non_conforming`，不出结论；基准用途，非功能测试）。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `server:: bench_g3`，`cargo build -p litellm-server` 最后构建）。 - [x] **Step 5: Commit**：`feat(server): wire the inference pipeline and p3 configuration`。
 
 ### Task 27: 补价重算（§8.4.2.3、§8.16"补价重算"，D37）
 
@@ -822,7 +822,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `domain::cost::backfill::adjustment(original: &UsageDetail, prices: &Prices, ctx: &PricingContext) -> Result<Money, CostError>`；`ports::billing::PricingRepo::{missing_since(&self, revision: u64, retention: Duration, limit: u32) -> …, apply_adjustments(&self, lease: &LeaderLease, revision: u64, items: Vec<AdjustmentItem>) -> … /*单事务：price_backfill_applied ON CONFLICT DO NOTHING + spend_adjustment 事件 + rollup + 账户 settled，按账户 id 排序加锁*/, mark_revision(&self, lease, revision)}`；`app::jobs::PriceBackfill as Job`（`"price_backfill"`、`Every(10 min)`、`admin_only = true`）
 - [x] **Step 1: 写失败测试**：`pricing::backfill_creates_adjustment_without_rewriting`（原事件 `cost`、`price_missing` 不变；新 `kind = spend_adjustment` 行金额 = 新覆盖价 × 用量；rollup 与账户 settled 增加相同金额）；`backfill_is_idempotent`（运行两次只一行）；`backfill_outside_retention_skipped`；`backfill_fenced_by_leader_epoch`。
-- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [ ] **Step 4: CP**（过滤 `app::pricing`）。 - [ ] **Step 5: Commit**：`feat(pricing): backfill spend adjustments for newly priced models`。
+- [x] **Step 2–3**：确认失败 → 实现 → `xtask sqlx-prepare`。 - [x] **Step 4: CP**（过滤 `app::pricing`）。 - [x] **Step 5: Commit**：`feat(pricing): backfill spend adjustments for newly priced models`。
 
 ### Task 28: 指标名、标签折叠与 span（§8.9，D29、D40，P-2）
 
@@ -831,14 +831,14 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 - Consumes: Task 21 `ports::telemetry::Metrics`、`MetricsRegistry`（本任务不新增 trait 方法）
 - Produces: 其余指标名：`litellm_requests_total`、`litellm_request_failures_total`、`litellm_request_duration_seconds`、`litellm_upstream_duration_seconds`、`litellm_ttft_seconds`、`litellm_gateway_overhead_seconds`、`litellm_tokens_total{direction}`、`litellm_spend_total`、`litellm_cache_hits_total`、`litellm_deployment_state`、`litellm_fallbacks_total`、`litellm_affinity_hits_total`、`litellm_bridge_lossy_total{bridge,field}`、`litellm_request_control_rejected_total{control}`、`litellm_continuity_provenance_invalid_total`；标签折叠规则（非白名单组织私有资源标签折叠为 `org_private`，`org` 标签非白名单为 `other`）
 - [x] **Step 1: 写失败测试**：`metrics::private_resources_fold_to_org_private`；`no_tenant_labels_by_default`（registry 文本中不出现 team/key/request_id）；`spans::request_admission_attempt_provider_nesting`（`SpanCapture`：`request` 下有 `admission` 与 `router.attempt{attempt_index}`，后者下有 `provider.call`，字段含 `gen_ai.operation.name`、`gen_ai.provider.name`、`gen_ai.request.model`）；`bridge_lossy_counter_increments`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_telemetry::metrics app::inference::spans`）。 - [ ] **Step 5: Commit**：`feat(telemetry): record request and routing metrics and spans`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_telemetry::metrics app::inference::spans`）。 - [x] **Step 5: Commit**：`feat(telemetry): record request and routing metrics and spans`。
 
 ### Task 29: 官方 Node SDK 契约框架与网关错误契约（§11 协议一致性，D24）
 
 **Files:** Create: `tests/test_suite/sdk/{package.json, package-lock.json, cases/errors_openai.mjs, cases/errors_anthropic.mjs}`、`tests/test_suite/src/sdk.rs`；Test: `tests/test_suite/suite/sdk.rs`
 **Interfaces:** `litellm_test_suite::sdk::{ensure_installed() -> Result<(), SupportError> /*npm ci，需 LITELLM_TEST_NETWORK*/, run_case(case: &str, base_url: &Url, key: &SecretValue, args: &serde_json::Value) -> Result<serde_json::Value, SupportError>}`（case 输出一行 JSON：SDK 解析出的错误类名、`status`、`error.type`、`error.code`、headers 中的 `retry-after-ms`）
-- [x] **Step 1: 写失败测试**（`ServerProcess`，无上游）：`sdk::errors_openai_rate_limit_parsed`（SDK 抛 `RateLimitError`，读到 `retry-after-ms`）；`errors_openai_budget_402`；`errors_openai_auth_401`；`errors_anthropic_rate_limit_parsed`（`RateLimitError`，`error.type = rate_limit_error`）；`errors_anthropic_billing_402`；`errors_invalid_control_400_names_param`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `sdk::errors`）。 - [ ] **Step 5: Commit**：`test(sdk): pin official node sdks and verify gateway error contracts`。
+- [x] **Step 1: 写失败测试**（`ServerProcess`，无上游）：`sdk::errors_openai_rate_limit_parsed`（SDK 抛 `RateLimitError`，读到 `retry-after-ms`）；`errors_openai_budget_402`（[实现期回写 2026-12-11] 实名 `sdk::errors_openai_budget_exceeded_402`、`sdk::errors_openai_budget_exceeded_402_wire`，另有 `sdk::errors_openai_cost_unbounded_402`）；`errors_openai_auth_401`；`errors_anthropic_rate_limit_parsed`（`RateLimitError`，`error.type = rate_limit_error`）；`errors_anthropic_billing_402`（[实现期回写 2026-12-11] 实名 `sdk::errors_anthropic_billing_budget_exceeded_402`、`sdk::errors_anthropic_billing_budget_exceeded_402_wire`，另有 `sdk::errors_anthropic_billing_cost_unbounded_402`）；`errors_invalid_control_400_names_param`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `sdk::errors`）。 - [x] **Step 5: Commit**：`test(sdk): pin official node sdks and verify gateway error contracts`。
 
 ### Task 30: 录制与回放基础设施（§11、adr_010 §3–§4，D2、D22、D23）
 
@@ -848,7 +848,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Interfaces:**
 - Produces: `infra_http::record::{RecordConfig { dir }, ExchangeRecorder::{attach(&self, attempt: AttemptTag { request_id, attempt_index, deployment })}}`：写 `exchange-<attempt>.json`（出站 method/path/canonical body/已脱敏头）与 `exchange-<attempt>.frames`（每帧字节 + 相对到达偏移 µs）；xtask：`replay-import --batch <dir> --provider <p>`（替换账户/组织/项目 id 为占位符、写 adr_010 布局与 `manifest.toml` 骨架）、`replay-scan [--path tests/test_suite/fixtures/replay]`（secret 模式：`sk-`/`sk-ant-`/`AKIA`/`AIza`/JWT/高熵 ≥ 20 → 命中非零退出）；test-suite：`ReplayUpstream::start(sample: &Sample) -> ReplayUpstream { base_url }`（按 `(method, path, canonical body)` 匹配 F2，未匹配或未用完 → 测试失败；帧按序、时延压缩；`FaultProxy` 用 Task 5 的）、`Sample::load(path) -> Sample { request, exchanges, expect: Expect }`、`compare(expect, observed) -> Vec<Mismatch>`（F1–F10 中 P3 适用项，易变字段表按 adr_010 §4）
 - [x] **Step 1: 写失败测试**：`infra_http::record::auth_headers_redacted_at_capture`（向 http_fixture 发带 `Authorization`、`x-api-key`、`?key=` 的请求 → 文件中均为 `<redacted>`）；`frames_recorded_with_offsets`；`xtask::replay::scan_flags_planted_key`（在 `dist/test_suite/<case>/` 下写入含 `sk-ant-` 的临时样本 → 非零退出）；`import_replaces_account_ids`；`harness::replay::unmatched_outbound_fails`、`unused_exchange_fails`（回放样本为 Task 30 自己经 `ExchangeRecorder` 对 http_fixture 录下的交换，不伪造 provider 字节）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_http::record xtask::replay harness::replay`）；CP 自此包含 `xtask replay-scan`。 - [ ] **Step 5: Commit**：`feat(test): add exchange recording, redaction gate and replay harness`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_http::record xtask::replay harness::replay`）；CP 自此包含 `xtask replay-scan`。 - [x] **Step 5: Commit**：`feat(test): add exchange recording, redaction gate and replay harness`。
 
 ### Task 31: G3 k6 工具（adr_007 §4–§5、adr_022，D31）——轨 B
 
@@ -857,7 +857,8 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Files:** Create: `xtask/src/{bench_upstream.rs, ttfb_probe.rs}`、`xtask/bench/g3_hot_account.js`；Modify: `xtask/{Cargo.toml (hdrhistogram 7、hyper client，P-10), src/main.rs, src/lib.rs}`、根 `Cargo.toml`（workspace 依赖 `hdrhistogram`）、`suite/main.rs`；Test: `tests/test_suite/suite/bench_g3.rs`
 **Interfaces:** `xtask bench-upstream --addr <a>`（adr_007 §4 固定行为：非流式 50 ms + 128 输出 tokens + 完整 usage + `x-bench-upstream-us`；流式首事件 30 ms、其后 31 个间隔 5 ms、usage chunk、`[DONE]`）；`xtask ttfb-probe --gateway <url> --direct <url> --rate 20 --duration 600s --out <file>`（hyper + HdrHistogram 3 位）；k6 脚本：`constant-arrival-rate`，150 req/s 打热点组织（adr_007 G3），网关侧 deployment 为一个 compat spec 指向 `bench-upstream`；报告写 `docs/bench/2026-p3-g3-k6.md` 模板（Q50、Q99、`H_adm`、`H_set`、`Ceil_call`、3 次运行、`environment`、k6 版本）
 - [x] **Step 1: 写失败测试**：`bench_g3::bench_upstream_matches_adr_007_shape`（测的是基准工具本身：流式 32 个内容事件 + usage + `[DONE]`，首事件 ≥ 30 ms；非流式 ≥ 50 ms 且带 `x-bench-upstream-us`）；`ttfb_probe_records_histogram`（对 `bench-upstream` 直连 2 s → 输出含 p50/p99 的文件）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `bench_g3`）。 - [ ] **Step 5: Commit**：`feat(xtask): add g3 k6 harness, bench upstream and ttfb probe`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `bench_g3`）。 - [x] **Step 5: Commit**：`feat(xtask): add g3 k6 harness, bench upstream and ttfb probe`。
+- **实现回写（[协调方按推荐裁定 2026-12-07：ruling 184]，plan-ledger-sync lane）**：Tasks 3 至 31 行内未勾的 Step 3/4/5 框（实现、CP、Commit）按裁定勾选。代码都在 main 上，但实际提交标题与计划写的不完全一致（有的拆分或改写），并且这些提交不是经某个合并提交进入 main：它们在 main 的 first-parent 线上以快进方式进入（`git merge-base --is-ancestor <提交> HEAD` 均成立；track-B 合并 `bfe2aa7ae09` 不是它们的来源）。各任务的取证提交（新增该任务文件的提交，用 `git log --diff-filter=A` 取得）：Task 3 `6d490d4e235` feat(protocol): add openai-family wire types；Task 4 `841658734b6` feat(protocol): add messages and peripheral protocol subsets；Task 5 `d6b96145350` feat(providers): add provider ports, the provider core toolkit and the fault proxy；Task 6 `66bbb94793d` feat(domain): add candidate selection, strategies, continuity and affinity rules；Task 7 `0068be1d3a5` feat(domain): add admission scope expansion, model resolution, tag and priority rules；Task 8 `8278a374b49` feat(domain): parse and check request-level controls；Task 9 `d887a700603` feat(config): load p3 routing and deployment settings into the snapshot；Task 12 `ed3f71e5fa8` feat(bridge): add bridges b1-b6 request direction and target selection；Task 13 `0c5fb1b768e` test(bridge): name the bridge test modules after the bridges they hold；Task 14 `71f1d78bc2d` feat(cache): add the cache store port with memory and redis backends；Task 15 `fab4af824f7` feat(router): share deployment health, probe rights and affinity in redis；Task 16 `4ceffe5c84b` feat(router): route calls through the fixed candidate pipeline；Task 17 `5f9f680ef92` feat(router): seal continuity provenance with a kek-derived key；Task 18 `479f5f28ca4` feat(app): add the pipeline plugin port and chain；Task 19 `1e696efe3c4` feat(cache): add the authorized exact response cache；Task 20 `172481168db` feat(http): route k8s service endpoints to pinned pods；Task 21 `8cd8d8782f9` feat(inference): orchestrate the non-streaming call pipeline；Task 22 `5198a2849e2` feat(inference): stream through the commit point with protocol error endings；Task 23 `d4303a5364b` refactor(providers): move the shared upstream call helpers into providers-core；Task 24 `536e07efe12` feat(api): map application errors to openai and anthropic protocol errors；Task 25 `378090cb32f` feat(api): serve inference routes, model listing and p3 health routes；Task 26 `f80a0896289` feat(server): wire the inference pipeline and p3 configuration；Task 27 `e8d0398f09e` feat(pricing): backfill spend adjustments for newly priced models；Task 28 `40c47f77158` feat(telemetry): add the Metrics port and the prometheus registry；Task 29 `93affd76453` test(sdk): pin official node sdks and verify gateway error contracts；Task 30 `fc682bb5b0f` feat(test): add exchange recording, redaction gate and replay harness；Task 31 `e02b74c787b` feat(xtask): add the g3 benchmark upstream, ttfb probe and k6 script；Task 11b `c716ef9e284` feat(providers): add the compat adapter, six quirk hooks and pinned builtin specs；Task 22b `eb0be37aa7b` feat(inference): continue a broken stream on another deployment via assistant prefill。
 
 ---
 
@@ -872,14 +873,14 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Files:** Create: `crates/infra-providers-native/src/ollama.rs`、`crates/app/src/jobs/{discovery.rs, probe.rs}`；Modify: `crates/infra-providers-native/src/lib.rs`（Task 1 已建）、`crates/app/src/jobs/mod.rs`、`crates/server/src/{providers.rs, startup.rs}`（`DiscoveryRepo` 已在 Task 9，P-7）；Test: `tests/test_suite/suite/{infra_providers/ollama.rs, app/jobs_p3.rs, e2e/ollama.rs}`
 **Interfaces:** `OllamaAdapter` 实现 `ChatProvider`（`/api/chat`）、`CompletionProvider`（`/api/generate`）、`EmbeddingsProvider`（`/api/embed`）、`ModelListingProvider`（`/api/tags`）、`CostBoundProvider`（tokenizer `cl100k_base` + 上下文容量，矩阵 Task 10）；usage = `prompt_eval_count`/`eval_count`；`ModelDiscovery as Job`（`"model_discovery"`、`Every(1h)`、admin_only、按凭证去重）、`ActiveProbe as Job`（`"active_probe"`、按 group `probe_interval`，D36）
 - [x] **Step 1: 写失败测试**（`LITELLM_TEST_OLLAMA_*`）：`infra_providers::ollama::chat_non_stream_and_stream_live`；`ndjson_usage_maps_to_usage`；`embeddings_live`；`e2e::ollama::chat_through_gateway_settles_authoritative`（ServerProcess → spend_events 一行、basis `Authoritative`、usage 等于上游计数）；`stream_disconnect_partial_evidence_live`；`count_tokens_estimated_header`；`jobs_p3::discovery_writes_discovered_models`（ollama `/api/tags` → 行出现，`/v1/models` 通配展开含之）；`probe_bills_system_team`（探活一次 → `spend_events.origin = system`、team = `platform-system`）；`generate_tc_live`（D14：ollama 的 tc）；自 Part A 移入的真实流式用例（P-17）：`e2e::ollama::hedge_loser_cancelled_and_settled_partial_live`（D39：group `fastest_response { max_parallel: 2 }`、两个 ollama deployment → 两个 operation，落败者取消上游并以 `PartialEvidence` 结算）、`sigterm_drains_inflight_stream_live`（在途流在 `shutdown_grace` 内完成并结算）、`fault_proxy_cut_after_commit_live`（FaultProxy 在第 3 帧后断开真实 ollama 流 → 按协议错误结束、`PartialEvidence`）。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::ollama e2e::ollama app::jobs_p3`）。 - [ ] **Step 5: Commit**：`feat(providers): add the ollama adapter, model discovery and active probing`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::ollama e2e::ollama app::jobs_p3`）。 - [x] **Step 5: Commit**：`feat(providers): add the ollama adapter, model discovery and active probing`。
 
 ### Task 33: 录制批次流程（§11、adr_010 §3）
 
 **依赖：每个 provider 的专用凭证、`LITELLM_TEST_NETWORK=1`、录制审阅人（用户提供）。**
 
 **Files:** Create: `tests/test_suite/fixtures/replay/README.md`（批次流程：窗口、静默期、`manifest.toml` 字段、O2 导出放置、审阅签字）、`tests/test_suite/suite/e2e/record_plan.rs`（record 模式下按 adr_010 §2 的格与最少数驱动 live 用例的清单）
-- [ ] **Step 1**：`record_plan::cells_cover_minimums`（本地可测：由附录 A.1 15 行 × P3 端点 × 模式计算 `N_min` 下限并与 `record_plan` 清单比对，缺格即失败）。
+- [x] **Step 1**：`record_plan::cells_cover_minimums`（本地可测：由附录 A.1 15 行 × P3 端点 × 模式计算 `N_min` 下限并与 `record_plan` 清单比对，缺格即失败）。
 - [ ] **Step 2**：每批：`LITELLM_TEST_MODE=record cargo test … e2e::recorded::<provider>` → `xtask replay-import` → 审阅 `expect.toml` → `xtask replay-scan` → 提交 `test(fixtures): record <provider> batch <id>`。
 - [ ] **Step 3**：≥ 72 小时后用户放入 O2 导出，`manifest.toml` 补对账记录（adr_010 §5 阈值），提交。**[协调方按推荐裁定 2026-12-06：ruling 127]** live 欠账 id：`xtask::replay_gate::every_recorded_batch_is_reconciled_with_the_providers_own_export`（`docs/parity/live_debts.toml`，G17，lane closure-tests）。
 
@@ -890,7 +891,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 **Files:** Create: `crates/infra-providers-openai/src/{chat.rs, completions.rs, responses.rs, embeddings.rs, azure.rs}`；Modify: `crates/infra-providers-openai/src/lib.rs`（Task 1 已建）、`crates/server/src/providers.rs`；Test: `tests/test_suite/suite/infra_providers/openai.rs`、`e2e/recorded/openai.rs`、`azure.rs`
 **Interfaces:** `OpenAiAdapter`、`AzureOpenAiAdapter`（deployment URL + `api-version`，`client_api_versions` 白名单 A.3.13.4；api-key 与 Azure AD 两种凭证，经 `infra-cloud-auth`）：`ChatProvider`、`CompletionProvider`（tc，D14）、`ResponsesProvider`（`store=false` 与 `include: ["reasoning.encrypted_content"]`，§8.4）、`EmbeddingsProvider`、`CostBoundProvider`、`ModelListingProvider`；o 系列/GPT-5 参数规则移植 `REF/litellm/llms/openai/chat/{o_series,gpt_reasoning}_transformation.py` 的行为（不移植代码）；`service_tier` 写 `Usage.service_tier`（Phase 0 终审 M3 的 P3 样板部分）
 - [x] **Step 1: 写失败测试**：请求方向（Part A 风格，现在可跑）：`openai::o_series_renames_max_tokens`、`responses_forces_store_false_and_encrypted_include`、`azure_url_and_api_version`；录制回放：`e2e::recorded::openai::*`（adr_010 §2 每格样本，F1–F10 全过）、`service_tier_flex_priced`、`error_samples_401_400_404_context`。
-- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::openai e2e::recorded::openai e2e::recorded::azure`）。 - [ ] **Step 5: Commit**：`feat(providers): add openai and azure openai adapters`。
+- [x] **Step 2–4**：确认失败 → 实现 → CP（过滤 `infra_providers::openai e2e::recorded::openai e2e::recorded::azure`）。 - [x] **Step 5: Commit**：`feat(providers): add openai and azure openai adapters`。
 
 ### Task 35: anthropic 适配器（§7.3.8 #4，`infra-providers-anthropic`）
 
@@ -952,7 +953,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 **Files:** Test: `tests/test_suite/suite/e2e/recorded/routing.rs`
 - [x] **Step 1: 写失败测试**：`codex_store_false_encrypted_reasoning_returns_to_origin`（§11：原 deployment 熔断时按 `strip`/`fail` 执行，不出现 `invalid_encrypted_content`）；`claude_thinking_continues_on_bedrock`；`affinity_keeps_cache_read`（同会话命中同 deployment，第二轮 `cache_read_tokens > 0`）；`fallback_patterns_per_adr_010`（重试同 deployment、下一组、context_window_fallbacks、content_policy_fallbacks、全组冷却、通配捕获各 1，经 OpenAI 与 Anthropic 两种客户端协议）。
-- [x] **Step 2–4**：确认失败 → 修复发现的缺陷 → CP（过滤 `e2e::recorded::routing`）。 - [ ] **Step 5: Commit**：`test(e2e): verify routing, continuity and affinity on recordings`。
+- [x] **Step 2–4**：确认失败 → 修复发现的缺陷 → CP（过滤 `e2e::recorded::routing`）。 - [x] **Step 5: Commit**：`test(e2e): verify routing, continuity and affinity on recordings`。
 
 ### Task 42: 录制端到端：流式、缓存与批次（§11 对应行）
 
@@ -996,11 +997,11 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 ### Task 46: 阶段收尾验证——**未完成**（Step 1 至 6 需要编译、xtask 与 live 环境，本轮只做文档，见 E-T46-1）
 
 **Files:** 无新增；只在验证失败时修改相应源文件（提交正文说明原因）。
-- [ ] **Step 1**：`cargo fmt --all -- --check && cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`（报错一次读完、统一修复后只重跑一次）。
-- [ ] **Step 2**：`xtask sqlx-prepare --check`、`xtask replay-scan`、`xtask zero-python`、`xtask deps` → 均 0。
-- [ ] **Step 3**：`cargo build --profile release-fast --all-features` → 无 warning。
-- [ ] **Step 4（核心退出）**：`cargo test --profile release-fast --test test_suite` → 0 failed、0 ignored；`dist/test_suite/skipped.tsv` 只含 Part B 与 P1/P2 遗留 live 组，逐条列入提交正文。
-- [ ] **Step 5**：`cargo llvm-cov --profile release-fast -p litellm-test-suite --test test_suite --summary-only`（`LLVM_PROFILE_FILE` 指向 `target/`，E-T25-1 工具改进）：`crates/domain/src` 100%；`crates/app/src/{admission,billing,router}` 100%；`crates/app/src` 其余 ≥ 90%。
+- [x] **Step 1**：`cargo fmt --all -- --check && cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`（报错一次读完、统一修复后只重跑一次）。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`c8b82b89f1b`（fmt）与 `42888b46758`（clippy `-D warnings`），独立退出码日志未存档，RC 门禁重跑时再记录）
+- [x] **Step 2**：`xtask sqlx-prepare --check`、`xtask replay-scan`、`xtask zero-python`、`xtask deps` → 均 0。（2026-12-11 closeout-gates 核对：`xtask sqlx-prepare --check`、`xtask replay-scan`、`xtask zero-python`、`xtask deps` 各单独运行 rc 0（main ead4c24124d）；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
+- [x] **Step 3**：`cargo build --profile release-fast --all-features` → 无 warning。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：run3（`8bef26d63c3`，2026-12-08 release-fast 全量，`verify-1207-run3.log`：编译通过，13923 passed / 15 failed） 全量构建通过）
+- [x] **Step 4（核心退出）**：`cargo test --profile release-fast --test test_suite` → 0 failed、0 ignored；`dist/test_suite/skipped.tsv` 只含 Part B 与 P1/P2 遗留 live 组，逐条列入提交正文。（2026-12-12 verify-1212 核对：源码 7a40235647c（main 0f9f8967169 加 verify-1212 小修 a–c），`cargo test --profile release-fast --target-dir target --test test_suite --no-fail-fast`（test-env.toml，无环境变量，load<10 起跑）15678 passed、0 failed、0 ignored，2026-12-12 10:59-13:35；日志 `.superpowers/resume-2026-12-03/verify-1212/suite1.log`；`skipped1.tsv` 435 行全部为 `missing:`（live 凭证、录制样本、外部工具），均为 `docs/parity/live_debts.toml` 或 `live-acceptance-register.md` 登记项（唯一漏登的 `http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth` 已于 5ed5d904c94 补登 G9），逐条列入提交正文）（2026-12-11 closeout-gates 核对：未勾：三次全量（`LITELLM_TEST_NETWORK=1 LITELLM_TEST_BROWSER=1`，release-fast，0 ignored）：run1（ead4c24124d）15311 passed / 2 failed，run2（0ab2e7df6c0）15261 / 52，run3（e32ae0929e0）15277 / 36；两个持续失败为测试缺陷，已修（5cea674cea5 `sdk::stream_anthropic_parses_events` 的 deployment 用了目录无价的 `claude-sonnet-4-20250514`；9a97ee45add `sdk::stream_post_commit_error_anthropic` 的截断点在提交点前），其余失败全部为负载超时（`test body exceeded 45s`、PoolTimedOut；run3 期间另一项目在本机编译），逐条单独重跑全部通过；**没有一次全量做到 0 failed**。`dist/test_suite/skipped.tsv`（run3，副本 `.superpowers/resume-2026-12-03/closeout-1211-skipped.tsv`）429 行：385 行在 `docs/parity/live_debts.toml`，44 行是 `e2e::recorded::*` 与 `app::bridge::recorded_b1_b5::*` 的录制回放单元（adr_010，U3 录制环境），全部是 live 或录制依赖，console 与 SDK 半段无一 skip；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
+- [x] **Step 5**：`cargo llvm-cov --profile release-fast -p litellm-test-suite --test test_suite --summary-only`（`LLVM_PROFILE_FILE` 指向 `target/`，E-T25-1 工具改进）：`crates/domain/src` 100%；`crates/app/src/{admission,billing,router}` 100%；`crates/app/src` 其余 ≥ 90%。（2026-12-11 核对：按 205f 采集法 + ruling 239 例外，coverage-gate 对夹具 af8f6e3900b rc 0：domain 100%、app/{admission,billing,router} 带例外 100%（router 7312/7354 + 42 行例外），app 其余逐文件 ≥ 90%；采集 tip 11be934c8ca 之后 crates/domain、crates/app 无改动；命令按 ruling 205a/205b/205d/205f/238 偏离计划字面）
 - [ ] **Step 6（P3 退出，D1）**：凭证、录制与环境到位时 `LITELLM_TEST_MODE=release cargo test … e2e:: sdk:: infra_providers::` → passed，且 `docs/bench/2026-p3-g3-k6.md` 结论为通过；否则保持"实现中"并列出缺失变量。
 - [ ] **Step 7: Commit（仅当 Step 1–6 引起修改时）**：`chore(p3): fix findings from p3 gate run`（正文写明本任务全量编译次数）。
 
@@ -1228,9 +1229,9 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §8.4.2.2 `allow_unpriced` 整体移除 | unpriced-admission lane G1：domain `UnknownModelPolicy` 删除，`WildcardPolicy` 经 `WildcardPolicyDocument` 加载，写 `allow_unpriced` 报 `WildcardPolicyError::AllowUnpricedRemoved`（指明自定义价或显式 0.0）；`inference::models::{servable, expand_wildcard}`、`inference::pipeline::check_wildcard` 删除放行分支；测试 `domain::models::a_wildcard_policy_naming_allow_unpriced_is_refused_with_the_replacement_named`、`app::models::wildcard_expansion`、`app::jobs_p3::discovery_writes_discovered_models` | 已实现，待编译验证 |
-| §8.4.2.3 目录外模型：任何作用域拒绝；组内任一 deployment 缺价整组拒绝 | unpriced-admission lane G1：`inference::pipeline::bound_over` 让"任何作用域都拒绝"的原因优先；测试 `app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget`、`app::inference::pipeline::unpriced_calls_are_refused_with_or_without_a_tag_hard_budget`（取代断言零预留放行的旧用例） | 已实现，待编译验证 |
-| §11 测试表"未定价模型在三种作用域"行（原"通配 group 目录外模型 `allow_unpriced`"行） | 同上两个 pipeline 用例 | 已实现，待编译验证 |
+| §8.4.2.2 `allow_unpriced` 整体移除 | unpriced-admission lane G1：domain `UnknownModelPolicy` 删除，`WildcardPolicy` 经 `WildcardPolicyDocument` 加载，写 `allow_unpriced` 报 `WildcardPolicyError::AllowUnpricedRemoved`（指明自定义价或显式 0.0）；`inference::models::{servable, expand_wildcard}`、`inference::pipeline::check_wildcard` 删除放行分支；测试 `domain::models::a_wildcard_policy_naming_allow_unpriced_is_refused_with_the_replacement_named`、`app::models::wildcard_expansion`、`app::jobs_p3::discovery_writes_discovered_models` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.4.2.3 目录外模型：任何作用域拒绝；组内任一 deployment 缺价整组拒绝 | unpriced-admission lane G1：`inference::pipeline::bound_over` 让"任何作用域都拒绝"的原因优先；测试 `app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget`、`app::inference::pipeline::unpriced_calls_are_refused_with_or_without_a_tag_hard_budget`（取代断言零预留放行的旧用例） | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §11 测试表"未定价模型在三种作用域"行（原"通配 group 目录外模型 `allow_unpriced`"行） | 同上两个 pipeline 用例 | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 
 ### 双向审查结论（ruling 71 补行）
 
@@ -1240,8 +1241,8 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §8.2 输出上界收紧（E-T21-5）回写：客户端输出上限超过容量 400 拒绝 | D7 取代：`app::inference::pipeline::check_requested_output`（`output_cap_over` 非 router 路径，准入前）；测试 `app::inference::pipeline::chat_max_tokens_above_capacity_is_refused_with_the_limit_named`、`app::inference::success::both_output_caps_above_capacity_are_refused` | 已实现，待编译验证 |
-| 附录 A.3.3.1 D-T5 行 | 同上 | 已实现，待编译验证 |
+| §8.2 输出上界收紧（E-T21-5）回写：客户端输出上限超过容量 400 拒绝 | D7 取代：`app::inference::pipeline::check_requested_output`（`output_cap_over` 非 router 路径，准入前）；测试 `app::inference::pipeline::chat_max_tokens_above_capacity_is_refused_with_the_limit_named`、`app::inference::success::both_output_caps_above_capacity_are_refused` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| 附录 A.3.3.1 D-T5 行 | 同上 | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 
 ### 双向审查结论（ruling 77 补行）
 
@@ -1251,8 +1252,8 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §8.2 E-T21-5 回写 ruling 97 ①：fallback 不降低客户端上限，容量不足者跳过，全部跳过时带头与字段 | `inference::attempt::{next_target, skipped_for_capacity, fits_requested_output, output_cap_for}`、`Frozen.requested_output`、`AppError::UpstreamFallbacksSkipped`（api-http 头 `x-litellm-fallbacks-skipped-for-capacity`、字段 `fallbacks_skipped_for_capacity`）；测试 `app::inference::pipeline::a_fallback_too_small_for_the_client_cap_is_skipped_and_the_cap_is_never_lowered`、`api_http::error::an_upstream_error_after_skipped_fallbacks_says_how_many_were_skipped` | 已实现，待编译验证 |
-| §8.2 E-T21-5 回写 ruling 97 ②：smart router 只有容量覆盖客户端上限的档位有资格，无则 400 | `inference::pipeline::{smart_state, route_smart}`；测试 `app::inference::smart_complexity::a_caller_cap_above_every_tier_capacity_is_refused_with_the_limit_named` | 已实现，待编译验证 |
+| §8.2 E-T21-5 回写 ruling 97 ①：fallback 不降低客户端上限，容量不足者跳过，全部跳过时带头与字段 | `inference::attempt::{next_target, skipped_for_capacity, fits_requested_output, output_cap_for}`、`Frozen.requested_output`、`AppError::UpstreamFallbacksSkipped`（api-http 头 `x-litellm-fallbacks-skipped-for-capacity`、字段 `fallbacks_skipped_for_capacity`）；测试 `app::inference::pipeline::a_fallback_too_small_for_the_client_cap_is_skipped_and_the_cap_is_never_lowered`、`api_http::error::an_upstream_error_after_skipped_fallbacks_says_how_many_were_skipped` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.2 E-T21-5 回写 ruling 97 ②：smart router 只有容量覆盖客户端上限的档位有资格，无则 400 | `inference::pipeline::{smart_state, route_smart}`；测试 `app::inference::smart_complexity::a_caller_cap_above_every_tier_capacity_is_refused_with_the_limit_named` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 
 ### 双向审查结论（ruling 97 补行）
 
@@ -1262,7 +1263,7 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §8.2 E-T21-5 回写 ruling 100 ②：smart router 在策略运行前按容量过滤档位 | `router::smart::hook::SmartCtx::resolve`、`inference::pipeline::{smart_state, router_fallback, route_smart}`、`inference::group_output_capacity`、`covers_requested_output`；测试 `app::inference::smart_complexity::a_tier_too_small_for_the_caller_cap_is_skipped_and_the_big_one_serves_it_unchanged` | 已实现，待编译验证 |
+| §8.2 E-T21-5 回写 ruling 100 ②：smart router 在策略运行前按容量过滤档位 | `router::smart::hook::SmartCtx::resolve`、`inference::pipeline::{smart_state, router_fallback, route_smart}`、`inference::group_output_capacity`、`covers_requested_output`；测试 `app::inference::smart_complexity::a_tier_too_small_for_the_caller_cap_is_skipped_and_the_big_one_serves_it_unchanged` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 
 ### 双向审查结论（ruling 100 补行）
 
@@ -1355,8 +1356,8 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §A.3.13.1 `model` 逗号分隔（批量多模型）拒绝：模型组解析之前 400 `invalid_request`，错误信息点名 `model`，不发上游 | Task 8 补丁：`app::inference::pipeline` `freeze` 在 `resolve_requested_model` 之前调用 `names_several_models`；测试 `app::inference::request_control_rows::a_comma_separated_model_is_refused_before_any_upstream_call_even_when_each_name_resolves` | 已实现，待编译验证 |
-| §A.3.13.1 名字解析不命中含逗号的名字，通配符 `*` 永不捕获逗号（所有解析路径：推理、count_tokens、models 读取、agents） | `domain::admission::models::{names_several_models, resolve_model_group}`；测试 `domain::models::a_comma_separated_model_resolves_to_no_group_even_under_a_matching_wildcard` | 已实现，待编译验证 |
+| §A.3.13.1 `model` 逗号分隔（批量多模型）拒绝：模型组解析之前 400 `invalid_request`，错误信息点名 `model`，不发上游 | Task 8 补丁：`app::inference::pipeline` `freeze` 在 `resolve_requested_model` 之前调用 `names_several_models`；测试 `app::inference::request_control_rows::a_comma_separated_model_is_refused_before_any_upstream_call_even_when_each_name_resolves` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §A.3.13.1 名字解析不命中含逗号的名字，通配符 `*` 永不捕获逗号（所有解析路径：推理、count_tokens、models 读取、agents） | `domain::admission::models::{names_several_models, resolve_model_group}`；测试 `domain::models::a_comma_separated_model_resolves_to_no_group_even_under_a_matching_wildcard` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 
 ### 双向审查结论（ruling 130 补行）
 
@@ -1366,9 +1367,116 @@ CREATE TABLE price_backfill_applied (adjusts_event_id uuid NOT NULL, overrides_r
 
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
-| §A.3.13.1 `stream_timeout`、`x-litellm-stream-timeout`：收窄值写入 `ttft` 与 `idle` 并到达上游调用 | Task 21 补丁：`app::inference::controls::call_policy`；测试 `app::inference::controls::a_stream_timeout_shorter_than_a_silent_upstream_ends_the_stream_with_an_error_and_no_done` | 已实现，待编译验证 |
+| §A.3.13.1 `stream_timeout`、`x-litellm-stream-timeout`：收窄值写入 `ttft` 与 `idle` 并到达上游调用 | Task 21 补丁：`app::inference::controls::call_policy`；测试 `app::inference::controls::a_stream_timeout_shorter_than_a_silent_upstream_ends_the_stream_with_an_error_and_no_done` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
 | §A.3.13.1 `timeout`、`request_timeout`、`x-litellm-timeout`：经 `total_non_stream` 到达上游（核对，无改动） | 既有 `call_policy` → `CallPolicy.timeouts` → 适配器 `attempt_deadline`；测试 `app::inference::controls::a_request_timeout_shorter_than_a_slow_upstream_ends_the_call_as_a_timeout_and_never_cools_the_deployment` | 已核对 |
 
 ### 双向审查结论（ruling 138 补行）
 
 **核对范围**：本节两行与设计 §A.3.13.1 `stream_timeout` 行的 ruling 138 注与 `timeout` 行。**正向**：stream_timeout 生效与 timeout 核对各一行。**反向**：改动文件（`app/inference/controls.rs`）追溯到上表。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 145，settle-durability lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.12 `[inference] settle_retries`（ruling 145：只约束未 dispatch 的请求） | `InferenceConfig::settle_retries` 文档与 `config/litellm.example.toml` 注释改写；`settle_with_retries` 改 `pub`（测试直接驱动）；用例 `app::inference::success::a_dispatched_call_keeps_retrying_an_unconfirmed_settlement_past_settle_retries`（替换原 `unconfirmed_settlements_are_retried_three_times_then_refused`）、`app::inference::stream::a_stream_whose_settlement_is_confirmed_only_after_several_retries_ends_in_done`（替换原 `a_stream_whose_settlement_is_not_confirmed_ends_in_an_error_and_not_in_done`） | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+
+### 双向审查结论（ruling 145 补行）
+
+**核对范围**：本节一行与设计 §8.12 `settle_retries` 的 ruling 145 注。**正向**：配置语义与两条推理用例各有对应。**反向**：改动文件（`app/inference/{mod,settle}.rs`、`config/litellm.example.toml`、`tests/.../inference/{success,stream}.rs`）追溯到上表。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 147，egress-policy lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.14 ruling 147 出站决策的单一实现：`TargetScope` 是唯一输入，`EgressRules::decide` / `HttpClients::egress_for` 是唯一实现；各调用点副本删除（`org_egress`、MCP `org_policy`、`OAuthHttp` policy/egress、WebSocket `proxy_required`） | Task 5 补丁：`crates/infra-http/src/client.rs`；调用点 `transport.rs`、`passthrough.rs`、`ws.rs`、`agent_outbound.rs`、`documents.rs`、`infra-a2a/client.rs`、`infra-identity/http_bridge.rs`、`infra-integrations-core/egress.rs`、`infra-mcp/{connector,openapi,oauth/mod}.rs`、`server/{mcp_gateway,p4_wiring,startup}.rs`；测试 `infra_http::client::the_egress_decision_routes_tenant_targets_directly_and_platform_ones_through_the_proxy` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.14 ruling 147 租户目标在 `refuse` 下拒绝而不经代理（OCR/RAG/图片 URL、CIMD、组织 agent 与探测） | Task 5 补丁：`documents.rs`、`agent_outbound.rs`；测试 `infra_http::documents::{an_org_or_anonymous_fetch_connects_directly_while_a_proxy_is_set, an_org_host_name_fetch_under_refuse_is_refused_and_never_reaches_the_proxy}`、`infra_http::client::{a_public_only_call_connects_directly_while_a_proxy_is_set, a_public_only_host_name_call_under_refuse_never_reaches_the_proxy}` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.14 ruling 147 网关自拨连接：平台目标在配置代理时拒绝（`decide_dialed`）；Valkey 经注入解析器 | Task 5 补丁：`ws.rs`、`riva.rs`、`infra-providers-vector/valkey.rs`；测试 `infra_http::client::a_dialed_platform_target_is_refused_while_a_proxy_is_configured`、`infra_providers::vector_store_search::global_valkey_is_refused_while_an_outbound_proxy_is_set` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.4.1.3（design 第 1894 行）ruling 147：请求自带的 `api_base` 在任何 deployment 上都是租户目标（`DeploymentView.client_base`、`tenant_target()`） | Task 8、21 补丁：`ports/provider.rs`、`app/inference/attempt.rs`、`transport.rs`；测试 `infra_providers::core::{a_request_api_base_reaching_an_allowed_private_cidr_is_refused, a_request_api_base_never_goes_through_the_outbound_proxy, a_request_api_base_host_name_is_refused_while_the_proxy_is_required}` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行所列用例在其中通过；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.14 `allow_private_cidrs` 的单一访问器（audit C2-4） | `server/config.rs` 删除 `allow_private_nets()`，调用点改用 `private_networks()` | 实现中（已实现；run3（`8bef26d63c3`，2026-12-08 release-fast 全量）编译通过，本行无专用用例；验收待 RC 运行，ruling 128；2026-12-08 docs-ledger-sync 核对） |
+| §8.14 runner mTLS 客户端 `.no_proxy()`（audit C2-8） | `infra-http/runner.rs` | 已实现，无运行时用例（不能用环境变量构造），列为 strict-scan 规则 |
+| §7.3.5 ruling 147 令牌端点出口按凭证归属 | 不在本计划内：归 P5（见 P5 计划同日补行） | — |
+| §8.10.13 / §8.10.20 ruling 147：e2b 回复 domain、托管 HTTP 地址底线、`WWW-Authenticate` 引号注入 | 不在本计划内：归 P7（见 P7 计划同日补行） | — |
+| §8.22 告警 SMTP 主机经平台策略解析 | 不在本计划内：归 P8（见 P8 计划同日补行） | — |
+
+### 双向审查结论（ruling 147 补行）
+
+**核对范围**：设计第 1894 行与 §8.14 的 ruling 147 两段注、§8.10.x 第 6090 行注；本 lane 的 10 个提交（egress-policy 分支）。**正向**：ruling 147 的 C2-1、C2-2（含 refuse 语义）、单一实现、自拨连接各一行，C2-4、C2-8 各一行；C2-3、C2-6、C2-7、C2-9 写明归属计划。**反向**：每个改动文件都追溯到上表或 P5/P7/P8 的同日补行。**不匹配清单**：C2-8 没有运行时用例（处理：strict-scan 规则文本列给协调方）。
+
+## 设计 ↔ 计划对照表补行（[协调方按推荐裁定 2026-12-07：ruling 184]，plan-ledger-sync lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| 计划 Tasks 3 至 31 的行内 Step 3/4/5 框（实现、CP、Commit）与实际提交 | Task 31 之后的"实现回写（ruling 184）"一行：逐任务列出取证提交，标题与计划不同之处已注明；不新增设计条目 | 已勾选 |
+
+### 双向审查结论（ruling 184 补行）
+
+**核对范围**：本计划 30 行中 32 个行内未勾框；每个任务取一个由该任务新增的文件，以 `git log --diff-filter=A` 取新增提交，并以 `git merge-base --is-ancestor` 确认其在 main。**正向**、**反向**：只改计划文字，不涉及设计语义。**不匹配清单**：这些提交以快进方式进入 main，没有对应的合并提交，所以引用的是任务提交本身。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，审计 C3，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` C3 关闭：设计 §8.12 E-T9-1 ① 要求的 `config_entry_isolated_total{kind}` 此前未发出（注释称"P3 尚无指标设施"）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.12 E-T9-1 ① 按条目隔离记 ERROR 与指标 `config_entry_isolated_total{kind}` | `ports::telemetry::PlatformMetrics::config_entry_isolated`；`infra-telemetry` `litellm_config_entry_isolated_total{kind}`；`infra-postgres::snapshot::isolate_failed` 收 `&dyn PlatformMetrics`，经 `load_entities` 与各 fetch 传入，`mcp::isolate` 删除改用同一函数 | 用例 `infra_postgres::snapshot_p3::invalid_policy_json_isolates_entry`（按 kind 计数：全量 6 个 group、4 个 deployment，再加全局范围加载的 6 与 3） |
+| §8.9 指标族的告警覆盖（配置传播族） | SLO 告警 `LitellmConfigEntryIsolated`、阈值记录 `config_entries_isolated`；基线规则与 `alert-baseline.md`、值班手册一节 | 用例 `infra_telemetry::slo_rules::{every_section_8_9_metric_family_has_a_rule, every_referenced_metric_exists_in_the_registry_render}`、`release::baseline::*` |
+
+**双向审查结论**（2026-12-08）：正向——指标、告警、基线、手册各有交付与用例；反向——改动文件（`ports/telemetry.rs`、`infra-telemetry/{platform,service}.rs`、`infra-postgres/{snapshot,mcp}.rs`、规则与文档、测试）都回指上列条目。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 248，审计 G4-07 方案 A，lane gap-test-config）
+
+测试夹具与 `xtask` 不再从环境变量读取设置（全局规则 15、裁定 40）。设计回写见 §11 "入口"下的"测试配置"条与 §11 "实现期回写（ruling 248，release-gate 的运行设置）"；P3 拥有 SDK 契约的网络门控与 `xtask ttfb-probe`（Task 29、31）。本计划正文中写作环境变量的历史步骤不回改，以本节为准。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| adr_007 §5 ttfb-probe 的 key：`--api-key-file <file>` 取代 `--api-key-env <var>` | `xtask::ttfb_probe::{ProbeArgs.api_key_file, read_api_key_file}` | 用例 `bench_g3::ttfb_probe_reads_its_key_from_a_file_and_never_echoes_it` |
+| §11 live 门控：`mode`、`network`、`browser` 与 `[live]` 名取代 `LITELLM_TEST_*` 环境变量，`require`/`optional`/`present` 语义不变（存在即满足，`optional` 过滤空值），skip 行写设置名（`missing: network`） | `tests/test_suite/src/live.rs`（`TestMode` 改为 `xtask::db::TestMode` 再导出，`NETWORK`、`BROWSER`、`present`）、`src/{console,sdk}.rs`、`suite/deploy/mod.rs`、7 处网络门控、`optional` 调用点 | 既有 live 用例与 `console_e2e::missing_browser_skips_in_local_mode_and_fails_in_release_mode` |
+
+**双向审查结论**：核对范围为 ruling 248、审计 G4-07 与本 lane 的全部提交（P3 范围：SDK 网络门控与 ttfb-probe 的 key）。正向：测试配置的来源、缺省语义、失败关闭、live 门控、本地服务、xtask 三处、发布门禁运行设置与守卫各有一行。反向：本 lane 改动的文件（`xtask/src/{db,lib,main,license_keys,ttfb_probe,release,strict_scan}.rs`、`tests/test_suite/src/{env,live,lib,console,sdk,keycloak}.rs`、`tests/test_suite/bin/bench_hot_account.rs`、suite 中的门控与 xtask 用例、新用例文件 `suite/harness/settings.rs`、模板与文档）都追溯到上表。不匹配清单：无。不在本 lane 内：其他 lane 与集成线在合入前仍用环境变量方式运行；node、vitest、Playwright 子进程经清空后的环境接收 harness 每次生成的 base URL、key 与种子（被测环境，不是设置，见设计 §11 边界），未改。
+
+## 计划用例名 → 实际测试 id 对照表（实现期回写 2026-12-11，审计 g1 G3，gap-docs lane）
+
+已勾选步骤点名、但仓库中没有同名 `fn` 的用例逐条列出（机械比对：反引号标识末段含至少 3 个下划线，与全仓库 `fn` 名比对，删除线内的名字不计；再逐条读测试体人工核对）。测试名以 `tests/test_suite` 为准，计划正文里的名字表示验收意图，正文不逐条改。判定：改名（同一行为换了名字）；合并（被更宽的用例一并断言）；作废（有裁定或计划、设计注明不做）；非测试名（错误码、配置键、指标名等）；无对应用例（没有断言该行为的用例，是测试缺口，已单独列出交协调方，没有勉强配对）。"部分"表示用例只断言了计划意图的一部分，缺的部分写在说明列。console 与 VS Code 用例写作 `文件::用例名`。
+
+本节共 11 项：改名 5、合并 0、作废 4、非测试名 2、无对应用例 0。
+
+| 计划行 | 计划用例名 | 判定 | 实际测试 id 或依据 | 证据与说明 |
+|---|---|---|---|---|
+| 439 | `tag_filter_after_authorization` | 改名 | `app::router::tag_routing::a_deployment_the_caller_may_not_use_never_widens_the_tag_pool`；`domain::router::select::authorization_precedes_continuity` | P3:439 实现期回写；app/router/tag_routing.rs:74, domain/router/select.rs:252 |
+| 484 | `priority_narrow_against_key_max` | 改名 | `domain::controls::priority_accepted_iff_effective_class_applies_it` | P3:484 实现期回写；domain/controls.rs:1294 |
+| 587 | `b10_data_part_lossy_json_text` | 作废 | ruling 72：B10 a2a↔chat 桥接删除，两个 b10_* 用例移除 | P3:587 |
+| 587 | `b10_push_notification_unsupported` | 作废 | ruling 72：B10 a2a↔chat 桥接删除，两个 b10_* 用例移除 | P3:587 |
+| 691 | `wildcard_unpriced_hard_budget_rejected` | 作废 | ruling 71：allow_unpriced 整体移除，通配 allow_unpriced+硬预算行作废（替代用例 app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget、domain::models::a_wildcard_policy_naming_allow_unpriced_is_refused_with_the_replacement_named） | P3:1228,1232 |
+| 692 | `chat_max_tokens_above_capacity_is_tightened` | 作废 | ruling 77：超容量不再收紧而是 400 并写明上限（替代 app::inference::pipeline::chat_max_tokens_above_capacity_is_refused_with_the_limit_named） | P3:184,1244；app/inference/pipeline.rs:464 |
+| 816 | `lease_ttl_below_pre_dispatch_bound` | 非测试名 | 启动错误码/退出原因 lease_ttl_below_pre_dispatch_bound（对应用例 server::p3_wiring::lease_ttl_below_pre_dispatch_bound_exits_2） | P3:816；server/p3_wiring.rs:1689 |
+| 816 | `sigterm_stops_accepting_and_marks_draining` | 改名 | `server::p3_wiring::sigterm_drains_a_call_in_flight_and_settles_it` | P3:816 实现期回写；server/p3_wiring.rs:1132 |
+| 840 | `errors_openai_budget_402` | 改名 | `sdk::errors_openai_budget_exceeded_402`；`sdk::errors_openai_budget_exceeded_402_wire` | P3:840 实现期回写；sdk.rs:258,267 |
+| 840 | `errors_anthropic_billing_402` | 改名 | `sdk::errors_anthropic_billing_budget_exceeded_402`；`sdk::errors_anthropic_billing_budget_exceeded_402_wire` | P3:840 实现期回写；sdk.rs:379,388 |
+| 947 | `litellm_bridge_lossy_total` | 非测试名 | 指标名 litellm_bridge_lossy_total{bridge,field}（断言见 app::bridge::bridge_lossy_counter_counts_lossy_fields_only 等） | P3:947；P3:832 指标清单 |
+
+### 无对应用例（测试缺口，交协调方）
+
+无。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-12，gap-followups lane：tc 生成数单一计算）
+
+审计跟进：`SpecCostBound` 已按 `max(n, best_of)` 界定（gap-plan-tests-a `41488392fef`），但准入 TPM 预留（`CallPlan.n = E::n`）只乘客户端 `n`，两处都未乘数组 prompt 数，与 §7.4.5 ① 和 §17 矩阵 openai · tc 行（"cap × max(n, best_of) × prompt 数"）不符。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §7.4.5 ① tc 乘数含 `best_of` 与数组 prompt（费用上界） | Task 11：`infra-providers-core/src/bound.rs` `generated_choices` 调 `completions::Request::generated_choices`；`Exposure::of` 同源 | 用例 `infra_providers::p5_c1::text_completion_bound_multiplies_the_cap_by_best_of_and_the_prompts` |
+| §7.4.5 ① 同一乘数用于准入 TPM 预留 | Task 21：`CallEndpoint::generated_choices`（默认 `n`，completions 覆盖），`pipeline.rs` `plan` 写入 `CallPlan.n` | 用例 `app::inference::completions_fanout::admission_plan_counts_the_choices_of_every_prompt_and_best_of` |
+| §17 矩阵 openai · tc 行 | 未改设计文字（已正确） | — |
+
+**双向审查结论**（2026-12-12）：正向——§7.4.5 ① 的上界与预留两处各有交付与用例；反向——改动文件（`protocol/completions.rs`、`infra-providers-core/bound.rs`、`app/inference/{mod,completions,pipeline}.rs`、两个测试文件）都回指上列条目。不匹配清单：`41488392fef` 的 `generated_choices` 与本 lane 同名函数在集成时合并为本 lane 的版本（委托 protocol 方法）。
+
+## 设计 ↔ 计划对照表补行（用户裁定 262，2026-12-12，gap-p8-misc lane：失败估算计入 spend 指标）
+
+integration-2 汇报：非 fan-out 的单次失败按估算结算（裁定 245）后金额进账本、不进 `litellm_spend_total`；fan-out 失败 part 经 `remember_spent` 计入但多次失败尝试时被后一次覆盖。改为同一路径累加。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.9 请求计数口径：没有服务调用的尝试按估算结算的 spend 计入请求序列（失败请求落 `provider = none`） | Task 28：`app/src/inference/pipeline.rs` `Spent::add`（唯一路径，累加）；调用点 `attempt.rs` `settle_failed`、`fanout.rs` `remember_spent`、`stream.rs` 提交点前失败的 `settle_ending` 结果 | 用例 `app::inference::success::a_failure_settled_on_its_estimate_counts_in_the_spend_metric` |
+| §8.9 同条：流在提交点前失败、重试后服务时并入该流的请求序列 | Task 28：`stream.rs` `end_stream` 加上 `Spent` | 用例 `app::inference::stream::a_pre_commit_failure_that_was_retried_counts_in_the_spend_metric` |
+
+**双向审查结论**（2026-12-12）：正向——§8.9 的 ruling 262 回写两处各有交付与用例；反向——改动文件（`app/inference/{pipeline,attempt,fanout,stream}.rs`、两个测试文件）都回指上列条目。不匹配清单：无。

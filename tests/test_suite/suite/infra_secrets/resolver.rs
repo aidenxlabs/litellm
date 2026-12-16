@@ -5,6 +5,7 @@ use litellm_domain::secret_ref::SecretRef;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_secrets::{ReadCache, Resolver, SecretsConfig};
 use litellm_ports::secrets::{SecretError, SecretProbe, SecretResolver};
+use litellm_test_suite::process::{is_relay_child, relay_to_child};
 use litellm_util::secret::SecretValue;
 
 const NON_UTF8_VAR: &str = "LITELLM_TEST_SECRETS_NON_UTF8_VAR";
@@ -149,6 +150,33 @@ async fn non_utf8_env_variable_is_malformed_without_echoing_it() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "child failed: {stdout}");
     assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+const RELAY_PROBE_VAR: &str = "LGWTEST_RELAY_PROBE_4D1B";
+const RELAY_PROBE_VALUE: &str = "relayed-value-4d1b";
+
+/// Ruling 248: a `[live]` credential the product takes from `secret://env/<VAR>` reaches the env
+/// backend only in the child run `relay_to_child` starts; this process never holds it.
+#[tokio::test]
+async fn a_relayed_credential_reaches_the_env_backend_only_in_the_child_run() {
+    let r = parse(&format!("secret://env/{RELAY_PROBE_VAR}"));
+    if is_relay_child() {
+        assert_eq!(
+            resolver().resolve(&r).await.unwrap().expose(),
+            RELAY_PROBE_VALUE
+        );
+        return;
+    }
+    assert_eq!(
+        resolver().resolve(&r).await.unwrap_err(),
+        SecretError::NotFound
+    );
+    relay_to_child(
+        "infra_secrets::resolver::a_relayed_credential_reaches_the_env_backend_only_in_the_child_run",
+        &[(RELAY_PROBE_VAR, RELAY_PROBE_VALUE)],
+    )
+    .await
+    .unwrap();
 }
 
 const EMPTY_VAR: &str = "LITELLM_TEST_SECRETS_EMPTY_VAR";

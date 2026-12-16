@@ -2,7 +2,7 @@
 //! recovery claim of expired leases and the backlog thresholds read by admission. Each is one
 //! statement; the recovery transition itself (`expire`) goes through the settlement engine.
 
-use litellm_domain::billing::{BillingOpState, SettlementContract};
+use litellm_domain::billing::SettlementContract;
 use std::str::FromStr;
 
 use litellm_domain::ids::{DeploymentId, InstanceId, OperationId, OrgId, ResponseId};
@@ -20,7 +20,9 @@ use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_from_micros};
 /// ttl` (D7). A reserved operation is renewed only when one of `ops` of the same request carries
 /// the lease, so a gateway can never keep another request's reservation alive. When any of `ops`
 /// carries a later generation (the lease was taken over), nothing is renewed. `LeaseLost` when nothing was renewed or any of the operations carries a later
-/// generation (taken over by recovery or a resolution).
+/// generation (taken over by recovery or a resolution). The same statement stamps
+/// `last_stale_write_at` on the operations taken over to a later generation: the holder renewing
+/// them is still running, which holds a manual resolution off for one more lease TTL (ruling 211).
 pub(super) async fn renew(
     pool: &PgPool,
     cfg: BillingConfig,
@@ -51,7 +53,11 @@ pub(super) async fn renew(
                 SET lease_until = clock_timestamp() + $4::bigint * interval '1 microsecond'
                FROM locked
               WHERE o.id = locked.id
-             RETURNING o.lease_until)
+             RETURNING o.lease_until),
+           stale AS (
+             UPDATE billing_operations
+                SET last_stale_write_at = clock_timestamp()
+              WHERE id = ANY($1) AND lease_generation > $2 AND taken_over_at IS NOT NULL)
            SELECT (SELECT count(*) FROM up) AS "renewed!",
                   (SELECT (extract(epoch FROM max(lease_until)) * 1000000)::bigint FROM up)
                     AS "until_us?",
@@ -71,6 +77,18 @@ pub(super) async fn renew(
     }
 }
 
+/// A row returned by the recovery claim; both claim statements return the same columns.
+struct ClaimedRow {
+    id: Uuid,
+    state: String,
+    settlement_contract: String,
+    lease_generation: i64,
+    lease_owner: Option<Uuid>,
+    org_id: Uuid,
+    deployment_id: Option<Uuid>,
+    response_id: Option<String>,
+}
+
 /// One statement: up to `limit` reserved (and, unless `skip_dispatched`, dispatched) operations
 /// whose `lease_until` is before PostgreSQL's clock and whose next recovery attempt is not ahead,
 /// earliest due first (the next attempt of a row tried before, else its lease expiry),
@@ -87,35 +105,53 @@ pub(super) async fn claim_expired(
     n: &mut Statements,
 ) -> Result<Vec<ExpiredOp>, BillingError> {
     let retry_us = duration_to_micros(retry_after).map_err(persistence)?;
-    let states: Vec<String> = if skip_dispatched {
-        vec![BillingOpState::Reserved.name().to_owned()]
-    } else {
-        vec![
-            BillingOpState::Reserved.name().to_owned(),
-            BillingOpState::Dispatched.name().to_owned(),
-        ]
-    };
+    let limit = i64::from(limit);
     n.sent();
-    let rows = sqlx::query!(
-        "WITH c AS (
-           SELECT id FROM billing_operations
-            WHERE state = ANY($1) AND lease_until < clock_timestamp()
-              AND (recovery_retry_at IS NULL OR recovery_retry_at <= clock_timestamp())
-            ORDER BY COALESCE(recovery_retry_at, lease_until), id
-            LIMIT $2
-              FOR UPDATE SKIP LOCKED)
-         UPDATE billing_operations o
-            SET recovery_retry_at = clock_timestamp() + $3::bigint * interval '1 microsecond'
-           FROM c
-          WHERE o.id = c.id
-         RETURNING o.id, o.state, o.settlement_contract, o.lease_generation, o.lease_owner,
-                   o.org_id, o.deployment_id, o.response_id",
-        &states,
-        i64::from(limit),
-        retry_us
-    )
-    .fetch_all(pool)
-    .await
+    // The state predicates are literals, never a bound array, so even a generic plan proves they
+    // imply the `billing_operations_lease` partial index predicate (reserved, dispatched).
+    let rows = if skip_dispatched {
+        sqlx::query_as!(
+            ClaimedRow,
+            "WITH c AS (
+               SELECT id FROM billing_operations
+                WHERE state = 'reserved' AND lease_until < clock_timestamp()
+                  AND (recovery_retry_at IS NULL OR recovery_retry_at <= clock_timestamp())
+                ORDER BY COALESCE(recovery_retry_at, lease_until), id
+                LIMIT $1
+                  FOR UPDATE SKIP LOCKED)
+             UPDATE billing_operations o
+                SET recovery_retry_at = clock_timestamp() + $2::bigint * interval '1 microsecond'
+               FROM c
+              WHERE o.id = c.id
+             RETURNING o.id, o.state, o.settlement_contract, o.lease_generation, o.lease_owner,
+                       o.org_id, o.deployment_id, o.response_id",
+            limit,
+            retry_us
+        )
+        .fetch_all(pool)
+        .await
+    } else {
+        sqlx::query_as!(
+            ClaimedRow,
+            "WITH c AS (
+               SELECT id FROM billing_operations
+                WHERE state IN ('reserved', 'dispatched') AND lease_until < clock_timestamp()
+                  AND (recovery_retry_at IS NULL OR recovery_retry_at <= clock_timestamp())
+                ORDER BY COALESCE(recovery_retry_at, lease_until), id
+                LIMIT $1
+                  FOR UPDATE SKIP LOCKED)
+             UPDATE billing_operations o
+                SET recovery_retry_at = clock_timestamp() + $2::bigint * interval '1 microsecond'
+               FROM c
+              WHERE o.id = c.id
+             RETURNING o.id, o.state, o.settlement_contract, o.lease_generation, o.lease_owner,
+                       o.org_id, o.deployment_id, o.response_id",
+            limit,
+            retry_us
+        )
+        .fetch_all(pool)
+        .await
+    }
     .map_err(persistence)?;
     rows.into_iter()
         .map(|row| {

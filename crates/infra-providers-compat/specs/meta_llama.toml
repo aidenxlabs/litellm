@@ -1,5 +1,11 @@
 # Meta Llama API (plan P5 Task 28, batch C5, response_format restricted by E-P5E-5). Evidence: reference litellm/llms/meta_llama (pre-rewrite gateway). Meta's current documentation (https://dev.meta.ai/docs/, checked 2026-11-14) describes the Model API at https://api.meta.ai/v1 and does not mention api.llama.com/compat/v1, so this base may no longer serve and is a live case. Nothing else is vendor checked.
 # The reference keeps response_format only when its type is json_schema, so only that type is accepted and any other is refused.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://dev.meta.ai/docs/api-reference/chat-completions/schemas.md
+# (max_completion_tokens: "Upper bound on the tokens the model may generate for a completion, counting both visible output
+# and reasoning tokens."; max_tokens: "The maximum number of tokens that can be generated in the chat completion.
+# Deprecated in favor of max_completion_tokens.") and https://dev.meta.ai/docs/quickstart.md, which names the base
+# https://api.meta.ai/v1. These pages describe that API, not api.llama.com/compat/v1 that this spec calls. Conclusion: no
+# public evidence for the declared base (2026-12-11); output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "meta_llama"
 aliases = ["meta"]
@@ -13,6 +19,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+text_completion = "/completions"
 models = "/models"
 
 [auth]
@@ -22,6 +29,11 @@ format = "Bearer {key}"
 
 # Streamed usage is not documented: estimated until recorded.
 [protocols.chat]
+stream = true
+stream_usage = "none"
+
+# Text completion ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/constants.py openai_text_completion_compatible_providers and main.py, which send a meta_llama text completion to {base}/completions through the OpenAI text completion client): whether the compat base still serves it is the same live case as chat. The parameters are the reference's text completion list (litellm/llms/openai/completion/transformation.py) that the chat table above also lists; any other field is refused before sending. Streamed usage follows the chat stream of the same base. Tokens are priced from the catalog; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.text_completion]
 stream = true
 stream_usage = "none"
 
@@ -36,6 +48,13 @@ renames = { max_completion_tokens = "max_tokens" }
 
 [params.chat.allowed_values]
 "response_format.type" = ["json_schema"]
+
+[params.text_completion]
+output_cap = "max_tokens"
+supported = [
+  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "seed", "user", "logprobs",
+  "logit_bias", "presence_penalty", "frequency_penalty",
+]
 
 [usage]
 source = "upstream"

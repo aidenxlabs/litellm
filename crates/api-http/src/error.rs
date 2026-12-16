@@ -13,7 +13,6 @@ use litellm_app::admission::AdmissionFailure;
 use litellm_app::auth::AuthError;
 use litellm_app::bridge::BridgeError;
 use litellm_app::error::AppError;
-use litellm_app::error::plugin_text;
 use litellm_app::guardrails::errors::{PipelineBlocked, details_field, guardrail_field};
 use litellm_app::guardrails::view::GuardrailProtocolUnsupported;
 use litellm_app::plugins::PluginRejection;
@@ -36,107 +35,6 @@ const CLIENT_CLOSED_REQUEST: StatusCode = match StatusCode::from_u16(499) {
     Ok(status) => status,
     Err(_) => StatusCode::BAD_REQUEST,
 };
-const PLUGIN_CODE_MAX: usize = 64;
-const PLUGIN_FALLBACK_CODE: &str = "plugin_rejected";
-
-/// Every code [`status_and_code`] can return. A plugin verdict that uses one of them is shown
-/// as `plugin_rejected`, so a plugin cannot pose as the gateway.
-pub const RESERVED_CODES: &[&str] = &[
-    "invalid_control",
-    "invalid_request",
-    "model_not_found",
-    "model_unavailable",
-    "plugin_aborted",
-    "settlement_unavailable",
-    "settlement_uncertain",
-    "client_closed_request",
-    "bridge_unavailable",
-    "internal_error",
-    "unauthenticated",
-    "auth_throttled",
-    "forbidden",
-    "not_ready",
-    "already_initialized",
-    "persistence_unavailable",
-    "license_required",
-    "auth_unavailable",
-    "csrf_failed",
-    "no_deployment_available",
-    "pinned_target_unavailable",
-    "no_authorized_deployment",
-    "upstream_rate_limited",
-    "upstream_auth",
-    "upstream_payment_required",
-    "upstream_not_found",
-    "upstream_timeout",
-    "context_window_exceeded",
-    "content_policy_violation",
-    "upstream_bad_request",
-    "upstream_server",
-    "upstream_overloaded",
-    "upstream_connection",
-    "plugin_rejected",
-    "plugin_reauthorization_required",
-    "unsupported_parameter",
-    "n_not_supported",
-    "max_tokens_required",
-    "malformed_parameter",
-    "rate_limited",
-    "limit_is_zero",
-    "budget_exceeded",
-    "cost_unbounded",
-    "model_not_allowed",
-    "blocked",
-    "expired",
-    "tag_not_allowed",
-    "end_user_capacity_exceeded",
-    "end_user_auto_create_disabled",
-    "request_exceeds_ptu_share",
-    "billing_backlog_exceeded",
-    "deployment_contract_paused",
-    "concurrency_unavailable",
-    "ratelimit_unavailable",
-    "lease_lost",
-    "payload_too_large",
-    "request_timeout",
-    "rate_limiter_unavailable",
-    "shutting_down",
-    "maintenance",
-    "previous_response_not_found",
-    "previous_response_not_completed",
-    "batch_input_changed",
-    "invalid_plan",
-    "guardrail_unavailable",
-    "guardrail_protocol_unsupported",
-    "guardrail_modification_forbidden",
-    "guardrail_pipeline_blocked",
-    "unknown_guardrail",
-    "guardrail_consent_required",
-    "guardrail_param_not_overridable",
-    "not_found",
-    "resource_not_ready",
-    "job_not_cancellable",
-    "background_requires_store",
-    "background_capacity",
-    "unsupported_file_type",
-    "conversation_not_supported",
-    "cache_control_forbidden",
-    "pdf_too_large_for_inline_extraction",
-    "prompt_render_error",
-    "prompt_source_unavailable",
-    "policy_unresolvable",
-    "smart_route_target_forbidden",
-    "session_state_lost",
-    "sandbox_unavailable",
-    "harness_install_failed",
-    "turn_in_progress",
-    "sandbox_budget_exceeded",
-    "streaming_not_supported",
-    "queue_full",
-    "no_deployments_with_tag_routing",
-    "no_deployments_with_provider_budget_routing",
-    "invalid_priority",
-];
 
 /// The error dialect of the endpoint that was called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,10 +183,15 @@ pub fn status_and_code(error: &AppError) -> (StatusCode, &'static str) {
         ),
         AppError::BodyTimeout => (StatusCode::REQUEST_TIMEOUT, "request_timeout"),
         AppError::EdgeRateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        AppError::FileUseLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "file_use_limited"),
         AppError::LimiterUnavailable => {
             (StatusCode::SERVICE_UNAVAILABLE, "rate_limiter_unavailable")
         }
         AppError::ShuttingDown => (StatusCode::SERVICE_UNAVAILABLE, "shutting_down"),
+        AppError::ContextManagementUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "context_management_unavailable",
+        ),
         AppError::GuardrailBlocked(blocked) => (
             StatusCode::from_u16(block_status(blocked)).unwrap_or(StatusCode::BAD_REQUEST),
             "content_policy_violation",
@@ -352,6 +255,7 @@ fn admission_status(failure: &AdmissionFailure) -> StatusCode {
         | AdmissionFailure::EndUserCapacityExceeded
         | AdmissionFailure::EndUserAutoCreateDisabled => StatusCode::FORBIDDEN,
         AdmissionFailure::TagNotAllowed { .. }
+        | AdmissionFailure::EndUserRequired
         | AdmissionFailure::PtuShareExceeded(_)
         | AdmissionFailure::PreviousResponseNotCompleted => StatusCode::BAD_REQUEST,
         AdmissionFailure::PreviousResponseNotFound => StatusCode::NOT_FOUND,
@@ -407,7 +311,8 @@ fn upstream(class: UpstreamErrorClass) -> (StatusCode, &'static str) {
     }
 }
 
-/// A plugin verdict keeps its status only inside 400..=599.
+/// A plugin verdict keeps its status only inside 400..=599; the chain's own refusal of a failed
+/// plugin answers with its registered status and code.
 fn plugin(rejection: &PluginRejection) -> (StatusCode, &'static str) {
     match rejection {
         PluginRejection::Rejected { status, .. } => {
@@ -420,6 +325,14 @@ fn plugin(rejection: &PluginRejection) -> (StatusCode, &'static str) {
         PluginRejection::RequiresReauthorization { .. } => {
             (StatusCode::FORBIDDEN, "plugin_reauthorization_required")
         }
+        PluginRejection::Failed { refusal, .. } => (
+            StatusCode::from_u16(refusal.status)
+                .ok()
+                .filter(StatusCode::is_server_error)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            refusal.code,
+        ),
+        PluginRejection::Unfinished { .. } => (StatusCode::SERVICE_UNAVAILABLE, "plugin_aborted"),
     }
 }
 
@@ -462,15 +375,6 @@ fn param(error: &AppError) -> Option<&str> {
             | AdmissionFailure::PreviousResponseNotCompleted,
         ) => Some("previous_response_id"),
         _ => None,
-    }
-}
-
-fn plugin_code(code: &str) -> String {
-    let code = plugin_text(code, PLUGIN_CODE_MAX);
-    if code.is_empty() || RESERVED_CODES.contains(&code.as_str()) {
-        PLUGIN_FALLBACK_CODE.to_owned()
-    } else {
-        code
     }
 }
 
@@ -565,7 +469,9 @@ fn body(error: &AppError, protocol: ErrorProtocol, status: StatusCode, code: &st
         _ => {}
     }
     let code = match error {
-        AppError::Plugin(PluginRejection::Rejected { code, .. }) => plugin_code(code),
+        AppError::Plugin(PluginRejection::Rejected { code, .. }) => {
+            litellm_domain::state::plugin::plugin_code(code)
+        }
         _ => code.to_owned(),
     };
     envelope(
@@ -661,6 +567,7 @@ pub(crate) fn retry_wait(error: &AppError, status: StatusCode) -> Option<Duratio
         AppError::Platform(e) => e.retry_after(),
         AppError::EdgeRateLimited { retry_after: None } => return None,
         AppError::EdgeRateLimited { retry_after } => *retry_after,
+        AppError::FileUseLimited { retry_after, .. } => Some(*retry_after),
         _ => None,
     };
     Some(known.unwrap_or(DEFAULT_RETRY_AFTER))

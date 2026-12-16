@@ -3,6 +3,7 @@ mod agents;
 mod autoroute;
 mod chat;
 mod configure;
+mod configure_commands;
 mod credentials;
 mod debug;
 mod exit_codes;
@@ -79,6 +80,31 @@ impl Home {
     pub fn home(&self) -> PathBuf {
         self.root.join("home")
     }
+
+    /// Writes `key` to a 0600 file under the scratch root, for `--api-key-file`.
+    pub fn api_key_file(&self, key: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = self.root.join("api-key");
+        std::fs::write(&path, key).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+}
+
+/// The binary with a cleared environment (`PATH` and `HOME` only), the scratch config directory
+/// through `--config-dir` and, when given, an API key through `--api-key-file`.
+pub(crate) fn cli_command(home: &Home, api_key: Option<&str>) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(cli_binary());
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home.home())
+        .arg("--config-dir")
+        .arg(home.config_dir());
+    if let Some(key) = api_key {
+        command.arg("--api-key-file").arg(home.api_key_file(key));
+    }
+    command
 }
 
 /// Runs the binary with exactly this environment plus the given extras.
@@ -89,13 +115,37 @@ pub(crate) async fn run_cli(
     stdin: Option<&str>,
     args: &[&str],
 ) -> Output {
+    run(cli_command(home, None), base_url, extra_env, stdin, args).await
+}
+
+/// `run_cli` authenticated with `api_key`, given through `--api-key-file`.
+pub(crate) async fn run_cli_with_key(
+    home: &Home,
+    base_url: &str,
+    api_key: &str,
+    extra_env: &[(&str, &str)],
+    stdin: Option<&str>,
+    args: &[&str],
+) -> Output {
+    run(
+        cli_command(home, Some(api_key)),
+        base_url,
+        extra_env,
+        stdin,
+        args,
+    )
+    .await
+}
+
+async fn run(
+    mut command: tokio::process::Command,
+    base_url: &str,
+    extra_env: &[(&str, &str)],
+    stdin: Option<&str>,
+    args: &[&str],
+) -> Output {
     use tokio::io::AsyncWriteExt as _;
-    let mut command = tokio::process::Command::new(cli_binary());
     command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home.home())
-        .env("LITELLM_CONFIG_DIR", home.config_dir())
         .args(["--base-url", base_url, "--output", "json"])
         .args(args)
         .stdin(std::process::Stdio::piped())

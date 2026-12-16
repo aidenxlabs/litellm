@@ -60,7 +60,7 @@ fn flag_map(flags: &[String], allowed: &[&str]) -> Result<BTreeMap<String, Strin
 }
 
 fn parse_duration(value: &str) -> Result<Duration, SupportError> {
-    humantime::parse_duration(value)
+    litellm_util::duration::parse_duration(value)
         .ok()
         .filter(|duration| !duration.is_zero())
         .ok_or_else(usage)

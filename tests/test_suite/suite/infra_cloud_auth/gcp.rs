@@ -77,7 +77,7 @@ async fn application_default_never_falls_back_to_the_gcloud_cli() {
     // Reaches the metadata server address, so it needs network access.
     if live::require(
         "infra_cloud_auth::gcp::application_default_never_falls_back_to_the_gcloud_cli",
-        &["LITELLM_TEST_NETWORK"],
+        &[litellm_test_suite::live::NETWORK],
     )
     .unwrap()
     .is_none()

@@ -488,7 +488,7 @@ impl<B: BillingRepo, C: Clock> SessionBilling for SandboxBilling<B, C> {
             priced_at: op.priced_at,
             price_version: version,
         };
-        if let Err(error) = self.ledger.dispatch(&[op.id], owner_of(session)).await {
+        if let Err(error) = self.ledger.dispatch(&[op.id], owner_of(session), &[]).await {
             if let Err(abort) = self.ledger.abort_before_dispatch(&[op.id]).await {
                 tracing::error!(event = "sandbox_reservation_abort_failed", error = %abort);
             }
@@ -756,7 +756,7 @@ impl<B: BillingRepo, C: Clock> SandboxBilling<B, C> {
             price_version: version,
         };
         let lease_owner = execution_lease(target.request).owner;
-        if let Err(error) = self.ledger.dispatch(&[op.id], lease_owner).await {
+        if let Err(error) = self.ledger.dispatch(&[op.id], lease_owner, &[]).await {
             if let Err(abort) = self.ledger.abort_before_dispatch(&[op.id]).await {
                 tracing::error!(event = "sandbox_execution_abort_failed", error = %abort);
             }

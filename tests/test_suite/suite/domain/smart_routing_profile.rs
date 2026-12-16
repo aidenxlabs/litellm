@@ -1338,3 +1338,663 @@ fn other_kinds_use_no_licensed_capability() {
         assert!(config.licensed_capabilities().is_empty());
     }
 }
+
+#[test]
+fn blank_references_are_skipped_by_the_group_check() {
+    let groups = Groups(BTreeMap::from([("fast", ModelGroupKind::Exact)]));
+    let config = parse(
+        RouterKind::Adaptive,
+        json!({"available_models": ["fast", " "]}),
+    )
+    .unwrap();
+    let ctx = ValidateCtx {
+        default_target: None,
+        groups: Some(&groups),
+    };
+    let issues: Vec<(String, IssueCode)> = validate(&config, &ctx)
+        .unwrap_err()
+        .into_iter()
+        .map(|i| (i.path, i.code))
+        .collect();
+    assert_eq!(
+        issues,
+        vec![("available_models[1]".to_owned(), IssueCode::Blank)]
+    );
+
+    let empty = parse(RouterKind::Adaptive, json!({"available_models": []})).unwrap();
+    assert_eq!(
+        issues_of(&empty, None),
+        vec![("available_models".to_owned(), IssueCode::Missing)]
+    );
+}
+
+#[test]
+fn semantic_routes_and_utterances_are_capped() {
+    let routes: Vec<Value> = (0..65)
+        .map(|n| json!({"name": format!("route-{n}"), "utterances": ["write a function"]}))
+        .collect();
+    let many_routes = parse(
+        RouterKind::Semantic,
+        json!({"routes": routes, "embedding_model": "embedder"}),
+    )
+    .unwrap();
+    assert_eq!(
+        issues_of(&many_routes, Some("fallback-model")),
+        vec![("routes".to_owned(), IssueCode::TooMany)]
+    );
+
+    let utterances: Vec<String> = (0..257).map(|n| format!("question {n}")).collect();
+    let many_utterances = parse(
+        RouterKind::Semantic,
+        json!({"routes": [{"name": "code-model", "utterances": utterances}], "embedding_model": "embedder"}),
+    )
+    .unwrap();
+    assert_eq!(
+        issues_of(&many_utterances, Some("fallback-model")),
+        vec![("routes[0].utterances".to_owned(), IssueCode::TooMany)]
+    );
+}
+
+#[test]
+fn max_tokens_from_tier_model_off_is_stored_as_false_and_other_values_are_refused() {
+    let off = complexity(json!({"max_tokens_from_tier_model": false}));
+    let stored = off.to_stored().unwrap();
+    assert_eq!(stored["max_tokens_from_tier_model"], json!(false));
+    let RouterProfileConfig::Complexity(again) = parse(RouterKind::Complexity, stored).unwrap()
+    else {
+        panic!("complexity expected")
+    };
+    assert_eq!(
+        again.max_tokens_from_tier_model,
+        litellm_domain::smart_routing::profile::MaxTokensFromTier::Off
+    );
+
+    for bad in [json!("always"), json!(1)] {
+        let mut config = complexity_json();
+        config["max_tokens_from_tier_model"] = bad.clone();
+        let issue = parse(RouterKind::Complexity, config).unwrap_err();
+        assert_eq!(
+            (issue.path.as_str(), issue.code),
+            ("max_tokens_from_tier_model", IssueCode::Invalid),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn context_compaction_must_be_false_or_an_object_and_checks_its_values() {
+    for bad in [json!(true), json!("summarize"), json!(5)] {
+        let mut config = complexity_json();
+        config["context_compaction"] = bad.clone();
+        let issue = parse(RouterKind::Complexity, config).unwrap_err();
+        assert_eq!(
+            (issue.path.as_str(), issue.code),
+            ("context_compaction", IssueCode::Invalid),
+            "{bad}"
+        );
+    }
+
+    let config = complexity(json!({"context_compaction": {"model": " ", "timeout_seconds": 0.0}}));
+    let issues = issues_of(&config, None);
+    assert!(
+        has(&issues, "context_compaction.model", IssueCode::Blank),
+        "{issues:?}"
+    );
+    assert!(has(
+        &issues,
+        "context_compaction.timeout_seconds",
+        IssueCode::OutOfRange
+    ));
+}
+
+#[test]
+fn custom_dimension_weight_and_matcher_limits_are_enforced() {
+    let at = "custom_dimensions[0]";
+    let table: Vec<(Value, &str, IssueCode)> = vec![
+        (
+            json!({"name": "legal", "weight": 0.0, "keywords": ["contract"]}),
+            "custom_dimensions[0].weight",
+            IssueCode::OutOfRange,
+        ),
+        (
+            json!({"name": "legal", "weight": 1.5, "keywords": ["contract"]}),
+            "custom_dimensions[0].weight",
+            IssueCode::OutOfRange,
+        ),
+        (
+            json!({"name": "legal", "weight": 0.1}),
+            at,
+            IssueCode::Blank,
+        ),
+        (
+            json!({"name": "legal", "weight": 0.1, "keywords": ["contract", " "]}),
+            at,
+            IssueCode::Blank,
+        ),
+        (
+            json!({"name": "legal", "weight": 0.1, "keywords": (0..33).map(|n| format!("clause{n}")).collect::<Vec<_>>()}),
+            at,
+            IssueCode::TooMany,
+        ),
+        (
+            json!({"name": "legal", "weight": 0.1, "keywords": (0..17).map(|n| format!("{n:0>250}")).collect::<Vec<_>>()}),
+            at,
+            IssueCode::TooMany,
+        ),
+        (
+            json!({"name": "legal", "weight": 0.1, "keywords": ["k".repeat(257)]}),
+            at,
+            IssueCode::TooLong,
+        ),
+    ];
+    for (dimension, path, code) in table {
+        let issues = issues_of(&complexity(json!({"custom_dimensions": [dimension]})), None);
+        assert!(has(&issues, path, code), "{path} {code:?}: {issues:?}");
+    }
+
+    let limit = issues_of(
+        &complexity(json!({"custom_dimensions": [{
+            "name": "legal", "weight": 1.0, "keywords": ["k".repeat(256)]
+        }]})),
+        None,
+    );
+    assert_eq!(limit, Vec::new());
+}
+
+#[test]
+fn custom_dimension_patterns_over_the_regex_budgets_are_refused() {
+    let unbounded = complexity(json!({"custom_dimensions": [
+        {"name": "legal", "weight": 0.1, "patterns": ["^contract\\b", "a+"]}
+    ]}));
+    let issues = issues_of(&unbounded, None);
+    assert_eq!(
+        issues,
+        vec![(
+            "custom_dimensions[0].patterns[1]".to_owned(),
+            IssueCode::OutOfRange
+        )]
+    );
+
+    // Each pattern costs 1987 steps (a 30-member class repeated 64 times), under the per-pattern
+    // budget of 2048; five of them are 9935 steps, over the total budget of 8192.
+    let wide = "[abcdefghijklmnopqrstuvwxyz0123]{64}";
+    let heavy = complexity(json!({"custom_dimensions": [
+        {"name": "legal", "weight": 0.1, "patterns": [wide, wide, wide]},
+        {"name": "finance", "weight": 0.1, "patterns": [wide, wide]}
+    ]}));
+    assert_eq!(
+        issues_of(&heavy, None),
+        vec![("custom_dimensions".to_owned(), IssueCode::TooMany)]
+    );
+}
+
+#[test]
+fn custom_dimensions_run_with_the_v1_local_heuristic_of_heuristic_first() {
+    let dimension = json!([{"name": "legal", "weight": 0.1, "keywords": ["contract"]}]);
+    let profile = |local: &str| {
+        complexity(json!({
+            "classifier_type": "heuristic_first",
+            "classifier_llm_config": llm_classifier(),
+            "heuristic_first_max_tier": "SIMPLE",
+            "local_heuristic": local,
+            "custom_dimensions": dimension
+        }))
+    };
+    assert_eq!(issues_of(&profile("heuristic"), None), Vec::new());
+    assert!(has(
+        &issues_of(&profile("heuristic_v2"), None),
+        "custom_dimensions",
+        IssueCode::Conflict
+    ));
+    let hybrid = complexity(json!({
+        "classifier_type": "hybrid",
+        "classifier_llm_config": llm_classifier(),
+        "hybrid_boundary_margin": 0.1,
+        "custom_dimensions": dimension
+    }));
+    assert_eq!(issues_of(&hybrid, None), Vec::new());
+}
+
+#[test]
+fn classifier_llm_config_values_are_range_checked() {
+    let config = complexity(json!({
+        "classifier_type": "llm",
+        "classifier_llm_config": {
+            "model": " ",
+            "vision": {"enabled": true, "max_images": 0},
+            "timeout_ms": 0,
+            "max_tokens": 0,
+            "circuit_breaker_cooldown_seconds": 0.0,
+            "system_prompt": "  "
+        }
+    }));
+    let mut issues = issues_of(&config, None);
+    issues.sort_by_key(|(path, code)| (path.clone(), code.name()));
+    let mut expected = vec![
+        ("classifier_llm_config.model".to_owned(), IssueCode::Blank),
+        (
+            "classifier_llm_config.vision.max_images".to_owned(),
+            IssueCode::OutOfRange,
+        ),
+        (
+            "classifier_llm_config.timeout_ms".to_owned(),
+            IssueCode::OutOfRange,
+        ),
+        (
+            "classifier_llm_config.max_tokens".to_owned(),
+            IssueCode::OutOfRange,
+        ),
+        (
+            "classifier_llm_config.circuit_breaker_cooldown_seconds".to_owned(),
+            IssueCode::OutOfRange,
+        ),
+        (
+            "classifier_llm_config.system_prompt".to_owned(),
+            IssueCode::Blank,
+        ),
+    ];
+    expected.sort_by_key(|(path, code)| (path.clone(), code.name()));
+    assert_eq!(issues, expected);
+
+    let ceiling = |max_tokens: u32| {
+        issues_of(
+            &complexity(json!({
+                "classifier_type": "llm",
+                "classifier_llm_config": {"model": "judge", "max_tokens": max_tokens}
+            })),
+            None,
+        )
+    };
+    assert_eq!(ceiling(4096), Vec::new());
+    assert_eq!(
+        ceiling(4097),
+        vec![(
+            "classifier_llm_config.max_tokens".to_owned(),
+            IssueCode::OutOfRange
+        )]
+    );
+}
+
+#[test]
+fn capability_classifier_tiers_must_be_named_configured_and_built_in() {
+    let blank = complexity(json!({
+        "classifier_type": "capability",
+        "classifier_llm_config": llm_classifier(),
+        "capability_classifier_config": {
+            "efficient_tier": " ", "capable_tier": "REASONING", "base_threshold": 0.5,
+            "max_output_tokens": 0
+        }
+    }));
+    let issues = issues_of(&blank, None);
+    assert!(has(
+        &issues,
+        "capability_classifier_config.efficient_tier",
+        IssueCode::Blank
+    ));
+    assert!(has(
+        &issues,
+        "capability_classifier_config.max_output_tokens",
+        IssueCode::OutOfRange
+    ));
+
+    let unconfigured = complexity(json!({
+        "classifier_type": "capability",
+        "classifier_llm_config": llm_classifier(),
+        "tiers": {"SIMPLE": "fast", "REASONING": "deep"},
+        "capability_classifier_config": {
+            "efficient_tier": "SIMPLE", "capable_tier": "COMPLEX", "base_threshold": 0.5
+        }
+    }));
+    assert_eq!(
+        issues_of(&unconfigured, None),
+        vec![(
+            "capability_classifier_config.capable_tier".to_owned(),
+            IssueCode::TierUnconfigured
+        )]
+    );
+
+    let defined = complexity(json!({
+        "classifier_type": "capability",
+        "classifier_llm_config": llm_classifier(),
+        "tier_definitions": [
+            {"name": "public", "description": "no sensitive data"},
+            {"name": "private", "description": "sensitive data"}
+        ],
+        "tiers": {"public": "a", "private": "b"},
+        "fallback_tier": "public",
+        "capability_classifier_config": {
+            "efficient_tier": "public", "capable_tier": "private", "base_threshold": 0.5
+        }
+    }));
+    assert!(has(
+        &issues_of(&defined, None),
+        "tier_definitions",
+        IssueCode::Conflict
+    ));
+}
+
+#[test]
+fn oss_classifier_deployment_is_checked_and_referenced_only_when_selected() {
+    use litellm_domain::smart_routing::profile::{Reference, ReferenceRole};
+
+    let bad = complexity(json!({
+        "classifier_type": "oss_classifier",
+        "opensource_classifier_config": {"deployment_name": " ", "circuit_breaker_cooldown_seconds": 0.0}
+    }));
+    let mut issues = issues_of(&bad, None);
+    issues.sort_by_key(|(path, code)| (path.clone(), code.name()));
+    assert_eq!(
+        issues,
+        vec![
+            (
+                "opensource_classifier_config.circuit_breaker_cooldown_seconds".to_owned(),
+                IssueCode::OutOfRange
+            ),
+            (
+                "opensource_classifier_config.deployment_name".to_owned(),
+                IssueCode::Blank
+            ),
+        ]
+    );
+
+    let deployment = Reference {
+        role: ReferenceRole::Classifier,
+        name: "oss-judge".to_owned(),
+        path: "opensource_classifier_config.deployment_name".to_owned(),
+    };
+    let selected = complexity(json!({
+        "classifier_type": "oss_classifier",
+        "opensource_classifier_config": {"deployment_name": "oss-judge"}
+    }));
+    assert!(selected.references().contains(&deployment));
+    let unselected = complexity(json!({
+        "opensource_classifier_config": {"deployment_name": "oss-judge"}
+    }));
+    assert!(!unselected.references().contains(&deployment));
+}
+
+#[test]
+fn llm_v2_config_checks_presets_output_ceiling_calibration_and_classifier_conflicts() {
+    let v2 = |cfg_patch: Value, profile_patch: Value| {
+        let mut cfg = json!({
+            "efficient_profile_preset": "p1", "capable_profile": "strong model",
+            "harness_preset": "h1", "max_quality_gap": 0.1
+        });
+        if let (Some(cfg), Some(patch)) = (cfg.as_object_mut(), cfg_patch.as_object()) {
+            cfg.extend(patch.clone());
+        }
+        let mut profile = json!({
+            "classifier_type": "llm_v2",
+            "classifier_llm_config": llm_classifier(),
+            "tiers": {"SIMPLE": "small", "REASONING": "big"},
+            "llm_v2_config": cfg
+        });
+        if let (Some(profile), Some(patch)) = (profile.as_object_mut(), profile_patch.as_object()) {
+            profile.extend(patch.clone());
+        }
+        issues_of(&complexity(profile), None)
+    };
+    let calibration = |version: &str, prompt_version: &str, efficient_slope: f64| {
+        json!({"calibration": {
+            "version": version,
+            "prompt_version": prompt_version,
+            "efficient": {"slope": efficient_slope, "intercept": -0.5},
+            "capable": {"slope": 1.2, "intercept": 0.3}
+        }})
+    };
+    assert_eq!(
+        v2(calibration("2026-11", "llm-v2-1", 0.8), json!({})),
+        Vec::new()
+    );
+    let mut issues = v2(calibration(" ", "llm-v2-0", 0.0), json!({}));
+    issues.sort_by_key(|(path, code)| (path.clone(), code.name()));
+    assert_eq!(
+        issues,
+        vec![
+            (
+                "llm_v2_config.calibration.efficient".to_owned(),
+                IssueCode::OutOfRange
+            ),
+            (
+                "llm_v2_config.calibration.prompt_version".to_owned(),
+                IssueCode::Invalid
+            ),
+            (
+                "llm_v2_config.calibration.version".to_owned(),
+                IssueCode::Invalid
+            ),
+        ]
+    );
+    let long_version = "v".repeat(513);
+    assert!(has(
+        &v2(calibration(&long_version, "llm-v2-1", 0.8), json!({})),
+        "llm_v2_config.calibration.version",
+        IssueCode::Invalid
+    ));
+
+    let table: Vec<(Value, Value, &str, IssueCode)> = vec![
+        (
+            json!({"efficient_profile_preset": " "}),
+            json!({}),
+            "llm_v2_config.efficient_profile_preset",
+            IssueCode::Blank,
+        ),
+        (
+            json!({"max_output_tokens": 0}),
+            json!({}),
+            "llm_v2_config.max_output_tokens",
+            IssueCode::OutOfRange,
+        ),
+        (
+            json!({"efficient_tier": "TINY"}),
+            json!({}),
+            "llm_v2_config.efficient_tier",
+            IssueCode::UnknownTier,
+        ),
+        (
+            json!({}),
+            json!({"classifier_fallback": "default_model"}),
+            "classifier_fallback",
+            IssueCode::Conflict,
+        ),
+        (
+            json!({}),
+            json!({"adaptive": true}),
+            "llm_v2_config",
+            IssueCode::Conflict,
+        ),
+        (
+            json!({}),
+            json!({"classification_prompt": "rate the request"}),
+            "llm_v2_config",
+            IssueCode::Conflict,
+        ),
+        (
+            json!({}),
+            json!({"classifier_type": "heuristic"}),
+            "llm_v2_config",
+            IssueCode::NotApplicable,
+        ),
+    ];
+    for (cfg_patch, profile_patch, path, code) in table {
+        let issues = v2(cfg_patch.clone(), profile_patch.clone());
+        assert!(
+            has(&issues, path, code),
+            "{cfg_patch} {profile_patch}: {issues:?}"
+        );
+    }
+
+    let missing = complexity(json!({
+        "classifier_type": "llm_v2",
+        "classifier_llm_config": llm_classifier()
+    }));
+    assert_eq!(
+        issues_of(&missing, None),
+        vec![("llm_v2_config".to_owned(), IssueCode::Missing)]
+    );
+}
+
+#[test]
+fn complexity_numeric_settings_reject_zero() {
+    let table: Vec<(Value, &str)> = vec![
+        (
+            json!({"classifier_context_per_turn_chars": 0}),
+            "classifier_context_per_turn_chars",
+        ),
+        (
+            json!({"cache_aware_routing_timeout_ms": 0}),
+            "cache_aware_routing_timeout_ms",
+        ),
+        (
+            json!({"session_affinity_ttl_seconds": 0}),
+            "session_affinity_ttl_seconds",
+        ),
+    ];
+    for (patch, path) in table {
+        assert_eq!(
+            issues_of(&complexity(patch.clone()), None),
+            vec![(path.to_owned(), IssueCode::OutOfRange)],
+            "{patch}"
+        );
+    }
+    let accepted = complexity(json!({
+        "classifier_context_per_turn_chars": 1,
+        "reasoning_override_min_score": 0.5
+    }));
+    assert_eq!(issues_of(&accepted, None), Vec::new());
+}
+
+#[test]
+fn tier_set_needs_tiers_and_a_nonblank_fallback_and_configured_named_tiers() {
+    assert_eq!(
+        issues_of(&complexity(json!({"tiers": {}})), None),
+        vec![("tiers".to_owned(), IssueCode::Missing)]
+    );
+    assert!(has(
+        &issues_of(&complexity(json!({"fallback_tier": " "})), None),
+        "fallback_tier",
+        IssueCode::Blank
+    ));
+
+    let two_tiers = json!({"SIMPLE": "fast", "REASONING": "deep"});
+    assert_eq!(
+        issues_of(
+            &complexity(json!({"tiers": two_tiers, "plan_mode_min_tier": "COMPLEX"})),
+            None
+        ),
+        vec![("plan_mode_min_tier".to_owned(), IssueCode::TierUnconfigured)]
+    );
+    assert_eq!(
+        issues_of(
+            &complexity(json!({
+                "tiers": two_tiers,
+                "classifier_type": "heuristic_first",
+                "classifier_llm_config": llm_classifier(),
+                "heuristic_first_max_tier": "MEDIUM"
+            })),
+            None
+        ),
+        vec![(
+            "heuristic_first_max_tier".to_owned(),
+            IssueCode::TierUnconfigured
+        )]
+    );
+}
+
+#[test]
+fn custom_tier_sets_conflict_with_llm_prompt_overrides_fallback_model_and_non_reasoning_tier() {
+    let config = complexity(json!({
+        "tier_definitions": [
+            {"name": "public", "description": "no sensitive data"},
+            {"name": "private", "description": "sensitive data"}
+        ],
+        "tiers": {"public": "a", "private": "b"},
+        "fallback_tier": "public",
+        "classifier_type": "llm",
+        "classifier_llm_config": {"model": "judge", "system_prompt": "x", "classification_rubric": "chat"},
+        "classifier_fallback": "default_model",
+        "enable_non_reasoning_tier": true
+    }));
+    let issues = issues_of(&config, None);
+    for (path, code) in [
+        ("classifier_llm_config.system_prompt", IssueCode::Conflict),
+        (
+            "classifier_llm_config.classification_rubric",
+            IssueCode::Conflict,
+        ),
+        ("classifier_fallback", IssueCode::Conflict),
+        ("enable_non_reasoning_tier", IssueCode::Conflict),
+    ] {
+        assert!(has(&issues, path, code), "{path}: {issues:?}");
+    }
+    assert!(!has(
+        &issues,
+        "tiers.NON_REASONING",
+        IssueCode::TierUnconfigured
+    ));
+}
+
+#[test]
+fn a_tier_target_that_is_not_a_name_an_object_or_a_list_is_refused() {
+    for value in [json!(5), json!(null), json!(true)] {
+        let error = serde_json::from_value::<TierTarget>(value.clone()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a tier target is a model name, an object or a list of them"),
+            "{value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_object_tier_target_serializes_its_params_only_when_it_has_some() {
+    let bare = TierTarget::Object {
+        model_name: "fast".to_owned(),
+        params: TierParams::default(),
+    };
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        json!({"model_name": "fast"})
+    );
+    let tuned = TierTarget::Object {
+        model_name: "fast".to_owned(),
+        params: TierParams {
+            max_tokens: Some(512),
+            ..TierParams::default()
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&tuned).unwrap(),
+        json!({"model_name": "fast", "litellm_params": {"max_tokens": 512}})
+    );
+}
+
+#[test]
+fn tier_definition_names_and_descriptions_are_checked_one_by_one() {
+    let definition = |name: &str, description: &str| TierDefinition {
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+    };
+    let definitions = TierDefinitions(vec![
+        definition("", "blank name"),
+        definition(" padded", "spaces around the name"),
+        definition("two\nlines", "a newline in the name"),
+        definition("wordy", &"x".repeat(501)),
+        definition("split", "first\nsecond"),
+    ]);
+    let issue = |path: &str, code: IssueCode| ConfigIssue {
+        path: path.to_owned(),
+        code,
+    };
+    assert_eq!(
+        definitions.validate("tier_definitions"),
+        [
+            issue("tier_definitions[0].name", IssueCode::Blank),
+            issue("tier_definitions[1].name", IssueCode::Invalid),
+            issue("tier_definitions[2].name", IssueCode::Invalid),
+            issue("tier_definitions[3].description", IssueCode::TooLong),
+            issue("tier_definitions[4].description", IssueCode::Invalid),
+        ]
+    );
+}

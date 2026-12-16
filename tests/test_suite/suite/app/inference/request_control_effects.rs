@@ -381,8 +381,7 @@ async fn insert_agent(
 /// team may call (§8.23.7, the team's `allowed_agents`), otherwise the call is 403 before any
 /// upstream call; a callable agent is served.
 #[tokio::test]
-async fn an_agent_id_header_naming_an_agent_the_team_may_not_call_is_403_and_reaches_no_upstream()
-{
+async fn an_agent_id_header_naming_an_agent_the_team_may_not_call_is_403_and_reaches_no_upstream() {
     bounded(async {
         use litellm_infra_postgres::ids::to_uuid;
         use std::sync::atomic::Ordering;
@@ -427,6 +426,302 @@ async fn an_agent_id_header_naming_an_agent_the_team_may_not_call_is_403_and_rea
             )
             .await
             .unwrap();
+        assert_eq!(served.status, 200);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Ruling 152 (old `enforced_params`): a team that requires a body parameter refuses a request
+/// without it with 400 before any upstream call, and serves one that carries it.
+#[tokio::test]
+async fn a_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream() {
+    bounded(async {
+        use litellm_infra_postgres::ids::to_uuid;
+        use litellm_infra_postgres::revision::bump;
+        use litellm_ports::config::ConfigScope;
+        use std::sync::atomic::Ordering;
+        let mut rig = Rig::open("rows_enforced_params", Setup::default()).await;
+        super::stream::stubbed(&mut rig, "agentic").await;
+        let pool = rig.pg().clone();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query!(
+            "UPDATE teams SET enforced_params = $2, version = version + 1 WHERE id = $1",
+            to_uuid(rig.stack.fx.team.ulid()),
+            &["metadata.generation_name".to_owned()][..]
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        bump(&mut tx, &ConfigScope::Org(rig.org())).await.unwrap();
+        tx.commit().await.unwrap();
+        rig.stack.running.caught_up(&rig.stack.fx).await;
+        let refused = rig.call(chat("agentic"), &[]).await.expect_err("missing");
+        assert_eq!(
+            litellm_api_http::error::status_and_code(&refused).0,
+            axum::http::StatusCode::BAD_REQUEST,
+            "{refused:?}"
+        );
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        let mut carried = chat("agentic");
+        carried["metadata"] = json!({"generation_name": "nightly"});
+        let served = rig.call(carried, &[]).await.unwrap();
+        assert_eq!(served.status, 200);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Ruling 157 (old key `metadata.enforced_params`): a key's own required parameters join its
+/// team's, as the old proxy extends one list with the other. A request through the key that lacks
+/// the key's parameter, or the team's, is 400 before any upstream call; one carrying both is
+/// served.
+#[tokio::test]
+async fn a_request_missing_a_parameter_its_key_or_team_enforces_is_400_and_reaches_no_upstream() {
+    bounded(async {
+        use litellm_app::admin::keys::OwnerRef;
+        use litellm_app::auth::Credentials;
+        use litellm_infra_postgres::ids::to_uuid;
+        use litellm_infra_postgres::revision::bump;
+        use litellm_ports::config::ConfigScope;
+        use std::sync::atomic::Ordering;
+
+        use crate::app::keys::{body, request};
+
+        let mut rig = Rig::open("rows_key_enforced_params", Setup::default()).await;
+        super::stream::stubbed(&mut rig, "agentic").await;
+        let fx = &rig.stack.fx;
+        let issued = fx
+            .keys
+            .create(
+                &fx.member,
+                request(fx.team, OwnerRef::User(fx.owner)),
+                "key-enforced",
+                &body("key-enforced"),
+            )
+            .await
+            .unwrap();
+        let pool = rig.pg().clone();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query!(
+            "UPDATE api_keys SET enforced_params = $2 WHERE id = $1",
+            to_uuid(issued.key.ulid()),
+            &["user".to_owned()][..]
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "UPDATE teams SET enforced_params = $2, version = version + 1 WHERE id = $1",
+            to_uuid(rig.stack.fx.team.ulid()),
+            &["metadata.generation_name".to_owned()][..]
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        bump(&mut tx, &ConfigScope::Org(rig.org())).await.unwrap();
+        tx.commit().await.unwrap();
+        rig.stack.running.caught_up(&rig.stack.fx).await;
+        let through_key = |body: Value| {
+            let mut inbound = rig.inbound(body, &[]);
+            inbound.creds = Some(Credentials::Bearer(issued.secret.clone()));
+            rig.pipe.run(inbound)
+        };
+        let mut team_only = chat("agentic");
+        team_only["metadata"] = json!({"generation_name": "nightly"});
+        let mut key_only = chat("agentic");
+        key_only["user"] = json!("end-user-1");
+        for (body, missing) in [(team_only, "user"), (key_only, "metadata.generation_name")] {
+            let refused = through_key(body).await.expect_err(missing);
+            assert_eq!(
+                litellm_api_http::error::status_and_code(&refused),
+                (axum::http::StatusCode::BAD_REQUEST, "invalid_request"),
+                "{refused:?}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("`{missing}`")),
+                "{refused}"
+            );
+        }
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        let mut both = chat("agentic");
+        both["metadata"] = json!({"generation_name": "nightly"});
+        both["user"] = json!("end-user-1");
+        let served = through_key(both).await.unwrap();
+        assert_eq!(served.status, 200);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Design A.3.14 `general_settings.request_tag_mappings`: the `[inference] request_tag_mappings`
+/// rules turn a `baggage` member into a requested tag that tag trust judges like a tag the client
+/// sends. A mapped tag outside the key's `allowed_tags` is 400 `tag_not_allowed` and a required
+/// key the baggage lacks is 400 `invalid_request`, both before any upstream call; a mapped tag the
+/// key may use is served and charged to that tag.
+#[tokio::test]
+async fn a_baggage_mapped_tag_the_key_may_not_use_or_a_missing_required_key_is_400_and_reaches_no_upstream()
+ {
+    bounded(async {
+        use litellm_app::admission::AdmissionFailure;
+        use litellm_domain::admission::tag_mapping::{RequestTagMappings, TagMappingRule};
+        use litellm_infra_postgres::ids::to_uuid;
+        use std::sync::atomic::Ordering;
+
+        let tag_mappings = RequestTagMappings::new(vec![TagMappingRule {
+            key: "tenant".to_owned(),
+            value: None,
+            tag: None,
+            tag_prefix: Some("tenant-".to_owned()),
+            required: true,
+            require_budgeted_tag: false,
+        }])
+        .unwrap();
+        let registered = ["tenant-alpha", "tenant-beta"];
+        let mut rig = Rig::open(
+            "rows_baggage_tag_mappings",
+            Setup {
+                key_allowed_tags: vec!["tenant-alpha".to_owned()],
+                tags: registered.iter().map(|t| ((*t).to_owned(), None)).collect(),
+                tag_mappings,
+                ..Setup::default()
+            },
+        )
+        .await;
+        let deployment = super::stream::stubbed(&mut rig, "agentic").await;
+        // A request that names tags routes only to a deployment serving one of them (§8.24.8), so
+        // the deployment serves both tags and only tag trust can refuse the mapped one.
+        let served_tags: Vec<String> = registered.iter().map(|t| (*t).to_owned()).collect();
+        sqlx::query!(
+            "UPDATE deployments SET tags = $1 WHERE id = $2",
+            &served_tags,
+            to_uuid(deployment.ulid())
+        )
+        .execute(rig.pg())
+        .await
+        .unwrap();
+        rig.publish().await;
+
+        let refused = rig
+            .call(chat("agentic"), &[("baggage", "tenant=beta")])
+            .await
+            .expect_err("a mapped tag outside the key's allowed_tags");
+        assert!(
+            matches!(
+                &refused,
+                AppError::Admission(AdmissionFailure::TagNotAllowed { tag }) if tag == "tenant-beta"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            litellm_api_http::error::status_and_code(&refused),
+            (axum::http::StatusCode::BAD_REQUEST, "tag_not_allowed")
+        );
+        for (case, headers) in [
+            ("no baggage header", &[][..]),
+            (
+                "a baggage header without the key",
+                &[("baggage", "region=eu")][..],
+            ),
+            ("an empty value", &[("baggage", "tenant=")][..]),
+        ] {
+            let missing = rig.call(chat("agentic"), headers).await.expect_err(case);
+            assert_eq!(
+                litellm_api_http::error::status_and_code(&missing),
+                (axum::http::StatusCode::BAD_REQUEST, "invalid_request"),
+                "{case}: {missing:?}"
+            );
+            assert!(
+                missing.to_string().contains("`tenant`"),
+                "{case}: {missing}"
+            );
+        }
+        assert_eq!(
+            rig.stub.calls.load(Ordering::SeqCst),
+            0,
+            "a refused mapping reaches no upstream"
+        );
+
+        let served = rig
+            .call(chat("agentic"), &[("baggage", "tenant=alpha")])
+            .await
+            .unwrap();
+        assert_eq!(served.status, 200);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        let charged =
+            sqlx::query_scalar!("SELECT tags FROM billing_operations ORDER BY created_at, id")
+                .fetch_all(rig.pg())
+                .await
+                .unwrap();
+        assert!(
+            !charged.is_empty()
+                && charged
+                    .iter()
+                    .all(|tags| tags == &["tenant-alpha".to_owned()]),
+            "the served call is charged to the mapped tag only: {charged:?}"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Design A.3.14 `general_settings.service_account_settings`: the parameters a service account
+/// must send are its team's `enforced_params`. A request through a service-account key that lacks
+/// the team's parameter is 400 `invalid_request` naming it, before any upstream call; one carrying
+/// it is served.
+#[tokio::test]
+async fn a_service_account_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream()
+ {
+    bounded(async {
+        use litellm_app::auth::Credentials;
+        use litellm_infra_postgres::ids::to_uuid;
+        use litellm_infra_postgres::revision::bump;
+        use litellm_ports::config::ConfigScope;
+        use std::sync::atomic::Ordering;
+
+        use super::rig::Holder;
+
+        let mut rig = Rig::open("rows_service_account_enforced_params", Setup::default()).await;
+        super::stream::stubbed(&mut rig, "agentic").await;
+        let secret = rig
+            .key_of(Holder::ServiceAccount, "service-account-enforced")
+            .await;
+        let pool = rig.pg().clone();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query!(
+            "UPDATE teams SET enforced_params = $2, version = version + 1 WHERE id = $1",
+            to_uuid(rig.stack.fx.team.ulid()),
+            &["metadata.generation_name".to_owned()][..]
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        bump(&mut tx, &ConfigScope::Org(rig.org())).await.unwrap();
+        tx.commit().await.unwrap();
+        rig.stack.running.caught_up(&rig.stack.fx).await;
+        let through_account = |body: Value| {
+            let mut inbound = rig.inbound(body, &[]);
+            inbound.creds = Some(Credentials::Bearer(secret.clone()));
+            rig.pipe.run(inbound)
+        };
+
+        let refused = through_account(chat("agentic")).await.expect_err("missing");
+        assert_eq!(
+            litellm_api_http::error::status_and_code(&refused),
+            (axum::http::StatusCode::BAD_REQUEST, "invalid_request"),
+            "{refused:?}"
+        );
+        assert!(
+            refused.to_string().contains("`metadata.generation_name`"),
+            "{refused}"
+        );
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        let mut carried = chat("agentic");
+        carried["metadata"] = json!({"generation_name": "nightly"});
+        let served = through_account(carried).await.unwrap();
         assert_eq!(served.status, 200);
         assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
         rig.close().await;

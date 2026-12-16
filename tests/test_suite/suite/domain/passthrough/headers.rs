@@ -258,3 +258,39 @@ fn gateway_response_headers_never_cross_the_passthrough() {
     ]);
     assert_eq!(response_headers(&upstream), h(&[("x-other", "kept")]));
 }
+
+#[test]
+fn a_known_content_encoding_is_forwarded_and_unusable_media_type_parameters_are_dropped() {
+    let inbound = h(&[
+        ("Content-Type", "application/json"),
+        ("Content-Encoding", " GZIP "),
+    ]);
+    let out = request_headers(
+        &inbound,
+        &ProviderHeaderDecl::default(),
+        &allow(&[]),
+        &[],
+        10,
+    );
+    assert_eq!(
+        out.forwarded,
+        h(&[
+            ("content-type", "application/json"),
+            ("content-encoding", "gzip"),
+            ("content-length", "10")
+        ])
+    );
+    let unknown = request_headers(
+        &h(&[("content-encoding", "compress")]),
+        &ProviderHeaderDecl::default(),
+        &allow(&[]),
+        &[],
+        0,
+    );
+    assert!(unknown.forwarded.is_empty());
+    assert_eq!(content_type("text /plain"), None);
+    assert_eq!(
+        content_type("text/plain; flowed; charset=utf-8").as_deref(),
+        Some("text/plain; charset=utf-8")
+    );
+}

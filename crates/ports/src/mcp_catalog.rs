@@ -14,6 +14,7 @@ use litellm_domain::money::Money;
 use rust_decimal::Decimal;
 
 use crate::config::Grantee;
+use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::tenancy::AuditEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -86,6 +87,8 @@ pub trait GrantAdminRepo: Send + Sync {
         grantee_org: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<GrantRow>, CatalogRepoError>> + Send;
 
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request answers the id of the first grant and writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
@@ -93,7 +96,8 @@ pub trait GrantAdminRepo: Send + Sync {
         resource: GrantResource,
         grantee: Grantee,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), CatalogRepoError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Guarded<GrantId>, CatalogRepoError>> + Send;
 
     fn delete(
         &self,
@@ -327,20 +331,25 @@ pub struct SeenMcpTool {
 }
 
 pub trait ToolRegistryRepo: Send + Sync {
-    /// The tools seen on the live servers `reach` covers (every server, or those of its
-    /// organizations), ordered by server and name.
+    /// At most `limit` tools seen on the live servers `reach` covers (every server, or those of
+    /// its organizations) with an id above `after`, in id order (a keyset page, ruling 144 C1).
     fn mcp_tools(
         &self,
         reach: &crate::platform::AdminReach,
+        after: Option<McpToolId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<SeenMcpTool>, CatalogRepoError>> + Send;
 
-    /// Registry entries `reach` covers (every entry, or those owned by its organizations; MCP
-    /// tools seen on live servers are registered first, so a tool discovered since the last call
-    /// appears), optionally those named `name`.
+    /// At most `limit` registry entries `reach` covers (every entry, or those owned by its
+    /// organizations; MCP tools seen on live servers are registered first, so a tool discovered
+    /// since the last call appears), optionally those named `name`, with an id above `after`, in
+    /// id order (a keyset page, ruling 144 C1).
     fn list(
         &self,
         reach: &crate::platform::AdminReach,
         name: Option<&str>,
+        after: Option<ToolId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<ToolRow>, CatalogRepoError>> + Send;
 
     fn get(
@@ -366,7 +375,9 @@ pub trait ToolRegistryRepo: Send + Sync {
         by: Option<UserId>,
     ) -> impl Future<Output = Result<ToolPolicyRow, CatalogRepoError>> + Send;
 
-    /// Creates or replaces the override of `target` for `tool`.
+    /// Creates or replaces the override of `target` for `tool`. With `idem` the claim, the row and
+    /// the completed record are one transaction: a retry of the same request reads the override
+    /// it wrote again and writes nothing (design §8.11).
     fn put_override(
         &self,
         audit: &AuditEntry,
@@ -374,7 +385,8 @@ pub trait ToolRegistryRepo: Send + Sync {
         target: OverrideTarget,
         org: OrgId,
         policy: ToolPolicy,
-    ) -> impl Future<Output = Result<ToolOverrideRow, CatalogRepoError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Guarded<ToolOverrideRow>, CatalogRepoError>> + Send;
 
     /// The override `id` of `tool`.
     fn get_override(

@@ -13,10 +13,9 @@ use litellm_domain::managed::ManagedId;
 use litellm_infra_telemetry::metrics::{MetricsRegistry, closed_label};
 use litellm_ports::async_jobs::{JobMetrics, PollOutcome};
 use litellm_test_suite::tenant::TenantFixture;
-use litellm_test_suite::workspace_root;
+use litellm_test_suite::{wait, workspace_root};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -76,8 +75,8 @@ fn example_config_parses_with_new_sections() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn unknown_new_config_key_is_a_startup_error() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_unknown_key");
     for section in SECTIONS {
         let mut config = fx.config();
@@ -106,10 +105,45 @@ async fn unknown_new_config_key_is_a_startup_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
+async fn an_upload_extension_allowlist_that_widens_or_is_empty_is_a_startup_error() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p4_upload_extensions");
+    let list = |names: &[&str]| toml::Value::Array(names.iter().map(|name| text(name)).collect());
+    for (index, (key, value)) in [
+        ("uploads.allowed_extensions.files_create", list(&[])),
+        ("uploads.allowed_extensions.files_create", list(&["exe"])),
+        ("uploads.allowed_extensions.image_edit", list(&["pdf"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut config = fx.config();
+        set(&mut config, key, value);
+        let (code, stderr) = check_config(
+            &format!("server_p4_upload_extensions_{index}"),
+            &toml::to_string(&config).unwrap(),
+        );
+        assert_eq!(code, Some(2), "{key}: {stderr}");
+        assert!(stderr.contains("uploads.allowed_extensions"), "{stderr}");
+    }
+    let mut config = fx.config();
+    set(
+        &mut config,
+        "uploads.allowed_extensions.files_create",
+        list(&["jsonl", ".PDF"]),
+    );
+    let (code, stderr) = check_config(
+        "server_p4_upload_extensions_ok",
+        &toml::to_string(&config).unwrap(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn new_config_values_out_of_range_are_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_range");
-    let cases: [(&str, toml::Value); 8] = [
+    let cases: [(&str, toml::Value); 10] = [
         ("responses.ws_session_limit_seconds", 59.into()),
         ("responses.ws_session_limit_seconds", 7201.into()),
         ("responses.max_background_executions", 0.into()),
@@ -117,6 +151,8 @@ async fn new_config_values_out_of_range_are_refused() {
         ("jobs.poll_lease_minutes", 61.into()),
         ("jobs.assistants_run_input_ttl", 0.into()),
         ("jobs.assistants_run_input_ttl", 86_401.into()),
+        ("jobs.async_pending_per_org", 0.into()),
+        ("jobs.async_pending_per_org", 1_000_001.into()),
         ("resources.vector_store_gb_day_price", text("-1")),
     ];
     for (index, (key, value)) in cases.into_iter().enumerate() {
@@ -135,8 +171,8 @@ async fn new_config_values_out_of_range_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn lease_ttl_below_bound_for_background_renewal_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_lease");
     let mut config = fx.config();
     set(&mut config, "responses.max_background_executions", 8.into());
@@ -161,8 +197,8 @@ async fn lease_ttl_below_bound_for_background_renewal_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn p4_services_are_assembled_and_routes_respond() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p4_routes",
         Setup {
@@ -234,8 +270,8 @@ async fn p4_services_are_assembled_and_routes_respond() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn jobs_registered_with_expected_schedules_and_leadership() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_jobs");
     let server = fx.spawn("server_p4_jobs", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -298,8 +334,8 @@ fn metric_labels_for_p4_are_closed_sets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn background_recovery_and_cancel_sweeper_are_registered_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_hooks");
     let server = fx.spawn("server_p4_hooks", &fx.config(), &[]);
     server
@@ -316,8 +352,10 @@ async fn background_recovery_and_cancel_sweeper_are_registered_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
-async fn realtime_max_turns_zero_means_unlimited_and_default_is_1000() {
+async fn realtime_max_turns_defaults_to_1000_and_zero_or_above_the_range_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    // [协调方按推荐裁定 2026-12-07：ruling 149]: the turn cap always applies; there is no
+    // unlimited mode.
     let fx = Fixture::new("server_p4_turns");
     let server = fx.spawn("server_p4_turns", &fx.config(), &[]);
     let line = server
@@ -327,18 +365,30 @@ async fn realtime_max_turns_zero_means_unlimited_and_default_is_1000() {
     assert_eq!(line["fields"]["realtime_max_turns"], "Some(1000)", "{line}");
 
     let mut config = fx.config();
-    set(&mut config, "realtime.max_turns", 0.into());
-    let unlimited = fx.spawn("server_p4_turns_zero", &config, &[]);
-    let line = unlimited
+    set(&mut config, "realtime.max_turns", 10.into());
+    let limited = fx.spawn("server_p4_turns_ten", &config, &[]);
+    let line = limited
         .wait_for_log(|line| line["message"] == "p4_services_ready", STARTUP)
         .await
         .unwrap();
-    assert_eq!(line["fields"]["realtime_max_turns"], "None", "{line}");
+    assert_eq!(line["fields"]["realtime_max_turns"], "Some(10)", "{line}");
+
+    for (case, turns) in [("zero", 0), ("above", 1_000_001)] {
+        let mut config = fx.config();
+        set(&mut config, "realtime.max_turns", turns.into());
+        let (code, stderr) = check_config(
+            &format!("server_p4_turns_{case}"),
+            &toml::to_string(&config).unwrap(),
+        );
+        assert_eq!(code, Some(2), "{case}: {stderr}");
+        assert!(stderr.contains("realtime.max_turns"), "{case}: {stderr}");
+        assert!(stderr.contains("between 1 and 1000000"), "{case}: {stderr}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_rejects_new_background_and_new_websocket() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open(
         "server_p4_sigterm_new",
         Setup {
@@ -399,8 +449,8 @@ async fn sigterm_rejects_new_background_and_new_websocket() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn client_document_url_to_an_allowed_internal_network_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -494,11 +544,24 @@ async fn configure_credential(live: &Live, provider: Option<&str>, origins: &[St
     .await
     .unwrap();
     let mut tx = live.gateway.pool.begin().await.unwrap();
-    litellm_infra_postgres::revision::bump(&mut tx, &litellm_ports::config::ConfigScope::Global)
+    let revision = litellm_infra_postgres::revision::bump(
+        &mut tx,
+        &litellm_ports::config::ConfigScope::Global,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // The credential is read from the configuration snapshot; the reload logs after storing it.
+    live.server
+        .wait_for_log(
+            |line| {
+                line["message"] == "configuration fully reloaded"
+                    && line["fields"]["global_revision"].as_u64() >= Some(revision)
+            },
+            Duration::from_secs(20),
+        )
         .await
         .unwrap();
-    tx.commit().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
 async fn add_endpoint(live: &Live, path: &str, org: Option<ulid::Ulid>, target: &str) {
@@ -560,8 +623,8 @@ fn passthrough_live(case: &'static str) -> impl std::future::Future<Output = Liv
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn passthrough_injects_the_credential_in_its_providers_format_and_strips_the_callers() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = passthrough_live("server_p4_pt_format").await;
     let target = Capture::start().await;
     let decoy = Capture::start().await;
@@ -613,8 +676,8 @@ async fn passthrough_injects_the_credential_in_its_providers_format_and_strips_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn passthrough_refuses_a_credential_outside_its_owner_or_origin() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = passthrough_live("server_p4_pt_owner").await;
     let target = Capture::start().await;
 
@@ -741,8 +804,8 @@ fn call_request(method: &str, path: &str, key: Option<&str>, body: &str) -> Stri
 /// answer an id the caller does not own with one body whatever the id. Fine-tuning is core: a
 /// server without a license serves it (the legacy premium gate is not carried over).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn job_routes_authenticate_list_refuse_bad_bodies_and_answer_unknown_ids_alike() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_job_routes", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
@@ -845,8 +908,8 @@ async fn job_routes_authenticate_list_refuse_bad_bodies_and_answer_unknown_ids_a
 /// that holds no license (state `community`) takes every one of them past authentication to its
 /// handler, and none answers `license_required`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_license_required() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_fine_tuning_unlicensed", Setup::default()).await;
     let licenses = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM licenses"#)
         .fetch_one(live.pool())
@@ -911,9 +974,9 @@ async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_lice
 /// id, so create, get and cancel answer exactly what the unprefixed route answers, and a list
 /// filtered by provider is refused with a 400.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_provider_prefixed_batch_list_is_refused_and_create_get_and_cancel_answer_as_unprefixed()
 {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_batch_alias", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
@@ -976,8 +1039,8 @@ impl Drop for StallingUpstream {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_cancels_background_after_grace_and_settles_partial() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = StallingUpstream::start().await;
     let mut gateway = super::p3_wiring::Gateway::open(
         "server_p4_sigterm_background",
@@ -1010,7 +1073,20 @@ async fn sigterm_cancels_background_after_grace_and_settles_partial() {
         .await;
     // The run is mid-stream with its first output when the gateway is told to stop; the events
     // are flushed to the store within 250 ms.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (polled_key, polled_path) = (key.as_str(), format!("/v1/responses/{id}"));
+    let polled_path = polled_path.as_str();
+    wait::until(
+        "the first output of the run flushed to the store",
+        Duration::from_secs(10),
+        move || async move {
+            send(port, &get_request(polled_path, polled_key))
+                .await
+                .json()["output"]
+                .to_string()
+                .contains("kept")
+        },
+    )
+    .await;
     let started = Instant::now();
     gateway.server.sigterm().unwrap();
     let status = gateway
@@ -1051,8 +1127,8 @@ async fn sigterm_cancels_background_after_grace_and_settles_partial() {
 /// The interactions and assistants-run routes over the real server: they authenticate first,
 /// refuse a body that does not decode, and answer an id the caller does not own with a 404.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn interaction_and_run_routes_authenticate_refuse_bad_bodies_and_hide_unknown_ids() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_run_routes", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
@@ -1105,8 +1181,8 @@ async fn interaction_and_run_routes_authenticate_refuse_bad_bodies_and_hide_unkn
 /// that does not decode, list only the caller's agents and answer an id the caller does not own
 /// with a 404 in Google's error dialect.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn gemini_agent_routes_authenticate_refuse_bad_bodies_and_hide_unknown_ids() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_gemini_agent_routes", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
@@ -1143,8 +1219,8 @@ async fn gemini_agent_routes_authenticate_refuse_bad_bodies_and_hide_unknown_ids
 /// selector authenticates and lists, and the public discovery routes answer without a key, both
 /// paths with the same index and a cacheable answer.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn local_skill_routes_and_public_discovery_are_served() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_skill_routes", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
@@ -1491,9 +1567,9 @@ fn eval_body() -> Value {
 /// widening no visibility, so another organization gets a 404 and its cancel never reaches the
 /// provider.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_provider_prefixed_batch_route_serves_the_callers_managed_batch_and_hides_it_from_another_organization()
  {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = OpenAiResourcePeer::start().await;
     let (gateway, other) = resource_gateway("server_batch_alias_managed", &peer).await;
     let (port, key) = (gateway.port(), gateway.key().to_owned());
@@ -1588,8 +1664,8 @@ async fn a_provider_prefixed_batch_route_serves_the_callers_managed_batch_and_hi
 /// alone and is one 404 for another organization. The provider gets the deployment's model and
 /// never the placing `model` of a resource that has none of its own.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn resource_creates_on_every_prefix_belong_to_the_caller_and_never_show_a_provider_id() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = OpenAiResourcePeer::start().await;
     let (gateway, other) = resource_gateway("server_resource_creates", &peer).await;
     let (port, key) = (gateway.port(), gateway.key().to_owned());
@@ -1665,8 +1741,8 @@ async fn resource_creates_on_every_prefix_belong_to_the_caller_and_never_show_a_
 /// and `POST /v1/evals/{id}/cancel` reach the provider for the owner and are one 404 for another
 /// organization, whose requests never reach it.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn eval_and_thread_runs_start_with_provider_ids_and_cancel_only_for_their_owner() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = OpenAiResourcePeer::start().await;
     let (gateway, other) = resource_gateway("server_resource_runs", &peer).await;
     let (port, key) = (gateway.port(), gateway.key().to_owned());
@@ -2050,8 +2126,8 @@ fn gemini_interactions_answer(state: &JobPeerState, method: &str, path: &str) ->
 /// organization gets one 404 for every read, cancel and delete, none of which reaches the
 /// provider, and no read, cancel or delete opens a billing operation of its own.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_stored_interaction_is_read_cancelled_and_deleted_by_its_owner_only_and_billed_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = JobPeer::start(gemini_interactions_answer).await;
     let seed = format!(
         r#"
@@ -2248,9 +2324,9 @@ fn character_request(path: &str, key: Option<&str>, clip: &str) -> String {
 /// another organization gets the 404 of an unknown id without the provider being asked; read as a
 /// video, a character is a 404.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_video_character_is_made_from_a_clip_billed_by_its_seconds_and_read_back_by_its_owner_only()
  {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let peer = JobPeer::start(openai_characters_answer).await;
     let seed = format!(
         r#"
@@ -2268,11 +2344,14 @@ provider = "openai"
 endpoint = {{ kind = "url", base_url = "{}/v1" }}
 upstream_model = "{VIDEO_MODEL}"
 credential = "openai-main"
+failed_job_billing = "charged"
 "#,
         peer.base
     );
+    // The row `openai` prices `sora-2` from is `openai/sora-2`: `catalog::lookup` reads
+    // `{provider}/{model}` first (ruling 228), so an override of the bare name never reaches it.
     let prices = json!({ "model_price_overrides": {
-        VIDEO_MODEL: { "input_cost_per_video_per_second": 0.05 }
+        format!("openai/{VIDEO_MODEL}"): { "input_cost_per_video_per_second": 0.05 }
     }});
     let (gateway, other) = second_org_gateway("server_video_characters", &seed, Some(prices)).await;
     let (port, key) = (gateway.port(), gateway.key().to_owned());

@@ -1,6 +1,6 @@
 //! A scripted OpenID Connect provider on `127.0.0.1` (plan Task 20, D2 narrow exception): it
-//! serves discovery, a JWK Set, a token endpoint and the Microsoft Graph and client-credentials
-//! calls the way the protocol specifies, enforces what a real provider enforces (registered
+//! serves discovery, a JWK Set, a token endpoint, a UserInfo endpoint and the Microsoft Graph
+//! and client-credentials calls the way the protocol specifies, enforces what a real provider enforces (registered
 //! redirect URI, PKCE S256, one-time codes, client authentication), and can be told to mint
 //! malicious id tokens. It is the input of the code under test and stands in for no real
 //! provider: the Keycloak and Entra cases keep their live variants.
@@ -23,9 +23,9 @@ use rsa::pkcs1v15;
 use rsa::pss;
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer};
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use litellm_test_suite::SupportError;
@@ -169,9 +169,9 @@ pub struct IntrospectCall {
 }
 
 struct Keys {
-    rsa1: RsaPrivateKey,
-    rsa2: RsaPrivateKey,
-    rogue: RsaPrivateKey,
+    rsa1: PrivateKey,
+    rsa2: PrivateKey,
+    rogue: PrivateKey,
     ec: p256::ecdsa::SigningKey,
     ed: ed25519_dalek::SigningKey,
 }
@@ -179,14 +179,14 @@ struct Keys {
 fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let rsa = || RsaPrivateKey::new(&mut OsRng, RSA_BITS).expect("rsa key generation");
+        let rsa = || PrivateKey::new(&mut getrandom::SysRng, RSA_BITS).expect("rsa key generation");
         let mut seed = [0_u8; 32];
         OsRng.fill_bytes(&mut seed);
         Keys {
             rsa1: rsa(),
             rsa2: rsa(),
             rogue: rsa(),
-            ec: p256::ecdsa::SigningKey::random(&mut OsRng),
+            ec: <p256::ecdsa::SigningKey as p256::elliptic_curve::Generate>::generate(),
             ed: ed25519_dalek::SigningKey::from_bytes(&seed),
         }
     })
@@ -205,10 +205,10 @@ fn kid_of(key: KeyChoice) -> &'static str {
     }
 }
 
-fn rsa_jwk(kid: &str, key: &RsaPrivateKey, alg: Option<&str>) -> Value {
-    let public = RsaPublicKey::from(key);
+fn rsa_jwk(kid: &str, key: &PrivateKey, alg: Option<&str>) -> Value {
+    let public = PublicKey::from(key);
     let mut jwk = json!({"kty": "RSA", "use": "sig", "kid": kid,
-                         "n": b64(&public.n().to_bytes_be()), "e": b64(&public.e().to_bytes_be())});
+                         "n": b64(&public.n_bytes()), "e": b64(&public.e_bytes())});
     if let (Some(alg), Some(map)) = (alg, jwk.as_object_mut()) {
         map.insert("alg".to_owned(), json!(alg));
     }
@@ -222,7 +222,7 @@ pub fn jwk(choice: KeyChoice) -> Value {
         KeyChoice::Rsa2 => rsa_jwk("rsa2", &k.rsa2, Some("RS256")),
         KeyChoice::Rogue => rsa_jwk("rsa1", &k.rogue, None),
         KeyChoice::Ec => {
-            let point = k.ec.verifying_key().to_encoded_point(false);
+            let point = k.ec.verifying_key().to_sec1_point(false);
             json!({"kty": "EC", "use": "sig", "kid": "ec1", "crv": "P-256",
                    "x": b64(point.x().map(|x| x.as_slice()).unwrap_or_default()),
                    "y": b64(point.y().map(|y| y.as_slice()).unwrap_or_default())})
@@ -232,7 +232,7 @@ pub fn jwk(choice: KeyChoice) -> Value {
     }
 }
 
-fn rsa_of(choice: KeyChoice) -> &'static RsaPrivateKey {
+fn rsa_of(choice: KeyChoice) -> &'static PrivateKey {
     let k = keys();
     match choice {
         KeyChoice::Rsa2 => &k.rsa2,
@@ -244,17 +244,20 @@ fn rsa_of(choice: KeyChoice) -> &'static RsaPrivateKey {
 fn sign(mint: &Mint, input: &[u8]) -> Vec<u8> {
     let rsa = rsa_of(mint.key).clone();
     let mut signature = match mint.alg {
-        SignAlg::Rs256 => pkcs1v15::SigningKey::<Sha256>::new(rsa)
+        SignAlg::Rs256 => pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(rsa)
             .sign(input)
             .to_vec(),
-        SignAlg::Rs384 => pkcs1v15::SigningKey::<Sha384>::new(rsa)
+        SignAlg::Rs384 => pkcs1v15::SigningKey::<rsa::sha2::Sha384>::new(rsa)
             .sign(input)
             .to_vec(),
-        SignAlg::Rs512 => pkcs1v15::SigningKey::<Sha512>::new(rsa)
+        SignAlg::Rs512 => pkcs1v15::SigningKey::<rsa::sha2::Sha512>::new(rsa)
             .sign(input)
             .to_vec(),
-        SignAlg::Ps256 => pss::SigningKey::<Sha256>::new(rsa)
-            .sign_with_rng(&mut OsRng, input)
+        SignAlg::Ps256 => pss::SigningKey::<rsa::sha2::Sha256>::new(rsa)
+            .sign_with_rng(
+                &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
+                input,
+            )
             .to_vec(),
         SignAlg::Es256 => {
             let signature: p256::ecdsa::Signature = keys().ec.sign(input);
@@ -268,10 +271,12 @@ fn sign(mint: &Mint, input: &[u8]) -> Vec<u8> {
             let signature: p256::ecdsa::Signature = keys().ec.sign(input);
             signature.to_bytes().to_vec()
         }
-        SignAlg::EdDsa => keys().ed.sign(input).to_bytes().to_vec(),
+        SignAlg::EdDsa => ed25519_dalek::Signer::sign(&keys().ed, input)
+            .to_bytes()
+            .to_vec(),
         SignAlg::None => Vec::new(),
         SignAlg::Hs256WithPublicKey => {
-            let secret = RsaPublicKey::from(&keys().rsa1).n().to_bytes_be();
+            let secret = PublicKey::from(&keys().rsa1).n_bytes();
             Hmac::<Sha256>::new_from_slice(&secret)
                 .map(|mut mac| {
                     mac.update(input);
@@ -338,6 +343,9 @@ struct Idp {
     introspections: BTreeMap<String, Value>,
     introspect_fault: Option<Fault>,
     introspect_calls: Vec<IntrospectCall>,
+    userinfos: BTreeMap<String, Value>,
+    userinfo_fault: Option<Fault>,
+    userinfo_hits: usize,
     token_calls: Vec<TokenCall>,
     graph_groups: Vec<String>,
     graph_page_size: usize,
@@ -383,6 +391,9 @@ impl FakeIdp {
             introspections: BTreeMap::new(),
             introspect_fault: None,
             introspect_calls: Vec::new(),
+            userinfos: BTreeMap::new(),
+            userinfo_fault: None,
+            userinfo_hits: 0,
             token_calls: Vec::new(),
             graph_groups: Vec::new(),
             graph_page_size: 100,
@@ -488,6 +499,26 @@ impl FakeIdp {
 
     pub fn introspect_calls(&self) -> Vec<IntrospectCall> {
         lock(&self.state).introspect_calls.clone()
+    }
+
+    /// The OIDC UserInfo endpoint a JWT provider may be configured with.
+    pub fn userinfo_url(&self) -> Url {
+        Url::parse(&format!("{}{REALM_PATH}/userinfo", self.base)).unwrap()
+    }
+
+    /// Makes the UserInfo endpoint answer `body` for the bearer `token`; every other bearer is
+    /// refused with 401.
+    pub fn set_userinfo(&self, token: &str, body: Value) {
+        lock(&self.state).userinfos.insert(token.to_owned(), body);
+    }
+
+    pub fn set_userinfo_fault(&self, fault: Option<Fault>) {
+        lock(&self.state).userinfo_fault = fault;
+    }
+
+    /// The requests that reached the UserInfo endpoint.
+    pub fn userinfo_hits(&self) -> usize {
+        lock(&self.state).userinfo_hits
     }
 
     /// A compact JWT over `claims` signed the way `mint` says; `mint`'s claim overrides apply.
@@ -644,6 +675,7 @@ async fn handle(
         ("POST", p) if p == format!("{REALM_PATH}/introspect") => {
             introspect(&shared, &headers, &body).await
         }
+        ("GET", p) if p == format!("{REALM_PATH}/userinfo") => userinfo(&shared, &headers).await,
         ("POST", p) if p.starts_with("/graph-login/") && p.ends_with("/oauth2/v2.0/token") => {
             graph_token(&shared, &body)
         }
@@ -915,6 +947,27 @@ fn graph_page(shared: &Shared, headers: &HeaderMap, uri: &Uri) -> Response {
         );
     }
     json_response(200, &body)
+}
+
+/// RFC 6750 bearer only: the answer set for the presented token, else 401.
+async fn userinfo(shared: &Shared, headers: &HeaderMap) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let (fault, reply) = {
+        let mut st = lock(shared);
+        st.userinfo_hits += 1;
+        let reply = match token.and_then(|token| st.userinfos.get(token)) {
+            Some(body) => json_response(200, body),
+            None => json_response(401, &json!({"error": "invalid_token"})),
+        };
+        (st.userinfo_fault.clone(), reply)
+    };
+    match fault {
+        Some(fault) => faulted(&fault, || reply).await,
+        None => reply,
+    }
 }
 
 async fn introspect(shared: &Shared, headers: &HeaderMap, body: &[u8]) -> Response {

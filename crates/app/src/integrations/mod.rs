@@ -23,6 +23,7 @@ pub use config::{
     SUMMARY_BODY_LIMIT, TestSendError, TestSendServices, TestSummary, TestVerdict,
     ValidatedIntegration,
 };
+pub(crate) use delivery::secret_failure;
 pub use delivery::{
     DEFAULT_SLOTS, DeliveryConfig, DeliveryServices, DeliveryWorker, IDLE_RECLAIM,
     InternalConsumer, LEASE_RENEW_EVERY, POLL_INTERVAL, ROUND_BUDGET, ReplayError, ReplayOutcome,

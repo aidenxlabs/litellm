@@ -238,7 +238,10 @@ fn value_sealed_by_a_removed_kek_has_no_provenance() {
 
 #[test]
 fn sealer_requires_active_kek_in_ring() {
-    assert!(KeyRingSealer::new(&ring("k1"), kek_id("missing")).is_err());
+    assert_eq!(
+        KeyRingSealer::new(&ring("k1"), kek_id("missing")).unwrap_err(),
+        SealError::UnknownKek("missing".to_owned())
+    );
 }
 
 fn kek_label(wrapped: &str) -> Vec<u8> {

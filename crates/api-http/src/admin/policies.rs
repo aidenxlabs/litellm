@@ -23,7 +23,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::{created, no_content, ok, path_id, shape};
 use crate::session::PublicEdge;
 
@@ -94,6 +96,7 @@ impl From<PolicyError> for AdminError {
             ),
             PolicyError::VersionConflict => AdminError::version_conflict(),
             PolicyError::LicenseRequired { feature } => license_required(feature),
+            PolicyError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             PolicyError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -555,6 +558,7 @@ where
 async fn create_attachment<Au, S>(
     State(st): State<St<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError>
 where
@@ -565,7 +569,7 @@ where
     let body: AttachmentBody = json_body(&parts.headers, body).await?;
     let record = st
         .service
-        .create_attachment(&caller.actor, attachment_row(&body)?)
+        .create_attachment(&caller.actor, attachment_row(&body)?, idem.0.as_deref())
         .await?;
     Ok(created(&attachment_json(&record)))
 }

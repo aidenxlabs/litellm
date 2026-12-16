@@ -381,8 +381,9 @@ fn a_transcript_format_that_is_not_json_is_refused() {
     for format in ["text", "srt", "vtt"] {
         let mut request = staged("m", vec![file(vec![0; 10], None)]);
         request.fields.response_format = Some(format.to_owned());
-        assert!(
-            TranscriptionEndpoint::check(&request, &config).is_err(),
+        assert_eq!(
+            TranscriptionEndpoint::check(&request, &config),
+            Err("`response_format` must be `json`, `verbose_json` or `diarized_json`".to_owned()),
             "{format}"
         );
     }
@@ -585,11 +586,21 @@ async fn speech_first_byte_is_commit_point_and_interrupt_settles_partial() {
         }
         let items = written(&rig);
         assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|item| basis_of(item) == SettlementBasis::PartialEvidence),
+            "both attempts settle on evidence"
+        );
+        assert!(
+            items.iter().any(|item| evidence_of(item).reason
+                == PartialReason::UpstreamFailedBeforeAnswer),
+            "the attempt that failed before its first audio byte settles on its admitted estimate (user ruling 245)"
+        );
         let partial = items
             .iter()
-            .find(|item| basis_of(item) == SettlementBasis::PartialEvidence)
-            .expect("the cut stream settles on evidence");
-        assert_eq!(evidence_of(partial).reason, PartialReason::ClientCancelled);
+            .find(|item| evidence_of(item).reason == PartialReason::ClientCancelled)
+            .expect("the cut stream settles on evidence of the cut");
         assert_eq!(
             usage_of(partial).service.get(&ServiceUnit::TtsCharacters),
             Some(&Quantity::from_u64(SPEECH_CHARACTERS)),

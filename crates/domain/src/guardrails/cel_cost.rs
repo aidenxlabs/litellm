@@ -4,9 +4,10 @@
 //! functions with literal regex and schema arguments, and its worst-case cost, computed
 //! from the documented input bounds, stays under `max_cost`.
 
-use cel_parser::Parser;
-use cel_parser::ast::{CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedExpr, operators};
-use cel_parser::reference::Val;
+use cel::common::ast::{
+    CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedExpr, LiteralValue, operators,
+};
+use cel::parser::Parser;
 use regex::RegexBuilder;
 
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
@@ -211,11 +212,11 @@ pub(crate) fn children(e: &Expr) -> Vec<&IdedExpr> {
             .chain(c.args.iter())
             .collect(),
         Expr::Comprehension(c) => vec![
-            &*c.iter_range,
-            &*c.accu_init,
-            &*c.loop_cond,
-            &*c.loop_step,
-            &*c.result,
+            &c.iter_range,
+            &c.accu_init,
+            &c.loop_cond,
+            &c.loop_step,
+            &c.result,
         ],
         Expr::List(l) => l.elements.iter().collect(),
         Expr::Map(m) => m
@@ -425,7 +426,7 @@ fn base_env(limits: &CelLimits) -> Env {
 
 fn literal_str(e: &IdedExpr) -> Option<&str> {
     match &e.expr {
-        Expr::Literal(Val::String(s)) => Some(s.as_str()),
+        Expr::Literal(LiteralValue::String(s)) => Some(s.inner()),
         _ => None,
     }
 }
@@ -823,11 +824,15 @@ impl Estimator<'_> {
     }
 }
 
-fn literal_shape(v: &Val) -> Shape {
+fn literal_shape(v: &LiteralValue) -> Shape {
     match v {
-        Val::String(s) => Shape::Str(to_u64(s.len())),
-        Val::Bytes(b) => Shape::Str(to_u64(b.len())),
-        Val::Boolean(_) | Val::Int(_) | Val::UInt(_) | Val::Double(_) | Val::Null => Shape::Scalar,
+        LiteralValue::String(s) => Shape::Str(to_u64(s.inner().len())),
+        LiteralValue::Bytes(b) => Shape::Str(to_u64(b.inner().len())),
+        LiteralValue::Boolean(_)
+        | LiteralValue::Int(_)
+        | LiteralValue::UInt(_)
+        | LiteralValue::Double(_)
+        | LiteralValue::Null => Shape::Scalar,
     }
 }
 

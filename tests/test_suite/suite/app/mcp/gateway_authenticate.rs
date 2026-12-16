@@ -341,7 +341,7 @@ fn naming(agent: AgentId) -> HeaderMap {
 
 fn rsa_pem() -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+    rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()

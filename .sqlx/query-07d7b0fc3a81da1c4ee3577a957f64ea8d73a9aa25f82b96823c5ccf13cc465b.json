@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "route_name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "router_profile_embeddings",
+            "name": "route_name"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "utterance_idx",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "router_profile_embeddings",
+            "name": "utterance_idx"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "vector",
-        "type_info": "Float4Array"
+        "type_info": "Float4Array",
+        "origin": {
+          "Table": {
+            "table": "router_profile_embeddings",
+            "name": "vector"
+          }
+        }
       }
     ],
     "parameters": {

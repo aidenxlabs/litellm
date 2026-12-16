@@ -7739,12 +7739,12 @@
       }
     },
     "/openai/v1/skills/{id}/archive": {
-      "post": {
+      "get": {
         "tags": [
           "skills"
         ],
-        "summary": "POST /openai/v1/skills/{id}/archive",
-        "operationId": "post_openai_v1_skills_id_archive",
+        "summary": "GET /openai/v1/skills/{id}/archive",
+        "operationId": "get_openai_v1_skills_id_archive",
         "parameters": [
           {
             "name": "id",
@@ -7755,15 +7755,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Success"
@@ -10605,12 +10596,12 @@
       }
     },
     "/skills/{id}/archive": {
-      "post": {
+      "get": {
         "tags": [
           "skills"
         ],
-        "summary": "POST /skills/{id}/archive",
-        "operationId": "post_skills_id_archive",
+        "summary": "GET /skills/{id}/archive",
+        "operationId": "get_skills_id_archive",
         "parameters": [
           {
             "name": "id",
@@ -10621,15 +10612,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Success"
@@ -11377,75 +11359,6 @@
         ],
         "summary": "GET /utils/model_info",
         "operationId": "get_utils_model_info",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "default": {
-            "description": "Error"
-          }
-        }
-      }
-    },
-    "/utils/supported_openai_params": {
-      "get": {
-        "tags": [
-          "inference"
-        ],
-        "summary": "GET /utils/supported_openai_params",
-        "operationId": "get_utils_supported_openai_params",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "default": {
-            "description": "Error"
-          }
-        }
-      }
-    },
-    "/utils/token_counter": {
-      "post": {
-        "tags": [
-          "inference"
-        ],
-        "summary": "POST /utils/token_counter",
-        "operationId": "post_utils_token_counter",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "default": {
-            "description": "Error"
-          }
-        }
-      }
-    },
-    "/utils/transform_request": {
-      "post": {
-        "tags": [
-          "inference"
-        ],
-        "summary": "POST /utils/transform_request",
-        "operationId": "post_utils_transform_request",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Success"
@@ -14581,12 +14494,12 @@
       }
     },
     "/v1/skills/{id}/archive": {
-      "post": {
+      "get": {
         "tags": [
           "skills"
         ],
-        "summary": "POST /v1/skills/{id}/archive",
-        "operationId": "post_v1_skills_id_archive",
+        "summary": "GET /v1/skills/{id}/archive",
+        "operationId": "get_v1_skills_id_archive",
         "parameters": [
           {
             "name": "id",
@@ -14597,15 +14510,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Success"
@@ -15308,6 +15212,153 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/cost": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "POST /v1/utils/cost",
+        "operationId": "post_v1_utils_cost",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/detokenize": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "POST /v1/utils/detokenize",
+        "operationId": "post_v1_utils_detokenize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/supported_params": {
+      "get": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "GET /v1/utils/supported_params",
+        "operationId": "get_v1_utils_supported_params",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/token_counter": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "POST /v1/utils/token_counter",
+        "operationId": "post_v1_utils_token_counter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/tokenize": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "POST /v1/utils/tokenize",
+        "operationId": "post_v1_utils_tokenize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/v1/utils/transform_request": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "POST /v1/utils/transform_request",
+        "operationId": "post_v1_utils_transform_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Success"
@@ -18378,7 +18429,8 @@
         ],
         "properties": {
           "api_key": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           },
           "client_id": {
             "type": "string"
@@ -18599,13 +18651,13 @@
           "device_code",
           "user_code",
           "verification_uri",
-          "verification_uri_complete",
           "expires_in",
           "interval"
         ],
         "properties": {
           "device_code": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           },
           "expires_in": {
             "type": "integer",
@@ -18624,7 +18676,11 @@
             "type": "string"
           },
           "verification_uri_complete": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only when `oauth.device_verification_uri_complete` is on; omitted otherwise."
           }
         }
       },
@@ -19156,11 +19212,17 @@
       },
       "McpRestErrorBody": {
         "type": "object",
-        "description": "The reason of a failed REST call: `code` is the kind (`invalid_request`, `invalid_params`,\n`invalid_cursor`, `unknown_tool`, `not_found`, `catalog_unavailable` or the kind of the failed\ncall), `server` names the server a call needs authorization for.",
+        "description": "The reason of a failed REST call: `code` is the kind (`invalid_request`, `invalid_params`,\n`invalid_cursor`, `unknown_tool`, `not_found`, `catalog_unavailable` or the kind of the failed\ncall), `server` names the server a call needs authorization or setup for. A 401\n`authorization_required` for a grant of the user's own carries `authorization_url`, where the\nuser authorizes in the browser; one for a token the client brings carries the gateway's\n`WWW-Authenticate` protected resource metadata challenge instead (design §8.10.19, ruling 226).",
         "required": [
           "code"
         ],
         "properties": {
+          "authorization_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "code": {
             "type": "string"
           },
@@ -19252,7 +19314,7 @@
               "string",
               "null"
             ],
-            "description": "The server's default per-call price as a decimal string, so no precision is lost (Python\n`mcp_server_cost_info.default_cost_per_query`): its `*` price row, the price of every tool\nwithout its own row. A create, submission, import or draft save must state it (`\"0\"` for a\nfree server, user ruling 2026-12-06, ruling 108); an update that leaves it out keeps the\nprice there is."
+            "description": "The server's default per-call price as a decimal string, so no precision is lost (Python\n`mcp_server_cost_info.default_cost_per_query`): its `*` price row, the price of every tool\nwithout its own row. A create, submission, import or draft save must state it (`\"0\"` for a\nfree server, coordinator ruling 108); an update that leaves it out keeps the\nprice there is."
           },
           "forward_headers": {
             "type": "array",
@@ -19318,7 +19380,8 @@
           "static_headers": {
             "type": "object",
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "format": "password"
             },
             "propertyNames": {
               "type": "string"
@@ -19834,7 +19897,8 @@
         ],
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -19848,7 +19912,8 @@
         ],
         "properties": {
           "access_token": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           },
           "expires_in": {
             "type": "integer",
@@ -19865,7 +19930,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "scope": {
             "type": [
@@ -19889,7 +19955,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "client_id": {
             "type": [
@@ -19901,25 +19968,29 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "code": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "code_verifier": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "device_code": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "grant_type": {
             "type": "string"
@@ -19934,7 +20005,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "scope": {
             "type": [
@@ -19946,7 +20018,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "password"
           },
           "subject_token_type": {
             "type": [
@@ -19964,7 +20037,8 @@
         ],
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         }
       },
@@ -19979,7 +20053,8 @@
             "type": "string"
           },
           "token": {
-            "type": "string"
+            "type": "string",
+            "format": "password"
           }
         },
         "additionalProperties": false

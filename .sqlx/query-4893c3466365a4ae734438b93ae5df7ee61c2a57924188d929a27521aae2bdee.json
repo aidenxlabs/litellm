@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "settled",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "settled"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "reserved",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "reserved"
+          }
+        }
       }
     ],
     "parameters": {

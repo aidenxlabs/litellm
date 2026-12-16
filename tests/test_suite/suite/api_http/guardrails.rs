@@ -14,9 +14,11 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use futures_util::future::BoxFuture;
-use litellm_api_http::guardrails::{GuardrailsApi, router};
+use litellm_api_http::guardrails::{GuardrailsApi, MAX_BODY_BYTES, router};
 use litellm_app::auth::{ApiCredentials, AuthError, Credentials, Principal, RequestContext};
-use litellm_app::guardrails::admin::{AdminServices, GuardrailAdmin, GuardrailWriteGate};
+use litellm_app::guardrails::admin::{
+    AdminServices, GuardrailAdmin, GuardrailAdminError, GuardrailWriteGate,
+};
 use litellm_app::guardrails::binder::RefusingModels;
 use litellm_app::guardrails::resolver::ManifestDrivers;
 use litellm_app::guardrails::runner::{GuardrailRunner, RequestModels};
@@ -210,11 +212,17 @@ impl GuardrailWriteGate for Licence {
         feature: FeatureId,
         (before, after): (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
         _object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, FeatureId>> {
+    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
         let class = classify_write(feature, before, after);
         let allowed = self.0.load(Ordering::SeqCst)
             || !matches!(class, WriteClass::Create | WriteClass::Expand);
-        Box::pin(async move { if allowed { Ok(class) } else { Err(feature) } })
+        Box::pin(async move {
+            if allowed {
+                Ok(class)
+            } else {
+                Err(GuardrailAdminError::LicenseRequired(feature))
+            }
+        })
     }
 }
 
@@ -569,7 +577,7 @@ async fn org_admin_instance_goes_pending_and_global_approval_flips_it() {
             (status, body["status"].as_str()),
             (StatusCode::OK, Some("rejected"))
         );
-        let (status, _) = site
+        let (status, body) = site
             .patch(ORG_A, &id, version, json!({ "priority": 1 }))
             .await;
         assert_eq!(
@@ -577,6 +585,27 @@ async fn org_admin_instance_goes_pending_and_global_approval_flips_it() {
             StatusCode::PRECONDITION_FAILED,
             "a stale version is refused"
         );
+        assert_eq!(body["error"]["code"], "version_mismatch");
+        let (status, _, body) = site
+            .call(
+                Some(ORG_A),
+                "PATCH",
+                &format!("/admin/v1/guardrails/{id}"),
+                Some(json!({ "priority": 1 })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(body["error"]["code"], "version_required");
+        let (status, body) = site
+            .post(
+                ORG_A,
+                "/admin/v1/guardrails",
+                json!({ "name": "x".repeat(MAX_BODY_BYTES) }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["error"]["code"], "body_too_large");
 
         let (status, body) = site
             .create(PLATFORM, Some(site.a.org), "platform-made")
@@ -777,6 +806,52 @@ async fn test_endpoint_does_not_bill_and_runs_the_draft_once() {
                 .unwrap(),
         );
         assert_eq!((operations, stored), (0, 0), "a trial bills and stores nothing");
+        site.close().await;
+    })
+    .await;
+}
+
+/// A trial refuses a draft whose failure policy or scan scope does not validate, with the codes of
+/// the write check, as the production binder refuses the instance: it never runs the draft on a
+/// default policy.
+#[tokio::test]
+async fn test_endpoint_refuses_an_invalid_failure_policy_or_scan_scope_and_runs_nothing() {
+    bounded(async {
+        let site = Site::open("gr_admin_trial_invalid_policy").await;
+        let trial = |extra: &Value| {
+            let mut draft = json!({ "owner_org": site.a.org.to_string(), "name": "draft",
+                                    "driver": PLAIN, "modes": ["pre_call"] });
+            if let (Some(draft), Some(extra)) = (draft.as_object_mut(), extra.as_object()) {
+                draft.extend(extra.clone());
+            }
+            json!({ "draft": draft, "mode": "pre_call", "texts": ["this is forbidden"] })
+        };
+        for (extra, field, code) in [
+            (json!({ "num_retries": 6 }), "timeout_ms", "failure_policy"),
+            (json!({ "timeout_ms": 0 }), "timeout_ms", "failure_policy"),
+            (
+                json!({ "params": { "on_oversize": "sometimes" } }),
+                "params",
+                "scan_scope",
+            ),
+            (
+                json!({ "params": { "skip_system_message": "yes" } }),
+                "params",
+                "scan_scope",
+            ),
+        ] {
+            let (status, body) = site
+                .post(ORG_A, "/admin/v1/guardrails/test", trial(&extra))
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{extra} {body}");
+            assert_eq!(body["error"]["field"], field, "{extra} {body}");
+            assert_eq!(body["error"]["code"], code, "{extra} {body}");
+        }
+        let operations = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM billing_operations"#)
+            .fetch_one(&site.pool)
+            .await
+            .unwrap();
+        assert_eq!(operations, 0, "a refused trial bills nothing");
         site.close().await;
     })
     .await;

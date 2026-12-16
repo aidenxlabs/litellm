@@ -1,7 +1,7 @@
 //! The built-in plugins of the gateway as bindings of the plugin chain (design §8.6, §8.23): the
 //! ones the operator turned on, in a fixed order, and nothing for the ones that are off. Every
-//! one fails closed and may reject, because a request that cannot be compressed, given its skills
-//! or answered by the sandbox must not go on as if it had been.
+//! one fails closed and may reject, because a request that cannot be compressed, given its skills,
+//! answered by the sandbox or answered with a billed web search must not go on as if it had been.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +13,12 @@ use litellm_ports::sandbox::{CodeExecRunner, SandboxCache};
 use super::{DuringScope, FailureMode, PluginBinding, PluginMode};
 use crate::platform::compression::{CompressionConfig, CompressionDeps, CompressionPlugin};
 use crate::platform::skills::{SkillSource, SkillsInjectionPlugin};
+use crate::plugins::rerun::RerunModel;
 use crate::sandbox::code_exec::CodeExecLoop;
-use crate::sandbox::interception::CodeInterpreterInterceptionPlugin;
+use crate::sandbox::interception::{
+    CodeInterpreterInterceptionPlugin, WebSearcher, WebsearchInterceptionPlugin,
+    WebsearchSettingsSource,
+};
 
 /// What `compression_interception` is built from.
 pub struct CompressionParts {
@@ -39,11 +43,21 @@ pub struct InterceptionParts<R> {
     pub timeout: Duration,
 }
 
+/// What `websearch_interception` is built from (ruling 262).
+pub struct WebsearchParts {
+    pub settings: Arc<dyn WebsearchSettingsSource>,
+    pub searcher: Arc<dyn WebSearcher>,
+    pub rerun: Arc<dyn RerunModel>,
+    /// How long the plugin may hold a call, its searches and the model's follow-up calls included.
+    pub timeout: Duration,
+}
+
 /// The plugins that are on: `None` is off.
 pub struct GatewayPluginParts<R> {
     pub compression: Option<CompressionParts>,
     pub skills: Option<SkillsParts<R>>,
     pub interception: Option<InterceptionParts<R>>,
+    pub websearch: Option<WebsearchParts>,
 }
 
 fn binding(plugin: Arc<dyn Plugin>, timeout: Duration) -> PluginBinding {
@@ -58,7 +72,8 @@ fn binding(plugin: Arc<dyn Plugin>, timeout: Duration) -> PluginBinding {
     }
 }
 
-/// The bindings of the plugins that are on: compression, then skills, then the interception.
+/// The bindings of the plugins that are on: compression, then skills, then the code interpreter
+/// interception, then the web search interception.
 pub fn gateway_bindings<R: CodeExecRunner + 'static>(
     parts: GatewayPluginParts<R>,
 ) -> Vec<PluginBinding> {
@@ -83,6 +98,16 @@ pub fn gateway_bindings<R: CodeExecRunner + 'static>(
                 interception.ids,
             )),
             interception.timeout,
+        ));
+    }
+    if let Some(websearch) = parts.websearch {
+        bindings.push(binding(
+            Arc::new(WebsearchInterceptionPlugin::new(
+                websearch.settings,
+                websearch.searcher,
+                websearch.rerun,
+            )),
+            websearch.timeout,
         ));
     }
     bindings

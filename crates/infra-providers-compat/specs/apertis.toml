@@ -1,5 +1,13 @@
 # Apertis (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway).
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). P1 = https://docs.apertis.ai/api/text-generation/chat-completions.md:
+# max_tokens "Maximum tokens in the response" (a definition, not a statement that generation stops there (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning)): not
+# enforced (matrix unverified). P2 = https://docs.apertis.ai/billing/per-key-limits.md: "Every check on this page runs
+# before the request is sent to a model provider. A refused request is not forwarded and is not charged.", its refusals
+# answer 401, 403 and 429, which therefore settle at zero. https://docs.apertis.ai/help/error-codes.md states no other
+# status as unbilled; https://docs.apertis.ai/api/text-generation/streaming.md describes no streamed usage.
+# proven_zero (user ruling 260, 2026-12-12): explicit no-billing class (明文类): 401, 403 and 429 are the refusals P2
+# (https://docs.apertis.ai/billing/per-key-limits.md, read 2026-12-11) states are "not charged".
 schema_version = 1
 id = "apertis"
 display_name = "Apertis"
@@ -40,9 +48,9 @@ mapping = "openai_chat"
 [errors]
 retry_after_headers = ["retry-after"]
 
-# No documented status proves the request did not run: nothing settles at zero on a status alone.
+# The gateway's own refusals, documented as not forwarded and not charged (P2).
 [settlement]
-proven_zero = []
+proven_zero = [401, 403, 429]
 
 # The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
 [cost_bound]

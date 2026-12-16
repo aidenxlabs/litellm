@@ -244,7 +244,7 @@ async fn harness_turn_timeout_above_max_turn_seconds_is_refused_before_the_runne
 
 #[tokio::test]
 async fn harness_turn_max_turns_above_the_session_cap_refused_by_the_runner_is_invalid_and_unbilled()
-{
+ {
     bounded(async {
         let env = env("harness_turn_max_turns_cap", session_config()).await;
         let flows = turns(&env);

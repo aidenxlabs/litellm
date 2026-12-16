@@ -155,6 +155,15 @@ pub fn artifact_only_diff(root: &Path, from: &str, to: &str) -> Result<bool, Xta
         .all(|name| ARTIFACT_PATHS.iter().any(|prefix| name.starts_with(prefix))))
 }
 
+/// Whether `artifact` names a path inside the repository: relative and without a `..` component.
+pub fn inside_repo(artifact: &str) -> bool {
+    let path = Path::new(artifact);
+    path.is_relative()
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+}
+
 /// Whether an artifact recorded against `recorded_tip` is still valid at `head`.
 pub fn tip_valid(root: &Path, recorded_tip: &str, head: &str) -> Result<bool, XtaskError> {
     Ok(recorded_tip == source_tip(root)? || artifact_only_diff(root, recorded_tip, head)?)

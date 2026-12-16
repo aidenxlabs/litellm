@@ -1,6 +1,20 @@
 # xAI (design §7.3.8 row 11, cost-bound matrix rows "xai · chat" and "xai · resp",
 # evidence X1 = https://docs.x.ai/openapi.json, X2 = https://docs.x.ai/docs/api-reference,
 # X3 = https://docs.x.ai/developers/pricing, checked 2026-11-02).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): X1
+# (https://docs.x.ai/openapi.json, now served from https://docs.grok.com/openapi.json) max_completion_tokens:
+# "An upper bound for the number of tokens that can be generated for a completion, only applies to
+# visible output tokens (i.e. does not apply to tokens used for reasoning or function calls)."; the
+# Choice finish_reason text ""length" means the inference result has reached models' maximum allowed
+# token length or user defined value in `max_tokens`" names the deprecated max_tokens, not the field the
+# spec sends; Responses max_output_tokens: "Max number of tokens that can be generated in a response.
+# Only applies to visible output tokens" with an IncompleteDetails enum only. No stop text for either
+# sent field: output_cap_enforced is false (矩阵未核实), a hard budget refuses the call. proven_zero
+# [400, 422] follows the design §7.3.8 "rejected before execution 4xx" rule (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12: https://docs.grok.com/developers/debugging (redirected from
+# https://docs.x.ai/docs/key-information/debugging): "400 Bad Request All endpoints A POST request body specified an
+# invalid argument, or a GET request with a dynamic route has an invalid URL param."; "422 Unprocessable Entity
+# Endpoints supporting POST A field in the POST request body has an invalid format."
 schema_version = 1
 id = "xai"
 display_name = "xAI"
@@ -21,6 +35,7 @@ audio_transcriptions = "/stt"
 files = "/files"
 videos = "/videos"
 batches = "/batches"
+search = "/responses"
 
 [auth]
 kind = "header"
@@ -75,10 +90,11 @@ retry_after_headers = ["retry-after"]
 proven_zero = [400, 422]
 
 # Matrix: both caps apply to visible output only, not to reasoning or function-call tokens
-# [X1][X2]; server-side tools are called as often as the model decides [X3].
+# [X1][X2], and neither has stop text (recheck 2026-12-12, 矩阵未核实); server-side tools are called as
+# often as the model decides [X3].
 [cost_bound]
 input = "context_window"
-output_cap_enforced = true
+output_cap_enforced = false
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
@@ -116,6 +132,13 @@ status_map = { done = "completed", failed = "failed", expired = "expired" }
 units = "count"
 native = "xai_batches"
 status_map = { completed = "completed", cancelled = "cancelled" }
+
+# Search ([协调方按推荐裁定 2026-12-07：ruling 177], reference `xai/search/transformation.py`): the Responses
+# API at `/responses` with the `x_search` tool. A billed query is one `x_search` call; the tokens of the
+# answer bill too, all under the `xai/search` catalog entry, never the vendor's `cost_in_usd_ticks`.
+[services.search]
+units = "queries"
+native = "xai_search"
 
 [capabilities]
 tools = true

@@ -1855,3 +1855,418 @@ fn usage_parser_watsonx_extracts_tokens_or_units() {
         Unparsed::UsageAbsent
     );
 }
+
+#[test]
+fn every_parser_reports_its_handler_and_the_catalog_provider_it_prices_under() {
+    let catalog = [
+        (Handler::Anthropic, "anthropic"),
+        (Handler::Assembly, "assemblyai"),
+        (Handler::AzureSpeech, "azure_speech"),
+        (Handler::Bespoke, "bespoke"),
+        (Handler::Cohere, "cohere"),
+        (Handler::ComprehendMedical, "comprehendmedical"),
+        (Handler::Cursor, "cursor"),
+        (Handler::DeepgramListen, "deepgram"),
+        (Handler::EuJev, "eu_jev"),
+        (Handler::FalAi, "fal_ai"),
+        (Handler::Gemini, "gemini"),
+        (Handler::Laya, "laya"),
+        (Handler::Openai, "openai"),
+        (Handler::Tinyfish, "tinyfish"),
+        (Handler::Transcribe, "transcribe"),
+        (Handler::VertexAiLive, "vertex_ai"),
+        (Handler::Vertex, "vertex_ai"),
+        (Handler::Azure, "azure"),
+        (Handler::AzureAi, "azure_ai"),
+        (Handler::Bedrock, "bedrock"),
+        (Handler::Mistral, "mistral"),
+        (Handler::NvidiaNim, "nvidia_nim"),
+        (Handler::Openrouter, "openrouter"),
+        (Handler::Vllm, "hosted_vllm"),
+        (Handler::Watsonx, "watsonx"),
+    ];
+    assert_eq!(
+        catalog
+            .iter()
+            .map(|(handler, _)| *handler)
+            .collect::<Vec<_>>(),
+        Handler::ALL.to_vec()
+    );
+    for (handler, provider) in catalog {
+        assert_eq!(parser(handler).handler(), handler, "{}", handler.name());
+        assert_eq!(handler.catalog_provider(), provider, "{}", handler.name());
+    }
+}
+
+#[test]
+fn a_route_without_a_stream_form_streams_to_an_unknown_shape_with_no_partial_usage() {
+    let no_stream_handlers = [
+        Handler::Assembly,
+        Handler::AzureSpeech,
+        Handler::Bespoke,
+        Handler::EuJev,
+        Handler::Laya,
+        Handler::ComprehendMedical,
+        Handler::Cursor,
+        Handler::FalAi,
+        Handler::Tinyfish,
+        Handler::Transcribe,
+        Handler::Bedrock,
+    ];
+    for handler in no_stream_handlers {
+        let f = fixture(handler);
+        let sent = headers(f.headers);
+        let ex = f.exchange(&sent, 200);
+        let mut live = parser(handler).stream(&ex);
+        live.frame(f.response.as_bytes());
+        assert!(live.partial().is_none(), "{}", handler.name());
+        assert_eq!(
+            live.finish(),
+            ParseResult::Unparseable(Unparsed::UnknownShape),
+            "{}",
+            handler.name()
+        );
+    }
+    let sent = headers(&[]);
+    let unstreamed_routes = [
+        (Handler::Openai, "/v1/embeddings"),
+        (Handler::Cohere, "/v2/embed"),
+        (
+            Handler::Gemini,
+            "/v1beta/models/text-embedding-004:embedContent",
+        ),
+        (Handler::Watsonx, "/ml/v1/text/generation"),
+    ];
+    for (handler, path) in unstreamed_routes {
+        let ex = post(path, "{}", &sent);
+        assert_eq!(
+            unparsed(stream(handler, &ex, &[r#"{"usage":{"prompt_tokens":1}}"#])),
+            Unparsed::UnknownShape,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_response_on_a_route_the_parser_does_not_read_is_an_unknown_shape() {
+    let sent = headers(&[]);
+    let cases = [
+        (Handler::Openai, "/v1/models"),
+        (Handler::Tinyfish, "/v1/automation/runs/run_123"),
+        (Handler::Bedrock, "/model/m/unknown-action"),
+        (Handler::Watsonx, "/ml/v1/foundation_model_specs"),
+        (Handler::Watsonx, "/ml/v1/text/generation_stream"),
+        (Handler::Gemini, "/v1beta/models/x:rawPredict"),
+        (Handler::Gemini, "/v1beta/models/gemini-2.0-flash"),
+    ];
+    let body = br#"{"model_id":"ibm/granite-3-8b-instruct","results":[{"generated_text":"Hello","generated_token_count":5,"input_token_count":2}],"usage":{"prompt_tokens":2,"completion_tokens":5}}"#;
+    for (handler, path) in cases {
+        let ex = post(path, "{}", &sent);
+        assert_eq!(
+            unparsed(parser(handler).parse(&ex, body)),
+            Unparsed::UnknownShape,
+            "{} {path}",
+            handler.name()
+        );
+    }
+    let live = fixture(Handler::VertexAiLive);
+    let ex = live.exchange(&sent, 101);
+    let turn = br#"{"usageMetadata":{"promptTokenCount":10}}"#;
+    assert_eq!(
+        unparsed(parser(Handler::VertexAiLive).parse(&ex, turn)),
+        Unparsed::UnknownShape,
+        "a live session is read from its frames only"
+    );
+}
+
+#[test]
+fn an_anthropic_stream_without_a_message_start_has_no_usage() {
+    let sent = headers(&[]);
+    let ex = post("/v1/messages", "", &sent);
+    let frames = [
+        "event: ping",
+        r#"{"type":"message_start"}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null}}"#,
+    ];
+    assert_eq!(
+        unparsed(stream(Handler::Anthropic, &ex, &frames)),
+        Unparsed::UsageAbsent
+    );
+}
+
+#[test]
+fn openai_errors_image_streams_and_partial_stream_usage_are_read() {
+    let sent = headers(&[]);
+    let chat = post("/v1/chat/completions", r#"{"model":"gpt-4o-mini"}"#, &sent);
+    let error_body = br#"{"error":{"message":"The server had an error while processing your request.","type":"server_error","param":null,"code":null}}"#;
+    assert_eq!(
+        unparsed(parser(Handler::Openai).parse(&chat, error_body)),
+        Unparsed::UpstreamFailed
+    );
+    let failed = [
+        "not json",
+        r#"{"error":{"message":"The server is overloaded.","type":"server_error"}}"#,
+    ];
+    assert_eq!(
+        unparsed(stream(Handler::Openai, &chat, &failed)),
+        Unparsed::UpstreamFailed
+    );
+    let mut live = parser(Handler::Openai).stream(&chat);
+    assert!(live.partial().is_none());
+    let last = br#"{"id":"c1","object":"chat.completion.chunk","model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}"#;
+    live.frame(last);
+    let partial = live.partial().unwrap();
+    assert_eq!((partial.input_uncached, partial.output_text), (9, 12));
+
+    let images = post(
+        "/v1/images/generations",
+        r#"{"model":"gpt-image-1","prompt":"a cat","stream":true}"#,
+        &sent,
+    );
+    let events = [
+        r#"{"type":"image_generation.partial_image","b64_json":"AA","partial_image_index":0}"#,
+        r#"{"type":"image_generation.completed","b64_json":"AA","usage":{"total_tokens":100,"input_tokens":50,"output_tokens":50,"input_tokens_details":{"text_tokens":10,"image_tokens":40}}}"#,
+    ];
+    let parsed = facts(stream(Handler::Openai, &images, &events));
+    assert_eq!(parsed.model.as_deref(), Some("gpt-image-1"));
+    let u = parsed.usage;
+    assert_eq!((u.input_uncached, u.image_in, u.image_out), (10, 40, 50));
+    let image_error = [
+        r#"{"type":"error","error":{"message":"Your request was rejected.","type":"invalid_request_error"}}"#,
+    ];
+    assert_eq!(
+        unparsed(stream(Handler::Openai, &images, &image_error)),
+        Unparsed::UpstreamFailed
+    );
+}
+
+#[test]
+fn a_cohere_stream_error_is_an_upstream_failure_and_a_cohere_stream_has_no_partial_usage() {
+    let sent = headers(&[]);
+    let chat = post("/v2/chat", "{}", &sent);
+    let failed = [
+        "not json",
+        r#"{"event_type":"stream-error","is_finished":true,"finish_reason":"ERROR"}"#,
+    ];
+    assert_eq!(
+        unparsed(stream(Handler::Cohere, &chat, &failed)),
+        Unparsed::UpstreamFailed
+    );
+    let mut live = parser(Handler::Cohere).stream(&chat);
+    let end = br#"{"type":"message-end","id":"1","delta":{"finish_reason":"COMPLETE","usage":{"billed_units":{"input_tokens":9,"output_tokens":415},"tokens":{"input_tokens":69,"output_tokens":415}}}}"#;
+    live.frame(end);
+    assert!(live.partial().is_none());
+}
+
+#[test]
+fn a_gemini_embedding_with_usage_metadata_is_billed_and_a_cut_stream_has_partial_usage() {
+    let sent = headers(&[]);
+    let embed = post(
+        "/v1beta/models/text-embedding-004:embedContent",
+        "{}",
+        &sent,
+    );
+    let body = br#"{"embedding":{"values":[0.1]},"usageMetadata":{"promptTokenCount":5,"totalTokenCount":5}}"#;
+    let parsed = facts(parser(Handler::Gemini).parse(&embed, body));
+    assert_eq!(parsed.model.as_deref(), Some("text-embedding-004"));
+    assert_eq!(
+        (parsed.usage.input_uncached, parsed.usage.output_text),
+        (5, 0)
+    );
+
+    let ex = post(
+        "/v1beta/models/gemini-2.0-flash:streamGenerateContent",
+        "{}",
+        &sent,
+    );
+    let mut live = parser(Handler::Gemini).stream(&ex);
+    assert!(live.partial().is_none());
+    let first = br#"{"candidates":[{"content":{"parts":[{"text":"Hel"}]}}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5}}"#;
+    live.frame(first);
+    let partial = live.partial().unwrap();
+    assert_eq!((partial.input_uncached, partial.output_text), (11, 5));
+}
+
+#[test]
+fn a_vertex_raw_stream_follows_the_shape_of_its_first_event() {
+    let sent = headers(&[]);
+    let llama = post(
+        "/v1/projects/p/locations/us-central1/publishers/meta/models/llama-3.1-405b-instruct-maas:streamRawPredict",
+        "{}",
+        &sent,
+    );
+    let chunks = [
+        "not json",
+        r#"{"id":"1","object":"chat.completion.chunk","model":"meta/llama-3.1-405b-instruct-maas","choices":[{"index":0,"delta":{"content":"Hi"}}]}"#,
+        r#"{"id":"1","object":"chat.completion.chunk","model":"meta/llama-3.1-405b-instruct-maas","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}"#,
+    ];
+    let parsed = facts(stream(Handler::Vertex, &llama, &chunks));
+    assert_eq!(
+        parsed.model.as_deref(),
+        Some("llama-3.1-405b-instruct-maas"),
+        "the model is the one the path names"
+    );
+    assert_eq!(
+        (parsed.usage.input_uncached, parsed.usage.output_text),
+        (10, 20)
+    );
+
+    let claude = post(
+        "/v1/projects/p/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet-v2@20241022:streamRawPredict",
+        "{}",
+        &sent,
+    );
+    assert_eq!(
+        unparsed(stream(Handler::Vertex, &claude, &[])),
+        Unparsed::UsageAbsent
+    );
+    let start = r#"{"type":"message_start","message":{"model":"claude-3-5-sonnet-v2@20241022","usage":{"input_tokens":12,"output_tokens":1}}}"#;
+    assert_eq!(
+        unparsed(stream(Handler::Vertex, &claude, &[start])),
+        Unparsed::Incomplete
+    );
+    let mut live = parser(Handler::Vertex).stream(&claude);
+    assert!(live.partial().is_none());
+    live.frame(start.as_bytes());
+    let partial = live.partial().unwrap();
+    assert_eq!((partial.input_uncached, partial.output_text), (12, 1));
+}
+
+#[test]
+fn a_live_session_whose_turns_overflow_the_total_is_invalid() {
+    let f = fixture(Handler::VertexAiLive);
+    let sent = headers(&[]);
+    let ex = f.exchange(&sent, 101);
+    let turn = r#"{"usageMetadata":{"promptTokenCount":18446744073709551615,"totalTokenCount":18446744073709551615}}"#;
+    assert_eq!(
+        unparsed(stream(Handler::VertexAiLive, &ex, &[turn, turn])),
+        Unparsed::UsageInvalid
+    );
+}
+
+#[test]
+fn a_bedrock_cache_write_is_billed_at_the_ttl_the_request_asked_for() {
+    let f = fixture(Handler::Bedrock);
+    let sent = headers(&[]);
+    let body = br#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello"}]}},"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":7,"cacheReadInputTokens":0,"cacheWriteInputTokens":1200,"totalTokens":1237}}"#;
+    let one_hour = r#"{"messages":[{"role":"user","content":[{"text":"hi"}]}],"system":[{"text":"You are a helpful assistant."},{"cachePoint":{"type":"default","ttl":"1h"}}]}"#;
+    let five_minutes = r#"{"messages":[{"role":"user","content":[{"text":"hi"}]}],"system":[{"text":"You are a helpful assistant."},{"cachePoint":{"type":"default"}}]}"#;
+    let u = facts(parser(Handler::Bedrock).parse(&post(f.path, one_hour, &sent), body)).usage;
+    assert_eq!(
+        (
+            u.input_uncached,
+            u.cache_write_5m,
+            u.cache_write_1h,
+            u.output_text
+        ),
+        (30, 0, 1200, 7)
+    );
+    let u = facts(parser(Handler::Bedrock).parse(&post(f.path, five_minutes, &sent), body)).usage;
+    assert_eq!(
+        (
+            u.input_uncached,
+            u.cache_write_5m,
+            u.cache_write_1h,
+            u.output_text
+        ),
+        (30, 1200, 0, 7)
+    );
+    let truncated = exchange_of(f.path, None, one_hour, true, &sent);
+    assert_eq!(
+        unparsed(parser(Handler::Bedrock).parse(&truncated, body)),
+        Unparsed::RequestUnreadable,
+        "the TTL of a request that was not kept cannot be read"
+    );
+}
+
+#[test]
+fn a_bedrock_invoke_error_or_foreign_shape_is_not_billed_and_has_no_derived_bound() {
+    let sent = headers(&[]);
+    let invoke = post(
+        "/model/anthropic.claude-3-haiku-20240307-v1:0/invoke",
+        r#"{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"messages":[]}"#,
+        &sent,
+    );
+    let error = br#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+    assert_eq!(
+        unparsed(parser(Handler::Bedrock).parse(&invoke, error)),
+        Unparsed::UpstreamFailed
+    );
+    let completion =
+        br#"{"completion":" Hello","stop_reason":"stop_sequence","stop":"\n\nHuman:"}"#;
+    assert_eq!(
+        unparsed(parser(Handler::Bedrock).parse(&invoke, completion)),
+        Unparsed::UnknownShape
+    );
+    assert!(parser(Handler::Bedrock).request_limits(&invoke).is_none());
+}
+
+#[test]
+fn a_watsonx_generation_stream_reads_failures_missing_counts_and_partial_usage() {
+    let sent = headers(&[]);
+    let request = r#"{"model_id":"ibm/granite-3-8b-instruct"}"#;
+    let generation = post("/ml/v1/text/generation_stream", request, &sent);
+    let failed = [
+        "not json",
+        r#"{"errors":[{"code":"internal_error","message":"Model inference failed"}],"trace":"t"}"#,
+    ];
+    assert_eq!(
+        unparsed(stream(Handler::Watsonx, &generation, &failed)),
+        Unparsed::UpstreamFailed
+    );
+    let uncounted =
+        [r#"{"model_id":"ibm/granite-3-8b-instruct","results":[{"generated_text":"He"}]}"#];
+    assert_eq!(
+        unparsed(stream(Handler::Watsonx, &generation, &uncounted)),
+        Unparsed::UsageAbsent
+    );
+    let mut live = parser(Handler::Watsonx).stream(&generation);
+    assert!(live.partial().is_none());
+    let first = br#"{"model_id":"ibm/granite-3-8b-instruct","results":[{"generated_text":"He","generated_token_count":1,"input_token_count":2}]}"#;
+    live.frame(first);
+    let partial = live.partial().unwrap();
+    assert_eq!((partial.input_uncached, partial.output_text), (2, 1));
+}
+
+#[test]
+fn a_deepgram_stream_skips_unreadable_frames_and_has_partial_seconds() {
+    let sent = headers(&[]);
+    let ex = Exchange {
+        method: Get,
+        path: "/v1/listen",
+        query: Some("model=nova-3&channels=1"),
+        request_headers: &sent,
+        request_body: b"",
+        request_truncated: false,
+        status: 101,
+    };
+    let mut live = parser(Handler::DeepgramListen).stream(&ex);
+    live.frame(b"not json");
+    let results =
+        br#"{"type":"Results","start":0.0,"duration":1.5,"channel_index":[0,1],"is_final":true}"#;
+    live.frame(results);
+    assert_eq!(seconds_of(&live.partial().unwrap()), secs("1.5"));
+}
+
+#[test]
+fn a_path_with_an_unclosed_index_or_a_step_without_a_separator_is_not_plain() {
+    for expr in ["$.items[0", "$usage"] {
+        assert_eq!(
+            JsonUsageSpec::from_value(&json!({ "cost": expr })).unwrap_err(),
+            JsonPathError::NotPlain("cost".to_owned()),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn an_event_still_too_large_when_the_stream_ends_yields_no_data() {
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    let mut frames = SseFrames::new();
+    let blob = vec![b'x'; MAX_FRAME_BYTES + 1];
+    frames.push(b"data: ", |data| seen.push(data.to_vec()));
+    frames.push(&blob, |data| seen.push(data.to_vec()));
+    frames.finish(|data| seen.push(data.to_vec()));
+    assert!(seen.is_empty());
+    assert!(frames.lossy());
+}

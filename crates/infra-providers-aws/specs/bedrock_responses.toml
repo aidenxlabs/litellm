@@ -6,6 +6,18 @@
 # shared engine carries header credentials only, so a SigV4 deployment is refused. The adapter
 # composes the base URL below the deployment's runtime endpoint. The page does not say whether
 # `max_output_tokens` is enforced, so the output cap counts as not enforced.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources read:
+# https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-mantle.md (Responses API) and
+# https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.md ("For complete API details, see the
+# OpenAI Chat Completions documentation"). Neither describes max_output_tokens or streamed usage, and OpenAI's text is not
+# evidence for Bedrock. Conclusion: no public evidence (2026-12-11), every cell stays conservative (matrix unverified).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12:
+# https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html (redirected from the
+# bedrock-mantle page above; it covers the Responses API of bedrock-runtime and bedrock-mantle): 400 "background=true
+# is rejected with a 400 error." and "A request that names one as its inference target is rejected with a 400 error.";
+# 404 "A response ID that can't be found — because it never existed, belongs to another account, or was never stored —
+# returns the same 404 error in every case." The page gives no 403 or 429 and the InvokeModel error list is another
+# operation's, so 403 and 429 are removed (fail closed).
 schema_version = 1
 id = "bedrock"
 display_name = "Amazon Bedrock (responses)"
@@ -43,7 +55,7 @@ mapping = "openai_chat"
 retry_after_headers = ["retry-after"]
 
 [settlement]
-proven_zero = [400, 403, 404, 429]
+proven_zero = [400, 404]
 
 [cost_bound]
 input = "context_window"

@@ -12,6 +12,7 @@ use litellm_app::prompts::{
 };
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ApiKeyId, OrgId, ProjectId, PromptId, TeamId, UserId};
+use litellm_domain::platform::prompt::source::SourceInvalid;
 use litellm_domain::platform::prompt::template::{PromptTemplate, SourceKind};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
@@ -847,13 +848,13 @@ async fn a_sourced_prompt_that_could_reach_further_than_its_owner_may_is_refused
         kind.source_kind = SourceKind::Dotprompt;
         assert_eq!(
             create(kind).await.unwrap_err(),
-            PromptError::SourceKindNotSupported
+            PromptError::InvalidSource(SourceInvalid::NotExternal)
         );
         let mut inline = sourced(env.org_a(), "p5", json!({}));
         inline.source_kind = SourceKind::Inline;
         assert_eq!(
             create(inline).await.unwrap_err(),
-            PromptError::SourceKindNotSupported
+            PromptError::InvalidSource(SourceInvalid::NotExternal)
         );
 
         let bad_path = create(sourced(
@@ -1270,6 +1271,7 @@ async fn a_key_without_the_admin_read_scope_lists_nothing_whatever_its_owner_may
                     key: ApiKeyId::new(Ulid::new()),
                     scopes: scopes.iter().copied().collect(),
                     owner_user: Some(UserId::new(env.a.user)),
+                    jwt_subject: None,
                 },
                 grants: vec![RoleGrant {
                     role: Role::Member,
@@ -1413,6 +1415,7 @@ async fn the_sync_status_lists_the_external_prompts_a_caller_may_read_and_nothin
                     key: ApiKeyId::new(Ulid::new()),
                     scopes: BTreeSet::from([KeyScope::Inference]),
                     owner_user: Some(UserId::new(env.a.user)),
+                    jwt_subject: None,
                 },
                 grants: vec![RoleGrant {
                     role: Role::OrgAdmin,
@@ -1572,7 +1575,10 @@ async fn list_and_info_agree_with_visible_scope_for_org_team_and_project_roles()
                 .iter()
                 .map(|p| p.id)
                 .collect();
-            assert!(!listed.contains(&private_b), "{who}: org B's prompt is never listed");
+            assert!(
+                !listed.contains(&private_b),
+                "{who}: org B's prompt is never listed"
+            );
             for id in [private_a, private_b] {
                 let read = env.svc.info(&reader, id, &any).await;
                 assert_eq!(read.is_ok(), listed.contains(&id), "{who}: {id}");

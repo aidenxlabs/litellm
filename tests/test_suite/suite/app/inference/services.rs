@@ -29,7 +29,7 @@ fn the_pre_dispatch_bound_is_one_lookup_and_two_statements() {
 async fn a_cache_lookup_that_outlasts_its_bound_is_a_miss() {
     let started = Instant::now();
     let slow = within_lookup_timeout(Duration::from_millis(50), async {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_secs(30)).await; // scenario sleep: a cache lookup that stalls past its 50 ms bound
         CacheDecision::Miss(MissReason::NotFound)
     })
     .await;

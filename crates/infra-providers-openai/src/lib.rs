@@ -19,7 +19,7 @@ mod files;
 mod fine_tuning;
 mod images;
 mod moderations;
-mod realtime;
+pub mod realtime;
 mod status;
 mod usage;
 mod vector_stores;

@@ -121,3 +121,75 @@ fn a_schema_without_a_known_type_refuses_everything() {
         Err(String::new())
     );
 }
+
+/// [协调方按推荐裁定 2026-12-08：ruling 214] (audit G5): every numeric field of the manifest
+/// carries its range, and a value outside it is refused at the admin write with the field's
+/// path; the edges are accepted. Nothing is clamped later by a driver.
+#[test]
+fn numeric_fields_outside_their_manifest_range_are_refused_naming_the_field() {
+    let schemas = schemas();
+    let backfill = (json!(-1), json!(0), json!(31), json!(32));
+    let sampling = (json!(-0.1), json!(0.0), json!(1.0), json!(1.5));
+    let concurrency = (json!(0), json!(1), json!(200), json!(201));
+    let cases = [
+        ("s3_v2", "put_concurrency", concurrency),
+        ("langsmith", "sampling_rate", sampling.clone()),
+        ("argilla", "sampling_rate", sampling),
+        ("focus", "backfill_days", backfill.clone()),
+        ("vantage", "backfill_days", backfill.clone()),
+        ("mavvrik", "backfill_days", backfill.clone()),
+        ("ternary", "backfill_days", backfill.clone()),
+        ("cloudzero", "backfill_days", backfill.clone()),
+        ("datadog_cost_management", "backfill_days", backfill),
+    ];
+    for (id, field, (below, low, high, above)) in cases {
+        let kind = IntegrationKind::resolve(id).unwrap();
+        for value in [low, high] {
+            assert_eq!(
+                schemas.check(kind, &json!({ field: value })),
+                Ok(()),
+                "{id}.{field} = {value}"
+            );
+        }
+        for value in [below, above] {
+            assert_eq!(
+                schemas.check(kind, &json!({ field: value })),
+                Err(field.to_owned()),
+                "{id}.{field} = {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn minimum_and_maximum_are_inclusive_and_either_may_stand_alone() {
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "count": {"type": "integer", "minimum": 1, "maximum": 3},
+            "floor": {"type": "number", "minimum": 0.5},
+            "ceiling": {"type": "number", "maximum": 2}
+        }
+    });
+    for ok in [
+        json!({"count": 1}),
+        json!({"count": 3}),
+        json!({"floor": 0.5}),
+        json!({"floor": 1e9}),
+        json!({"ceiling": 2.0}),
+        json!({"ceiling": -1e9}),
+    ] {
+        assert_eq!(validate(&schema, &ok), Ok(()), "{ok}");
+    }
+    let cases = [
+        (json!({"count": 0}), "count"),
+        (json!({"count": 4}), "count"),
+        (json!({"count": u64::MAX}), "count"),
+        (json!({"floor": 0.49}), "floor"),
+        (json!({"ceiling": 2.01}), "ceiling"),
+    ];
+    for (config, path) in cases {
+        assert_eq!(validate(&schema, &config), Err(path.to_owned()), "{config}");
+    }
+}

@@ -1,6 +1,10 @@
 # Hyperbolic (plan P5 Task 28, batch C5, tool_choice restricted by E-P5E-5). Evidence: https://hyperbolic.ai/docs/inference/overview.md and https://hyperbolic.ai/docs/inference/text-apis.md (checked 2026-11-14, doc, not recorded).
 # The documented base is https://api.hyperbolic.ai/inference/v1, the reference gateway's api.hyperbolic.xyz/v1 is the previous API (the docs say base completion models of the previous API are gone), so text completion is not declared and a text completion request is bridged to chat.
 # Only the documented chat parameters are declared. tool_choice is documented with the single value auto, so only auto is accepted. n, seed and the penalties are not documented.
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): Y1 = https://hyperbolic.ai/docs/inference/text-apis.md,
+# the max_tokens row: "Maximum number of tokens to generate. For glm-5.3-flash, the default is 2,048, which can cut off a
+# reasoning model mid-thought. Set it explicitly." and "Thinking counts against max_tokens." The cap stops generation ("can cut off a reasoning model mid-thought") and counts
+# reasoning tokens [Y1], so it is enforced and reasoning_in_cap is true; the streaming section: "A chunk at the end of the stream then carries the usage object."
 schema_version = 1
 id = "hyperbolic"
 display_name = "Hyperbolic"
@@ -48,14 +52,14 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# Matrix: max_tokens enforced and counting thinking [Y1].
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
-reasoning_in_cap = false
+reasoning_in_cap = true
 server_tools = "unbounded"
 file_input = "unbounded"
 

@@ -77,6 +77,7 @@ fn admin() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::User,
         actor_id: "01JGZ00000000000000000ADMN".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -657,9 +658,19 @@ async fn load_inputs_orders_licenses_by_id_and_reads_every_row() {
         assert!(inputs.over_limit_since.is_some());
         assert!(inputs.srl.is_some());
         let usage: Vec<(&str, u64)> = inputs.usage.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        // Every seeded counter, the auto router capabilities included (schema license_usage seeds).
         assert_eq!(
             usage,
-            vec![("idp_users", 0), ("orgs", 3), ("teams", 0), ("users", 0)]
+            vec![
+                ("auto_router:capability", 0),
+                ("auto_router:customization", 0),
+                ("auto_router:heuristic_v2", 0),
+                ("auto_router:llm_v2", 0),
+                ("idp_users", 0),
+                ("orgs", 3),
+                ("teams", 0),
+                ("users", 0)
+            ]
         );
         assert!(inputs.clock.pg_now >= now);
         assert_eq!(
@@ -900,6 +911,72 @@ async fn record_state_writes_only_on_change() {
 }
 
 #[tokio::test]
+async fn a_newer_effective_license_is_audited_activated_and_the_old_one_superseded() {
+    bounded(async {
+        let h = harness("license_record_handover").await;
+        let current = h.elect(STATE_JOB, 3).await;
+        let first = LicenseId::new(Ulid::new());
+        let newer = LicenseId::new(Ulid::new());
+        let t_eval = h.pg_now().await;
+        let to_valid = StateRecord {
+            from: LicenseState::Community,
+            to: LicenseState::Valid,
+            effective: Some(first),
+            t_eval,
+            daily_alert: None,
+        };
+        assert_eq!(
+            h.repo.record_state(&current, &to_valid).await,
+            Ok(RecordOutcome::Written)
+        );
+        let activated = h.audits("license.activated").await;
+        assert_eq!(activated.len(), 1);
+        assert_eq!(activated[0].0, first.to_string());
+        assert_eq!(activated[0].1["replaces"], Value::Null);
+        assert!(h.audits("license.superseded").await.is_empty());
+
+        let handover = StateRecord {
+            from: LicenseState::Valid,
+            effective: Some(newer),
+            ..to_valid.clone()
+        };
+        assert_eq!(
+            h.repo.record_state(&current, &handover).await,
+            Ok(RecordOutcome::Written)
+        );
+        assert_eq!(
+            h.state_row().await.1,
+            Some(to_uuid(newer.ulid())),
+            "the state row names the newer license"
+        );
+        let activated = h.audits("license.activated").await;
+        assert_eq!(activated.len(), 2);
+        assert_eq!(activated[1].0, newer.to_string());
+        assert_eq!(activated[1].1["replaces"], first.to_string());
+        let superseded = h.audits("license.superseded").await;
+        assert_eq!(superseded.len(), 1);
+        assert_eq!(superseded[0].0, first.to_string());
+        assert_eq!(superseded[0].1["superseded_by"], newer.to_string());
+        assert_eq!(h.admin_audit_events("license.activated").await, 2);
+        assert_eq!(h.admin_audit_events("license.superseded").await, 1);
+        assert_eq!(
+            h.audits("license.state_changed").await.len(),
+            1,
+            "valid to valid is not a state change"
+        );
+
+        assert_eq!(
+            h.repo.record_state(&current, &handover).await,
+            Ok(RecordOutcome::Unchanged)
+        );
+        assert_eq!(h.audits("license.activated").await.len(), 2);
+        assert_eq!(h.audits("license.superseded").await.len(), 1);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn reconcile_fixes_drift() {
     bounded(async {
         let h = harness("license_reconcile_usage").await;
@@ -925,7 +1002,8 @@ async fn reconcile_fixes_drift() {
         h.insert_team(system_org, true, false).await;
         sqlx::query!(
             "UPDATE license_usage SET value = CASE name WHEN 'idp_users' THEN 50 WHEN 'orgs' THEN 40
-                                                         WHEN 'teams' THEN 30 ELSE 99 END"
+                                                         WHEN 'teams' THEN 30 WHEN 'users' THEN 99
+                                                         ELSE value END"
         )
         .execute(&h.pool)
         .await
@@ -963,6 +1041,64 @@ async fn reconcile_fixes_drift() {
         assert_eq!(alerts[3].0["counter"], "users");
         assert_eq!(alerts[3].0["stored"], json!(99));
         assert_eq!(alerts[3].0["actual"], json!(3));
+        assert!(h.repo.reconcile_usage(&current).await.unwrap().is_empty());
+        h.close().await;
+    })
+    .await;
+}
+
+/// Ruling 175 (§8.17.9): the daily recount also covers the `auto_router:<capability>` counters,
+/// counting the live router profiles whose configuration claims each capability; a deleted
+/// profile and a default one claim nothing.
+#[tokio::test]
+async fn reconcile_recounts_the_auto_router_capability_counters_from_the_live_profiles() {
+    bounded(async {
+        let h = harness("license_reconcile_auto_router").await;
+        let current = h.elect(USAGE_JOB, 1).await;
+        let tiers =
+            json!({"SIMPLE": "fast", "MEDIUM": "mid", "COMPLEX": "strong", "REASONING": "deep"});
+        for (name, config, deleted) in [
+            (
+                "v2-live",
+                json!({"tiers": tiers, "classifier_type": "heuristic_v2"}),
+                false,
+            ),
+            (
+                "v2-gone",
+                json!({"tiers": tiers, "classifier_type": "heuristic_v2"}),
+                true,
+            ),
+            ("plain", json!({"tiers": tiers}), false),
+        ] {
+            sqlx::query!(
+                "INSERT INTO router_profiles (id, owner_org, name, kind, config, deleted_at)
+                 VALUES ($1, NULL, $2, 'complexity', $3,
+                         CASE WHEN $4 THEN now() ELSE NULL END)",
+                to_uuid(Ulid::new()),
+                name,
+                config,
+                deleted
+            )
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query!("UPDATE license_usage SET value = 5 WHERE name = 'auto_router:heuristic_v2'")
+            .execute(&h.pool)
+            .await
+            .unwrap();
+
+        let drift = h.repo.reconcile_usage(&current).await.unwrap();
+
+        assert_eq!(
+            drift,
+            vec![UsageDrift {
+                counter: "auto_router:heuristic_v2".to_owned(),
+                stored: 5,
+                actual: 1,
+            }]
+        );
+        assert_eq!(h.usage("auto_router:heuristic_v2").await, 1);
         assert!(h.repo.reconcile_usage(&current).await.unwrap().is_empty());
         h.close().await;
     })

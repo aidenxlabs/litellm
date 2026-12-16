@@ -10,3 +10,16 @@ pub(crate) mod skills_injection;
 mod traces;
 mod ui_plugins;
 mod workflows;
+
+mod claude_code_marketplace_edges;
+mod compression_edges;
+mod compression_plugin_edges;
+mod compression_vault_edges;
+mod decisions_edges;
+mod decisions_endpoints_edges;
+mod error_edges;
+mod memory_admin_edges;
+mod skills_injection_edges;
+mod skills_search_tool_edges;
+mod traces_service_edges;
+mod ui_plugins_edges;

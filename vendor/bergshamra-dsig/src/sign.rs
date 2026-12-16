@@ -2442,7 +2442,7 @@ mod tests {
     /// identifier and keep the declared identifier in the output. The fast
     /// 128f parameter set keeps the test quick; the URI dispatch for all six
     /// SHA2 sets is covered in bergshamra-crypto.
-    #[cfg(feature = "post-quantum")]
+    #[cfg(feature = "slh-dsa")]
     #[test]
     fn w3c_slh_dsa_signature_method_signs_and_verifies() {
         let p12 = concat!(

@@ -36,7 +36,8 @@ use serde_json::{Value, json};
 use super::p5_services::{adapter, adapter_priced, frozen};
 use super::wire::{SECRET, Target, call, price};
 
-const SERVICES: [(&str, &[&str]); 61] = [
+const SERVICES: [(&str, &[&str]); 65] = [
+    ("aiml", &["images_generate"]),
     ("deepseek", &["search"]),
     ("groq", &["audio_speech", "audio_transcription"]),
     ("nscale", &["images_generate"]),
@@ -60,6 +61,7 @@ const SERVICES: [(&str, &[&str]); 61] = [
             "batches",
             "files",
             "images_generate",
+            "search",
             "video_create",
         ],
     ),
@@ -76,6 +78,7 @@ const SERVICES: [(&str, &[&str]); 61] = [
         &[
             "audio_transcription",
             "decisions",
+            "files",
             "images_edit",
             "rerank",
             "video_create",
@@ -87,7 +90,7 @@ const SERVICES: [(&str, &[&str]); 61] = [
         "openrouter",
         &["decisions", "images_edit", "images_generate"],
     ),
-    ("perplexity", &["decisions"]),
+    ("perplexity", &["decisions", "search"]),
     ("jina_ai", &["rerank"]),
     ("tavily", &["search"]),
     ("exa_ai", &["search"]),
@@ -97,7 +100,7 @@ const SERVICES: [(&str, &[&str]); 61] = [
     ("you_com", &["search"]),
     ("fastcrw", &["search"]),
     ("voyage", &["rerank"]),
-    ("recraft", &["images_generate"]),
+    ("recraft", &["images_edit", "images_generate"]),
     ("infinity", &["rerank"]),
     ("serper", &["search"]),
     ("nimble", &["search"]),
@@ -109,15 +112,15 @@ const SERVICES: [(&str, &[&str]); 61] = [
     ("dataforseo", &["search"]),
     ("google_pse", &["search"]),
     ("duckduckgo", &["search"]),
-    ("black_forest_labs", &["images_generate"]),
-    ("fal_ai", &["images_generate"]),
-    ("runwayml", &["images_generate"]),
+    ("black_forest_labs", &["images_edit", "images_generate"]),
+    ("fal_ai", &["images_edit", "images_generate"]),
+    ("runwayml", &["audio_speech", "images_generate"]),
     ("deepgram", &["audio_transcription"]),
     ("soniox", &["audio_transcription"]),
     ("elevenlabs", &["audio_speech", "audio_transcription"]),
     ("azure_speech", &["audio_speech"]),
     ("topaz", &["images_variation"]),
-    ("stability", &["images_generate"]),
+    ("stability", &["images_edit", "images_generate"]),
     (
         "dashscope",
         &[
@@ -146,6 +149,12 @@ const SERVICES: [(&str, &[&str]); 61] = [
     ("nvidia_nim", &["rerank"]),
     ("litellm_proxy", &["images_edit", "images_generate"]),
     ("volcengine", &["video_create"]),
+    (
+        "qwen_ai_platform",
+        &["images_generate", "rerank", "video_create"],
+    ),
+    ("qwencloud", &["images_generate", "rerank", "video_create"]),
+    ("xinference", &["images_generate"]),
 ];
 
 fn spec_text(id: &str) -> &'static str {

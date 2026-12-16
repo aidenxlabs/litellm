@@ -22,6 +22,7 @@ use litellm_domain::ids::{CatalogVersionId, DeploymentId, EventId, ModelGroupId,
 use litellm_domain::usage::Usage;
 use litellm_ports::catalog::{CatalogStore, CatalogStoreError, DocKind};
 use litellm_ports::clock::{Clock, IdGen};
+use litellm_ports::idempotency::Guarded;
 pub use litellm_ports::pricing_admin::{
     AdjustmentTarget, CostAdjustment, CostAdjustmentPatch, OverrideDocument,
 };
@@ -36,8 +37,10 @@ use std::sync::Arc;
 use ulid::Ulid;
 
 use super::failure::{AdminFailure, FieldError};
+use super::idempotent::create_key;
 use super::tenancy::audit_entry;
 use crate::inference::PromptCacheObservations;
+use crate::providers::aliases::AliasTable;
 
 /// The entries the sandbox profile prices live under; the sandbox writer owns them.
 const RESERVED_KEY_PREFIX: &str = "sandbox_profile/";
@@ -50,6 +53,15 @@ pub(crate) fn field(path: &str, reason: &str) -> AdminFailure {
             path: path.to_owned(),
             reason: reason.to_owned(),
         }],
+    }
+}
+
+/// The revision an override write published, or the first one when it is a retry of the same
+/// request under its `Idempotency-Key` (§8.11).
+fn revision(published: Guarded<u64>) -> Result<u64, AdminFailure> {
+    match published {
+        Guarded::New(revision) | Guarded::Replay(revision) => Ok(revision),
+        Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
     }
 }
 
@@ -236,6 +248,8 @@ pub struct PricingAdmin<O, A, S, C, G> {
     clock: C,
     ids: G,
     prompt_cache: Option<Arc<PromptCacheObservations>>,
+    /// The provider names catalog rows are read under (`with_aliases`), as the reloader reads them.
+    aliases: AliasTable,
 }
 
 impl<O, A, S, C, G> PricingAdmin<O, A, S, C, G>
@@ -254,7 +268,15 @@ where
             clock,
             ids,
             prompt_cache: None,
+            aliases: AliasTable::default(),
         }
+    }
+
+    /// Reads the catalog's rows under the provider ids deployments carry (`Reloader::with_aliases`),
+    /// so the estimate finds a provider's row as admission does (ruling 228).
+    pub fn with_aliases(mut self, aliases: AliasTable) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     /// Reads the prompt-cache observations a prediction is made from.
@@ -305,27 +327,44 @@ where
         })
     }
 
-    /// Adds the entry `key`; returns the revision it was published in.
+    /// Adds the entry `key`; returns the revision it was published in. With `idem_key` a retry of
+    /// the same request answers the first revision and publishes nothing (§8.11).
     pub async fn create_override(
         &self,
         actor: &Actor,
         org: Option<OrgId>,
         key: &str,
         price: Map<String, Value>,
+        idem_key: Option<&str>,
     ) -> Result<u64, AdminFailure> {
         permit_scope(actor, Action::Write(AdminResource::Pricing), org)?;
         valid_key(key)?;
         self.check_org_target(org, key).await?;
-        self.overrides
-            .change_entry(
-                &self.audit(actor),
-                org,
-                key,
-                EntryChange::Create(price),
-                &check_entry,
-            )
-            .await
-            .map_err(pricing_failure)
+        let idem = create_key(
+            actor,
+            "price-overrides-create",
+            idem_key,
+            // The entry is digested as `entry_key`: canonical JSON drops a member named `key` as
+            // a secret (D28), and the entry's name must tell two creates apart.
+            &serde_json::json!({
+                "org_id": org.map(|org| org.to_string()),
+                "entry_key": key,
+                "price": price,
+            }),
+        )?;
+        revision(
+            self.overrides
+                .change_entry(
+                    &self.audit(actor),
+                    org,
+                    key,
+                    EntryChange::Create(price),
+                    &check_entry,
+                    idem.as_ref(),
+                )
+                .await
+                .map_err(pricing_failure)?,
+        )
     }
 
     /// Sets fields of the entry `key` (`null` removes one); returns the revision published.
@@ -341,16 +380,19 @@ where
         if fields.is_empty() {
             return Err(field("price", "names no field to change"));
         }
-        self.overrides
-            .change_entry(
-                &self.audit(actor),
-                org,
-                key,
-                EntryChange::Merge(fields),
-                &check_entry,
-            )
-            .await
-            .map_err(pricing_failure)
+        revision(
+            self.overrides
+                .change_entry(
+                    &self.audit(actor),
+                    org,
+                    key,
+                    EntryChange::Merge(fields),
+                    &check_entry,
+                    None,
+                )
+                .await
+                .map_err(pricing_failure)?,
+        )
     }
 
     /// Removes the entry `key`; returns the revision published. The model is unpriced again unless
@@ -363,16 +405,19 @@ where
     ) -> Result<u64, AdminFailure> {
         permit_scope(actor, Action::Write(AdminResource::Pricing), org)?;
         valid_key(key)?;
-        self.overrides
-            .change_entry(
-                &self.audit(actor),
-                org,
-                key,
-                EntryChange::Remove,
-                &check_entry,
-            )
-            .await
-            .map_err(pricing_failure)
+        revision(
+            self.overrides
+                .change_entry(
+                    &self.audit(actor),
+                    org,
+                    key,
+                    EntryChange::Remove,
+                    &check_entry,
+                    None,
+                )
+                .await
+                .map_err(pricing_failure)?,
+        )
     }
 
     /// An organization's entry prices the organization's own private deployments only: a model
@@ -422,12 +467,28 @@ where
             .ok_or(AdminFailure::NotFound)
     }
 
+    /// Creates an adjustment; with `idem_key` a retry of the same request answers the first
+    /// adjustment and writes nothing, another request under the key is a mismatch (§8.11).
     pub async fn create_adjustment(
         &self,
         actor: &Actor,
         draft: AdjustmentDraft,
+        idem_key: Option<&str>,
     ) -> Result<CostAdjustment, AdminFailure> {
         permit_global(actor, Action::Write(AdminResource::Pricing))?;
+        let idem = create_key(
+            actor,
+            "cost-adjustments-create",
+            idem_key,
+            &serde_json::json!({
+                "provider": draft.provider,
+                "model_group_id": draft.model_group.map(|group| group.to_string()),
+                "margin": draft.margin.to_string(),
+                "discount": draft.discount.to_string(),
+                "effective_from": draft.effective_from.to_string(),
+                "effective_to": draft.effective_to.map(|to| to.to_string()),
+            }),
+        )?;
         let target = match (draft.provider, draft.model_group) {
             (Some(provider), None) if valid_provider(&provider) => {
                 AdjustmentTarget::Provider(provider)
@@ -462,10 +523,15 @@ where
             effective_to: draft.effective_to,
             created_by: actor.audit_id.clone(),
         };
-        self.adjustments
-            .create(&self.audit(actor), &new)
+        match self
+            .adjustments
+            .create(&self.audit(actor), &new, idem.as_ref())
             .await
-            .map_err(pricing_failure)
+            .map_err(pricing_failure)?
+        {
+            Guarded::New(row) | Guarded::Replay(row) => Ok(row),
+            Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
+        }
     }
 
     pub async fn update_adjustment(
@@ -552,6 +618,7 @@ where
             tracing::error!(%error, revision, "a stored price override version is unreadable");
             AdminFailure::Persistence
         })?;
+        let document = crate::catalog::provider_named(document, &self.aliases);
         let mut priced = document.with_price_overrides(&overrides.prices);
         if let Some(org) = request.org {
             let held = parse_org_prices(&content).map_err(|error| {
@@ -566,15 +633,6 @@ where
             tracing::error!(%error, revision, "a stored price override version is unreadable");
             AdminFailure::Persistence
         })?;
-        let entry = priced
-            .entry(&request.model)
-            .or_else(|| {
-                request
-                    .provider
-                    .as_deref()
-                    .and_then(|provider| priced.entry(&format!("{provider}/{}", request.model)))
-            })
-            .ok_or_else(|| field("model", "the model is not priced"))?;
         let price_version = PriceVersion {
             catalog,
             overrides: OverridesRevision(revision),
@@ -603,11 +661,16 @@ where
             }
             None => None,
         };
-        let provider = request
-            .provider
-            .as_deref()
-            .or(served.as_deref())
-            .or(entry.capabilities.provider.as_deref());
+        // A named provider prices the model from its own rows only, as admission does (ruling 204,
+        // ruling 228: `catalog::lookup` after litellm/utils.py `_check_provider_match`); with no
+        // provider the model is a catalog name and its row names the provider.
+        let asked = request.provider.as_deref().or(served.as_deref());
+        let entry = match asked {
+            Some(provider) => crate::catalog::lookup(&priced, provider, &request.model),
+            None => priced.entry(&request.model),
+        }
+        .ok_or_else(|| field("model", "the model is not priced"))?;
+        let provider = asked.or(entry.capabilities.provider.as_deref());
         let adjustment = provider
             .and_then(|provider| adjustments.resolve(provider, request.model_group, context.at));
         let entry = match adjustment.clone() {
@@ -717,6 +780,7 @@ pub trait PricingFlows: Send + Sync + 'static {
         org: Option<OrgId>,
         key: &str,
         price: Map<String, Value>,
+        idem_key: Option<&str>,
     ) -> impl std::future::Future<Output = Result<u64, AdminFailure>> + Send;
 
     fn update_override(
@@ -751,6 +815,7 @@ pub trait PricingFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         draft: AdjustmentDraft,
+        idem_key: Option<&str>,
     ) -> impl std::future::Future<Output = Result<CostAdjustment, AdminFailure>> + Send;
 
     fn update_adjustment(
@@ -798,8 +863,9 @@ where
         org: Option<OrgId>,
         key: &str,
         price: Map<String, Value>,
+        idem_key: Option<&str>,
     ) -> Result<u64, AdminFailure> {
-        PricingAdmin::create_override(self, actor, org, key, price).await
+        PricingAdmin::create_override(self, actor, org, key, price, idem_key).await
     }
 
     async fn update_override(
@@ -842,8 +908,9 @@ where
         &self,
         actor: &Actor,
         draft: AdjustmentDraft,
+        idem_key: Option<&str>,
     ) -> Result<CostAdjustment, AdminFailure> {
-        PricingAdmin::create_adjustment(self, actor, draft).await
+        PricingAdmin::create_adjustment(self, actor, draft, idem_key).await
     }
 
     async fn update_adjustment(

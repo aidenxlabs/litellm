@@ -1,3 +1,4 @@
+use litellm_domain::ids::IdError;
 use litellm_domain::managed::ManagedId;
 use ulid::Ulid;
 
@@ -18,19 +19,27 @@ fn only_the_canonical_spelling_of_an_id_parses() {
     let ulid = Ulid::new();
     let id = ManagedId::generate("vs", ulid).unwrap();
     let lowered = id.as_str().to_lowercase();
-    assert!(ManagedId::parse(&lowered).is_err(), "{lowered}");
-    for forged in [
-        "",
-        "file-lgw_",
-        "file-lgw_not-a-ulid",
-        "-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "FILE-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "file_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "file-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAVX",
-        "file-abc123",
+    assert_eq!(
+        ManagedId::parse(&lowered),
+        Err(IdError::InvalidUlid),
+        "{lowered}"
+    );
+    let no_infix = IdError::MissingPrefix { expected: "-lgw_" };
+    let bad_prefix = IdError::MissingPrefix {
+        expected: "[a-z]{1,16}",
+    };
+    for (forged, expected) in [
+        ("", no_infix.clone()),
+        ("file-lgw_", IdError::InvalidUlid),
+        ("file-lgw_not-a-ulid", IdError::InvalidUlid),
+        ("-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAV", bad_prefix.clone()),
+        ("FILE-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAV", bad_prefix.clone()),
+        ("file_01ARZ3NDEKTSV4RRFFQ69G5FAV", no_infix.clone()),
+        ("file-lgw_01ARZ3NDEKTSV4RRFFQ69G5FAVX", IdError::InvalidUlid),
+        ("file-abc123", no_infix),
     ] {
-        assert!(ManagedId::parse(forged).is_err(), "{forged}");
+        assert_eq!(ManagedId::parse(forged), Err(expected), "{forged}");
     }
-    assert!(ManagedId::generate("Bad", ulid).is_err());
-    assert!(ManagedId::generate("", ulid).is_err());
+    assert_eq!(ManagedId::generate("Bad", ulid), Err(bad_prefix.clone()));
+    assert_eq!(ManagedId::generate("", ulid), Err(bad_prefix));
 }

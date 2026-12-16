@@ -6,9 +6,12 @@ use std::sync::Arc;
 use bytes::Bytes;
 use ipnet::IpNet;
 use litellm_infra_http::{
-    ClientIdentity, HttpClients, HttpConfig, HttpError, OutboundClient, PolicyViolation, PoolKey,
-    TlsProfile, TrustRoots, UrlPolicy,
+    ClientIdentity, Egress, EgressRules, HttpAgentOutbound, HttpClients, HttpConfig, HttpError,
+    OrgHostnameTargets, OutboundClient, PolicyViolation, PoolKey, TargetScope, TlsProfile,
+    TrustRoots, UrlPolicy,
 };
+use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
+use litellm_test_suite::faults::{Fault, FaultProxy};
 use litellm_test_suite::http_fixture::{
     BIG_BODY_LEN, HttpFixture, StaticResolver, generate_identity,
 };
@@ -248,7 +251,7 @@ async fn body_limit_is_enforced() {
 async fn public_https_request_succeeds() {
     if live::require(
         "infra_http::client::public_https_request_succeeds",
-        &["LITELLM_TEST_NETWORK"],
+        &[litellm_test_suite::live::NETWORK],
     )
     .unwrap()
     .is_none()
@@ -536,4 +539,137 @@ fn trust_roots_refuse_what_is_not_a_bounded_bundle_of_certificates() {
         TrustRoots::from_pem(&padded),
         Err(HttpError::Tls(_))
     ));
+}
+
+#[test]
+fn the_egress_decision_routes_tenant_targets_directly_and_platform_ones_through_the_proxy() {
+    let host = url::Url::parse("https://api.example/v1").unwrap();
+    let literal = url::Url::parse("https://1.2.3.4/v1").unwrap();
+    let platform = TargetScope::Platform(loopback_v4());
+    for rules in [
+        EgressRules::default(),
+        EgressRules {
+            proxy_configured: true,
+            org_hostname_targets: OrgHostnameTargets::Direct,
+        },
+    ] {
+        assert_eq!(
+            rules.decide(&TargetScope::Tenant, &host),
+            Ok((UrlPolicy::public_only(), Egress::Direct))
+        );
+        assert_eq!(
+            rules.decide(&platform, &host),
+            Ok((loopback_v4(), Egress::Configured))
+        );
+    }
+    let refuse = EgressRules {
+        proxy_configured: true,
+        org_hostname_targets: OrgHostnameTargets::Refuse,
+    };
+    assert_eq!(
+        refuse.decide(&TargetScope::Tenant, &host),
+        Err(PolicyViolation::HostnameBehindProxy(
+            "api.example".to_owned()
+        ))
+    );
+    assert_eq!(
+        refuse.decide(&TargetScope::Tenant, &literal),
+        Ok((UrlPolicy::public_only(), Egress::Direct)),
+        "an IP literal is checked before the connect, so it still goes direct"
+    );
+    assert_eq!(
+        refuse.decide(&platform, &host),
+        Ok((loopback_v4(), Egress::Configured))
+    );
+}
+
+#[test]
+fn a_dialed_platform_target_is_refused_while_a_proxy_is_configured() {
+    let host = url::Url::parse("wss://api.example/v1").unwrap();
+    let platform = TargetScope::Platform(loopback_v4());
+    let proxied = EgressRules {
+        proxy_configured: true,
+        org_hostname_targets: OrgHostnameTargets::Direct,
+    };
+    assert_eq!(
+        proxied.decide_dialed(&platform, &host),
+        Err(PolicyViolation::PlatformDialBehindProxy)
+    );
+    assert_eq!(
+        proxied.decide_dialed(&TargetScope::Tenant, &host),
+        Ok(UrlPolicy::public_only())
+    );
+    assert_eq!(
+        EgressRules::default().decide_dialed(&platform, &host),
+        Ok(loopback_v4())
+    );
+}
+
+/// An agent outbound whose clients send through a proxy forwarding to `fixture`, with
+/// `agent.example` resolving to loopback.
+async fn agent_outbound_behind_proxy(
+    fixture: &HttpFixture,
+    org_hostname_targets: OrgHostnameTargets,
+) -> (FaultProxy, HttpAgentOutbound) {
+    let target = format!("127.0.0.1:{}", fixture.port()).parse().unwrap();
+    let proxy = FaultProxy::start(target, Fault::Passthrough).await.unwrap();
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let clients = HttpClients::with_resolver(
+        HttpConfig {
+            proxy: Some(url::Url::parse(&format!("http://{}", proxy.addr())).unwrap()),
+            org_hostname_targets,
+            ..HttpConfig::default()
+        },
+        Arc::new(StaticResolver::new(&[("agent.example", &[loopback])])),
+    )
+    .unwrap();
+    let outbound = HttpAgentOutbound::new(Arc::new(clients), vec!["127.0.0.0/8".parse().unwrap()]);
+    (proxy, outbound)
+}
+
+fn agent_call(network: NetworkScope) -> OutboundCall {
+    OutboundCall {
+        method: http::Method::GET,
+        url: url::Url::parse("http://agent.example/").unwrap(),
+        headers: Vec::new(),
+        body: None,
+        timeout: std::time::Duration::from_secs(5),
+        max_body_bytes: 1024,
+        network,
+    }
+}
+
+#[tokio::test]
+async fn a_public_only_call_connects_directly_while_a_proxy_is_set() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let (proxy, outbound) = agent_outbound_behind_proxy(&fixture, OrgHostnameTargets::Direct).await;
+    let reply = outbound
+        .send(&agent_call(NetworkScope::PrivateAllowed))
+        .await
+        .unwrap();
+    assert_eq!(reply.status, 200, "a platform agent goes through the proxy");
+    assert_eq!(fixture.connections(), 1);
+    assert_eq!(
+        outbound.send(&agent_call(NetworkScope::PublicOnly)).await,
+        Err(OutboundFailure::Refused),
+        "connected directly, the loopback answer is checked and refused"
+    );
+    assert_eq!(
+        fixture.connections(),
+        1,
+        "nothing tenant-chosen went through the proxy"
+    );
+    drop(proxy);
+}
+
+#[tokio::test]
+async fn a_public_only_host_name_call_under_refuse_never_reaches_the_proxy() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let (proxy, outbound) = agent_outbound_behind_proxy(&fixture, OrgHostnameTargets::Refuse).await;
+    assert_eq!(
+        outbound.send(&agent_call(NetworkScope::PublicOnly)).await,
+        Err(OutboundFailure::Refused)
+    );
+    assert_eq!(fixture.connections(), 0, "refused, not proxied");
+    drop(proxy);
 }

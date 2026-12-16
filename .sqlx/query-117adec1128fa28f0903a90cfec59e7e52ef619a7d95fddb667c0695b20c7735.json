@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "total_failures",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "job_runs",
+            "name": "total_failures"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "success_us?",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

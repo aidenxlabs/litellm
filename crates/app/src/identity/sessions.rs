@@ -18,6 +18,7 @@ use litellm_domain::authz::{
     owner_reach,
 };
 use litellm_domain::identity::login::UserStatus;
+use litellm_domain::identity::network::{CidrLayers, allowed};
 use litellm_domain::identity::session::{session_alive, ttl_for};
 use litellm_domain::ids::{EventId, IdentityProviderId, OrgId, UserId};
 use litellm_domain::keys::{KeyHash, hash_matches, hash_token};
@@ -30,11 +31,12 @@ use litellm_util::secret::SecretValue;
 use url::Url;
 use zeroize::Zeroize;
 
+use super::api_auth::ip_reason;
 use super::directory::IdentityDirectory;
 use super::local::LoginError;
 use crate::OsSecretRng;
 use crate::admin::tenancy::audit_entry;
-use crate::auth::{AuthError, RequestContext};
+use crate::auth::{AuthError, IpFailureCounter, RequestContext};
 use litellm_domain::identity::provider::ProviderConfig;
 
 const TOKEN_BYTES: usize = 32;
@@ -84,6 +86,7 @@ pub struct Sessions<L, S, C, I> {
     directory: IdentityDirectory<I>,
     clock: C,
     on_logout: Option<Arc<dyn LogoutHook>>,
+    ip_failures: Option<Arc<dyn IpFailureCounter>>,
     audit: Arc<dyn AuditSink>,
 }
 
@@ -180,6 +183,7 @@ where
             directory,
             clock,
             on_logout: None,
+            ip_failures: None,
             audit,
         }
     }
@@ -187,6 +191,13 @@ where
     /// Runs `hook` for the user of every session that ends by logout.
     pub fn with_logout_hook(mut self, hook: Arc<dyn LogoutHook>) -> Sessions<L, S, C, I> {
         self.on_logout = Some(hook);
+        self
+    }
+
+    /// Counts a session refused by the platform allowlist against its client IP in `counter`,
+    /// the counter refused keys feed (design §8.21.9).
+    pub fn with_ip_failures(mut self, counter: Arc<dyn IpFailureCounter>) -> Sessions<L, S, C, I> {
+        self.ip_failures = Some(counter);
         self
     }
 
@@ -287,9 +298,11 @@ where
     }
 
     /// The actor behind a session cookie. `Unauthenticated` for an unknown, expired or stale
-    /// session (its epoch no longer equals the user's, or the user is not active); `CsrfFailed`
-    /// for an unsafe method whose CSRF header and cookie are not both present, equal and the
-    /// token the session was issued with; `Unavailable` when a store cannot answer.
+    /// session (its epoch no longer equals the user's, or the user is not active); `Forbidden`
+    /// for a client IP outside the platform allowlist (§8.21.9: a session call passes the same
+    /// layer as a key, P6 E-T25-1, and counts as one failure of the client IP); `CsrfFailed` for
+    /// an unsafe method whose CSRF header and cookie are not both present, equal and the token the
+    /// session was issued with; `Unavailable` when a store cannot answer.
     pub async fn authenticate(
         &self,
         session_id: &SecretValue,
@@ -329,6 +342,18 @@ where
             .ok_or(AuthError::Unauthenticated)?;
         if subject.status != UserStatus::Active || subject.session_epoch != rec.session_epoch {
             return Err(AuthError::Unauthenticated);
+        }
+        let layers = CidrLayers {
+            platform: self.directory.auth_settings().ip_allowlist.clone(),
+            ..CidrLayers::default()
+        };
+        if let Err(layer) = allowed(ctx.client_ip, &layers) {
+            let reason = ip_reason(layer);
+            tracing::info!(event = "auth_rejected", reason, user = %rec.user_id, ip = %ctx.client_ip, route = %ctx.route);
+            if let Some(failures) = &self.ip_failures {
+                failures.count_ip_failure(ctx.client_ip, reason).await;
+            }
+            return Err(AuthError::Forbidden);
         }
         if unsafe_method && !csrf_matches(&rec, csrf_header, csrf_cookie) {
             tracing::warn!(event = "csrf_failed", user = %rec.user_id, route = %ctx.route, ip = %ctx.client_ip);
@@ -495,6 +520,7 @@ where
             id: base.id,
             actor_kind: base.actor_kind,
             actor_id: base.actor_id,
+            jwt_subject: base.jwt_subject,
             action: "session.revoke",
             target_kind: "session",
             target_id: hash,

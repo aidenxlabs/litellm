@@ -221,7 +221,7 @@ fn item_turn(
         }
         // OpenAI `encrypted_content` cannot be replayed to an Anthropic model (§7.1).
         responses::Item::Reasoning(_) => rec.lossy("reasoning"),
-        responses::Item::Other(raw) => rec.unsupported(&other_item_field(raw))?,
+        responses::Item::Other(other) => rec.unsupported(&other_item_field(other))?,
     }
     Ok(())
 }

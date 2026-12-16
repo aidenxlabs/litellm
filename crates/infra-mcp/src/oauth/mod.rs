@@ -9,7 +9,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use jiff::Timestamp;
 use litellm_infra_http::{
-    ClientTimeouts, Egress, HttpClients, HttpError, PoolKey, TlsProfile, UrlPolicy,
+    ClientTimeouts, HttpClients, HttpError, PoolKey, TargetScope, TlsProfile,
 };
 use litellm_util::secret::SecretValue;
 use serde_json::Value;
@@ -144,22 +144,18 @@ impl fmt::Debug for TokenForm {
 #[derive(Clone)]
 pub struct OAuthHttp {
     clients: HttpClients,
-    policy: UrlPolicy,
-    egress: Egress,
+    scope: TargetScope,
     limits: OAuthLimits,
 }
 
 impl OAuthHttp {
-    pub fn new(
-        clients: HttpClients,
-        policy: UrlPolicy,
-        egress: Egress,
-        limits: OAuthLimits,
-    ) -> OAuthHttp {
+    /// `scope` says who chose the addresses this client is sent to (`EgressRules::decide`):
+    /// the gateway wires `TargetScope::Tenant`, as upstream OAuth endpoints are named by MCP
+    /// server definitions and their metadata documents.
+    pub fn new(clients: HttpClients, scope: TargetScope, limits: OAuthLimits) -> OAuthHttp {
         OAuthHttp {
             clients,
-            policy,
-            egress,
+            scope,
             limits,
         }
     }
@@ -227,9 +223,11 @@ impl OAuthHttp {
         content_type: Option<HeaderValue>,
         body: Bytes,
     ) -> Result<OAuthResponse, OAuthHttpError> {
-        self.policy
-            .check_url(url)
+        let (policy, egress) = self
+            .clients
+            .egress_for(&self.scope, url)
             .map_err(|_| OAuthHttpError::Blocked)?;
+        policy.check_url(url).map_err(|_| OAuthHttpError::Blocked)?;
         let origin = PoolKey::origin_of(url).ok_or(OAuthHttpError::Blocked)?;
         let client = self
             .clients
@@ -242,12 +240,12 @@ impl OAuthHttp {
                         .carries_credentials()
                         .then(|| purpose.label().to_owned()),
                 },
-                self.policy.clone(),
+                policy,
                 ClientTimeouts {
                     connect: self.limits.connect_timeout,
                     total: Some(self.limits.timeout),
                 },
-                self.egress,
+                egress,
             )
             .map_err(|e| OAuthHttpError::of(&e))?;
         let mut request = http::Request::builder()

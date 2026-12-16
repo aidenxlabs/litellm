@@ -1,0 +1,17 @@
+# The grants CLI and MCP clients hold on the gateway's own authorization server (design §8.11.1,
+# ruling 137). A user lists and revokes its own grant families; the seed stands for a completed
+# client authorization of the default administrator.
+
+[[step]]
+method = "GET"
+path = "/admin/v1/oauth-clients"
+seed = "oauth_grant"
+status = 200
+audit_rows = 0
+
+[[step]]
+method = "DELETE"
+path = "/admin/v1/oauth-clients/${oauth_grant}"
+status = 204
+audit_rows = 1
+audit = { action = "oauth_grant.revoke", target_kind = "oauth_grant", target_id = "${oauth_grant}", actor_kind = "user", actor_id = "${oa_user}" }

@@ -24,9 +24,10 @@ use http::{HeaderValue, StatusCode};
 use litellm_app::auth::Principal;
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
+use litellm_app::ops::edge::{IpGate, IpVerdict};
 use litellm_app::platform::skills::{
-    BlobError, GateVerdict, SKILL_SEARCH_TOP_K_DEFAULT, SKILL_SEARCH_TOP_K_MAX, Skill, SkillEdge,
-    SkillError, SkillUpload, SkillsGate,
+    BlobError, SKILL_SEARCH_TOP_K_DEFAULT, SKILL_SEARCH_TOP_K_MAX, Skill, SkillEdge, SkillError,
+    SkillUpload,
 };
 use litellm_domain::ids::SkillId;
 use litellm_domain::platform::limits::MAX_ZIP_BYTES;
@@ -207,6 +208,7 @@ async fn read_upload(parts: &http::request::Parts, body: Body) -> Result<Upload,
         .and_then(|value| value.to_str().ok())
         .ok_or(UploadFailure::Malformed)?;
     let boundary = multer::parse_boundary(content_type).map_err(|_| UploadFailure::Malformed)?;
+    crate::inbound::lift_size_limit(parts);
     let limits = multer::SizeLimit::new()
         .whole_stream(MAX_ZIP_BYTES + BODY_MARGIN)
         .per_field(FIELD_MAX_BYTES)
@@ -489,7 +491,10 @@ async fn stream_archive(
     let receiver = match opened.await {
         Ok(Ok(receiver)) => receiver,
         Ok(Err(error)) => return skill_failure(&error),
-        Err(_) => return skill_failure(&SkillError::Unavailable),
+        Err(error) => {
+            tracing::error!(event = "skill_archive_task_failed", %error);
+            return skill_failure(&SkillError::Unavailable);
+        }
     };
     let chunks = stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|item| (item, receiver))
@@ -529,7 +534,7 @@ pub(crate) async fn intercept<A: ApiAuthentication + 'static>(
 /// What the public discovery routes need.
 pub struct PublicSkillsApi {
     pub edge: Arc<dyn SkillEdge>,
-    pub gate: Arc<dyn SkillsGate>,
+    pub gate: Arc<dyn IpGate>,
     pub trusted_proxies: TrustedProxies,
 }
 
@@ -568,8 +573,8 @@ async fn admitted(
     };
     let ctx = request_context(parts, peer, &api.trusted_proxies, WELL_KNOWN, &[], &[]);
     match api.gate.check(ctx.client_ip).await {
-        GateVerdict::Admit => Ok(()),
-        GateVerdict::Limited { retry_after } => {
+        IpVerdict::Admit => Ok(()),
+        IpVerdict::Limited { retry_after } => {
             let mut response = refusal(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limit_error",
@@ -582,7 +587,7 @@ async fn admitted(
             }
             Err(Box::new(response))
         }
-        GateVerdict::Unavailable => Err(Box::new(refusal(
+        IpVerdict::Unavailable => Err(Box::new(refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             "skills_unavailable",

@@ -27,10 +27,10 @@ use super::pipeline::{PipelineExecutor, PipelinePlugin};
 use super::resolver::{PolicyResolver, ResolvedPolicy};
 use super::source::guardrail;
 use crate::config::SnapshotHandle;
-use crate::platform::reached_orgs;
 use crate::guardrails::binder::{RefusingModels, instance_of, params_of};
 use crate::guardrails::plugin::{GuardrailPlugin, GuardrailPluginSpec};
 use crate::guardrails::runner::{GuardrailRunner, RequestModels};
+use crate::platform::reached_orgs;
 
 /// The request a preview describes. Team and key are named by alias, as an attachment names them.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -217,7 +217,7 @@ impl<R: PolicyRepo, P: PipelineDryRun> PolicyPreview<R, P> {
         self.dry_run
             .run(org, &parsed, text)
             .await
-            .map_err(|_| PolicyError::Unavailable)
+            .map_err(|e| PolicyError::from_cause(&e))
     }
 }
 

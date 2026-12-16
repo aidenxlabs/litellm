@@ -16,6 +16,9 @@ pub const FORMULA_TARGETS: [&str; 4] = [
 
 const VERSION_PLACEHOLDER: &str = "@VERSION@";
 
+/// The Homebrew formula template in the tree.
+pub const FORMULA_TEMPLATE: &str = "deploy/homebrew/litellm.rb";
+
 fn release_error(message: impl std::fmt::Display) -> XtaskError {
     XtaskError::Release(message.to_string())
 }
@@ -422,6 +425,11 @@ pub fn workspace_version(cargo_toml: &str) -> Result<String, XtaskError> {
 pub fn chart_app_version(chart_yaml: &str) -> Result<String, XtaskError> {
     quoted_after(chart_yaml, "appVersion:")
         .ok_or_else(|| release_error("Chart.yaml has no appVersion"))
+}
+
+/// The chart `version` of a Helm `Chart.yaml` (the name `helm package` gives the archive).
+pub fn chart_package_version(chart_yaml: &str) -> Result<String, XtaskError> {
+    quoted_after(chart_yaml, "version:").ok_or_else(|| release_error("Chart.yaml has no version"))
 }
 
 /// The top-level `version` of a `package.json`.

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH archived AS (\n               INSERT INTO billing_operations_archive\n                 (request_month, operation_id, request_id, attempt_index, part_index, slot,\n                  final_state, terminal_at)\n               VALUES (date_trunc('month', now() AT TIME ZONE 'UTC')::date, $1, $2, 0, 0, 0,\n                       'settled', clock_timestamp())\n               RETURNING operation_id)\n             INSERT INTO billing_operation_tombstones\n               (operation_id, request_month, final_state, settled_amount)\n             SELECT operation_id, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 'settled',\n                    0.70\n               FROM archived",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8234cd7255acae822ee692a6b7823c4ebc1c11448ec78abea9b61a549eb4e035"
+}

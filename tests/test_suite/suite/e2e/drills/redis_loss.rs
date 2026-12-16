@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use litellm_domain::limits::{LimitPolicy, RateLimits};
 use litellm_test_suite::server::run;
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
-use serial_test::serial;
 
 use super::support::{
     GATEWAY_CONFIG, OwnedRedis, WARMUP, assert_backlog_settles, chat, drill_pool, frozen_rto,
@@ -57,8 +57,8 @@ async fn wait_for_spend_events(gateway: &Gateway, expected: i64) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn redis_total_loss_degrades_per_section_13_1() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     if !require_binary(test, "redis-server", "--version") {
         return;
@@ -106,11 +106,17 @@ async fn redis_total_loss_degrades_per_section_13_1() {
     assert_eq!(before.reserved, Decimal::ZERO, "{before:?}");
 
     // Redis never gates readiness (D13).
-    for _ in 0..10 {
-        let (status, body) = gateway.server().get("/health/ready").await.unwrap();
-        assert_eq!(status, 200, "readiness while Redis is down: {body}");
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    let ready_gateway = &gateway;
+    wait::holds_for(
+        "readiness while Redis is down",
+        Duration::from_secs(3),
+        move || async move {
+            let (status, body) = ready_gateway.server().get("/health/ready").await.unwrap();
+            assert_eq!(status, 200, "readiness while Redis is down: {body}");
+            true
+        },
+    )
+    .await;
     // Fail-closed: a rate-limited call is refused and never reaches the upstream.
     let (status, _, body) = chat(port, &key).await;
     assert_eq!(status, 503, "{body}");
@@ -153,9 +159,88 @@ async fn redis_total_loss_degrades_per_section_13_1() {
     assert_eq!(ledger_totals(gateway.pool()).await.reserved, Decimal::ZERO);
 }
 
+/// The `ratelimit_degraded` alerts the gateway raised. The gateway's own `outbox_sequencer` moves
+/// each `event_outbox` row into `event_log` and deletes it from the outbox within one empty poll
+/// (100 ms), so an alert is counted in whichever of the two tables holds it when it is read.
+async fn degraded_alerts(pool: &sqlx::PgPool) -> i64 {
+    let waiting = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM event_outbox
+                WHERE kind = 'ops' AND metadata->>'alert_type' = 'ratelimit_degraded'"#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let sequenced = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM event_log
+                WHERE kind = 'ops' AND metadata->>'alert_type' = 'ratelimit_degraded'"#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    waiting + sequenced
+}
+
+/// A Redis that answers `READONLY`, as a master demoted by a failover does, is unavailable for the
+/// limiter like a lost one: a `ratelimit.fail_open = true` gateway judges with its instance
+/// counters and raises `ratelimit_degraded` instead of refusing every call (§8.2 failover rule,
+/// ruling 216).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
+async fn a_read_only_redis_degrades_a_fail_open_gateway_instead_of_refusing() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
+    let test = &litellm_test_suite::test_id!();
+    if !require_binary(test, "redis-server", "--version") {
+        return;
+    }
+    let redis = OwnedRedis::start("e2e_drills_redis_read_only")
+        .await
+        .unwrap();
+    let upstream = Upstream::start(Duration::ZERO).await;
+    let policy = LimitPolicy {
+        rate: Some(RateLimits {
+            rpm: Some(RPM),
+            ..RateLimits::default()
+        }),
+        ..LimitPolicy::default()
+    };
+    let redis_url = redis.url();
+    let gateway = Gateway::open_configured(
+        "e2e_drills_redis_read_only_gateway",
+        &upstream.base,
+        DEFAULT_UPSTREAM_MODEL,
+        Some(policy),
+        |_, config| {
+            set(config, "redis.url", toml::Value::String(redis_url));
+            set(config, "ratelimit.fail_open", toml::Value::Boolean(true));
+        },
+    )
+    .await;
+    let (port, key) = (gateway.port(), gateway.key().to_owned());
+    let (status, _, body) = chat(port, &key).await;
+    assert_eq!(status, 200, "before the failover: {body}");
+
+    redis.demote().await.unwrap();
+    let (status, _, body) = chat(port, &key).await;
+    assert_eq!(
+        status, 200,
+        "a read-only Redis degrades, it does not refuse: {body}"
+    );
+    assert_eq!(upstream.calls(), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if degraded_alerts(gateway.pool()).await > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no ratelimit_degraded alert while Redis is read-only"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn redis_cluster_failover_meets_the_frozen_rto_with_the_ledger_untouched() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     let Some(vars) = require_drill(test, &[CLUSTER_URLS, FAILOVER_CMD]) else {
         return;

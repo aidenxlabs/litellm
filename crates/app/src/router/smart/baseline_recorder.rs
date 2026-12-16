@@ -21,8 +21,13 @@ use litellm_domain::smart_routing::baseline::{
     reason,
 };
 use litellm_domain::smart_routing::rollup::bounded_session_id;
-use litellm_ports::autorouter_baseline::{AutorouterBaselineStore, NewObservation, RecordOutcome};
+use litellm_ports::autorouter_baseline::{
+    AutorouterBaselineStore, BaselinePricer, BaselinePublicationStore, BaselineStoreError,
+    NewObservation, ProjectOutcome, RecordOutcome,
+};
+use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
+use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::provider::{
     Call, ClientHeaders, DeploymentView, Protocol, ProviderId, ProviderRegistry, upstream_model_of,
 };
@@ -37,6 +42,7 @@ use crate::catalog::lookup;
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::inference::CredentialResolver;
 use crate::inference::deployment_url;
+use crate::jobs::{Job, RunFailure, Schedule};
 
 /// Why a token count gave no number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +51,19 @@ pub enum CountFailure {
     Unsupported,
     /// The provider did not answer a number.
     Unavailable,
+}
+
+impl CountFailure {
+    /// The credential or the provider failed with `cause`: logged once (ruling 146 C1), answered
+    /// as [`CountFailure::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> CountFailure {
+        litellm_ports::cause::report(
+            "token_count",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        CountFailure::Unavailable
+    }
 }
 
 /// How the input tokens of the baseline request are counted: by the deployment's own provider.
@@ -92,11 +111,12 @@ impl BaselineCounter for ProviderCounter {
                 .credentials
                 .resolve(deployment, None)
                 .await
-                .map_err(|_| CountFailure::Unavailable)?;
+                .map_err(|e| CountFailure::from_cause(&e))?;
             let view = DeploymentView {
                 row: deployment,
                 captured_model: None,
                 base_url: &base,
+                client_base: false,
                 provider_params: &deployment.params.provider,
                 flags: None,
             };
@@ -118,7 +138,7 @@ impl BaselineCounter for ProviderCounter {
                     client_headers: ClientHeaders::default(),
                 })
                 .await
-                .map_err(|_| CountFailure::Unavailable)?;
+                .map_err(|e| CountFailure::from_cause(&e))?;
             Ok(answer.input_tokens)
         })
     }
@@ -320,11 +340,9 @@ impl<S: AutorouterBaselineStore> AutorouterBaselineRecorder<S> {
         }
         let request: CountTokensRequest =
             serde_json::from_value(body).map_err(|_| reason::UNSUPPORTED_SETTINGS)?;
-        let _slot = self
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| reason::TOKEN_COUNT_UNAVAILABLE)?;
+        let _slot = self.slots.acquire().await.map_err(|e| {
+            litellm_ports::cause::unexpected("token_count", &e, reason::TOKEN_COUNT_UNAVAILABLE)
+        })?;
         let tokens =
             self.counter.input_tokens(baseline, request).await.map_err(
                 |failure| match failure {
@@ -400,3 +418,92 @@ fn preserves_thinking_cache(snapshot: &Snapshot, deployment: &DeploymentRow, mod
         })
     })
 }
+
+/// The leader job that publishes the comparisons (design §8.24.7): every
+/// [`PUBLISH_PERIOD`] it claims up to [`PUBLISH_BATCH`] comparisons with observations past their
+/// published revision and projects each in its own transaction (the port of the reference
+/// `flush_baseline_accounting`). A comparison whose projection fails or still waits for a settled
+/// turn is claimed again once [`PUBLISH_RETRY_AFTER`] has passed.
+pub struct AutorouterBaselinePublish<S, P, C> {
+    pub store: S,
+    pub pricer: P,
+    pub clock: C,
+}
+
+const AUTOROUTER_BASELINE_PUBLISH: JobName = JobName("autorouter_baseline_publish");
+/// How often the leader looks for comparisons to publish.
+pub const PUBLISH_PERIOD: Duration = Duration::from_secs(15);
+/// The most comparisons one run claims (the reference claims 32 per flush).
+pub const PUBLISH_BATCH: u32 = 32;
+/// How long a claimed comparison is left alone before it is claimed again (as the reference).
+pub const PUBLISH_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long an observed request's settled turn is waited for before the request is published as
+/// having none.
+pub const SETTLED_TURN_GRACE: Duration = Duration::from_secs(600);
+
+impl<S, P, C> Job for AutorouterBaselinePublish<S, P, C>
+where
+    S: BaselinePublicationStore,
+    P: BaselinePricer,
+    C: Clock,
+{
+    fn name(&self) -> JobName {
+        AUTOROUTER_BASELINE_PUBLISH
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule::Every(PUBLISH_PERIOD)
+    }
+
+    fn admin_only(&self) -> bool {
+        true
+    }
+
+    /// Every claimed comparison is tried even when an earlier one fails; a fenced lease ends the
+    /// run at once.
+    async fn run_once(&self, lease: &LeaderLease) -> Result<(), JobError> {
+        let scopes = match self
+            .store
+            .claim_dirty(lease, PUBLISH_BATCH, PUBLISH_RETRY_AFTER)
+            .await
+        {
+            Ok(scopes) => scopes,
+            Err(BaselineStoreError::Fenced { mine, current }) => {
+                return Err(JobError::Fenced { mine, current });
+            }
+            Err(error) => {
+                return Err(RunFailure::failed(error).into_job_error(PUBLISH_FAILED));
+            }
+        };
+        let mut failures = Vec::new();
+        for scope in &scopes {
+            let now = self.clock.now();
+            match self
+                .store
+                .project(lease, scope, &self.pricer, now, SETTLED_TURN_GRACE)
+                .await
+            {
+                Ok(ProjectOutcome::Published { changed }) => {
+                    tracing::info!(event = "autorouter_baseline_published", %scope, changed);
+                }
+                Ok(ProjectOutcome::Pending) => {
+                    tracing::debug!(%scope, "autorouter baseline waits for a settled turn");
+                }
+                Ok(ProjectOutcome::Unchanged) => {}
+                Err(BaselineStoreError::Fenced { mine, current }) => {
+                    return Err(JobError::Fenced { mine, current });
+                }
+                Err(error) => {
+                    tracing::warn!(event = PUBLISH_FAILED, %scope, %error);
+                    failures.push(format!("{scope}: {error}"));
+                }
+            }
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(RunFailure::failed(failures.join("; ")).into_job_error(PUBLISH_FAILED))
+    }
+}
+
+const PUBLISH_FAILED: &str = "autorouter_baseline_publish_failed";

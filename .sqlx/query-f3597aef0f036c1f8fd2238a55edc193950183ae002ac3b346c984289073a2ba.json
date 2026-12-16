@@ -6,27 +6,57 @@
       {
         "ordinal": 0,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "team_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "team_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "key_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "key_id"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "origin",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "origin"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "parent_request_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "parent_request_id"
+          }
+        }
       }
     ],
     "parameters": {

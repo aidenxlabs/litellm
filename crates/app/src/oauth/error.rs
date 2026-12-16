@@ -102,6 +102,13 @@ impl OAuthError {
         )
     }
 
+    /// A store or collaborator failed with `cause`: the cause is logged here once (ruling 146
+    /// C1) and the caller gets [`OAuthError::unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> OAuthError {
+        litellm_ports::cause::report("oauth", litellm_ports::cause::Severity::Transient, cause);
+        OAuthError::unavailable()
+    }
+
     pub fn server_error() -> OAuthError {
         OAuthError::new(
             OAuthErrorKind::ServerError,

@@ -15,14 +15,33 @@
 # 2026-12-05", groups G20 to G26). Total 86, plus the 3 P4 Task 28 SDK cases at the end (register section 25): 89. Plus 119 added 2026-12-06
 # from the full live-skip scan (block at the end, register section "Live debts added 2026-12-06"): 208; reconciled 2026-12-06 with the parallel
 # lanes (+8, -1): 215; plus 12 written for ruling 127 (block at the end, register section "Live debts added
-# 2026-12-06 for ruling 127"): 227. Live acceptance that has no written test id is not a debt
+# 2026-12-06 for ruling 127"): 227; plus 20 added 2026-12-07 for ruling 144 C6 (block at the end, register section
+# "Live debts added 2026-12-07 for ruling 144"): 247; plus 11 for ruling 142 (lane provider-families) and 8 for
+# ruling 153 (lane provider-families-2), both blocks at the end: 266. Live acceptance that has no written test id is not a debt
 # here: the 208 P5 provider-ledger live exceptions are replay cells of the replay gate (adr_010, plan P5
-# Task 45), and the unwritten P9 agent bridges, harness and
-# Entra managed identity cases are listed in that register section until a case is written. The P7 Docker and
+# Task 45), and the unwritten P9 agent bridge cases are listed in that register section until a case
+# is written (the P9 harness and Entra managed identity cases are written, see the block at the end). The P7 Docker and
 # Kubernetes sandbox backend cases are written and listed in the ruling 95 block near the end, waived by the
 # A.3 sandbox waiver row (they are counted in the 215). The id of
 # `infra_redis::client::cluster_keys_with_same_tag_land_in_one_slot` gained its missing module. Since 2026-12-06 the
 # skip ids are derived from the test path (`litellm_test_suite::test_id!()`), not typed.
+#
+# Recounted 2026-12-08 (lane test-gaps, audit 2026-12-08 P9/P10 G9): the "287 in total" of the P9 Task 56
+# block left out the 56 rows of the nine blocks between the ruling 153 block and it (rulings 154, 174, 171,
+# 176 to 178, 189 three times, 202 and 195); the file held 343 rows. Plus 38 added 2026-12-08 for the P9 and
+# P10 live cases the plans promised and nobody wrote (audit 2026-12-08 P9/P10 G3 and G4; block at the end,
+# groups G34 to G40): 381 in total. Plus 2 for rulings 223 and 220 (lane provider-text-and-bing): 383. Plus 69
+# added 2026-12-08 for audit F12 (the strict-scan skip rule now follows skip ids through helpers): the recorded
+# cells of anthropic, bedrock, vertex, azure_ai and the compat group, and the recorded b6 to b9 bridge rows
+# (block at the end, register section "Live debts added 2026-12-08 for audit F12"): 452 in total. Plus 1
+# added 2026-12-11 for the P9 Task 26 live skill roundtrip (lane gap-plan-tests-b, group G41; block at the end,
+# register section "Live debt added 2026-12-11 for the P9 skill roundtrip"): 453 in total. Plus 4 for
+# ruling 253 (lane gap-drivers, group G26; block at the end, register section "Live debts added 2026-12-11
+# for ruling 253"): 457 in total (recounted at the integration-2 merge 2026-12-12; the two lanes each
+# counted from 452). Plus 1 for the Keycloak browser journey (verify-1212): 458. Minus 5 for ruling 270 (the
+# G21 p5_hf cases read the committed gpt2 fixture and no longer skip): 453. Plus 10 for ruling 271
+# (lane pkcs11-1215, group G13, after xtask::license::pkcs11_sign_roundtrip; register section "Live debts
+# added 2026-12-15 for ruling 271"): 463 in total.
 
 [[debt]]
 test = "infra_cloud_auth::aws::aws_default_chain_signs_sts_get_caller_identity"
@@ -42,7 +61,7 @@ waived_by = ""
 test = "infra_cloud_auth::azure::token_errors_carry_no_urls"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -56,7 +75,7 @@ waived_by = ""
 test = "infra_cloud_auth::gcp::application_default_never_falls_back_to_the_gcloud_cli"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -70,7 +89,7 @@ waived_by = ""
 test = "infra_http::client::public_https_request_succeeds"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -84,7 +103,7 @@ waived_by = ""
 test = "app::catalog_refresh::official_source_is_reachable_and_valid"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -224,56 +243,56 @@ waived_by = ""
 test = "sdk::errors_openai_rate_limit_parsed"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_openai_cost_unbounded_402"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_openai_budget_exceeded_402"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_openai_auth_401"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_anthropic_rate_limit_parsed"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_anthropic_billing_cost_unbounded_402"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_anthropic_billing_budget_exceeded_402"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::errors_invalid_control_400_names_param"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -343,7 +362,7 @@ waived_by = ""
 test = "app::identity::local::hibp_rejects_breached_password"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -357,11 +376,81 @@ waived_by = ""
 test = "app::identity::domains::verify_job_leaves_pending_without_txt"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "xtask::license::pkcs11_sign_roundtrip"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_signature_verifies_under_the_token_public_key"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_wrong_pin_is_refused_by_the_token"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_unknown_token_label_finds_no_token"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_unknown_key_label_finds_no_private_key"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_extractable_private_key_is_refused"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_non_ed25519_key_is_not_found"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_private_key_without_public_key_is_refused"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_public_key_that_is_not_32_bytes_is_refused"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_signer_debug_names_the_key_not_the_pin"
+group = "G13"
+owner = "aidenpan"
+reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
+waived_by = ""
+
+[[debt]]
+test = "xtask::license::pkcs11_thread_exit_after_the_signer_is_dropped_keeps_the_module_usable"
 group = "G13"
 owner = "aidenpan"
 reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
@@ -477,27 +566,6 @@ test = "e2e::p5_oci_live::chat_roundtrip"
 group = "G20"
 owner = "aidenpan"
 reason = "needs an OCI tenancy, user, signing key, compartment, region and model (LITELLM_TEST_OCI_TENANCY_OCID, _USER_OCID, _FINGERPRINT, _PRIVATE_KEY_PEM, _COMPARTMENT_ID, _REGION, _MODEL)"
-waived_by = ""
-
-[[debt]]
-test = "infra_tokenizer::p5_hf::hf_count_matches_the_golden_file"
-group = "G21"
-owner = "aidenpan"
-reason = "needs the pinned Hugging Face gpt2 tokenizer files (LITELLM_TEST_HF_TOKENIZER_DIR)"
-waived_by = ""
-
-[[debt]]
-test = "infra_tokenizer::p5_hf::hf_counts_hold_byte_level_bpe_properties"
-group = "G21"
-owner = "aidenpan"
-reason = "needs the pinned Hugging Face gpt2 tokenizer files (LITELLM_TEST_HF_TOKENIZER_DIR)"
-waived_by = ""
-
-[[debt]]
-test = "infra_tokenizer::p5_hf::special_token_spelling_counts_as_ordinary_text"
-group = "G21"
-owner = "aidenpan"
-reason = "needs the pinned Hugging Face gpt2 tokenizer files (LITELLM_TEST_HF_TOKENIZER_DIR)"
 waived_by = ""
 
 [[debt]]
@@ -672,266 +740,266 @@ waived_by = ""
 test = "client::terraform::go_unit_tests_pass"
 group = "P11-G5"
 owner = "aidenpan"
-reason = "needs go and outbound network (LITELLM_TEST_NETWORK=1) for the provider unit tests"
+reason = "needs go and outbound network (network = true) for the provider unit tests"
 waived_by = ""
 
 [[debt]]
 test = "client::terraform::acceptance_against_a_real_gateway"
 group = "P11-G5"
 owner = "aidenpan"
-reason = "needs go, terraform and outbound network (LITELLM_TEST_NETWORK=1) against a running gateway"
+reason = "needs go, terraform and outbound network (network = true) against a running gateway"
 waived_by = ""
 
 [[debt]]
 test = "client::vscode::node_unit_tests_pass"
 group = "P11-G12"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the VS Code extension"
+reason = "needs node and npm with outbound network (network = true) for the VS Code extension"
 waived_by = ""
 
 [[debt]]
 test = "client::vscode_package::package_script_builds_a_vsix_whose_manifest_matches_package_json"
 group = "P11-G12"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the VS Code extension"
+reason = "needs node and npm with outbound network (network = true) for the VS Code extension"
 waived_by = ""
 
 [[debt]]
 test = "client::vscode_package::vsix_contains_no_source_maps_tests_or_node_modules_secrets"
 group = "P11-G12"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the VS Code extension"
+reason = "needs node and npm with outbound network (network = true) for the VS Code extension"
 waived_by = ""
 
 [[debt]]
 test = "console::aria::aria_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::shell"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::session_flow_with_real_cookies"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::aria"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::api_keys_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::change_password_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::prompts_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::credentials_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::cost_tracking_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::logs_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::spend_export_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::top"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::tenancy"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::admin_panel"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::models"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::usage"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::integrations"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::platform"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::csp_has_zero_violations_on_every_route"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::color_contrast_and_focus_visibility"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::e2e::three_states_for_every_page"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node, npm, the Playwright Chromium and LITELLM_TEST_BROWSER=1 with outbound network for the console browser specs"
+reason = "needs node, npm, the Playwright Chromium and browser = true with outbound network for the console browser specs"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_admin_panel::admin_panel_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_models::model_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_top::top_level_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_platform::platform_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_integrations::integration_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_tenancy::tenancy_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_tenancy::budget_adjustment_forms_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_usage::usage_pages_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::pages_shell::shell_vitest_suite_passes_against_a_real_gateway"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::supply_chain::npm_audit_has_no_high_or_critical_in_production_dependencies"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::supply_chain::build_output_has_no_inline_script_and_no_absolute_external_url"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
 test = "console::supply_chain::install_is_reproducible_and_skips_when_node_is_missing"
 group = "G27"
 owner = "aidenpan"
-reason = "needs node and npm with outbound network (LITELLM_TEST_NETWORK=1) for the console vitest and npm cases"
+reason = "needs node and npm with outbound network (network = true) for the console vitest and npm cases"
 waived_by = ""
 
 [[debt]]
@@ -945,7 +1013,7 @@ waived_by = ""
 test = "deploy::docker::real_image_build_and_run_is_skipped_without_docker"
 group = "P11-G3"
 owner = "aidenpan"
-reason = "needs docker and the pinned base and runtime digests (LITELLM_TEST_BASE_DIGEST, LITELLM_TEST_RUNTIME_DIGEST)"
+reason = "needs docker and the pinned base and runtime digests (LITELLM_TEST_BASE_DIGEST, LITELLM_TEST_RUNTIME_DIGEST); also proves the image's /litellm-pdf-worker enters its landlock sandbox under the default seccomp profile (ruling 154)"
 waived_by = ""
 
 [[debt]]
@@ -994,7 +1062,7 @@ waived_by = ""
 test = "deploy::terraform_modules::terraform_validate_passes"
 group = "P11-G5"
 owner = "aidenpan"
-reason = "needs terraform and outbound network (LITELLM_TEST_NETWORK=1) for the module download"
+reason = "needs terraform and outbound network (network = true) for the module download"
 waived_by = ""
 
 [[debt]]
@@ -1127,7 +1195,7 @@ waived_by = ""
 test = "e2e::p4_native_live::anthropic_skill_roundtrip"
 group = "G16"
 owner = "aidenpan"
-reason = "needs an Anthropic key and model (LITELLM_TEST_ANTHROPIC_*, LITELLM_TEST_NETWORK=1 where used)"
+reason = "needs an Anthropic key and model ([live] LITELLM_TEST_ANTHROPIC_*, network = true where used)"
 waived_by = ""
 
 [[debt]]
@@ -1246,21 +1314,21 @@ waived_by = ""
 test = "e2e::recorded::anthropic::cache_write_1h_and_read_meters"
 group = "G16"
 owner = "aidenpan"
-reason = "needs an Anthropic key and model (LITELLM_TEST_ANTHROPIC_*, LITELLM_TEST_NETWORK=1 where used)"
+reason = "needs an Anthropic key and model ([live] LITELLM_TEST_ANTHROPIC_*, network = true where used)"
 waived_by = ""
 
 [[debt]]
 test = "e2e::recorded::anthropic::thinking_signature_roundtrip_same_family"
 group = "G16"
 owner = "aidenpan"
-reason = "needs an Anthropic key and model (LITELLM_TEST_ANTHROPIC_*, LITELLM_TEST_NETWORK=1 where used)"
+reason = "needs an Anthropic key and model ([live] LITELLM_TEST_ANTHROPIC_*, network = true where used)"
 waived_by = ""
 
 [[debt]]
 test = "e2e::recorded::anthropic::live_every_cell_and_error_class"
 group = "G16"
 owner = "aidenpan"
-reason = "needs an Anthropic key and model (LITELLM_TEST_ANTHROPIC_*, LITELLM_TEST_NETWORK=1 where used)"
+reason = "needs an Anthropic key and model ([live] LITELLM_TEST_ANTHROPIC_*, network = true where used)"
 waived_by = ""
 
 [[debt]]
@@ -1397,80 +1465,66 @@ reason = "needs the xmlsec1 cross-check job directory (LITELLM_SAML_CROSSCHECK_D
 waived_by = ""
 
 [[debt]]
-test = "infra_tokenizer::p5_hf::hf_load_rejects_a_file_with_the_wrong_sha256"
-group = "G21"
-owner = "aidenpan"
-reason = "needs the pinned Hugging Face gpt2 tokenizer files (LITELLM_TEST_HF_TOKENIZER_DIR)"
-waived_by = ""
-
-[[debt]]
-test = "infra_tokenizer::p5_hf::builtin_names_is_the_single_source_for_spec_validation_and_startup"
-group = "G21"
-owner = "aidenpan"
-reason = "needs the pinned Hugging Face gpt2 tokenizer files (LITELLM_TEST_HF_TOKENIZER_DIR)"
-waived_by = ""
-
-[[debt]]
 test = "sdk::stream_openai_parses_chunks_and_usage"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::stream_post_commit_error_openai"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::cancel_mid_stream_settles_partial"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::stream_anthropic_parses_events"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk::stream_post_commit_error_anthropic"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk_p4::responses_sdk_contract"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk_p4::files_batches_sdk_contract"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "sdk_p4::realtime_sdk_contract"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
 test = "api_http::realtime_routes::a_native_websocket_with_the_sdk_subprotocols_opens_with_its_key"
 group = "G1"
 owner = "aidenpan"
-reason = "needs outbound network (LITELLM_TEST_NETWORK=1, node and npm for the SDK cases)"
+reason = "needs outbound network (network = true, node and npm for the SDK cases)"
 waived_by = ""
 
 [[debt]]
@@ -1633,4 +1687,1708 @@ test = "bench::hot_account_measurement_is_recorded_on_a_conforming_environment"
 group = "G14"
 owner = "aidenpan"
 reason = "needs the adr_007 section 2 benchmark environment and the committed docs/bench/2026-p2-g3-hot-account.md"
+waived_by = ""
+
+# Ruling 144 C6 (coordinator-applied 2026-12-07, re-audit D20): every skip id is a live debt. The gateway-level
+# recorded scenarios of P3 Tasks 40 to 42 skip while tests/test_suite/fixtures/replay/ holds no recorded cell
+# (only its README); the K8s pod case skips on a host without a non-loopback interface address and the RDS IAM
+# pool refresh case on a PostgreSQL test account without CREATEROLE. Register section "Live debts added
+# 2026-12-07 for ruling 144".
+
+[[debt]]
+test = "e2e::recorded::azure::content_filter_sample"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure/chat/non_stream cell with a content-filter sample (P3 Task 34 recording batch, Azure OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::error_samples_403_400_404_context"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/chat/non_stream cell with the 403, 400 and 404 context error samples (Bedrock recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::claude_thinking_continues_on_bedrock"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/chat/non_stream cell with a Claude thinking exchange (Bedrock recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bridges::two_successes_per_bridge_and_mode"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the 30 recorded replay/bridges/<b1..b9c>/<non_stream|stream> cells with two successes each (P3 Task 40 recording batches, credentials of every bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::cache::two_requests_same_cache_entry_settle_zero"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/non_stream cell with a successful sample (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::cohere::cohere_embeddings_split_at_96"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded cohere emb non_stream cell (Cohere recording batch, Cohere credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::embeddings::embeddings_max_batch_1_is_2_plus_1_txns"
+group = "G16"
+owner = "aidenpan"
+reason = "needs three distinct recorded sub-batches in replay/openai/emb/non_stream (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::embeddings::embeddings_sub_batch_failure_fails_whole_and_bills_successes"
+group = "G16"
+owner = "aidenpan"
+reason = "needs three distinct recorded sub-batches in replay/openai/emb/non_stream (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::openai::error_samples_401_400_404_context"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/non_stream cell with the 401, 400 and 404 context error samples (P3 Task 34 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::routing::codex_store_false_encrypted_reasoning_returns_to_origin"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/resp/non_stream cell with a store=false encrypted reasoning sample (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::routing::affinity_keeps_cache_read"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/msg/non_stream cell with a cache-read sample (P3 Task 42 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::routing::fallback_patterns_per_adr_010"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/non_stream and replay/anthropic/msg/non_stream cells (P3 Task 42 recording batches, OpenAI and Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::pre_commit_overload_falls_back"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/msg/non_stream cell (P3 Task 42 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::pre_commit_cut_retries"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/stream cell (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::post_commit_cut_ends_per_protocol"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/stream, replay/anthropic/msg/stream and replay/openai/resp/stream cells (P3 Task 42 recording batches, OpenAI and Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::hedge_loser_settles_partial_recorded"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/stream cell (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::stream_usage_not_requested_is_stripped_but_billed"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/stream cell (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::streaming::stream_truncation_samples_partial_evidence"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/openai/chat/stream cell (P3 Task 42 recording batch, OpenAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "infra_http::k8s::connects_to_pinned_pod_with_service_host"
+group = "G29"
+owner = "aidenpan"
+reason = "needs a test host with a non-loopback interface address to bind the pinned pod fixture on"
+waived_by = ""
+
+[[debt]]
+test = "infra_postgres::pools::rds_iam_pools_open_each_connection_with_the_current_token_and_keep_open_ones_across_a_refresh"
+group = "G24"
+owner = "aidenpan"
+reason = "needs a PostgreSQL test account with CREATEROLE to create the IAM login role the pool refresh uses"
+waived_by = ""
+
+# [协调方按推荐裁定 2026-12-07：ruling 142] the provider endpoint families built against the Python reference
+# with fake servers (lane provider-families, register section "Live debts added 2026-12-07 for ruling 142"):
+# 11 cases (238 on the lane's own base; 258 after the merge with the ruling 144 block). Group G20 (P5 credential
+# providers).
+
+[[debt]]
+test = "e2e::provider_families_live::github_copilot_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a GitHub Copilot API token (LITELLM_TEST_GITHUB_COPILOT_API_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::github_copilot_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a GitHub Copilot API token and a Claude model it serves (LITELLM_TEST_GITHUB_COPILOT_API_TOKEN, LITELLM_TEST_GITHUB_COPILOT_CLAUDE_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::databricks_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Databricks workspace, a token and a GPT serving endpoint (LITELLM_TEST_DATABRICKS_HOST, LITELLM_TEST_DATABRICKS_TOKEN, LITELLM_TEST_DATABRICKS_RESPONSES_ENDPOINT)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::databricks_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Databricks workspace, a token and a Claude serving endpoint (LITELLM_TEST_DATABRICKS_HOST, LITELLM_TEST_DATABRICKS_TOKEN, LITELLM_TEST_DATABRICKS_CLAUDE_ENDPOINT)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::databricks_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Databricks workspace, a token and an embedding serving endpoint (LITELLM_TEST_DATABRICKS_HOST, LITELLM_TEST_DATABRICKS_TOKEN, LITELLM_TEST_DATABRICKS_EMBEDDING_ENDPOINT)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::perplexity_search"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Perplexity API key (LITELLM_TEST_PERPLEXITY_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::perplexity_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Perplexity API key (LITELLM_TEST_PERPLEXITY_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::black_forest_labs_image_edit"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Black Forest Labs API key (LITELLM_TEST_BFL_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::recraft_image_edit"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Recraft API key (LITELLM_TEST_RECRAFT_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::bedrock_mantle_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Bedrock API key, its region and a Responses model of the Mantle host (LITELLM_TEST_BEDROCK_MANTLE_REGION, LITELLM_TEST_BEDROCK_MANTLE_API_KEY, LITELLM_TEST_BEDROCK_MANTLE_RESPONSES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::bedrock_mantle_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Bedrock API key, its region and a Claude model of the Mantle host (LITELLM_TEST_BEDROCK_MANTLE_REGION, LITELLM_TEST_BEDROCK_MANTLE_API_KEY, LITELLM_TEST_BEDROCK_MANTLE_CLAUDE_MODEL)"
+waived_by = ""
+
+# [协调方按推荐裁定 2026-12-07：ruling 153] the eight family pairs ruling 142 left not implemented, built against the
+# Python reference with fake servers (lane provider-families-2, register section "Live debts added 2026-12-07 for
+# ruling 153"): 8 cases, 266 in total after the merge. Group G20 (P5 credential providers).
+
+[[debt]]
+test = "e2e::provider_families_live::aiml_image_generation"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an AI/ML API key (LITELLM_TEST_AIML_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::fal_ai_image_edit"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a fal.ai API key (LITELLM_TEST_FAL_AI_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::stability_image_edit"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Stability AI API key (LITELLM_TEST_STABILITY_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::runwayml_text_to_speech"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a RunwayML API key (LITELLM_TEST_RUNWAYML_API_KEY); the audio delivery host is confirmed by hand"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::gigachat_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs GigaChat client credentials and the Russian Trusted Root CA (LITELLM_TEST_GIGACHAT_CLIENT_ID, LITELLM_TEST_GIGACHAT_CLIENT_SECRET, LITELLM_TEST_GIGACHAT_CA_PEM_FILE)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::oci_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an OCI tenancy, user, signing key, compartment and region (LITELLM_TEST_OCI_TENANCY_OCID, _USER_OCID, _FINGERPRINT, _PRIVATE_KEY_PEM, _COMPARTMENT_ID, _REGION)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::sap_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs SAP AI Core client credentials, an orchestration deployment, its resource group and an embedding model (LITELLM_TEST_SAP_TOKEN_URL, _CLIENT_ID, _CLIENT_SECRET, _DEPLOYMENT_URL, _RESOURCE_GROUP, _EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::sagemaker_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs AWS keys and a SageMaker TGI embeddings endpoint in a region (LITELLM_TEST_SAGEMAKER_ACCESS_KEY_ID, _SECRET_ACCESS_KEY, _REGION, _EMBEDDING_ENDPOINT)"
+waived_by = ""
+
+# [协调方按推荐裁定 2026-12-07：ruling 154] a deflate-bomb PDF parsed by the real litellm-pdf-worker under its
+# address-space limit (lane dos-followups). `ulimit -v` binds only on Linux; no unit test bounds the inflate
+# itself (lopdf FlateDecode has no output cap, infra-documents/src/pdf.rs extract), so the bound is the worker's
+# memory limit and this case is a Linux-host debt. Group G25. 1 case, 267 in total after the merge.
+
+[[debt]]
+test = "infra_documents::pdf_worker::a_deflate_bomb_pdf_is_stopped_by_the_worker_memory_limit"
+group = "G25"
+owner = "aidenpan"
+reason = "needs a Linux host run of the suite: ulimit -v bounds the PDF worker's address space only on Linux (macOS ignores it)"
+waived_by = ""
+
+# [协调方按推荐裁定 2026-12-07：ruling 174] the multipart container file upload (lane dos-followups), built against
+# the Python reference with the typed stub (app::resources::misc); its OpenAI acceptance is a G16 debt. 268 in total
+# after the merge.
+
+[[debt]]
+test = "e2e::p4_openai_live::container_file_multipart_upload_roundtrip"
+group = "G16"
+owner = "aidenpan"
+reason = "needs an OpenAI key (LITELLM_TEST_OPENAI_API_KEY): a multipart file uploaded into a real container"
+waived_by = ""
+
+# [协调方按推荐裁定 2026-12-07：ruling 171] OIDC UserInfo claim enrichment of API JWT providers (§8.21.8), built
+# against the Python reference (handle_jwt.py get_oidc_userinfo) with the local fake IdP (lane identity-actor,
+# register section "Live debts added 2026-12-07 for ruling 171"): 1 case, group G9 (Keycloak). 267 after the merge
+# with the ruling 153 block.
+
+[[debt]]
+test = "infra_identity::jwt::keycloak_userinfo_claims_enrich_a_verified_token"
+group = "G9"
+owner = "aidenpan"
+reason = "needs Keycloak 26 with JDK 21 and its master realm admin; the realm's UserInfo endpoint answers a service-account token that carries the openid scope"
+waived_by = ""
+
+# Added 2026-12-07 for rulings 176 to 178 (lane xai-vertex-endpoints; register section "Live debts added
+# 2026-12-07 for rulings 176 to 178"): the xai realtime session, xai search and Gemini Live on Vertex AI, each
+# built against the Python reference with scripted sockets or a recording server. Total 269.
+
+[[debt]]
+test = "infra_providers::xai_realtime::xai_realtime_live_text_turn_ends_with_response_done"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an xAI API key and a Grok voice model (LITELLM_TEST_XAI_API_KEY, LITELLM_TEST_XAI_REALTIME_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::xai_search"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an xAI API key (LITELLM_TEST_XAI_API_KEY); also confirms that max_turns 1 without parallel tool calls makes at most one x_search call"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::google::vertex_live::vertex_live_live_setup_is_completed_by_the_vendor"
+group = "G16"
+owner = "aidenpan"
+reason = "needs a GCP service account with Vertex AI and a Live model (LITELLM_TEST_GCP_SA_JSON_PATH, LITELLM_TEST_VERTEX_PROJECT, LITELLM_TEST_VERTEX_LOCATION, LITELLM_TEST_VERTEX_LIVE_MODEL)"
+waived_by = ""
+
+# Added 2026-12-07 for ruling 189 (lane endpoints-native; register section "Live debts added 2026-12-07
+# for ruling 189"): the A.1 endpoints the reference serves that had no port, built against the Python
+# reference with a recording server. Total 275 (269 before this lane, plus 6).
+
+[[debt]]
+test = "e2e::provider_families_live::triton_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Triton Inference Server with an embedding model behind the KServe v2 infer route (LITELLM_TEST_TRITON_BASE_URL, LITELLM_TEST_TRITON_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::watsonx_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an IBM Cloud API key, a watsonx.ai project and an embedding model (LITELLM_TEST_IBM_IAM_API_KEY, LITELLM_TEST_WATSONX_URL, LITELLM_TEST_WATSONX_PROJECT_ID, LITELLM_TEST_WATSONX_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::watsonx_rerank"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an IBM Cloud API key, a watsonx.ai project and a rerank model (LITELLM_TEST_IBM_IAM_API_KEY, LITELLM_TEST_WATSONX_URL, LITELLM_TEST_WATSONX_PROJECT_ID, LITELLM_TEST_WATSONX_RERANK_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::watsonx_transcription"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an IBM Cloud API key, a watsonx.ai project and a whisper model (LITELLM_TEST_IBM_IAM_API_KEY, LITELLM_TEST_WATSONX_URL, LITELLM_TEST_WATSONX_PROJECT_ID, LITELLM_TEST_WATSONX_TRANSCRIPTION_MODEL); also confirms whether the answer reports duration or usage seconds"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::cohere_parse_ocr"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Cohere API key with Parse access (LITELLM_TEST_COHERE_API_KEY); also confirms that an image is billed one page"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::google::vertex_generate::vertex_generate_content_live_answers_with_usage_metadata"
+group = "G16"
+owner = "aidenpan"
+reason = "needs a GCP service account with Vertex AI and a Gemini model (LITELLM_TEST_GCP_SA_JSON_PATH, LITELLM_TEST_VERTEX_PROJECT, LITELLM_TEST_VERTEX_LOCATION, LITELLM_TEST_VERTEX_GEMINI_MODEL)"
+waived_by = ""
+
+# Added 2026-12-07 for ruling 202 (lane endpoints-native-2; register section "Live debts added
+# 2026-12-07 for ruling 202"): the two A.1 endpoints ruling 189 left open, built against the Python
+# reference with fake servers. Total 277 (275 before this lane, plus 2).
+
+[[debt]]
+test = "e2e::provider_families_live::bedrock_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an AWS identity with Bedrock model access to amazon.titan-embed-text-v2:0 (LITELLM_TEST_AWS_ACCESS_KEY_ID, LITELLM_TEST_AWS_SECRET_ACCESS_KEY, LITELLM_TEST_AWS_REGION); also confirms the Cohere, Nova and Marengo answer shapes the adapter reads"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::azure_ai_agents_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Foundry project, an Entra token of scope https://ai.azure.com/.default and a project agent (LITELLM_TEST_AZURE_AI_AGENTS_PROJECT_ENDPOINT, LITELLM_TEST_AZURE_AI_AGENTS_TOKEN, LITELLM_TEST_AZURE_AI_AGENTS_AGENT_NAME); also confirms that a body without model is accepted and that usage is reported"
+waived_by = ""
+
+# Added 2026-12-07 for ruling 189 (lane endpoints-compat-a; register section "Live debts added 2026-12-07 for ruling
+# 189, lane endpoints-compat-a"): the compat model listings, Anthropic messages, Responses and hosted vLLM files built
+# against the Python reference with a recording server. 18 cases; the total is counted at merge.
+
+[[debt]]
+test = "e2e::compat_endpoints_live::baseten_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Baseten API key (LITELLM_TEST_BASETEN_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::clarifai_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Clarifai personal access token (LITELLM_TEST_CLARIFAI_PAT); also settles whether Clarifai answers {base}/models or the reference's host-root /v1/models"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::edenai_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an Eden AI API key (LITELLM_TEST_EDENAI_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::fireworks_ai_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Fireworks API key and its account id (LITELLM_TEST_FIREWORKS_API_KEY, LITELLM_TEST_FIREWORKS_ACCOUNT_ID)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::litellm_proxy_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a LiteLLM proxy on a public address and its key (LITELLM_TEST_LITELLM_PROXY_BASE, LITELLM_TEST_LITELLM_PROXY_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::openrouter_model_list"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an OpenRouter API key (LITELLM_TEST_OPENROUTER_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::dashscope_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a DashScope API key and a Qwen model of the Anthropic route (LITELLM_TEST_DASHSCOPE_API_KEY, LITELLM_TEST_DASHSCOPE_MESSAGES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::edenai_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an Eden AI API key and a catalog model (LITELLM_TEST_EDENAI_API_KEY, LITELLM_TEST_EDENAI_MESSAGES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::minimax_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a MiniMax API key and a MiniMax model (LITELLM_TEST_MINIMAX_API_KEY, LITELLM_TEST_MINIMAX_MESSAGES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::sail_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Sail Research API key and a model (LITELLM_TEST_SAIL_API_KEY, LITELLM_TEST_SAIL_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::tencent_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Tencent TokenHub API key of the international site and a model (LITELLM_TEST_TENCENT_API_KEY, LITELLM_TEST_TENCENT_MESSAGES_MODEL); also settles the host the reference names (tencentcloudmaas) against the page's (tencentmaas)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::edenai_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an Eden AI API key and a catalog model (LITELLM_TEST_EDENAI_API_KEY, LITELLM_TEST_EDENAI_RESPONSES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::hosted_vllm_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a vLLM server on a public address and a served model (LITELLM_TEST_HOSTED_VLLM_BASE, LITELLM_TEST_HOSTED_VLLM_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::litellm_proxy_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a LiteLLM proxy on a public address, its key and a model (LITELLM_TEST_LITELLM_PROXY_BASE, LITELLM_TEST_LITELLM_PROXY_API_KEY, LITELLM_TEST_LITELLM_PROXY_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::openrouter_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an OpenRouter API key and a Responses model (LITELLM_TEST_OPENROUTER_API_KEY, LITELLM_TEST_OPENROUTER_RESPONSES_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::sail_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Sail Research API key and a model (LITELLM_TEST_SAIL_API_KEY, LITELLM_TEST_SAIL_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::volcengine_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Volcengine Ark API key and a Responses model (LITELLM_TEST_VOLCENGINE_API_KEY, LITELLM_TEST_VOLCENGINE_RESPONSES_MODEL); also checks that the typed stream reads Ark's events without the fields the reference fills in"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::hosted_vllm_files"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a vLLM server with the files API on a public address (LITELLM_TEST_HOSTED_VLLM_BASE)"
+waived_by = ""
+
+# Added 2026-12-07 for ruling 189 (lane endpoints-compat-b; register section "Live debts added 2026-12-07 for
+# ruling 189, lane endpoints-compat-b"): the compat endpoints built against the Python reference with recording
+# servers, one case each. 23 rows.
+
+[[debt]]
+test = "e2e::provider_families_live::cometapi_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_COMETAPI_API_KEY and an embedding model (LITELLM_TEST_COMETAPI_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::dashscope_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_DASHSCOPE_API_KEY and an embedding model (LITELLM_TEST_DASHSCOPE_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwen_ai_platform_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWEN_AI_PLATFORM_API_KEY and an embedding model (LITELLM_TEST_QWEN_AI_PLATFORM_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwencloud_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWENCLOUD_API_KEY and an embedding model (LITELLM_TEST_QWENCLOUD_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::edenai_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_EDENAI_API_KEY and an embedding model (LITELLM_TEST_EDENAI_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::nvidia_nim_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_NVIDIA_NIM_API_KEY and an embedding model (LITELLM_TEST_NVIDIA_NIM_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::openrouter_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_OPENROUTER_API_KEY and an embedding model (LITELLM_TEST_OPENROUTER_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::ovhcloud_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_OVHCLOUD_API_KEY and an embedding model (LITELLM_TEST_OVHCLOUD_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::sambanova_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_SAMBANOVA_API_KEY and an embedding model (LITELLM_TEST_SAMBANOVA_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::volcengine_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_VOLCENGINE_API_KEY and an embedding model (LITELLM_TEST_VOLCENGINE_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::lambda_ai_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_LAMBDA_AI_API_KEY and a text completion model (LITELLM_TEST_LAMBDA_AI_COMPLETION_MODEL); also confirms the reference route {base}/completions is still served"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::meta_llama_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_META_LLAMA_API_KEY and a text completion model (LITELLM_TEST_META_LLAMA_COMPLETION_MODEL); also confirms the reference route {base}/completions is still served"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::nano_gpt_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_NANO_GPT_API_KEY and a text completion model (LITELLM_TEST_NANO_GPT_COMPLETION_MODEL); also confirms the reference route {base}/completions is still served"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::v0_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_V0_API_KEY and a text completion model (LITELLM_TEST_V0_COMPLETION_MODEL); also confirms the reference route {base}/completions is still served"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::wandb_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_WANDB_API_KEY and a text completion model (LITELLM_TEST_WANDB_COMPLETION_MODEL); also confirms the reference route {base}/completions is still served"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::llamafile_text_completion"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a llamafile server reachable on the public internet (LITELLM_TEST_LLAMAFILE_BASE, LITELLM_TEST_LLAMAFILE_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::xinference_image_generation"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an Xinference server with an image model reachable on the public internet (LITELLM_TEST_XINFERENCE_BASE, LITELLM_TEST_XINFERENCE_IMAGE_MODEL, optional LITELLM_TEST_XINFERENCE_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwen_ai_platform_rerank"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWEN_AI_PLATFORM_API_KEY and a rerank model (LITELLM_TEST_QWEN_AI_PLATFORM_RERANK_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwen_ai_platform_image_generation"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWEN_AI_PLATFORM_API_KEY and an image model (LITELLM_TEST_QWEN_AI_PLATFORM_IMAGE_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwen_ai_platform_video"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWEN_AI_PLATFORM_API_KEY and a video model (LITELLM_TEST_QWEN_AI_PLATFORM_VIDEO_MODEL); creates one billed task"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwencloud_rerank"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWENCLOUD_API_KEY and a rerank model (LITELLM_TEST_QWENCLOUD_RERANK_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwencloud_image_generation"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWENCLOUD_API_KEY and an image model (LITELLM_TEST_QWENCLOUD_IMAGE_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::qwencloud_video"
+group = "G20"
+owner = "aidenpan"
+reason = "needs LITELLM_TEST_QWENCLOUD_API_KEY and a video model (LITELLM_TEST_QWENCLOUD_VIDEO_MODEL); creates one billed task"
+waived_by = ""
+
+# Added 2026-12-07 for ruling 195 (lane endpoints-compat-b): Hugging Face feature-extraction embeddings. 1 row.
+
+[[debt]]
+test = "e2e::provider_families_live::huggingface_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Hugging Face token and a feature-extraction model (LITELLM_TEST_HUGGINGFACE_API_KEY, LITELLM_TEST_HUGGINGFACE_EMBEDDING_MODEL); also confirms the router accepts the model field beside inputs"
+waived_by = ""
+
+# [实现期回写 2026-12-07，plan-ledger-sync lane] P9 Task 56 Step 3 (audit 2026-12-07 P9, MISSING-DEBT-ROW): the P9 live cases that were
+# register-only until a case was written now have test_id!() cases (register section "Live debts added
+# 2026-12-07 for P9 Task 56 Step 3"): prompt sources x6 (G30), the Qdrant and Valkey semantic stores
+# (G31), the S3, GCS and Azure Blob object stores (G2, G3, G4), e2b and opensandbox (G32), Entra
+# managed agent identity x3 (G10) and the five real harness CLIs (G33): 21 cases, 343 in total (recounted
+# 2026-12-08; the 287 first written here missed 56 rows of the blocks above). The P9 agent bridge cases
+# are written in the 2026-12-08 block at the end.
+
+[[debt]]
+test = "infra_prompt_sources::live::gitlab_file_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs a GitLab prompt the test may read and its token (LITELLM_TEST_PROMPT_GITLAB_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_GITLAB_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_prompt_sources::live::bitbucket_file_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs a Bitbucket prompt the test may read and its token (LITELLM_TEST_PROMPT_BITBUCKET_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_BITBUCKET_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_prompt_sources::live::generic_api_prompt_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs a generic prompt management API prompt the test may read and its token (LITELLM_TEST_PROMPT_GENERIC_API_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_GENERIC_API_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_prompt_sources::live::langfuse_prompt_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs a Langfuse prompt the test may read and its token (LITELLM_TEST_PROMPT_LANGFUSE_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_LANGFUSE_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_prompt_sources::live::arize_phoenix_prompt_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs an Arize Phoenix prompt the test may read and its token (LITELLM_TEST_PROMPT_ARIZE_PHOENIX_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_ARIZE_PHOENIX_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_prompt_sources::live::humanloop_prompt_reads_as_a_template"
+group = "G30"
+owner = "aidenpan"
+reason = "needs a Humanloop prompt the test may read and its token (LITELLM_TEST_PROMPT_HUMANLOOP_CONFIG with the stored source configuration JSON, LITELLM_TEST_PROMPT_HUMANLOOP_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_cache_semantic::live::qdrant_store_ranks_isolates_and_flushes_on_a_real_server"
+group = "G31"
+owner = "aidenpan"
+reason = "needs a reachable Qdrant server (LITELLM_TEST_QDRANT_URL, optional LITELLM_TEST_QDRANT_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_cache_semantic::live::valkey_store_ranks_isolates_evicts_and_flushes_on_a_real_server"
+group = "G31"
+owner = "aidenpan"
+reason = "needs a reachable Valkey server (LITELLM_TEST_VALKEY_URL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_cache_object::live::s3_store_round_trips_and_flushes_one_team_on_a_real_bucket"
+group = "G2"
+owner = "aidenpan"
+reason = "needs an S3 or S3-compatible bucket and host AWS credentials (LITELLM_TEST_S3_ENDPOINT, LITELLM_TEST_S3_REGION, LITELLM_TEST_S3_BUCKET, optional LITELLM_TEST_S3_ROLE_ARN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_cache_object::live::gcs_store_round_trips_and_flushes_one_team_on_a_real_bucket"
+group = "G3"
+owner = "aidenpan"
+reason = "needs a GCS bucket and a service account or ADC with object read and write (LITELLM_TEST_GCS_BUCKET, optional LITELLM_TEST_GCS_SERVICE_ACCOUNT_JSON)"
+waived_by = ""
+
+[[debt]]
+test = "infra_cache_object::live::azure_blob_store_round_trips_and_flushes_one_team_on_a_real_container"
+group = "G4"
+owner = "aidenpan"
+reason = "needs an Azure Storage container and a principal with blob data access (LITELLM_TEST_AZURE_BLOB_ENDPOINT, LITELLM_TEST_AZURE_BLOB_CONTAINER, optional LITELLM_TEST_AZURE_TENANT_ID, _CLIENT_ID, _CLIENT_SECRET)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::hosted_live::e2b_runs_python_and_deletes_the_sandbox"
+group = "G32"
+owner = "aidenpan"
+reason = "needs an e2b account (LITELLM_TEST_E2B_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::hosted_live::opensandbox_runs_python_and_deletes_the_sandbox"
+group = "G32"
+owner = "aidenpan"
+reason = "needs a reachable opensandbox server and its key (LITELLM_TEST_OPENSANDBOX_API_BASE, LITELLM_TEST_OPENSANDBOX_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "app::agents::identity::live::an_application_token_of_the_registered_enterprise_application_is_accepted"
+group = "G10"
+owner = "aidenpan"
+reason = "needs a Microsoft Entra tenant, an app registration with an app role, its service principal and an application token (LITELLM_TEST_ENTRA_TENANT_ID, LITELLM_TEST_ENTRA_AGENT_AUDIENCE, _AGENT_CLIENT_ID, _AGENT_SERVICE_PRINCIPAL_ID, _AGENT_APP_ROLE, _AGENT_APP_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "app::agents::identity::live::a_delegated_token_of_a_verified_person_is_accepted"
+group = "G10"
+owner = "aidenpan"
+reason = "needs the Entra tenant and application above, a user and a delegated token with the required scope (LITELLM_TEST_ENTRA_AGENT_SCOPE, _AGENT_USER_OID, _AGENT_DELEGATED_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "app::agents::identity::live::a_native_agent_user_token_is_refused"
+group = "G10"
+owner = "aidenpan"
+reason = "needs the Entra tenant and application above and an Entra agent-user token (LITELLM_TEST_ENTRA_AGENT_USER_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::harness::live::claude_code_cli_completes_a_turn_through_the_gateway"
+group = "G33"
+owner = "aidenpan"
+reason = "needs the claude_code CLI installed and a gateway with a harness session key and a model group (LITELLM_TEST_HARNESS_BIN_DIR, LITELLM_TEST_HARNESS_GATEWAY_URL, LITELLM_TEST_HARNESS_SESSION_KEY, LITELLM_TEST_HARNESS_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::harness::live::codex_cli_completes_a_turn_through_the_gateway"
+group = "G33"
+owner = "aidenpan"
+reason = "needs the codex CLI installed and a gateway with a harness session key and a model group (LITELLM_TEST_HARNESS_BIN_DIR, LITELLM_TEST_HARNESS_GATEWAY_URL, LITELLM_TEST_HARNESS_SESSION_KEY, LITELLM_TEST_HARNESS_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::harness::live::opencode_cli_completes_a_turn_through_the_gateway"
+group = "G33"
+owner = "aidenpan"
+reason = "needs the opencode CLI installed and a gateway with a harness session key and a model group (LITELLM_TEST_HARNESS_BIN_DIR, LITELLM_TEST_HARNESS_GATEWAY_URL, LITELLM_TEST_HARNESS_SESSION_KEY, LITELLM_TEST_HARNESS_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::harness::live::pi_cli_completes_a_turn_through_the_gateway"
+group = "G33"
+owner = "aidenpan"
+reason = "needs the pi CLI installed and a gateway with a harness session key and a model group (LITELLM_TEST_HARNESS_BIN_DIR, LITELLM_TEST_HARNESS_GATEWAY_URL, LITELLM_TEST_HARNESS_SESSION_KEY, LITELLM_TEST_HARNESS_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "sandbox_runner::harness::live::deepagents_cli_completes_a_turn_through_the_gateway"
+group = "G33"
+owner = "aidenpan"
+reason = "needs the deepagents CLI installed and a gateway with a harness session key and a model group (LITELLM_TEST_HARNESS_BIN_DIR, LITELLM_TEST_HARNESS_GATEWAY_URL, LITELLM_TEST_HARNESS_SESSION_KEY, LITELLM_TEST_HARNESS_MODEL)"
+waived_by = ""
+
+# Lane provider-text-and-bing, 2026-12-08: [用户裁定 2026-12-08：ruling 223] anthropic_text and [协调方按推荐裁定 2026-12-08：ruling 220] bing_grounding (+2, 345 debts in this file).
+
+[[debt]]
+test = "e2e::provider_families_live::anthropic_text_complete"
+group = "G20"
+owner = "aidenpan"
+reason = "needs an Anthropic API key whose account still serves the legacy Text Completions API and a text model id (LITELLM_TEST_ANTHROPIC_API_KEY, LITELLM_TEST_ANTHROPIC_TEXT_MODEL); also confirms the answer carries no token counts"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::bing_grounding_search"
+group = "G20"
+owner = "aidenpan"
+reason = "needs a Microsoft Foundry project with a model deployment and a Grounding with Bing Search connection, and the project's Azure key (LITELLM_TEST_BING_GROUNDING_PROJECT_ENDPOINT, LITELLM_TEST_BING_GROUNDING_API_KEY, LITELLM_TEST_BING_GROUNDING_MODEL, LITELLM_TEST_BING_GROUNDING_CONNECTION_ID); also confirms Foundry takes max_output_tokens, max_tool_calls and parallel_tool_calls beside the bing_grounding tool and reports usage"
+waived_by = ""
+
+# Added 2026-12-08 (lane test-gaps; audit 2026-12-08 P9/P10 G3 and G4, plan P9 "live 与欠账" and P10 live
+# table): the live cases the plans named and nobody wrote, now test_id!() cases that skip without their
+# environment: decisions providers of the hosted-providers module (G34), A2A agents and the LangGraph,
+# Databricks agent and Bedrock AgentCore bridges (G35), the search vendors besides perplexity and xai
+# (G36), the RAG vector backends Bedrock Knowledge Bases, S3 Vectors, Gemini File Search and Vertex AI
+# RAG Engine (G37), the real LLM classifier and shadow judge (G38), the GitHub device flow and Copilot
+# seat exchange (G39) and the manual health check against a real upstream (G40): 38 cases, 381 in total before the merge with lane provider-text-and-bing (+2), 383 after.
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::openrouter_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs an OpenRouter key and a decisions model (LITELLM_TEST_DECISIONS_OPENROUTER_API_BASE, LITELLM_TEST_DECISIONS_OPENROUTER_API_KEY, LITELLM_TEST_DECISIONS_OPENROUTER_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::perplexity_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs a Perplexity key and a decisions model (LITELLM_TEST_DECISIONS_PERPLEXITY_API_BASE, LITELLM_TEST_DECISIONS_PERPLEXITY_API_KEY, LITELLM_TEST_DECISIONS_PERPLEXITY_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::databricks_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs a Databricks workspace, a token and ai_decide or a serving endpoint as the model (LITELLM_TEST_DECISIONS_DATABRICKS_API_BASE, LITELLM_TEST_DECISIONS_DATABRICKS_API_KEY, LITELLM_TEST_DECISIONS_DATABRICKS_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::hosted_vllm_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs a vLLM server that serves SystemOne decisions and its model (key optional) (LITELLM_TEST_DECISIONS_HOSTED_VLLM_API_BASE, LITELLM_TEST_DECISIONS_HOSTED_VLLM_MODEL; optional LITELLM_TEST_DECISIONS_HOSTED_VLLM_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::lm_studio_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs an LM Studio server that serves SystemOne decisions and its model (key optional) (LITELLM_TEST_DECISIONS_LM_STUDIO_API_BASE, LITELLM_TEST_DECISIONS_LM_STUDIO_MODEL; optional LITELLM_TEST_DECISIONS_LM_STUDIO_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::decisions_hosted_providers::live::azure_ai_answers_a_real_decision"
+group = "G34"
+owner = "aidenpan"
+reason = "needs an Azure AI Foundry resource with a Microsoft-Decision model and its key (LITELLM_TEST_DECISIONS_AZURE_AI_API_BASE, LITELLM_TEST_DECISIONS_AZURE_AI_API_KEY, LITELLM_TEST_DECISIONS_AZURE_AI_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_a2a::live::a2a_agent_card_and_message_send_answer_from_a_real_agent"
+group = "G35"
+owner = "aidenpan"
+reason = "needs a public A2A agent (LITELLM_TEST_A2A_AGENT_URL; optional LITELLM_TEST_A2A_AGENT_TOKEN)"
+waived_by = ""
+
+[[debt]]
+test = "infra_a2a::live::langgraph_bridge_answers_from_a_real_deployment"
+group = "G35"
+owner = "aidenpan"
+reason = "needs a LangGraph Platform deployment, its API key and an assistant (LITELLM_TEST_A2A_LANGGRAPH_URL, LITELLM_TEST_A2A_LANGGRAPH_API_KEY, LITELLM_TEST_A2A_LANGGRAPH_ASSISTANT_ID)"
+waived_by = ""
+
+[[debt]]
+test = "infra_a2a::live::databricks_agent_bridge_answers_from_a_real_serving_endpoint"
+group = "G35"
+owner = "aidenpan"
+reason = "needs a Databricks workspace, a personal access or OAuth M2M token and an agent serving endpoint (LITELLM_TEST_A2A_DATABRICKS_WORKSPACE_URL, LITELLM_TEST_A2A_DATABRICKS_TOKEN, LITELLM_TEST_A2A_DATABRICKS_ENDPOINT)"
+waived_by = ""
+
+[[debt]]
+test = "infra_a2a::live::agentcore_bridge_answers_from_a_real_runtime"
+group = "G35"
+owner = "aidenpan"
+reason = "needs a Bedrock AgentCore runtime and AWS keys of its region (LITELLM_TEST_A2A_AGENTCORE_RUNTIME_ARN, LITELLM_TEST_AWS_REGION, LITELLM_TEST_AWS_ACCESS_KEY_ID, LITELLM_TEST_AWS_SECRET_ACCESS_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::apiserpent_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a apiserpent search API key (LITELLM_TEST_SEARCH_APISERPENT_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::brave_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a brave search API key (LITELLM_TEST_SEARCH_BRAVE_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::dataforseo_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a DataForSEO account (LITELLM_TEST_SEARCH_DATAFORSEO_API_KEY, the base64 of login:password)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::deepseek_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a deepseek search API key (LITELLM_TEST_SEARCH_DEEPSEEK_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::duckduckgo_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs network access to the free DuckDuckGo Instant Answer API (network = true)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::exa_ai_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a exa_ai search API key (LITELLM_TEST_SEARCH_EXA_AI_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::fastcrw_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a fastcrw search API key (LITELLM_TEST_SEARCH_FASTCRW_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::firecrawl_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a firecrawl search API key (LITELLM_TEST_SEARCH_FIRECRAWL_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::google_pse_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a Programmable Search Engine key and engine id (LITELLM_TEST_SEARCH_GOOGLE_PSE_API_KEY, LITELLM_TEST_SEARCH_GOOGLE_PSE_CX); the vendor ends the API on 2027-01-01"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::linkup_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a linkup search API key (LITELLM_TEST_SEARCH_LINKUP_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::nimble_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a nimble search API key (LITELLM_TEST_SEARCH_NIMBLE_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::parallel_ai_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a parallel_ai search API key (LITELLM_TEST_SEARCH_PARALLEL_AI_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::searchapi_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a searchapi search API key (LITELLM_TEST_SEARCH_SEARCHAPI_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::searxng_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a SearXNG server with the JSON format enabled (LITELLM_TEST_SEARCH_SEARXNG_API_BASE; optional LITELLM_TEST_SEARCH_SEARXNG_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::serper_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a serper search API key (LITELLM_TEST_SEARCH_SERPER_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::tavily_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a tavily search API key (LITELLM_TEST_SEARCH_TAVILY_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::tinyfish_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a tinyfish search API key (LITELLM_TEST_SEARCH_TINYFISH_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::p5_s2c::live::you_com_answers_a_real_query_billed_as_one"
+group = "G36"
+owner = "aidenpan"
+reason = "needs a you_com search API key (LITELLM_TEST_SEARCH_YOU_COM_API_KEY)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::bedrock::vector_stores::live::knowledge_base_retrieve_answers_from_a_real_knowledge_base"
+group = "G37"
+owner = "aidenpan"
+reason = "needs a Bedrock Knowledge Base and AWS keys of its region (LITELLM_TEST_AWS_REGION, LITELLM_TEST_AWS_ACCESS_KEY_ID, LITELLM_TEST_AWS_SECRET_ACCESS_KEY, LITELLM_TEST_RAG_BEDROCK_KNOWLEDGE_BASE_ID)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::bedrock::vector_stores::live::s3_vectors_query_answers_from_a_real_index"
+group = "G37"
+owner = "aidenpan"
+reason = "needs an S3 Vectors bucket and index and AWS keys of its region (LITELLM_TEST_AWS_REGION, LITELLM_TEST_AWS_ACCESS_KEY_ID, LITELLM_TEST_AWS_SECRET_ACCESS_KEY, LITELLM_TEST_RAG_S3_VECTORS_BUCKET, LITELLM_TEST_RAG_S3_VECTORS_INDEX, LITELLM_TEST_RAG_S3_VECTORS_DIMENSION, LITELLM_TEST_RAG_S3_VECTORS_EMBEDDING_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::google::gemini_vector_stores::live::file_search_answers_from_a_real_file_search_store"
+group = "G37"
+owner = "aidenpan"
+reason = "needs a Gemini API key and a File Search store (LITELLM_TEST_GEMINI_API_KEY, LITELLM_TEST_RAG_GEMINI_STORE)"
+waived_by = ""
+
+[[debt]]
+test = "infra_providers::google::vertex_vector_stores::live::rag_engine_search_answers_from_a_real_corpus"
+group = "G37"
+owner = "aidenpan"
+reason = "needs a Vertex AI RAG Engine corpus and a service account (LITELLM_TEST_GCP_SA_JSON_PATH, LITELLM_TEST_VERTEX_PROJECT, LITELLM_TEST_VERTEX_LOCATION, LITELLM_TEST_RAG_VERTEX_CORPUS)"
+waived_by = ""
+
+[[debt]]
+test = "app::inference::smart_classifiers::live::llm_classifier_of_a_real_model_names_a_low_tier_for_a_lookup_and_a_high_one_for_a_proof"
+group = "G38"
+owner = "aidenpan"
+reason = "needs an OpenAI-compatible chat endpoint, its key and a model (LITELLM_TEST_SMART_CLASSIFIER_API_BASE, LITELLM_TEST_SMART_CLASSIFIER_API_KEY, LITELLM_TEST_SMART_CLASSIFIER_MODEL) that takes a json_schema response format"
+waived_by = ""
+
+[[debt]]
+test = "app::inference::smart_classifiers::live::capability_classifier_of_a_real_model_answers_a_verdict_the_parser_accepts"
+group = "G38"
+owner = "aidenpan"
+reason = "needs an OpenAI-compatible chat endpoint, its key and a model (LITELLM_TEST_SMART_CLASSIFIER_API_BASE, LITELLM_TEST_SMART_CLASSIFIER_API_KEY, LITELLM_TEST_SMART_CLASSIFIER_MODEL) that takes a json_schema response format"
+waived_by = ""
+
+[[debt]]
+test = "app::inference::smart_classifiers::live::shadow_judge_of_a_real_model_prefers_the_correct_answer_on_either_side"
+group = "G38"
+owner = "aidenpan"
+reason = "needs an OpenAI-compatible chat endpoint, its key and a model (LITELLM_TEST_SMART_CLASSIFIER_API_BASE, LITELLM_TEST_SMART_CLASSIFIER_API_KEY, LITELLM_TEST_SMART_CLASSIFIER_MODEL)"
+waived_by = ""
+
+[[debt]]
+test = "app::admin::provider_connections::live::github_device_flow_starts_for_real_and_polls_pending_before_the_code_is_entered"
+group = "G39"
+owner = "aidenpan"
+reason = "needs a GitHub OAuth app client id with the device flow enabled (LITELLM_TEST_GITHUB_DEVICE_CLIENT_ID)"
+waived_by = ""
+
+[[debt]]
+test = "app::admin::provider_connections::live::github_copilot_exchange_of_a_real_token_answers_by_the_accounts_seat"
+group = "G39"
+owner = "aidenpan"
+reason = "needs a GitHub OAuth token of a test account and whether it has a Copilot seat (LITELLM_TEST_GITHUB_OAUTH_TOKEN, LITELLM_TEST_GITHUB_HAS_COPILOT_SEAT = true or false)"
+waived_by = ""
+
+[[debt]]
+test = "app::jobs_p3::manual_check_against_a_real_upstream_is_healthy_and_billed_to_the_system_team"
+group = "G40"
+owner = "aidenpan"
+reason = "needs a real Ollama on a loopback or public address and a pulled model (LITELLM_TEST_OLLAMA_URL, LITELLM_TEST_OLLAMA_MODEL)"
+waived_by = ""
+
+# Added 2026-12-08 for audit F12 (register section "Live debts added 2026-12-08 for audit F12"): the strict-scan
+# skip rule follows skip ids through the file's forwarding helpers (run_cell, replay, run_grounding). These
+# recorded cells and bridge rows skip in local mode and fail in release and record mode while
+# tests/test_suite/fixtures/replay/ holds no recorded cell (only its README). Group G16 (recordings). 69 rows,
+# 452 in total.
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b6_thinking_to_reasoning"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b6/thinking_to_reasoning sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b6_encrypted_content_reasoning"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b6/encrypted_content_reasoning sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b7_choices_text"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b7a/choices_text sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b7_string_array_fans_out_in_order"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b7a/fan_out sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b8_thought_signature_not_produced"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b8b/thought_signature sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b8_usage_metadata"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b8b/usage_metadata sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "app::bridge::recorded_b6_b9::recorded_b9_outputs_from_target"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bridges/b9b/outputs sample (dst.json, expect.json, expect-lossy.json; P3 Task 40b recording batch, credentials of the bridge target)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::anthropic::msg_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/msg/non_stream cell (P3 Task 35 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::anthropic::msg_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/msg/stream cell (P3 Task 35 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::anthropic::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/chat/non_stream cell (P3 Task 35 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::anthropic::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/chat/stream cell (P3 Task 35 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::anthropic::ct_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/anthropic/ct/non_stream cell (P3 Task 35 recording batch, Anthropic credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/chat/non_stream cell (P3 Task 36 recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/chat/stream cell (P3 Task 36 recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::msg_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/msg/non_stream cell (P3 Task 36 recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::msg_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/msg/stream cell (P3 Task 36 recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::bedrock::ct_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/bedrock/ct/non_stream cell (P3 Task 36 recording batch, AWS credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/chat/non_stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/chat/stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::msg_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/msg/non_stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::msg_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/msg/stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::ct_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/ct/non_stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::emb_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/emb/non_stream cell (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::vertex::grounding_server_tool_counted"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/vertex_ai/chat/non_stream/grounding* samples (P3 Task 37 recording batch, a GCP service account with Vertex AI)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/chat/non_stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/chat/stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::msg_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/msg/non_stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::msg_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/msg/stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::ct_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/ct/non_stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::azure_ai::emb_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/azure_ai/emb/non_stream cell (P3 Task 38 recording batch, Azure AI Foundry credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::mistral::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/mistral/chat/non_stream cell (P3 Task 39 recording batch, Mistral credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::mistral::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/mistral/chat/stream cell (P3 Task 39 recording batch, Mistral credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::mistral::emb_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/mistral/emb/non_stream cell (P3 Task 39 recording batch, Mistral credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::mistral::chat_error_context_window"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/mistral/chat_error/non_stream cell (P3 Task 39 recording batch, Mistral credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/chat/non_stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/chat/stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::msg_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/msg/non_stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::msg_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/msg/stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::chat_cache_hit_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/chat_cache/non_stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::deepseek::chat_cache_hit_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/deepseek/chat_cache/stream cell (P3 Task 39 recording batch, DeepSeek credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/chat/non_stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/chat/stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::resp_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/resp/non_stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::resp_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/resp/stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::chat_tool_call_finish_reason"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/chat_tool_call/non_stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::chat_reasoning_usage_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/chat_reasoning/non_stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::chat_reasoning_usage_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/chat_reasoning/stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::xai::resp_reasoning_usage"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/xai/resp_reasoning/non_stream cell (P3 Task 39 recording batch, xAI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat/non_stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat/stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_response_format_fake_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat_response_format/stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_response_format_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat_response_format/non_stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_reasoning_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat_reasoning/non_stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::groq::chat_reasoning_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/groq/chat_reasoning/stream cell (P3 Task 39 recording batch, Groq credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/chat/non_stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/chat/stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::tc_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/tc/non_stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::tc_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/tc/stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::emb_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/emb/non_stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::chat_response_format_tools"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/chat_response_format/non_stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::fireworks_ai::chat_debug_fields_stripped"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/fireworks_ai/chat_debug/non_stream cell (P3 Task 39 recording batch, Fireworks AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::chat_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/chat/non_stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::chat_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/chat/stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::tc_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/tc/non_stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::tc_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/tc/stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::emb_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/emb/non_stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::chat_reasoning_non_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/chat_reasoning/non_stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::chat_reasoning_stream"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/chat_reasoning/stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+[[debt]]
+test = "e2e::recorded::compat::together_ai::chat_error_context_window"
+group = "G16"
+owner = "aidenpan"
+reason = "needs the recorded replay/together_ai/chat_error/non_stream cell (P3 Task 39 recording batch, Together AI credentials)"
+waived_by = ""
+
+# Added 2026-12-11 for the P9 Task 26 live skill roundtrip (lane gap-plan-tests-b, register section "Live debt
+# added 2026-12-11 for the P9 skill roundtrip"). Group G41. 1 row, 453 in total.
+
+[[debt]]
+test = "app::platform::skills_injection::live::real_anthropic_skill_roundtrip"
+group = "G41"
+owner = "aidenpan"
+reason = "needs a gateway with [code_exec] skills on, a [sandbox_client] runner with a code_exec backend, an Anthropic deployment and a stored skill with files (LITELLM_TEST_SKILLS_GATEWAY_URL, LITELLM_TEST_SKILLS_API_KEY, LITELLM_TEST_SKILLS_SKILL_ID, LITELLM_TEST_SKILLS_MODEL)"
+waived_by = ""
+
+# Added 2026-12-11 for [用户裁定 2026-12-11：ruling 253] (lane gap-drivers): the guardrail driver
+# sub-features built against the Python reference (prompt_security files and images, xecguard
+# grounding, hiddenlayer token refresh, straiker detect mode) whose vendor facts only a real
+# account can confirm. Group G26 (guardrail vendors). 4 rows, 457 in total (453 after the G41 row above).
+
+[[debt]]
+test = "infra_guardrails::saas_s2::live::prompt_security_file_sanitization_roundtrip"
+group = "G26"
+owner = "aidenpan"
+reason = "needs a Prompt Security account (LITELLM_TEST_PROMPT_SECURITY_*): the sanitizeFile job states, the metadata actions and the polling pace are from the reference only"
+waived_by = ""
+
+[[debt]]
+test = "infra_guardrails::saas_s2::live::xecguard_grounding_roundtrip"
+group = "G26"
+owner = "aidenpan"
+reason = "needs a XecGuard service token (LITELLM_TEST_XECGUARD_API_KEY): whether /xecguard/v1/grounding answers decision as the scan does is from the reference only"
+waived_by = ""
+
+[[debt]]
+test = "infra_guardrails::saas_s3::live::straiker_detect_mode_roundtrip"
+group = "G26"
+owner = "aidenpan"
+reason = "needs a Straiker v1 tenant with an email control in detect mode (LITELLM_TEST_STRAIKER_API_KEY): whether the webhook answer names fired controls in controls is from the reference only"
+waived_by = ""
+
+[[debt]]
+test = "app::guardrails::runner::live::hiddenlayer_client_credentials_roundtrip"
+group = "G26"
+owner = "aidenpan"
+reason = "needs a HiddenLayer SaaS client (LITELLM_TEST_HIDDENLAYER_*): the token endpoint, expires_in and the token lifetime are from the reference only"
+waived_by = ""
+
+# Added 2026-12-12 (verify-1212): the Keycloak browser journey of the MCP aggregate authorization,
+# written by gap-plan-tests-a (85faa2c1cd9) and skipped without Keycloak in the full suite of
+# verify-1212 (skipped1.tsv) but not transcribed here. Group G9 (Keycloak). 1 row, 458 in total.
+
+[[debt]]
+test = "http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth"
+group = "G9"
+owner = "aidenpan"
+reason = "needs Keycloak 26 with JDK 21 and its master realm admin (LITELLM_TEST_KEYCLOAK_URL, _ADMIN_USER, _ADMIN_PASSWORD) and the Playwright browser"
 waived_by = ""

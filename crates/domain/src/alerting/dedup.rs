@@ -66,7 +66,10 @@ pub fn dedup_window(t: AlertType) -> DedupWindow {
         | AlertType::LicenseOverLimit
         | AlertType::LicenseLapsed
         | AlertType::LicenseFeatureBlocked
-        | AlertType::LicenseUsageDrift => DedupWindow::PerDay,
+        | AlertType::LicenseUsageDrift
+        | AlertType::CelExpressionRefused
+        | AlertType::McpServerCredentialRejected
+        | AlertType::SandboxRunnerUnavailable => DedupWindow::PerDay,
         AlertType::FailedTrackingSpend
         | AlertType::IntegrationMisconfigured
         | AlertType::IntegrationStalled
@@ -79,7 +82,10 @@ pub fn dedup_window(t: AlertType) -> DedupWindow {
         | AlertType::KekRotationBlocked
         | AlertType::UncertainBacklog
         | AlertType::OpsAlertChannelDown
-        | AlertType::AppendedSpecAttestationBreached => DedupWindow::PerHour,
+        | AlertType::AppendedSpecAttestationBreached
+        | AlertType::RateLimitCompensationFailed
+        | AlertType::RatelimitDegraded
+        | AlertType::ContractOverage => DedupWindow::PerHour,
         AlertType::CooldownDeployment
         | AlertType::NewModelAdded
         | AlertType::NewVirtualKeyCreated

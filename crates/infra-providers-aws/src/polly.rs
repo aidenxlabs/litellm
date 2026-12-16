@@ -32,11 +32,17 @@ use serde_json::{Map, Value, json};
 use crate::bound::fail;
 use crate::s3::require_sigv4;
 use crate::transport::{Attempt, Host, Wire};
-use crate::{
-    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PROVEN_ZERO, check_params, malformed, refused,
-};
+use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, check_params, malformed, refused};
 
 pub const PROVIDER_ID: &str = "aws_polly";
+/// Statuses SynthesizeSpeech documents as rejections before execution, so not billed (user ruling
+/// 260, 2026-12-12). Source read 2026-12-12:
+/// https://docs.aws.amazon.com/polly/latest/APIReference/API_SynthesizeSpeech.html "InvalidSsmlException
+/// The SSML you provided is invalid. ... HTTP Status Code: 400"; "InvalidSampleRateException The
+/// specified sample rate is not valid. HTTP Status Code: 400"; "LexiconNotFoundException Amazon
+/// Polly can't find the specified lexicon. ... HTTP Status Code: 404". The page gives no 403 or
+/// 429, so Bedrock's are not borrowed (fail closed).
+const PROVEN_ZERO: [u16; 2] = [400, 404];
 const SERVICE: &str = "polly";
 const PATH: &str = "v1/speech";
 const JSON: &str = "application/json";

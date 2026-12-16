@@ -44,6 +44,7 @@ use litellm_ports::limits::{
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::{TestRedis, kill_client};
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use redis::aio::MultiplexedConnection;
 use rust_decimal::Decimal;
@@ -561,7 +562,7 @@ async fn d_t4() {
         let op = l.repo.admit(batch).await.unwrap().ops[0].clone();
         let lease = l
             .repo
-            .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+            .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -770,7 +771,16 @@ async fn d_c3() {
     let taken = tokio::time::Instant::now();
     assert!(granted(limiter.admit(&crashed).await.unwrap())[0].permit);
 
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    wait::holds_for(
+        "the unrenewed permit staying inside its TTL",
+        Duration::from_secs(2),
+        || {
+            let mut conn = raw.clone();
+            let conc = &keys.conc;
+            async move { exists(&mut conn, conc).await }
+        },
+    )
+    .await;
     assert!(taken.elapsed() < ttl);
     assert_eq!(
         rejected_kind(&limiter.admit(&next).await.unwrap()),
@@ -778,7 +788,16 @@ async fn d_c3() {
         "the permit vanished before its TTL"
     );
 
-    tokio::time::sleep((ttl + Duration::from_millis(300)).saturating_sub(taken.elapsed())).await;
+    wait::until(
+        "the abandoned permit to expire by its TTL",
+        (ttl + Duration::from_millis(300)).saturating_sub(taken.elapsed()),
+        || {
+            let mut conn = raw.clone();
+            let conc = &keys.conc;
+            async move { !exists(&mut conn, conc).await }
+        },
+    )
+    .await;
     assert!(
         !exists(&mut raw, &keys.conc).await,
         "the abandoned permit outlived its TTL"
@@ -826,7 +845,11 @@ async fn d_z1() {
         );
         if kind != LimitKind::Concurrency {
             let degraded = request(vec![scope_req(key_scope(id), limits, 1, false)]);
-            assert_eq!(local.admit(&degraded), expected, "degraded {id}");
+            assert_eq!(
+                local.admit(&degraded, jiff::Timestamp::now()),
+                expected,
+                "degraded {id}"
+            );
         }
     }
 }
@@ -851,10 +874,10 @@ async fn d_r1() {
     let local = LocalLimiter::new(instances);
     let admitted = |n: usize| {
         for _ in 0..n {
-            granted(local.admit(&one()));
+            granted(local.admit(&one(), jiff::Timestamp::now()));
         }
         assert_eq!(
-            rejected_kind(&local.admit(&one())),
+            rejected_kind(&local.admit(&one(), jiff::Timestamp::now())),
             Some(LimitKind::Requests)
         );
     };

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sandbox_profiles (id, name, backend, max_session_seconds, max_turn_seconds)\n             VALUES ($1, 'unpriced', 'docker', 60, 30)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "404ef1ad819ecefffdf75d92217b397be19f1c4ef04dfcb2017185eb6412df3c"
+}

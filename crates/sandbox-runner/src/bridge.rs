@@ -53,7 +53,10 @@ async fn read_frame<R: AsyncBufRead + Unpin>(
 ) -> Result<Option<Vec<u8>>, FrameError> {
     let mut frame = Vec::new();
     loop {
-        let available = reader.fill_buf().await.map_err(|_| FrameError::Io)?;
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| crate::cause::transient("sandbox_bridge", &e, FrameError::Io))?;
         if available.is_empty() {
             return Ok(None);
         }
@@ -166,8 +169,11 @@ impl StdioBridge {
         writer
             .write_all(&line)
             .await
-            .map_err(|_| BridgeError::ProcessGone)?;
-        writer.flush().await.map_err(|_| BridgeError::ProcessGone)
+            .map_err(|e| crate::cause::transient("sandbox_bridge", &e, BridgeError::ProcessGone))?;
+        writer
+            .flush()
+            .await
+            .map_err(|e| crate::cause::transient("sandbox_bridge", &e, BridgeError::ProcessGone))
     }
 
     async fn call(&self, message: &Value, key: String) -> Result<Value, BridgeError> {

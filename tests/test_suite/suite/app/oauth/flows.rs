@@ -22,7 +22,7 @@ use super::support::{REDIRECT, Resources, Rig, Teams, rig, scopes_of, shared_key
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
-async fn register(rig: &Rig) -> String {
+pub(super) async fn register(rig: &Rig) -> String {
     rig.registration
         .register(RegistrationRequest {
             redirect_uris: vec![REDIRECT.to_owned()],
@@ -35,7 +35,7 @@ async fn register(rig: &Rig) -> String {
         .to_string()
 }
 
-fn request(client: &str) -> AuthorizeRequest {
+pub(super) fn request(client: &str) -> AuthorizeRequest {
     AuthorizeRequest {
         response_type: Some("code".to_owned()),
         client_id: Some(client.to_owned()),
@@ -200,6 +200,35 @@ async fn unauthenticated_user_is_sent_to_login() {
         Ok(AuthorizeStep::NeedsLogin)
     ));
     assert_eq!(rig.flows.holds(FlowKind::OAuthFlow), 0);
+}
+
+#[tokio::test]
+async fn a_flow_store_outage_is_temporarily_unavailable_and_logs_its_cause_once() {
+    let rig = rig();
+    let client = register(&rig).await;
+    rig.flows.fail_all();
+    let logs = litellm_test_suite::spans::LogCapture::install();
+    let outcome = rig
+        .authorize
+        .start(request(&client), Some(UserId::new(Ulid::new())))
+        .await;
+    let Err(AuthorizeFailure::Redirect(to)) = outcome else {
+        panic!("a store outage goes back to the client as an error");
+    };
+    assert!(to.contains("error=temporarily_unavailable"), "{to}");
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("failure_cause"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("WARN"), "{}", lines[0]);
+    assert!(lines[0].contains("oauth"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("session store unavailable"),
+        "{}",
+        lines[0]
+    );
 }
 
 #[tokio::test]
@@ -423,7 +452,7 @@ async fn upstream_state_is_a_flow_bound_single_use_handle() {
         rig.authorize
             .upstream_callback(
                 &handle,
-                user,
+                Some(user),
                 UpstreamResult::Code {
                     code: "c",
                     state: "forged",
@@ -441,10 +470,31 @@ async fn upstream_state_is_a_flow_bound_single_use_handle() {
             .await
             .is_err()
     );
+    // Another user's session cannot complete this flow's callback, and leaves the state.
+    let mallory = UserId::new(Ulid::new());
+    assert_eq!(
+        rig.authorize
+            .upstream_callback(
+                &handle,
+                Some(mallory),
+                UpstreamResult::Code {
+                    code: "c",
+                    state: &state,
+                    issuer: Some("i"),
+                },
+            )
+            .await
+            .unwrap_err()
+            .kind,
+        OAuthErrorKind::AccessDenied
+    );
+    assert!(rig.upstream.completed.lock().unwrap().is_empty());
+    // The cross-site redirect carries no session cookie: the flow handle alone binds the callback
+    // to the flow, which runs for the user it stores.
     rig.authorize
         .upstream_callback(
             &handle,
-            user,
+            None,
             UpstreamResult::Code {
                 code: "c",
                 state: &state,
@@ -459,7 +509,7 @@ async fn upstream_state_is_a_flow_bound_single_use_handle() {
         rig.authorize
             .upstream_callback(
                 &handle,
-                user,
+                Some(user),
                 UpstreamResult::Code {
                     code: "c",
                     state: &state,
@@ -714,6 +764,41 @@ async fn device_flow_polling_slow_down_approval_and_single_redemption() {
 }
 
 #[tokio::test]
+async fn device_start_omits_the_code_filled_link_unless_the_deployment_turns_it_on() {
+    let rig = rig();
+    let client = register(&rig).await;
+    let start = device(&rig).start(&client, None).await.unwrap();
+    assert_eq!(start.verification_uri_complete, None);
+
+    let on = std::sync::Arc::new(
+        (*rig.cfg)
+            .clone()
+            .with_device_verification_uri_complete(true),
+    );
+    let service = DeviceService::new(
+        std::sync::Arc::clone(&rig.registration),
+        rig.flows.clone(),
+        std::sync::Arc::clone(&rig.grants),
+        Teams(Vec::new()),
+        shared_keys(),
+        std::sync::Arc::new(litellm_app::OsSecretRng),
+        std::sync::Arc::new(rig.clock.clone()),
+        on,
+    );
+    let start = service.start(&client, None).await.unwrap();
+    let complete = start.verification_uri_complete.expect("configured on");
+    let parsed = Url::parse(&complete).unwrap();
+    assert!(complete.starts_with(&start.verification_uri), "{complete}");
+    assert_eq!(
+        parsed
+            .query_pairs()
+            .find(|(name, _)| name == "user_code")
+            .map(|(_, value)| value.into_owned()),
+        Some(start.user_code)
+    );
+}
+
+#[tokio::test]
 async fn device_denial_and_expiry_and_scope_rules() {
     let rig = rig();
     let client = register(&rig).await;
@@ -960,7 +1045,7 @@ async fn auth_code_and_state_never_in_logs_spans_or_debug() {
         .authorize
         .upstream_callback(
             &handle,
-            user,
+            Some(user),
             UpstreamResult::Code {
                 code: "upstream-code-secret",
                 state: "forged-state-secret",
@@ -972,7 +1057,7 @@ async fn auth_code_and_state_never_in_logs_spans_or_debug() {
     rig.authorize
         .upstream_callback(
             &handle,
-            user,
+            Some(user),
             UpstreamResult::Code {
                 code: "upstream-code-secret",
                 state: &upstream_state,

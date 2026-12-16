@@ -300,11 +300,15 @@ fn rss_items_need_a_title_and_a_link_and_decode_cdata_entities_dates_and_tags() 
         posts[1].date, "garbled",
         "an unreadable date is kept as it is"
     );
-    assert!(
-        parse_rss("<rss></rss>").is_err(),
+    assert_eq!(
+        parse_rss("<rss></rss>").err(),
+        Some("the feed has no channel"),
         "a feed without a channel is refused"
     );
-    assert!(parse_rss("not xml at all").is_err());
+    assert_eq!(
+        parse_rss("not xml at all").err(),
+        Some("the feed has no channel")
+    );
     let many = format!(
         "<rss><channel>{}</channel></rss>",
         "<item><title>t</title><link>https://x.example</link></item>".repeat(80)
@@ -444,7 +448,7 @@ async fn blog_posts_are_fetched_once_per_window_and_a_failure_falls_back_to_the_
     let (feed, calls) = FakeDocument::answering(RSS);
     let app = catalog(&rig, Some(feed), None, Duration::from_millis(1));
     get(&app, "/public/litellm_blog_posts").await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await; // scenario sleep: outlasts the 1 ms cache window so the next read is past it
     get(&app, "/public/litellm_blog_posts").await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let offline = catalog(&rig, None, None, BLOG_POSTS_TTL);
@@ -508,8 +512,14 @@ async fn remote_documents_go_through_the_url_policy() {
         )
     };
     // Only https without userinfo is a source.
-    assert!(at("http://docs.example.test/rss.xml").is_err());
-    assert!(at("https://user:secret@docs.example.test/rss.xml").is_err());
+    let refused = Some(RemoteDocumentError(
+        "the url must be https without userinfo".to_owned(),
+    ));
+    assert_eq!(at("http://docs.example.test/rss.xml").err(), refused);
+    assert_eq!(
+        at("https://user:secret@docs.example.test/rss.xml").err(),
+        refused
+    );
     // A private or loopback address is refused by the policy before any connection is made.
     for url in [
         "https://127.0.0.1:9/presets.json",

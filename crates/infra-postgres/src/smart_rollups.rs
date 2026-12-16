@@ -56,7 +56,54 @@ fn corrupt(column: &'static str) -> RollupStoreError {
 /// The settled facts of the turn that only the `spend_events` row has.
 struct Settled {
     decision: RoutingDecision,
+    baseline: Option<Decimal>,
     saved: Option<Decimal>,
+}
+
+/// What a turn's saving adds to a rollup row: the saving to `saved_cost`, and when it is
+/// estimated (both savings columns set) one estimated turn with its actual side and saving. A turn
+/// without an estimate adds nothing, never a zero saving to the estimated cohort.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Contribution {
+    saved: Decimal,
+    estimated_turns: i32,
+    estimated_actual: Decimal,
+    estimated_saved: Decimal,
+}
+
+impl Contribution {
+    pub(crate) fn of(baseline: Option<Decimal>, saved: Option<Decimal>) -> Contribution {
+        match (baseline, saved) {
+            (Some(baseline), Some(saved)) => Contribution {
+                saved,
+                estimated_turns: 1,
+                estimated_actual: baseline - saved,
+                estimated_saved: saved,
+            },
+            (_, saved) => Contribution {
+                saved: saved.unwrap_or(Decimal::ZERO),
+                ..Contribution::default()
+            },
+        }
+    }
+
+    fn plus(self, other: Contribution) -> Contribution {
+        Contribution {
+            saved: self.saved + other.saved,
+            estimated_turns: self.estimated_turns + other.estimated_turns,
+            estimated_actual: self.estimated_actual + other.estimated_actual,
+            estimated_saved: self.estimated_saved + other.estimated_saved,
+        }
+    }
+
+    fn minus(self, other: Contribution) -> Contribution {
+        Contribution {
+            saved: self.saved - other.saved,
+            estimated_turns: self.estimated_turns - other.estimated_turns,
+            estimated_actual: self.estimated_actual - other.estimated_actual,
+            estimated_saved: self.estimated_saved - other.estimated_saved,
+        }
+    }
 }
 
 /// One session rollup row: the cache bookkeeping and the sums.
@@ -82,6 +129,10 @@ struct Session {
     total_tokens: i64,
     cost: Decimal,
     saved_cost: Decimal,
+    estimated_turns: i32,
+    estimated_actual_cost: Decimal,
+    estimated_saved_cost: Decimal,
+    estimated_baseline_models: Value,
     classifier_cost: Decimal,
     classifier_cost_recorded_turns: i32,
     tier_turns: Value,
@@ -176,7 +227,16 @@ impl Session {
         self.models = clocks_json(&next.models);
         self.total_tokens += i64::try_from(turn.total_tokens).unwrap_or(i64::MAX);
         self.cost += turn.cost;
-        self.saved_cost += settled.saved.unwrap_or(Decimal::ZERO);
+        let saving = Contribution::of(settled.baseline, settled.saved);
+        self.saved_cost += saving.saved;
+        self.estimated_turns += saving.estimated_turns;
+        self.estimated_actual_cost += saving.estimated_actual;
+        self.estimated_saved_cost += saving.estimated_saved;
+        if saving.estimated_turns > 0
+            && let Some(model) = &settled.decision.savings_baseline_model
+        {
+            self.estimated_baseline_models = bump(&self.estimated_baseline_models, model);
+        }
         if let Some(cost) = settled.decision.classifier_cost {
             self.classifier_cost += cost.amount();
             self.classifier_cost_recorded_turns += 1;
@@ -195,9 +255,10 @@ async fn settled(
     turn: &RollupTurn,
 ) -> Result<Option<Settled>, RollupStoreError> {
     let row = sqlx::query!(
-        "SELECT routing_decision, saved_spend FROM spend_events
+        "SELECT routing_decision, baseline_cost, saved_spend FROM spend_events
          WHERE event_id = $1
-           AND event_at = timestamptz 'epoch' + $2::bigint * interval '1 microsecond'",
+           AND event_at = timestamptz 'epoch' + $2::bigint * interval '1 microsecond'
+         FOR SHARE",
         to_uuid(turn.event_id.ulid()),
         ts_to_micros(turn.event_at),
     )
@@ -220,6 +281,7 @@ async fn settled(
     }
     Ok(Some(Settled {
         decision,
+        baseline: row.as_ref().and_then(|row| row.baseline_cost),
         saved: row.and_then(|row| row.saved_spend),
     }))
 }
@@ -262,8 +324,9 @@ async fn fold_session(
                   last_group, models, turns, unordered_turns, covered_turns, cache_hits,
                   same_turns, same_hits, first_visit_turns, first_visit_hits, return_turns,
                   return_hits, return_expired_misses, return_within_ttl_misses, ttl_5m_turns,
-                  ttl_1h_turns, total_tokens, cost, saved_cost, classifier_cost,
-                  classifier_cost_recorded_turns, tier_turns, baseline_models
+                  ttl_1h_turns, total_tokens, cost, saved_cost, estimated_turns,
+                  estimated_actual_cost, estimated_saved_cost, estimated_baseline_models,
+                  classifier_cost, classifier_cost_recorded_turns, tier_turns, baseline_models
            FROM smart_router_session_rollups
            WHERE router_group_id = $1 AND principal_kind = $2 AND principal_id = $3
              AND session_hash = $4
@@ -298,6 +361,10 @@ async fn fold_session(
         total_tokens: row.total_tokens,
         cost: row.cost,
         saved_cost: row.saved_cost,
+        estimated_turns: row.estimated_turns,
+        estimated_actual_cost: row.estimated_actual_cost,
+        estimated_saved_cost: row.estimated_saved_cost,
+        estimated_baseline_models: row.estimated_baseline_models,
         classifier_cost: row.classifier_cost,
         classifier_cost_recorded_turns: row.classifier_cost_recorded_turns,
         tier_turns: row.tier_turns,
@@ -314,7 +381,8 @@ async fn fold_session(
            return_expired_misses = $19, return_within_ttl_misses = $20, ttl_5m_turns = $21,
            ttl_1h_turns = $22, total_tokens = $23, cost = $24, saved_cost = $25,
            classifier_cost = $26, classifier_cost_recorded_turns = $27, tier_turns = $28,
-           baseline_models = $29
+           baseline_models = $29, estimated_turns = $30, estimated_actual_cost = $31,
+           estimated_saved_cost = $32, estimated_baseline_models = $33
          WHERE router_group_id = $1 AND principal_kind = $2 AND principal_id = $3
            AND session_hash = $4",
         group,
@@ -346,6 +414,10 @@ async fn fold_session(
         session.classifier_cost_recorded_turns,
         session.tier_turns,
         session.baseline_models,
+        session.estimated_turns,
+        session.estimated_actual_cost,
+        session.estimated_saved_cost,
+        session.estimated_baseline_models,
     )
     .execute(&mut *conn)
     .await
@@ -360,12 +432,14 @@ async fn fold_daily(
     settled: &Settled,
 ) -> Result<(), RollupStoreError> {
     let classifier = settled.decision.classifier_cost.map(|cost| cost.amount());
+    let saving = Contribution::of(settled.baseline, settled.saved);
     sqlx::query!(
         "INSERT INTO smart_router_daily_rollups
            (day, principal_id, user_id, router_group_id, org_id, router_type, turns, total_tokens,
-            token_recorded_turns, cost, saved_cost, classifier_cost, classifier_cost_recorded_turns)
+            token_recorded_turns, cost, saved_cost, classifier_cost, classifier_cost_recorded_turns,
+            estimated_turns, estimated_actual_cost, estimated_saved_cost)
          VALUES (((timestamptz 'epoch' + $1::bigint * interval '1 microsecond') AT TIME ZONE 'UTC')::date,
-                 $2, $3, $4, $5, $6, 1, $7, $8, $9, $10, $11, $12)
+                 $2, $3, $4, $5, $6, 1, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (day, principal_id, user_id, router_group_id) DO UPDATE SET
            turns = smart_router_daily_rollups.turns + 1,
            total_tokens = smart_router_daily_rollups.total_tokens + EXCLUDED.total_tokens,
@@ -375,7 +449,12 @@ async fn fold_daily(
            saved_cost = smart_router_daily_rollups.saved_cost + EXCLUDED.saved_cost,
            classifier_cost = smart_router_daily_rollups.classifier_cost + EXCLUDED.classifier_cost,
            classifier_cost_recorded_turns = smart_router_daily_rollups.classifier_cost_recorded_turns
-                                            + EXCLUDED.classifier_cost_recorded_turns",
+                                            + EXCLUDED.classifier_cost_recorded_turns,
+           estimated_turns = smart_router_daily_rollups.estimated_turns + EXCLUDED.estimated_turns,
+           estimated_actual_cost = smart_router_daily_rollups.estimated_actual_cost
+                                   + EXCLUDED.estimated_actual_cost,
+           estimated_saved_cost = smart_router_daily_rollups.estimated_saved_cost
+                                  + EXCLUDED.estimated_saved_cost",
         ts_to_micros(turn.event_at),
         key,
         turn.user.map(|user| to_uuid(user.ulid())),
@@ -385,13 +464,146 @@ async fn fold_daily(
         i64::try_from(turn.total_tokens).unwrap_or(i64::MAX),
         i32::from(turn.total_tokens > 0),
         turn.cost,
-        settled.saved.unwrap_or(Decimal::ZERO),
+        saving.saved,
         classifier.unwrap_or(Decimal::ZERO),
         i32::from(classifier.is_some()),
+        saving.estimated_turns,
+        saving.estimated_actual,
+        saving.estimated_saved,
     )
     .execute(conn)
     .await
     .map_err(db)?;
+    Ok(())
+}
+
+/// A folded turn whose saving changed after it was folded (design §8.24.7, a late baseline): its
+/// rows and the saving it was folded with (`before`) and has now (`after`).
+#[derive(Debug, Clone)]
+pub(crate) struct SavingsCorrection {
+    pub(crate) router_group: Uuid,
+    pub(crate) key: Option<Uuid>,
+    pub(crate) user: Option<Uuid>,
+    /// The session the turn was folded into, `None` when it was folded into the daily row only.
+    pub(crate) session_hash: Option<String>,
+    pub(crate) event_micros: i64,
+    pub(crate) baseline_model: Option<String>,
+    pub(crate) before: Contribution,
+    pub(crate) after: Contribution,
+}
+
+const DAY_MICROS: i64 = 86_400 * 1_000_000;
+
+/// The difference a set of corrections makes to one row, and to its baseline-model counts.
+#[derive(Default)]
+struct RowDelta {
+    saving: Contribution,
+    models: BTreeMap<String, i64>,
+}
+
+impl RowDelta {
+    fn add(&mut self, correction: &SavingsCorrection) {
+        let delta = correction.after.minus(correction.before);
+        self.saving = self.saving.plus(delta);
+        if let Some(model) = &correction.baseline_model
+            && delta.estimated_turns != 0
+        {
+            *self.models.entry(model.clone()).or_default() += i64::from(delta.estimated_turns);
+        }
+    }
+}
+
+/// Adds the corrections to the session rows (of the key and of the user) and the daily rows the
+/// turns were folded into, in the caller's transaction: rows in key order, every session row
+/// before any daily row, the order the fold takes its locks in. A row that was never written (a
+/// turn without a session, a key or a user) is not created.
+pub(crate) async fn correct_folded(
+    conn: &mut PgConnection,
+    corrections: &[SavingsCorrection],
+) -> Result<(), RollupStoreError> {
+    let mut sessions: BTreeMap<(Uuid, &'static str, Uuid, String), RowDelta> = BTreeMap::new();
+    let mut days: BTreeMap<(i64, Uuid, Option<Uuid>, Uuid), RowDelta> = BTreeMap::new();
+    for correction in corrections {
+        if let Some(session) = &correction.session_hash {
+            let principals = [("api_key", correction.key), ("user", correction.user)];
+            for (kind, principal) in principals {
+                if let Some(principal) = principal {
+                    sessions
+                        .entry((correction.router_group, kind, principal, session.clone()))
+                        .or_default()
+                        .add(correction);
+                }
+            }
+        }
+        if let Some(key) = correction.key {
+            let day = correction.event_micros.div_euclid(DAY_MICROS);
+            days.entry((day, key, correction.user, correction.router_group))
+                .or_default()
+                .add(correction);
+        }
+    }
+    for ((group, kind, principal, session), delta) in &sessions {
+        let models = Value::Object(
+            delta
+                .models
+                .iter()
+                .map(|(model, turns)| (model.clone(), json!(turns)))
+                .collect::<Map<String, Value>>(),
+        );
+        sqlx::query!(
+            "UPDATE smart_router_session_rollups SET
+               saved_cost = saved_cost + $5,
+               estimated_turns = estimated_turns + $6,
+               estimated_actual_cost = estimated_actual_cost + $7,
+               estimated_saved_cost = estimated_saved_cost + $8,
+               estimated_baseline_models = (
+                 SELECT COALESCE(jsonb_object_agg(counts.model, counts.turns), '{}'::jsonb)
+                 FROM (SELECT combined.model, sum(combined.turns)::bigint AS turns
+                       FROM (SELECT key AS model, value::bigint AS turns
+                               FROM jsonb_each_text(estimated_baseline_models)
+                             UNION ALL
+                             SELECT key, value::bigint FROM jsonb_each_text($9::jsonb)) combined
+                       GROUP BY combined.model
+                       HAVING sum(combined.turns) > 0) counts)
+             WHERE router_group_id = $1 AND principal_kind = $2 AND principal_id = $3
+               AND session_hash = $4",
+            *group,
+            *kind,
+            *principal,
+            session.as_str(),
+            delta.saving.saved,
+            delta.saving.estimated_turns,
+            delta.saving.estimated_actual,
+            delta.saving.estimated_saved,
+            models,
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    }
+    for ((day, key, user, group), delta) in &days {
+        sqlx::query!(
+            "UPDATE smart_router_daily_rollups SET
+               saved_cost = saved_cost + $5,
+               estimated_turns = estimated_turns + $6,
+               estimated_actual_cost = estimated_actual_cost + $7,
+               estimated_saved_cost = estimated_saved_cost + $8
+             WHERE day = ((timestamptz 'epoch' + $1::bigint * interval '1 microsecond')
+                          AT TIME ZONE 'UTC')::date
+               AND principal_id = $2 AND user_id IS NOT DISTINCT FROM $3 AND router_group_id = $4",
+            day * DAY_MICROS,
+            *key,
+            *user,
+            *group,
+            delta.saving.saved,
+            delta.saving.estimated_turns,
+            delta.saving.estimated_actual,
+            delta.saving.estimated_saved,
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    }
     Ok(())
 }
 

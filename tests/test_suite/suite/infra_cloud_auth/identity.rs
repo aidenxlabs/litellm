@@ -290,3 +290,30 @@ async fn an_azure_principal_identity_fetches_a_cognitive_services_token() {
         .unwrap();
     assert!(!token.expose().is_empty());
 }
+
+#[test]
+fn an_empty_role_arn_is_refused() {
+    let config = AwsAuthConfig {
+        role_arn: Some(String::new()),
+        ..keys(SUITE_ACCESS_KEY, SUITE_SECRET_KEY)
+    };
+    assert_eq!(
+        CloudIdentities::new().aws(false, config).err(),
+        Some(CloudAuthError::Credentials("role_arn is empty".to_owned()))
+    );
+}
+
+#[test]
+fn an_ibm_api_key_keeps_one_identity_and_another_key_gets_its_own() {
+    let identities = CloudIdentities::new();
+    let egress = litellm_infra_cloud_auth::token_http::TokenEgress::new(
+        HttpClients::new(HttpConfig::default()).unwrap(),
+        litellm_infra_http::TargetScope::Platform(UrlPolicy::public_only()),
+    );
+    let first = identities.ibm_iam(&egress, &SecretValue::new("ibm-key-one"));
+    let again = identities.ibm_iam(&egress, &SecretValue::new("ibm-key-one"));
+    let other = identities.ibm_iam(&egress, &SecretValue::new("ibm-key-two"));
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(!Arc::ptr_eq(&first, &other));
+    assert!(!format!("{first:?}").contains("ibm-key-one"));
+}

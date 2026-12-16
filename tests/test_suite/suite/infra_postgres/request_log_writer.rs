@@ -18,13 +18,17 @@ use litellm_infra_postgres::request_log::{RequestLogWriter, WriterConfig};
 use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::blob::{ChunkSealer, SealFailure};
 use litellm_ports::request_log::{BodyPayload, DropReason, RequestLogMetrics, RequestLogSink};
+use litellm_ports::telemetry::LoopName;
 use litellm_test_suite::pg::TestDb;
+use litellm_test_suite::wait;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
+use crate::support::RecordedLoops;
+
 #[derive(Default)]
-struct Metrics {
+pub(crate) struct Metrics {
     written: std::sync::atomic::AtomicU64,
     failed: std::sync::atomic::AtomicU64,
     full: std::sync::atomic::AtomicU64,
@@ -49,7 +53,7 @@ impl RequestLogMetrics for Metrics {
 }
 
 #[derive(Default)]
-struct Alerts(Mutex<Vec<OpsAlert>>);
+pub(crate) struct Alerts(Mutex<Vec<OpsAlert>>);
 
 impl OpsAlertWriter for Alerts {
     fn emit<'a>(&'a self, a: &'a OpsAlert) -> BoxFuture<'a, Result<(), AlertWriteError>> {
@@ -59,7 +63,7 @@ impl OpsAlertWriter for Alerts {
 }
 
 /// A reversible byte mask: the writer must hand it the plaintext and store what it returns.
-struct Mask;
+pub(crate) struct Mask;
 
 impl ChunkSealer for Mask {
     fn seal<'a>(
@@ -84,7 +88,7 @@ impl ChunkSealer for Mask {
     }
 }
 
-fn fast() -> WriterConfig {
+pub(crate) fn fast() -> WriterConfig {
     WriterConfig {
         batch_interval: Duration::from_millis(50),
         batch_rows: 3,
@@ -102,39 +106,71 @@ struct Rig {
     pool: PgPool,
     metrics: Arc<Metrics>,
     alerts: Arc<Alerts>,
+    loops: Arc<RecordedLoops>,
     sink: litellm_app::request_log::QueueSink,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
-async fn rig(case: &str, capacity: usize, cfg: WriterConfig) -> Rig {
-    let db = TestDb::fresh(case).unwrap();
-    let pool = db.pool().await.unwrap();
+/// A running writer over a database: the queue it drains and what it reports.
+pub(crate) struct Writer {
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) alerts: Arc<Alerts>,
+    pub(crate) loops: Arc<RecordedLoops>,
+    pub(crate) sink: litellm_app::request_log::QueueSink,
+    pub(crate) stop: CancellationToken,
+    pub(crate) task: tokio::task::JoinHandle<()>,
+}
+
+/// Starts a writer over `pool` that seals bodies with `sealer`, until `Writer::stop`.
+pub(crate) fn start_writer(
+    pool: &PgPool,
+    sealer: Arc<dyn ChunkSealer>,
+    capacity: usize,
+    cfg: WriterConfig,
+) -> Writer {
     let metrics = Arc::new(Metrics::default());
     let alerts = Arc::new(Alerts::default());
+    let loops = Arc::new(RecordedLoops::default());
     let rollups = Arc::new(RollupAccumulator::new());
     let (sink, rx) = RequestLogQueue::channel(capacity, metrics.clone(), rollups.clone());
     let writer = RequestLogWriter::new(
         pool.clone(),
-        Arc::new(Mask),
+        sealer,
         metrics.clone(),
         rollups.clone(),
         alerts.clone(),
+        loops.clone(),
     );
     let stop = CancellationToken::new();
     let task = tokio::spawn(writer.run(rx, cfg, stop.clone()));
-    Rig {
-        _db: db,
-        pool,
+    Writer {
         metrics,
         alerts,
+        loops,
         sink,
         stop,
         task,
     }
 }
 
-fn record(outcome: Outcome, status: u16) -> RequestLogRecord {
+async fn rig(case: &str, capacity: usize, cfg: WriterConfig) -> Rig {
+    let db = TestDb::fresh(case).unwrap();
+    let pool = db.pool().await.unwrap();
+    let w = start_writer(&pool, Arc::new(Mask), capacity, cfg);
+    Rig {
+        _db: db,
+        pool,
+        metrics: w.metrics,
+        alerts: w.alerts,
+        loops: w.loops,
+        sink: w.sink,
+        stop: w.stop,
+        task: w.task,
+    }
+}
+
+pub(crate) fn record(outcome: Outcome, status: u16) -> RequestLogRecord {
     let now = jiff::Timestamp::now();
     RequestLogRecord {
         request_id: litellm_domain::ids::RequestId::from_ulid(Ulid::new()),
@@ -252,6 +288,9 @@ async fn batches_by_interval_or_rows_and_inserts_every_column() {
     );
     assert_eq!(row.instance_id, Some(uuid::Uuid::from_u128(7)));
     assert_eq!(r.metrics.written.load(Ordering::SeqCst), 5);
+    // Written batches and rollup flushes are successes of the writer (§8.9).
+    r.loops.reported(LoopName::RequestLogWriter, 2, 0).await;
+    assert_eq!(r.loops.failures_of(LoopName::RequestLogWriter), 0);
     r.stop.cancel();
     r.task.await.unwrap();
 }
@@ -364,10 +403,12 @@ async fn a_locked_table_retries_then_drops_counts_and_alerts_once_per_window() {
     r.sink.try_record(record(Outcome::Success, 200), None);
     wait_for(|| async { r.metrics.failed.load(Ordering::SeqCst) == 1 }).await;
     assert_eq!(r.metrics.written.load(Ordering::SeqCst), 0);
+    // The dropped batch is a failed pass of the writer (§8.9).
+    assert_eq!(r.loops.failures_of(LoopName::RequestLogWriter), 1);
     // Keep failing past the window: one alert per window, not one per batch.
     for _ in 0..3 {
         r.sink.try_record(record(Outcome::Success, 200), None);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: spreads the failing batches over more than one 150 ms alert window
     }
     let alerts = r.alerts.0.lock().unwrap().clone();
     assert!(!alerts.is_empty());
@@ -395,7 +436,7 @@ async fn shutdown_flushes_rollups_then_details() {
     for _ in 0..4 {
         r.sink.try_record(record(Outcome::Success, 200), None);
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: lets the writer take the records into a batch it holds for the 30 s interval before shutdown begins
     r.stop.cancel();
     r.task.await.unwrap();
     assert_eq!(rows(&r.pool).await, 4);
@@ -498,8 +539,10 @@ async fn the_logging_pool_is_separate_from_the_admission_pool() {
 async fn analytics_and_log_queries_read_the_replica_when_one_is_configured() {
     use litellm_domain::admin::VisibleScope;
     use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
-    use litellm_infra_postgres::request_log::PgAnalytics;
-    use litellm_ports::request_log::{AnalyticsQuery, DayWindow, RequestGrouping};
+    use litellm_infra_postgres::request_log::{PgAnalytics, PgRequestLogQuery};
+    use litellm_ports::request_log::{
+        AnalyticsQuery, DayWindow, LogFilter, RequestGrouping, RequestLogQuery,
+    };
     use litellm_test_suite::pg::test_pool_sizes;
     use litellm_util::secret::SecretValue;
     let (primary, replica) = (
@@ -511,6 +554,16 @@ async fn analytics_and_log_queries_read_the_replica_when_one_is_configured() {
     sqlx::query!(
         "INSERT INTO request_rollups (day, route_family, http_status, requests) VALUES (current_date, 'chat', 200, 9)"
     )
+    .execute(&replica_pool)
+    .await
+    .unwrap();
+    // Likewise one request log row, for the list and the detail of the request log API.
+    let logged = format!("req_{}", Ulid::new());
+    sqlx::query(
+        "INSERT INTO request_logs (request_id, started_at, surface, route_family, outcome) \
+         VALUES ($1, now(), 'inference', 'chat', 'success')",
+    )
+    .bind(&logged)
     .execute(&replica_pool)
     .await
     .unwrap();
@@ -549,6 +602,50 @@ async fn analytics_and_log_queries_read_the_replica_when_one_is_configured() {
         .await
         .unwrap();
     assert!(rows.is_empty(), "without a replica the primary answers");
+    let now = jiff::Timestamp::now();
+    let hour = jiff::SignedDuration::from_hours(1);
+    let (from, to) = (
+        now.checked_sub(hour).unwrap(),
+        now.checked_add(hour).unwrap(),
+    );
+    let filter = LogFilter::default();
+    let on_replica = PgRequestLogQuery::new(&with_replica, Duration::from_secs(5));
+    let listed = on_replica
+        .list(&VisibleScope::Platform, from, to, &filter, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|r| r.request_id.as_str())
+            .collect::<Vec<_>>(),
+        [logged.as_str()],
+        "the list read the replica"
+    );
+    assert!(
+        on_replica
+            .get(&VisibleScope::Platform, &logged, now)
+            .await
+            .unwrap()
+            .is_some(),
+        "the detail read the replica"
+    );
+    let on_primary = PgRequestLogQuery::new(&without, Duration::from_secs(5));
+    assert!(
+        on_primary
+            .list(&VisibleScope::Platform, from, to, &filter, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        on_primary
+            .get(&VisibleScope::Platform, &logged, now)
+            .await
+            .unwrap()
+            .is_none(),
+        "without a replica the primary answers the detail too"
+    );
     with_replica.close().await.unwrap();
     without.close().await.unwrap();
 }
@@ -564,7 +661,13 @@ async fn a_batch_in_flight_is_written_at_once_when_shutdown_begins() {
         r.sink.try_record(record(Outcome::Success, 200), None);
     }
     // The writer holds the first record and waits for more until the interval ends.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pool = &r.pool;
+    wait::holds_for(
+        "no row written before the batch interval",
+        Duration::from_millis(200),
+        move || async move { rows(pool).await == 0 },
+    )
+    .await;
     assert_eq!(
         rows(&r.pool).await,
         0,

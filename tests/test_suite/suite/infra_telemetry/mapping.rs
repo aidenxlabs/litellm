@@ -9,21 +9,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use litellm_app::license::{GateCounters, LicenseHandle, LicenseSource};
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::GuardrailStatus;
 use litellm_domain::ids::OrgId;
+use litellm_domain::jobs::JobKind;
 use litellm_infra_telemetry::budget_sources::{COUNTS_TTL, OrgBudgetSource, PlatformCountsSource};
 use litellm_infra_telemetry::mapping::{
     ABSENT_BY_DESIGN, MappingError, PrometheusConfig, TENANT_METRICS, is_absent_by_design,
 };
 use litellm_infra_telemetry::metrics::MetricsRegistry;
+use litellm_ports::async_jobs::{JobMetrics, PollOutcome};
 use litellm_ports::provider::Protocol;
 use litellm_ports::telemetry::{
-    AttemptOutcome, DeliveryOutcome, DeploymentLabel, MEDIA_IMAGES_GENERATED, MEDIA_VIDEO_SECONDS,
-    McpMetrics, Metrics, OrgBudgetBalance, PlatformCounts, PlatformStats, RequestLabels,
-    RequestOutcome, ScrapeSource, ServiceMetrics, ShapeLabel, StatsError, StatusClass, Surface,
-    TenantDims,
+    AttemptOutcome, DeliveryOutcome, DeploymentLabel, GaugeSample, LoopMetrics, LoopName,
+    MANAGED_BATCH, MANAGED_DELETE_FAILED, MANAGED_DELETE_SUCCESS, MANAGED_FILE,
+    MCP_FAULT_CREDENTIAL_REJECTED, MEDIA_IMAGES_GENERATED, MEDIA_VIDEO_SECONDS, McpMetrics,
+    Metrics, OrgBudgetBalance, PlatformCounts, PlatformMetrics, PlatformStats, RequestLabels,
+    RequestOutcome, RoutingEvent, ScrapeSource, ServiceMetrics, ShapeLabel, StatsError,
+    StatusClass, Surface, TenantDims,
 };
+use litellm_test_suite::workspace_root;
 use rust_decimal::Decimal;
 use ulid::Ulid;
 
@@ -261,7 +267,7 @@ const ROWS: &[Row] = &[
             "litellm_org_budget_remaining_hours",
         ],
     ),
-    Row::Absent(
+    Row::Exposed(
         "litellm_provider_remaining_budget_metric",
         &["litellm_provider_remaining_budget_metric"],
     ),
@@ -338,12 +344,21 @@ const ROWS: &[Row] = &[
         ],
     ),
     Row::Exposed(
-        "litellm_managed_file_*, litellm_managed_batch_*, litellm_check_batch_cost_*",
+        "litellm_managed_file_created_total, litellm_managed_file_deleted_total, litellm_managed_batch_created_total, litellm_managed_batch_duration_seconds",
         &[
             "litellm_managed_file_created_total",
+            "litellm_managed_file_deleted_total",
             "litellm_managed_batch_created_total",
-            "litellm_check_batch_cost_checks_total",
+            "litellm_managed_batch_duration_seconds",
         ],
+    ),
+    Row::Absent(
+        "litellm_managed_file_size_bytes",
+        &["litellm_managed_file_size_bytes"],
+    ),
+    Row::Exposed(
+        "litellm_check_batch_cost_*, renamed",
+        &["litellm_async_job_poll_total"],
     ),
 ];
 
@@ -352,34 +367,40 @@ const TABLE_ABSENT: [&str; 11] = [
     "litellm_remaining_*_budget_metric",
     "*_max_budget_metric",
     "*_budget_remaining_hours_metric",
-    "litellm_provider_remaining_budget_metric",
     "litellm_remaining_requests_metric",
     "litellm_remaining_tokens_metric",
     "*_rate_limit_allowed_metric",
     "*_rate_limit_used_metric",
     "litellm_redis_circuit_breaker_*",
     "*_spend_update_queue_size",
+    "litellm_managed_file_size_bytes",
 ];
 
-const FAMILY_LABELS: &[&str] = &["server"];
+/// Stands in for `BudgetWindows`, whose own series are asserted in
+/// `app::router::budget_window::remaining_budget_gauge_covers_platform_provider_budgets_only`.
+struct ProviderBudgetStandIn;
 
-fn register_other_phase_families(registry: &MetricsRegistry) {
-    registry.tool_call("s1", "success");
-    for (name, help) in [
-        ("litellm_mcp_tool_call_spend_metric", "MCP tool call spend."),
-        ("litellm_managed_file_created_total", "Managed files."),
-        ("litellm_managed_batch_created_total", "Managed batches."),
-        (
-            "litellm_check_batch_cost_checks_total",
-            "Batch cost checks.",
-        ),
-    ] {
-        registry
-            .register_family(name, help, FAMILY_LABELS)
-            .unwrap()
-            .with_label_values(&["s1"])
-            .inc();
+impl ScrapeSource for ProviderBudgetStandIn {
+    fn collect(&self) -> BoxFuture<'_, Vec<GaugeSample>> {
+        Box::pin(async {
+            vec![GaugeSample {
+                name: "litellm_provider_remaining_budget_metric",
+                labels: vec![("provider", "openai".to_owned())],
+                value: 70.0,
+            }]
+        })
     }
+}
+
+fn drive_managed_and_mcp_families(registry: &MetricsRegistry) {
+    registry.tool_call("s1", "success");
+    registry.tool_call_spend("s1", "echo", Decimal::new(25, 2));
+    registry.upstream_fault(MCP_FAULT_CREDENTIAL_REJECTED);
+    registry.managed_created(MANAGED_FILE, None, "openai");
+    registry.managed_created(MANAGED_BATCH, None, "openai");
+    registry.managed_file_deleted(MANAGED_DELETE_SUCCESS);
+    registry.finished(JobKind::Batch, None, "openai", Duration::from_secs(90));
+    registry.poll(JobKind::Batch, PollOutcome::Terminal);
 }
 
 fn drive(registry: &MetricsRegistry, listed: OrgId) {
@@ -400,6 +421,7 @@ fn drive(registry: &MetricsRegistry, listed: OrgId) {
     registry.latency_per_output_token(&d, Duration::from_millis(7));
     registry.zero_cost_request(&d);
     registry.ratelimit_rejected("team", ShapeLabel::Call);
+    registry.ratelimit_compensation_failed("release");
     registry.guardrail(
         "content_filter",
         Mode::PreCall,
@@ -410,7 +432,7 @@ fn drive(registry: &MetricsRegistry, listed: OrgId) {
     registry.integration_lag("webhook", Duration::from_secs(12));
     registry.integration_dlq("webhook");
     registry.dependency_latency("postgres", Duration::from_millis(2));
-    register_other_phase_families(registry);
+    drive_managed_and_mcp_families(registry);
 }
 
 #[test]
@@ -440,6 +462,7 @@ async fn every_row_of_the_disposition_table_is_registered_renamed_or_listed_abse
         "org_budget",
         Arc::new(OrgBudgetSource::new(stats, &BTreeSet::from([listed]))),
     );
+    registry.register_source("provider_budget", Arc::new(ProviderBudgetStandIn));
     drive(&registry, listed);
     let text = registry.scrape().await;
 
@@ -969,48 +992,6 @@ fn tenant_values_missing_from_a_request_are_none() {
     );
 }
 
-#[test]
-fn registered_families_are_idempotent_and_limited_to_the_reserved_prefixes() {
-    let registry = MetricsRegistry::new(BTreeSet::new()).unwrap();
-    let first = registry
-        .register_family(
-            "litellm_managed_file_created_total",
-            "Managed files.",
-            FAMILY_LABELS,
-        )
-        .unwrap();
-    let second = registry
-        .register_family(
-            "litellm_managed_file_created_total",
-            "Managed files.",
-            FAMILY_LABELS,
-        )
-        .unwrap();
-    first.with_label_values(&["a"]).inc();
-    second.with_label_values(&["a"]).inc();
-    let text = registry.render();
-    assert!(
-        text.contains(r#"litellm_managed_file_created_total{server="a"} 2"#),
-        "{text}"
-    );
-    assert_eq!(
-        registry
-            .register_family(
-                "litellm_managed_file_created_total",
-                "Managed files.",
-                &["tool"]
-            )
-            .unwrap_err(),
-        MappingError::FamilyLabelMismatch("litellm_managed_file_created_total".to_owned())
-    );
-    assert_eq!(
-        registry
-            .register_family("litellm_requests_total", "Not reserved.", FAMILY_LABELS)
-            .unwrap_err(),
-        MappingError::NotReserved("litellm_requests_total".to_owned())
-    );
-}
-
 #[tokio::test]
 async fn global_counters_have_no_labels() {
     let stats = FakeStats::new(Vec::new());
@@ -1183,5 +1164,185 @@ fn private_deployments_do_not_name_their_provider_in_zero_cost_and_media() {
                 "{name} {provider}: {text}"
             );
         }
+    }
+}
+
+#[test]
+fn managed_families_fold_private_providers_and_count_batch_durations() {
+    let listed = listed_org();
+    let registry = MetricsRegistry::new(BTreeSet::from([listed])).unwrap();
+    let private = OrgId::new(Ulid::new());
+    registry.managed_created(MANAGED_FILE, None, "openai");
+    registry.managed_created(MANAGED_FILE, Some(private), "tenant-provider");
+    registry.managed_created(MANAGED_BATCH, Some(listed), "anthropic");
+    registry.managed_created("vector_store", None, "openai");
+    registry.managed_file_deleted(MANAGED_DELETE_SUCCESS);
+    registry.managed_file_deleted(MANAGED_DELETE_FAILED);
+    registry.finished(JobKind::Batch, None, "openai", Duration::from_secs(90));
+    registry.finished(JobKind::Video, None, "openai", Duration::from_secs(90));
+    let text = registry.render();
+    for series in [
+        r#"litellm_managed_file_created_total{provider="openai"}"#,
+        r#"litellm_managed_file_created_total{provider="org_private"}"#,
+        r#"litellm_managed_batch_created_total{provider="anthropic"}"#,
+        r#"litellm_managed_file_deleted_total{result="success"}"#,
+        r#"litellm_managed_file_deleted_total{result="failed"}"#,
+        r#"litellm_managed_batch_duration_seconds_count{provider="openai"}"#,
+    ] {
+        assert_eq!(value_of(&text, series), 1.0, "{series}: {text}");
+    }
+    assert!(
+        !text.contains("tenant-provider"),
+        "a private provider is folded: {text}"
+    );
+    assert!(
+        !text.contains(r#"litellm_managed_file_created_total{provider="openai"} 2"#),
+        "a kind other than file and batch records nothing: {text}"
+    );
+}
+
+/// `(name, evidence)` rows of the committed list of design metric names.
+fn design_metric_names() -> Vec<(String, String)> {
+    let path = workspace_root().join("tests/test_suite/fixtures/telemetry/design_metric_names.txt");
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, evidence) = line.split_once(' ').unwrap();
+            (name.to_owned(), evidence.trim().to_owned())
+        })
+        .collect()
+}
+
+/// A registry driven through every emitter whose family appears only after an event.
+async fn driven_design_registry_names() -> BTreeSet<String> {
+    let listed = listed_org();
+    let registry = MetricsRegistry::new(BTreeSet::from([listed])).unwrap();
+    let stats = FakeStats::new(vec![balance(listed, 75, 100, Some(12.5))]);
+    registry.register_source(
+        "platform_counts",
+        Arc::new(PlatformCountsSource::new(stats, COUNTS_TTL)),
+    );
+    let (license, _writer) = LicenseHandle::new();
+    registry.register_source(
+        "license",
+        Arc::new(LicenseSource::new(
+            license,
+            Arc::new(GateCounters::default()),
+        )),
+    );
+    drive(&registry, listed);
+    drive_managed_and_mcp_families(&registry);
+    let l = labels(None, TenantDims::default());
+    registry.routing(&l, RoutingEvent::Fallback);
+    registry.routing(&l, RoutingEvent::AffinityHit);
+    registry.routing(&l, RoutingEvent::AffinityMiss);
+    registry.routing(&l, RoutingEvent::ProvenanceInvalid);
+    registry.bridge_lossy("chat_to_messages", "logprobs");
+    registry.control_rejected("priority");
+    registry.price_missing(1);
+    registry.deployment_cooldown_opened("openai");
+    registry.spend_capture_rate("openai", Some(0.9));
+    registry.metric_series_folded("litellm_requests_total");
+    registry.license_deferred_events("generic_api", 1);
+    registry.upstream_latency("s1", Duration::from_millis(3));
+    registry.session_opened();
+    registry.stream_handoff();
+    registry.replay_gap();
+    registry.oauth_refresh("ok");
+    registry.success(LoopName::ALL[0], jiff::Timestamp::now());
+    registry.failure(LoopName::ALL[0]);
+    registry.request_log_dropped("queue_full", 1);
+    registry.request_log_stream_body_over_bound();
+    registry.smart_route("complexity", "rule");
+    exposed_names(&registry.scrape().await)
+        .into_iter()
+        .collect()
+}
+
+/// A histogram is exposed as its `_bucket`, `_sum` and `_count` samples.
+fn is_exposed(exposed: &BTreeSet<String>, name: &str) -> bool {
+    ["", "_bucket", "_count"]
+        .iter()
+        .any(|suffix| exposed.contains(&format!("{name}{suffix}")))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_design_metric_name_is_registered() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let rows = design_metric_names();
+    assert!(!rows.is_empty());
+    let mut exposed = super::slo_rules::server_names().await;
+    exposed.extend(driven_design_registry_names().await);
+    let suite = std::fs::read_dir(workspace_root().join("tests/test_suite/suite"))
+        .unwrap()
+        .flatten()
+        .flat_map(|entry| {
+            walk_rust_sources(&entry.path())
+                .into_iter()
+                .map(|path| std::fs::read_to_string(path).unwrap())
+        })
+        .collect::<Vec<String>>()
+        .join("\n");
+    let mut missing = Vec::new();
+    for (name, evidence) in &rows {
+        assert!(
+            !is_absent_by_design(name),
+            "{name} is named by the design and listed absent"
+        );
+        match evidence.strip_prefix("test:") {
+            Some(test) => assert!(
+                suite.contains(&format!("async fn {test}("))
+                    || suite.contains(&format!("fn {test}(")),
+                "{name}: the evidence test {test} does not exist"
+            ),
+            None => {
+                assert_eq!(evidence, "scrape", "{name}: unknown evidence {evidence}");
+                if !is_exposed(&exposed, name) {
+                    missing.push(name.clone());
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "design metrics that nothing exposes: {missing:?}"
+    );
+}
+
+fn walk_rust_sources(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    if path.is_dir() {
+        std::fs::read_dir(path)
+            .unwrap()
+            .flatten()
+            .flat_map(|entry| walk_rust_sources(&entry.path()))
+            .collect()
+    } else if path.extension().is_some_and(|ext| ext == "rs") {
+        vec![path.to_path_buf()]
+    } else {
+        Vec::new()
+    }
+}
+
+#[test]
+fn every_background_loop_reports_its_last_success_and_failures_under_its_own_label() {
+    let registry = MetricsRegistry::new(BTreeSet::new()).unwrap();
+    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    for name in LoopName::ALL {
+        registry.success(name, at);
+        registry.failure(name);
+    }
+    let labels: BTreeSet<&str> = LoopName::ALL.iter().map(|name| name.label()).collect();
+    assert_eq!(labels.len(), LoopName::ALL.len(), "one label per loop");
+    let text = registry.render();
+    for name in LoopName::ALL {
+        let label = name.label();
+        let last_success =
+            format!("litellm_background_loop_last_success_timestamp_seconds{{loop=\"{label}\"}}");
+        let failures = format!("litellm_background_loop_failures_total{{loop=\"{label}\"}}");
+        assert_eq!(value_of(&text, &last_success), 1_700_000_000.0);
+        assert_eq!(value_of(&text, &failures), 1.0);
     }
 }

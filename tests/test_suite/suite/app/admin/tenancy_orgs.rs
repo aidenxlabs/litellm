@@ -8,6 +8,7 @@ use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
 use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, ProjectId, TeamId, UserId};
+use litellm_domain::license::feature::FeatureId;
 use litellm_infra_postgres::admin_tenancy::PgTenancyAdminRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::license::PgLicenseRepo;
@@ -24,11 +25,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use ulid::Ulid;
 
+use crate::support::license_kit::LicenseKit;
+
 type Admin = TenancyAdmin<PgTenancyRepo, PgTenancyAdminRepo, UlidGen, PgLicenseRepo>;
 
 struct Rig {
     _db: TestDb,
     pool: PgPool,
+    pools: PgPools,
     admin: Admin,
     tenancy: Tenancy<PgTenancyRepo, UlidGen>,
     root: Actor,
@@ -138,6 +142,7 @@ async fn rig(case: &str) -> Rig {
     Rig {
         _db: db,
         pool,
+        pools,
         admin,
         tenancy,
         root,
@@ -157,6 +162,7 @@ async fn user(rig: &Rig, email: &str) -> UserId {
                 email: email.to_owned(),
                 platform_role: None,
             },
+            None,
         )
         .await
         .unwrap()
@@ -387,6 +393,7 @@ async fn role_ceiling_on_member_writes() {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -400,11 +407,11 @@ async fn role_ceiling_on_member_writes() {
         .update_member_role(&lead, id, 1, Role::Viewer)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         rig.admin
             .update_member_role(&lead, id, 2, Role::OrgAdmin)
-            .await
-            .is_err()
+            .await,
+        Err(TenancyError::RoleAboveActor)
     );
     // An org admin cannot touch the memberships of a platform administrator.
     let platform_user = user(&rig, "pa@example.test").await;
@@ -426,6 +433,7 @@ async fn role_ceiling_on_member_writes() {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -486,6 +494,88 @@ async fn project_update_follows_projects_resource() {
             .update_project(&other_lead, rig.project_a, 2, patch)
             .await,
         Err(TenancyError::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn project_update_is_gated_by_projects_feature_for_creation_only() {
+    // Design §8.17 table: `projects` is deny_new_config. Without the license a new project is
+    // refused (after the RBAC check, so a caller without `projects:write` still sees Forbidden)
+    // and nothing is stored; the existing project is still changed, narrowed and deleted. With the
+    // license the same creation succeeds.
+    let rig = rig("tenancy_admin_projects_gate").await;
+    let plain = actor(
+        user(&rig, "plain@example.test").await,
+        Role::Member,
+        RoleScope::Team(rig.team_a),
+    );
+    assert_eq!(
+        rig.admin
+            .create_project(&plain, rig.team_a, "p-member".into())
+            .await,
+        Err(TenancyError::Forbidden)
+    );
+    assert_eq!(
+        rig.admin
+            .create_project(&rig.root, rig.team_a, "p-new".into())
+            .await,
+        Err(TenancyError::LicenseRequired {
+            feature: FeatureId::Projects
+        })
+    );
+    let listed = rig.admin.list_projects(&rig.root, None, 50).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![rig.project_a],
+        "the refused creation stored nothing"
+    );
+    let narrowed = ProjectPatch {
+        name: Some("renamed".into()),
+        policies: Some(Vec::new()),
+        allowed_prompts: Some(Vec::new()),
+        ..ProjectPatch::default()
+    };
+    assert_eq!(
+        rig.admin
+            .update_project(&rig.root, rig.project_a, 1, narrowed)
+            .await,
+        Ok(2)
+    );
+    assert_eq!(
+        rig.admin
+            .get_project(&rig.root, rig.project_a)
+            .await
+            .unwrap()
+            .name,
+        "renamed"
+    );
+    rig.admin
+        .delete_project(&rig.root, rig.project_a)
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin.get_project(&rig.root, rig.project_a).await,
+        Err(TenancyError::NotFound)
+    );
+
+    let licensing = LicenseKit::new(&rig.pools, &rig.pool, rig.root.clone());
+    licensing.grant(&["projects"]).await;
+    let licensed = TenancyAdmin::new(
+        Tenancy::new(
+            PgTenancyRepo::new(&rig.pools),
+            UlidGen,
+            LicenseHandle::new().0,
+        ),
+        PgTenancyAdminRepo::new(&rig.pools),
+        licensing.gate(),
+    );
+    let created = licensed
+        .create_project(&rig.root, rig.team_a, "p-licensed".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        licensed.get_project(&rig.root, created).await.unwrap().name,
+        "p-licensed"
     );
 }
 
@@ -626,6 +716,28 @@ async fn list_teams_org_filter_narrows_within_the_visible_scope() {
 }
 
 #[tokio::test]
+async fn a_store_failure_on_a_read_passes_through_as_persistence_and_is_logged() {
+    let rig = rig("tenancy_admin_get_store_down").await;
+    let (closed, _) = rig._db.close_to_new_connections().await.unwrap();
+    let logs = litellm_test_suite::spans::LogCapture::install();
+    let error = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap_err();
+    assert!(
+        matches!(error, TenancyError::Persistence(_)),
+        "an outage is not a missing row: {error:?}"
+    );
+    assert_eq!(
+        litellm_app::admin::scope::failure(error),
+        litellm_app::admin::failure::AdminFailure::Persistence
+    );
+    assert!(
+        logs.text().contains("a tenancy read or write failed"),
+        "{}",
+        logs.text()
+    );
+    closed.reopen().await.unwrap();
+}
+
+#[tokio::test]
 async fn get_by_id_hides_foreign_and_missing_rows_alike() {
     let rig = rig("tenancy_admin_get").await;
     let boss = org_admin(user(&rig, "a@example.test").await, rig.org_a);
@@ -707,6 +819,7 @@ async fn project_and_member_lists_are_scoped_in_sql() {
                     project: None,
                     role: Role::Member,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -845,6 +958,37 @@ async fn object_permission_lists_are_validated_and_policies_and_prompts_are_lice
 }
 
 #[tokio::test]
+async fn enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not() {
+    let rig = rig("tenancy_admin_enforced_params").await;
+    let v = team_version(&rig, rig.team_a).await;
+    let patch = |params: &[&str]| TeamPatch {
+        enforced_params: Some(params.iter().map(|p| (*p).to_owned()).collect()),
+        ..TeamPatch::default()
+    };
+    assert!(matches!(
+        rig.admin
+            .update_team(&rig.root, rig.team_a, v, patch(&["a.b.c"]))
+            .await,
+        Err(TenancyError::Validation(_))
+    ));
+    assert!(matches!(
+        rig.admin
+            .update_team(&rig.root, rig.team_a, v, patch(&["user"]))
+            .await,
+        Err(TenancyError::LicenseRequired { .. })
+    ));
+    let detail = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
+    assert!(
+        detail.enforced_params.is_empty(),
+        "the refused write stored nothing"
+    );
+    rig.admin
+        .update_team(&rig.root, rig.team_a, v, patch(&[]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_project_admin_lists_its_project_and_not_the_teams_other_projects() {
     let rig = rig("tenancy_admin_project_admin").await;
     let sibling = rig
@@ -962,19 +1106,17 @@ async fn guardrail_governance_flags_are_stored_read_and_org_level_only() {
         RoleScope::Team(rig.team_a),
     );
     let v = team_version(&rig, rig.team_a).await;
-    assert!(
-        rig.admin
-            .update_team(&lead, rig.team_a, v, flags())
-            .await
-            .is_err(),
+    assert_eq!(
+        rig.admin.update_team(&lead, rig.team_a, v, flags()).await,
+        Err(TenancyError::Forbidden),
         "a team admin does not write teams"
     );
     let foreign = org_admin(UserId::new(Ulid::new()), rig.org_b);
-    assert!(
+    assert_eq!(
         rig.admin
             .update_team(&foreign, rig.team_a, v, flags())
-            .await
-            .is_err(),
+            .await,
+        Err(TenancyError::Forbidden),
         "another organization's admin does not reach the team"
     );
     let unchanged = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
@@ -1077,6 +1219,128 @@ async fn blocked_end_users_are_a_platform_setting_that_reaches_the_snapshot() {
             .unwrap()
             .blocked_end_users
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn agent_access_default_deny_is_a_platform_setting_an_org_admin_cannot_change() {
+    let rig = rig("tenancy_admin_agent_default_deny").await;
+    let deny = || OrgPatch {
+        agent_access_default_deny: Some(true),
+        ..OrgPatch::default()
+    };
+    let lead = org_admin(UserId::new(Ulid::new()), rig.org_a);
+    assert_eq!(
+        rig.admin.update_org(&lead, rig.org_a, 1, deny()).await,
+        Err(TenancyError::Forbidden)
+    );
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(!row.agent_access_default_deny, "off by default");
+    let before = org_revision(&rig, rig.org_a).await;
+    rig.admin
+        .update_org(&rig.root, rig.org_a, 1, deny())
+        .await
+        .unwrap();
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(row.agent_access_default_deny);
+    assert_eq!(org_revision(&rig, rig.org_a).await, before + 1);
+}
+
+#[tokio::test]
+async fn vector_store_deny_by_default_is_a_platform_setting_an_org_admin_cannot_change() {
+    let rig = rig("tenancy_admin_vector_store_default_deny").await;
+    let deny = || OrgPatch {
+        vector_store_deny_by_default: Some(true),
+        ..OrgPatch::default()
+    };
+    let lead = org_admin(UserId::new(Ulid::new()), rig.org_a);
+    assert_eq!(
+        rig.admin.update_org(&lead, rig.org_a, 1, deny()).await,
+        Err(TenancyError::Forbidden)
+    );
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(!row.vector_store_deny_by_default, "off by default");
+    let before = org_revision(&rig, rig.org_a).await;
+    rig.admin
+        .update_org(&rig.root, rig.org_a, 1, deny())
+        .await
+        .unwrap();
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(row.vector_store_deny_by_default);
+    assert!(
+        !row.agent_access_default_deny,
+        "the agent switch is separate"
+    );
+    assert_eq!(org_revision(&rig, rig.org_a).await, before + 1);
+}
+
+#[tokio::test]
+async fn team_allowed_vector_stores_round_trips_and_refuses_too_many() {
+    let rig = rig("tenancy_admin_allowed_vector_stores").await;
+    let store = || {
+        litellm_domain::managed::ManagedId::generate(
+            litellm_domain::managed::VECTOR_STORE_PREFIX,
+            Ulid::new(),
+        )
+        .unwrap()
+    };
+    let with = |list: Option<Option<Vec<litellm_domain::managed::ManagedId>>>| TeamPatch {
+        allowed_vector_stores: list,
+        ..TeamPatch::default()
+    };
+    let detail = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
+    assert_eq!(
+        detail.allowed_vector_stores, None,
+        "a new team is unrestricted"
+    );
+
+    let v = team_version(&rig, rig.team_a).await;
+    let too_many: Vec<_> = (0..=litellm_domain::platform::limits::MAX_ALLOWED_VECTOR_STORES)
+        .map(|_| store())
+        .collect();
+    assert!(matches!(
+        rig.admin
+            .update_team(&rig.root, rig.team_a, v, with(Some(Some(too_many))))
+            .await,
+        Err(TenancyError::Validation(_))
+    ));
+    assert_eq!(
+        team_version(&rig, rig.team_a).await,
+        v,
+        "nothing was written"
+    );
+
+    let listed = store();
+    rig.admin
+        .update_team(
+            &rig.root,
+            rig.team_a,
+            v,
+            with(Some(Some(vec![listed.clone()]))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin
+            .get_team(&rig.root, rig.team_a)
+            .await
+            .unwrap()
+            .allowed_vector_stores,
+        Some(vec![listed.to_string()])
+    );
+    let v = team_version(&rig, rig.team_a).await;
+    rig.admin
+        .update_team(&rig.root, rig.team_a, v, with(Some(None)))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin
+            .get_team(&rig.root, rig.team_a)
+            .await
+            .unwrap()
+            .allowed_vector_stores,
+        None,
+        "null lifts the restriction"
     );
 }
 
@@ -1188,4 +1452,263 @@ async fn team_allowed_agents_round_trip_and_refuse_agents_of_another_organizatio
     .await
     .unwrap();
     assert_eq!(audited, 3, "every accepted write is audited");
+}
+
+#[tokio::test]
+async fn tampered_cursor_cannot_widen_visibility() {
+    // Plan P10 Task 4: a cursor only says where a page starts. Moved to the earliest position, or
+    // onto a row of another organization, it still yields only the rows the caller may see.
+    let rig = rig("tenancy_admin_tampered_cursor").await;
+    rig.tenancy
+        .create_team(
+            &rig.root,
+            NewTeam {
+                org: rig.org_a,
+                name: "team-a2".into(),
+                limit_policy: None,
+                allowed_models: None,
+            },
+        )
+        .await
+        .unwrap();
+    let foreign_project = rig
+        .tenancy
+        .create_project(
+            &rig.root,
+            NewProject {
+                team: rig.team_b,
+                name: "proj-b".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let boss = org_admin(user(&rig, "a@example.test").await, rig.org_a);
+    let honest = rig
+        .admin
+        .list_teams(&boss, false, None, None, None, 50)
+        .await
+        .unwrap();
+    // The organization's system team, team-a and team-a2.
+    assert_eq!(honest.len(), 3, "{honest:?}");
+    let visible: Vec<TeamId> = honest.iter().map(|row| row.id).collect();
+    let earliest = (String::new(), TeamId::new(Ulid::nil()));
+    let from_start = rig
+        .admin
+        .list_teams(&boss, false, None, None, Some(earliest), 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        from_start.iter().map(|row| row.id).collect::<Vec<_>>(),
+        visible,
+        "the earliest position yields exactly the visible rows"
+    );
+    let on_foreign = rig
+        .admin
+        .list_teams(
+            &boss,
+            false,
+            None,
+            None,
+            Some(("team-b".to_owned(), rig.team_b)),
+            50,
+        )
+        .await
+        .unwrap();
+    assert!(
+        on_foreign
+            .iter()
+            .all(|row| row.org == rig.org_a && visible.contains(&row.id)),
+        "a cursor on a foreign row reveals nothing past it: {on_foreign:?}"
+    );
+    for after in [
+        Some(ProjectId::new(Ulid::nil())),
+        Some(foreign_project),
+        None,
+    ] {
+        let projects = rig.admin.list_projects(&boss, after, 50).await.unwrap();
+        assert!(
+            projects.iter().all(|row| row.org == rig.org_a),
+            "{after:?}: {projects:?}"
+        );
+        assert!(
+            projects.iter().all(|row| row.id != foreign_project),
+            "{after:?}"
+        );
+    }
+    let from_start = rig
+        .admin
+        .list_projects(&boss, Some(ProjectId::new(Ulid::nil())), 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        from_start.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [rig.project_a]
+    );
+}
+
+#[tokio::test]
+async fn replay_revalidates_current_permission() {
+    // Plan P10 Task 5: a retry with the same `Idempotency-Key` is authorized again before the
+    // stored reply is used; a caller who lost the role gets 403, never the earlier answer.
+    let rig = rig("tenancy_admin_replay_permission").await;
+    let boss_user = user(&rig, "a@example.test").await;
+    let boss = org_admin(boss_user, rig.org_a);
+    let joiner = user(&rig, "m@example.test").await;
+    let membership = NewMembership {
+        user: joiner,
+        org: rig.org_a,
+        team: Some(rig.team_a),
+        project: None,
+        role: Role::Member,
+    };
+    let first = rig
+        .admin
+        .add_membership(&boss, membership, Some("member-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin
+            .add_membership(&boss, membership, Some("member-1"))
+            .await,
+        Ok(first),
+        "the same request with the same key answers the first id"
+    );
+    // The same user, now only a viewer of the organization: same principal, same key, same body.
+    let demoted = actor(boss_user, Role::Viewer, RoleScope::Org(rig.org_a));
+    assert_eq!(
+        rig.admin
+            .add_membership(&demoted, membership, Some("member-1"))
+            .await,
+        Err(TenancyError::Forbidden)
+    );
+    let rows = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM memberships WHERE user_id = $1 AND team_id = $2"#,
+        to_uuid(joiner.ulid()),
+        to_uuid(rig.team_a.ulid())
+    )
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 1, "only the first request wrote");
+}
+
+/// Ruling 262 (`team_member_key_duration`): the member key lifetime cap is written by
+/// `PATCH /teams/{id}` alone with `keys:write`, so a team admin sets it for its own team (and is
+/// audited) but not in a patch with other team fields, nor for another team; a member cannot. A
+/// first or longer cap is the licensed `key_duration_policy` feature, a shorter one or none is
+/// not; zero is refused. The read view shows it.
+#[tokio::test]
+async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_audited() {
+    let rig = rig("tenancy_admin_member_key_max_duration").await;
+    let cap = |seconds: Option<u64>| TeamPatch {
+        member_key_max_duration: Some(seconds.map(Duration::from_secs)),
+        ..TeamPatch::default()
+    };
+    let lead_user = user(&rig, "lead@example.test").await;
+    let lead = actor(lead_user, Role::TeamAdmin, RoleScope::Team(rig.team_a));
+    let member = actor(
+        user(&rig, "dev@example.test").await,
+        Role::Member,
+        RoleScope::Team(rig.team_a),
+    );
+    let v = team_version(&rig, rig.team_a).await;
+    assert!(matches!(
+        rig.admin
+            .update_team(&lead, rig.team_a, v, cap(Some(7 * 86_400)))
+            .await,
+        Err(TenancyError::LicenseRequired { .. })
+    ));
+
+    let licensing = LicenseKit::new(&rig.pools, &rig.pool, rig.root.clone());
+    licensing.grant(&["key_duration_policy"]).await;
+    let licensed = TenancyAdmin::new(
+        Tenancy::new(
+            PgTenancyRepo::new(&rig.pools),
+            UlidGen,
+            LicenseHandle::new().0,
+        ),
+        PgTenancyAdminRepo::new(&rig.pools),
+        licensing.gate(),
+    );
+    assert!(matches!(
+        licensed
+            .update_team(&lead, rig.team_a, v, cap(Some(0)))
+            .await,
+        Err(TenancyError::Validation(_))
+    ));
+    assert_eq!(
+        licensed
+            .update_team(&member, rig.team_a, v, cap(Some(86_400)))
+            .await,
+        Err(TenancyError::Forbidden)
+    );
+    let with_name = TeamPatch {
+        name: Some("renamed".to_owned()),
+        ..cap(Some(86_400))
+    };
+    assert_eq!(
+        licensed.update_team(&lead, rig.team_a, v, with_name).await,
+        Err(TenancyError::Forbidden),
+        "other team fields still need teams:write"
+    );
+    let other = team_version(&rig, rig.team_b).await;
+    assert_eq!(
+        licensed
+            .update_team(&lead, rig.team_b, other, cap(Some(86_400)))
+            .await,
+        Err(TenancyError::Forbidden)
+    );
+    assert_eq!(
+        team_version(&rig, rig.team_a).await,
+        v,
+        "nothing was written"
+    );
+
+    let v = licensed
+        .update_team(&lead, rig.team_a, v, cap(Some(7 * 86_400)))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin
+            .get_team(&rig.root, rig.team_a)
+            .await
+            .unwrap()
+            .member_key_max_duration,
+        Some(Duration::from_secs(7 * 86_400))
+    );
+    let audited = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log
+            WHERE action = 'team.update' AND target_id = $1 AND actor_id = $2"#,
+        rig.team_a.to_string(),
+        lead_user.to_string()
+    )
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+
+    // Without the license a longer cap is refused; a shorter one and none pass.
+    assert!(matches!(
+        rig.admin
+            .update_team(&lead, rig.team_a, v, cap(Some(14 * 86_400)))
+            .await,
+        Err(TenancyError::LicenseRequired { .. })
+    ));
+    let v = rig
+        .admin
+        .update_team(&lead, rig.team_a, v, cap(Some(86_400)))
+        .await
+        .unwrap();
+    rig.admin
+        .update_team(&lead, rig.team_a, v, cap(None))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.admin
+            .get_team(&rig.root, rig.team_a)
+            .await
+            .unwrap()
+            .member_key_max_duration,
+        None
+    );
 }

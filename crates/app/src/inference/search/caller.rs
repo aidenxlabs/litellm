@@ -15,6 +15,8 @@ use litellm_domain::billing::{
 };
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable, UpperBound, price_upper_bound};
+use litellm_domain::cost::catalog::CatalogEntry;
+use litellm_domain::cost::lower::LoweredEntry;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{DeploymentId, ModelGroupId, RequestId};
 use litellm_domain::money::Quantity;
@@ -48,7 +50,7 @@ use crate::auth::Principal;
 use crate::config::SnapshotHandle;
 use crate::error::AppError;
 use crate::inference::media::refuse_references;
-use crate::inference::settle::{OwnedPricing, completed, failed_item, settle_with_retries};
+use crate::inference::settle::{OwnedPricing, completed, failed, failed_item, settle_with_retries};
 use crate::inference::{CallAdmission, CredentialResolver};
 
 /// The catalog model a search provider's per-query price is filed under.
@@ -108,6 +110,11 @@ pub struct SearchRequest {
     pub name: Option<String>,
     pub request: Request,
     pub request_id: RequestId,
+    /// Where the search is booked in its request: part 0, slot 0 for a search route call; the part
+    /// of the model call whose tool call it answers and a slot of its own for a search the
+    /// gateway runs for that call (web search interception, ruling 262).
+    pub part_index: u32,
+    pub slot: Slot,
     pub cancel: CancellationToken,
 }
 
@@ -221,23 +228,22 @@ pub(super) fn price_version(snapshot: &SnapshotHandle) -> Result<PriceVersion, A
     })
 }
 
-/// The upper bound of `queries` under the tool's catalog price. A provider the catalog does not
-/// price, or prices in bands the request cannot select, is refused before any reservation: the
-/// data plane is never reachable unpriced.
-pub(super) fn priced(
+/// The entry a search of `tool` is bounded and settled under: the tool's own catalog entry, and
+/// when `port` runs the search on a model the tool names (`SearchProvider::grounding_model`,
+/// [协调方按推荐裁定 2026-12-08：ruling 220]) that model's entry with the tool's rates laid on it,
+/// so one entry prices both the model's tokens and the tool's unit. The tool provider's cost
+/// adjustment applies to both. A tool that names no model, or a model the catalog does not
+/// price, is refused as `price_missing`.
+fn search_entry(
     prices: &dyn PriceLookup,
     tool: &StoredSearchTool,
+    port: &dyn SearchProvider,
     version: &PriceVersion,
-    queries: u64,
     at: jiff::Timestamp,
-) -> Result<(UpperBound, OwnedPricing), AppError> {
-    let unpriced = |reason: &'static str| {
-        AppError::Admission(crate::admission::AdmissionFailure::Unboundable(
-            Unboundable {
-                unit: "search_queries",
-                reason,
-            },
-        ))
+) -> Result<Arc<CatalogEntry>, Unboundable> {
+    let missing = |unit: &'static str| Unboundable {
+        unit,
+        reason: PRICE_MISSING,
     };
     let entry = prices
         .model_at(
@@ -246,16 +252,60 @@ pub(super) fn priced(
             SEARCH_PRICE_MODEL,
             at,
         )
-        .ok_or_else(|| unpriced(PRICE_MISSING))?;
+        .ok_or(missing("search_queries"))?;
+    let params = tool_provider_params(tool, port.tool_params());
+    let Some(grounding) = port.grounding_model(&params) else {
+        return Ok(entry);
+    };
+    let (provider, model) = grounding?;
+    let model = prices
+        .model_at(version, &provider, &model, at)
+        .ok_or(missing("input_uncached"))?;
+    Ok(Arc::new(CatalogEntry {
+        lowered: LoweredEntry {
+            prices: model.lowered.prices.overlaid(&entry.lowered.prices),
+            adjustments: entry.lowered.adjustments.clone(),
+            report: entry.lowered.report.clone(),
+        },
+        capabilities: model.capabilities.clone(),
+    }))
+}
+
+/// The upper bound of `queries` under the tool's catalog price: the units `port` states for a
+/// search it serves as a model call (`SearchProvider::bound_units`, ruling 177), else the queries.
+/// A provider the catalog does not price, or prices in bands the request cannot select, is refused
+/// before any reservation: the data plane is never reachable unpriced.
+pub(super) fn priced(
+    prices: &dyn PriceLookup,
+    tool: &StoredSearchTool,
+    port: &dyn SearchProvider,
+    version: &PriceVersion,
+    queries: u64,
+    at: jiff::Timestamp,
+) -> Result<(UpperBound, OwnedPricing), AppError> {
+    let refused = |refusal: Unboundable| {
+        AppError::Admission(crate::admission::AdmissionFailure::Unboundable(refusal))
+    };
+    let unpriced = |reason: &'static str| {
+        refused(Unboundable {
+            unit: "search_queries",
+            reason,
+        })
+    };
+    let entry = search_entry(prices, tool, port, version, at).map_err(refused)?;
     let ctx = PricingContext {
         at,
         explicit_cache: false,
         price_version: *version,
     };
+    let units = port
+        .bound_units(queries, &entry, &ctx)
+        .unwrap_or_else(|| Ok(units_of(queries)))
+        .map_err(refused)?;
     let bound = price_upper_bound(
         &entry.lowered.prices,
         &entry.lowered.adjustments,
-        &units_of(queries),
+        &units,
         &ctx,
     )
     .map_err(|error| unpriced(error.reason))?;
@@ -269,9 +319,26 @@ pub(super) fn api_base(tool: &StoredSearchTool) -> Option<Url> {
         .and_then(|text| Url::parse(text).ok())
 }
 
+/// The string parameters of `tool` named in `names` (`SearchProvider::tool_params`, ruling 220);
+/// a parameter that is not a string is left out, so the provider finds it missing.
+fn tool_provider_params(tool: &StoredSearchTool, names: &[&str]) -> BTreeMap<String, String> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let value = tool.params.get(*name)?.as_str()?;
+            Some(((*name).to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
 /// The one deployment a tool stands for: never stored, built for the call from the tool, so a
-/// tool cannot be reached as a model and carries no host identity of an organization.
-pub(super) fn deployment_of(tool: &StoredSearchTool, base_url: Url) -> DeploymentRow {
+/// tool cannot be reached as a model and carries no host identity of an organization. Its provider
+/// parameters are the tool parameters the provider reads (`SearchProvider::tool_params`).
+pub(super) fn deployment_of(
+    tool: &StoredSearchTool,
+    base_url: Url,
+    port: &dyn SearchProvider,
+) -> DeploymentRow {
     DeploymentRow {
         id: DeploymentId::new(tool.id.ulid()),
         model_group_id: ModelGroupId::new(tool.id.ulid()),
@@ -283,7 +350,10 @@ pub(super) fn deployment_of(tool: &StoredSearchTool, base_url: Url) -> Deploymen
         weight: 1,
         region: None,
         tags: Vec::new(),
-        params: DeploymentParams::default(),
+        params: DeploymentParams {
+            provider: tool_provider_params(tool, port.tool_params()),
+            ..DeploymentParams::default()
+        },
         credential_id: tool.credential,
         enabled: true,
         version: tool.version,
@@ -390,6 +460,8 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
             name,
             mut request,
             request_id,
+            part_index,
+            slot,
             cancel,
         } = call;
         let named = request.extra.remove(TOOL_NAME_FIELD);
@@ -415,6 +487,7 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
                     principal,
                     &tool,
                     (request.clone(), request_id, attempt_index),
+                    (part_index, slot),
                     cancel.clone(),
                 )
                 .await
@@ -489,6 +562,7 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
         principal: &Principal,
         tool: &StoredSearchTool,
         (request, request_id, attempt_index): (Request, RequestId, u16),
+        (part_index, slot): (u32, Slot),
         cancel: CancellationToken,
     ) -> Result<SearchReply, Failed> {
         let port = self
@@ -507,19 +581,19 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
         let Some(base_url) = api_base(tool).or_else(|| port.default_base_url()) else {
             return Err(unavailable("search_tool_without_base_url").into());
         };
-        let row = deployment_of(tool, base_url.clone());
+        let row = deployment_of(tool, base_url.clone(), &*port);
         if row.endpoint.validate(tool.owner_org.is_none()).is_err() {
             return Err(unavailable("search_tool_base_refused").into());
         }
         let version = price_version(&self.p.snapshot)?;
         let queries = request.query_count();
         let priced_at = self.p.clock.now();
-        let (bound, pricing) = priced(&*self.p.prices, tool, &version, queries, priced_at)?;
+        let (bound, pricing) = priced(&*self.p.prices, tool, &*port, &version, queries, priced_at)?;
         let key = OperationKey {
             request_id,
             attempt_index,
-            part_index: 0,
-            slot: Slot::PRIMARY,
+            part_index,
+            slot,
         };
         let mut ticket = self
             .p
@@ -561,6 +635,7 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
                 row: &row,
                 captured_model: None,
                 base_url: &base_url,
+                client_base: false,
                 provider_params: &row.params.provider,
                 flags: None,
             };
@@ -608,10 +683,10 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
                 Err(error) => {
                     let item = failed_item(
                         op.id,
-                        &error,
-                        &proven_zero,
+                        failed(&error, &proven_zero),
                         detail(units_of(queries)),
                         &pricing.view(),
+                        |_| Ok(units_of(queries)),
                     );
                     let unbilled = !error.sent
                         || error
@@ -642,7 +717,7 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
         });
         let (response, settle) = settled
             .await
-            .map_err(|_| AppError::Internal("the search task ended"))?;
+            .map_err(|e| AppError::from_fault("the search task ended", &e))?;
         settle?;
         Ok(SearchReply {
             ratelimit: Some(headers),

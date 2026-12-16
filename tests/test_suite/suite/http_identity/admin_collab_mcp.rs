@@ -12,19 +12,21 @@ use std::time::Duration;
 
 use axum::Router;
 use litellm_api_http::admin::extract::AdminAuthority;
-use litellm_api_http::admin::mcp_me;
+use litellm_api_http::admin::{mcp_me, oauth_clients};
 use litellm_api_http::session::PublicEdge;
 use litellm_app::UlidGen;
 use litellm_app::config::SnapshotHandle;
 use litellm_app::mcp::credentials::{CredentialConfig, SetupLinks, UserCredentialService};
 use litellm_app::mcp::me::CredentialAdminService;
-use litellm_domain::ids::{McpServerId, UserId};
+use litellm_app::oauth::grants::OAuthClientAdmin;
+use litellm_domain::ids::{McpServerId, OAuthGrantId, UserId};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::mcp_catalog::PgMcpCatalogRepo;
 use litellm_infra_postgres::mcp_credentials::{PgUpstreamCredentials, PgUserVariables};
 use litellm_infra_postgres::mcp_directory::PgMcpDirectory;
 use litellm_infra_postgres::mcp_servers::PgMcpServerRepo;
 use litellm_infra_postgres::mcp_user_directory::PgCredentialUsers;
+use litellm_infra_postgres::oauth::PgGrants;
 use litellm_infra_redis::{KeySpace, RedisCredentialInvalidation};
 use litellm_ports::mcp::{CredentialUser, UserOAuth, UserOAuthError};
 use litellm_util::secret::SecretValue;
@@ -46,6 +48,24 @@ impl UserOAuth for NoUserOAuth {
         _: McpServerId,
     ) -> Result<SecretValue, UserOAuthError> {
         Err(UserOAuthError::ReauthorizationRequired)
+    }
+
+    async fn renew(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        _: &SecretValue,
+    ) -> Result<SecretValue, UserOAuthError> {
+        Err(UserOAuthError::ReauthorizationRequired)
+    }
+
+    async fn discard(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        _: &SecretValue,
+    ) -> Result<(), UserOAuthError> {
+        Ok(())
     }
 }
 
@@ -82,7 +102,15 @@ pub(super) fn routes<Au: AdminAuthority>(
         PgMcpCatalogRepo::new(&base.pools),
         UlidGen,
     ));
-    mcp_me::router(auth, credential_admin, edge)
+    let oauth_clients = Arc::new(OAuthClientAdmin::new(
+        PgGrants::new(&base.pools),
+        Arc::new(UlidGen),
+    ));
+    mcp_me::router(auth.clone(), credential_admin, edge.clone()).merge(oauth_clients::router(
+        auth,
+        oauth_clients,
+        edge,
+    ))
 }
 
 /// The id a variable holds, as the type the seed needs it as.
@@ -119,8 +147,46 @@ pub(super) async fn seed(
         "mcp_user_api_key_credential" => {
             Some(store_placeholder(rig, vars, "mcpcred_byok", "api_key").await)
         }
+        "oauth_grant" => Some(store_oauth_grant(rig, vars).await),
         _ => None,
     }
+}
+
+/// A live grant family of the default administrator (`${oa_user}`) on the gateway's own
+/// authorization server, as a completed MCP client authorization leaves it; defines
+/// `${oauth_grant}`. The refresh token hash is placeholder bytes: no sample presents it.
+async fn store_oauth_grant(
+    rig: &AdminRig,
+    vars: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let user: UserId = captured(vars, "oa_user")?;
+    let client = Ulid::new().to_string();
+    let grant = OAuthGrantId::new(Ulid::new());
+    let failed = |error: sqlx::Error| error.to_string();
+    sqlx::query!(
+        "INSERT INTO oauth_clients (client_id, redirect_uris) VALUES ($1, ARRAY['http://127.0.0.1:7777/cb'])",
+        client
+    )
+    .execute(&rig.base.pool)
+    .await
+    .map_err(failed)?;
+    sqlx::query!(
+        // A grant is made for a team (GrantRecord.team); the seed uses the rig's base team.
+        "INSERT INTO oauth_grants (id, family_id, client_id, user_id, team_id, kind, scopes, resource,
+                                   refresh_token_sha256, expires_at)
+         VALUES ($1, $1, $2, $3, $5, 'mcp', ARRAY['mcp'], 'https://gw.example.test/mcp', $4,
+                 now() + interval '14 days')",
+        to_uuid(grant.ulid()),
+        client,
+        to_uuid(user.ulid()),
+        vec![7_u8; 32],
+        to_uuid(rig.base.team.ulid()),
+    )
+    .execute(&rig.base.pool)
+    .await
+    .map_err(failed)?;
+    vars.insert("oauth_grant".to_owned(), grant.to_string());
+    Ok(())
 }
 
 async fn declare_variable(rig: &AdminRig, vars: &BTreeMap<String, String>) -> Result<(), String> {

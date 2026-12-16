@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88"
 name = "bergshamra-xml"
-version = "0.11.1"
+version = "0.12.2"
 build = false
 autolib = false
 autobins = false
@@ -31,11 +31,11 @@ name = "bergshamra_xml"
 path = "src/lib.rs"
 
 [dependencies.bergshamra-core]
-version = "0.11.1"
+version = "0.12.2"
 default-features = false
 
 [dependencies.rustc-hash]
 version = "2"
 
 [dependencies.uppsala]
-version = "0.12.0"
+version = "0.12.1"

@@ -53,13 +53,6 @@ pub enum AdminFailure {
     /// 403 `license_required`: the feature the license lacks.
     #[error("the feature {feature} needs a license")]
     LicenseRequired { feature: String },
-    /// 403 `license_limit`: the write would pass a hard limit of the license.
-    #[error("the license limit {counter} is reached")]
-    LicenseLimit {
-        counter: String,
-        value: String,
-        limit: String,
-    },
     /// 409 `idempotency_in_progress`: a request with this key has not finished.
     #[error("a request with this idempotency key is still running")]
     IdempotencyInProgress,
@@ -94,4 +87,20 @@ pub enum AdminFailure {
     /// load; the active state is unchanged.
     #[error("the upstream source is unavailable")]
     UpstreamUnavailable,
+}
+
+impl AdminFailure {
+    /// A store failed with `cause`: logged once at WARN (ruling 146 C1), answered as
+    /// [`AdminFailure::Persistence`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> AdminFailure {
+        litellm_ports::cause::report("admin", litellm_ports::cause::Severity::Transient, cause);
+        AdminFailure::Persistence
+    }
+
+    /// A seal or open failed with `cause`: logged once at ERROR (ruling 146 C1), answered as
+    /// [`AdminFailure::Persistence`].
+    pub fn from_fault(cause: &dyn std::fmt::Display) -> AdminFailure {
+        litellm_ports::cause::report("admin", litellm_ports::cause::Severity::Unexpected, cause);
+        AdminFailure::Persistence
+    }
 }

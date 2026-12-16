@@ -84,6 +84,8 @@ pub struct ExecutedBatchConfig {
     pub max_input_bytes: u64,
     /// The most bytes one line may have.
     pub max_line_bytes: usize,
+    /// The most lines an input file may have (`uploads.max_batch_file_records`).
+    pub max_lines: u64,
 }
 
 impl Default for ExecutedBatchConfig {
@@ -96,6 +98,7 @@ impl Default for ExecutedBatchConfig {
             settle_retries: 3,
             max_input_bytes: 200 * 1024 * 1024,
             max_line_bytes: 4 * 1024 * 1024,
+            max_lines: MAX_BATCH_LINES,
         }
     }
 }
@@ -683,10 +686,9 @@ impl ExecutedBatchRunner {
             return Ok(());
         }
         let number = u32::try_from(lines.len() + 1).map_err(|_| invalid("too many lines"))?;
-        if u64::from(number) > MAX_BATCH_LINES {
-            return Err(invalid(format!(
-                "the file has more than {MAX_BATCH_LINES} lines"
-            )));
+        let max_lines = self.cfg.max_lines;
+        if u64::from(number) > max_lines {
+            return Err(invalid(format!("the file has more than {max_lines} lines")));
         }
         crate::inference::unique_keys(raw)
             .map_err(|reason| invalid(format!("line {number}: {reason}")))?;

@@ -142,7 +142,13 @@ impl AgentFlows for Stub {
     async fn discover(&self, _: &Actor, _: DiscoverRequest) -> Result<Value, AgentError> {
         Err(AgentError::Unavailable)
     }
-    async fn grant(&self, _: &Actor, _: AgentId, _: Grantee) -> Result<GrantId, AgentError> {
+    async fn grant(
+        &self,
+        _: &Actor,
+        _: AgentId,
+        _: Grantee,
+        _: Option<&str>,
+    ) -> Result<GrantId, AgentError> {
         Err(AgentError::Unavailable)
     }
     async fn revoke_grant(&self, _: &Actor, _: AgentId, _: GrantId) -> Result<(), AgentError> {

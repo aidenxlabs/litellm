@@ -1,16 +1,16 @@
 use std::net::IpAddr;
 
 use jiff::Timestamp;
-use litellm_domain::admin::settings::BodyMode;
+use litellm_domain::admin::settings::{BodyMode, SettingsError};
 use litellm_domain::ids::{OrgId, RequestId, TeamId};
 use litellm_domain::request_log::PatternLimits;
 use litellm_domain::request_log::redaction::{BodyRedactor, redact_error_message};
-use litellm_domain::request_log::retention::{check_patterns, stricter_mode};
+use litellm_domain::request_log::retention::{RetentionError, check_patterns, stricter_mode};
 use litellm_domain::request_log::{
     AuthFailureDetailLimiter, BodyDecision, ClientKind, GuardrailEffect, Outcome, OutcomeInput,
-    RequestLogRecord, RetentionPolicy, RollupKey, RouteFamily, SampleDecision, Stage, Surface,
-    body_decision, classify_client, classify_outcome, decide_sample, stored_headers, truncate_body,
-    truncate_text,
+    PluginStop, RequestLogRecord, RetentionPolicy, RollupKey, RouteFamily, SampleDecision, Stage,
+    Surface, body_decision, classify_client, classify_outcome, decide_sample, stored_headers,
+    truncate_body, truncate_text,
 };
 use litellm_util::redaction::SecretRedactor;
 use ulid::Ulid;
@@ -21,6 +21,7 @@ fn input(status: u16, code: Option<&str>, cancelled: bool, stage: Stage) -> Outc
         error_code: code,
         cancelled_by_client: cancelled,
         stage,
+        plugin_stop: None,
     }
 }
 
@@ -97,8 +98,50 @@ fn outcome_names_round_trip() {
         Outcome::UpstreamError,
         Outcome::GatewayError,
         Outcome::Unavailable,
+        Outcome::BlockedByGuardrail,
+        Outcome::AbortedByPlugin,
     ] {
         assert_eq!(outcome.name().parse::<Outcome>(), Ok(outcome));
+    }
+    assert_eq!(Outcome::BlockedByGuardrail.name(), "blocked_by_guardrail");
+    assert_eq!(Outcome::AbortedByPlugin.name(), "aborted_by_plugin");
+}
+
+#[test]
+fn only_a_guardrail_block_before_the_call_is_blocked_by_guardrail() {
+    assert_eq!(PluginStop::of(true, true), PluginStop::BlockedByGuardrail);
+    for (before_call, guardrail_block) in [(true, false), (false, true), (false, false)] {
+        assert_eq!(
+            PluginStop::of(before_call, guardrail_block),
+            PluginStop::AbortedByPlugin,
+            "before the call {before_call}, a guardrail block {guardrail_block}"
+        );
+    }
+}
+
+#[test]
+fn a_plugin_stop_names_the_outcome_whatever_the_status_unless_the_client_left() {
+    for (stop, want) in [
+        (PluginStop::BlockedByGuardrail, Outcome::BlockedByGuardrail),
+        (PluginStop::AbortedByPlugin, Outcome::AbortedByPlugin),
+    ] {
+        for status in [200, 400, 403, 451, 500, 503, 504] {
+            let stopped = |cancelled| OutcomeInput {
+                plugin_stop: Some(stop),
+                ..input(
+                    status,
+                    Some("plugin_unavailable"),
+                    cancelled,
+                    Stage::Dispatch,
+                )
+            };
+            assert_eq!(classify_outcome(&stopped(false)), want, "{status}");
+            assert_eq!(
+                classify_outcome(&stopped(true)),
+                Outcome::ClientCancelled,
+                "a cancelled client wins over a plugin stop at {status}"
+            );
+        }
     }
 }
 
@@ -265,13 +308,40 @@ fn tighten_never_loosens() {
 }
 
 #[test]
+fn the_client_address_is_stored_by_default_and_any_layer_may_only_turn_it_off() {
+    let platform = RetentionPolicy::default();
+    assert!(platform.store_client_ip, "stored by default, as before");
+    let off = RetentionPolicy {
+        store_client_ip: false,
+        ..RetentionPolicy::default()
+    };
+    assert!(!RetentionPolicy::tighten(&platform, Some(&off), None).store_client_ip);
+    assert!(!RetentionPolicy::tighten(&platform, None, Some(&off)).store_client_ip);
+    assert!(
+        !RetentionPolicy::tighten(&off, Some(&platform), Some(&platform)).store_client_ip,
+        "a lower layer cannot turn it back on"
+    );
+    assert_eq!(off.loosens(&platform), None);
+    assert_eq!(platform.loosens(&off), Some("store_client_ip"));
+    assert!(
+        serde_json::from_value::<RetentionPolicy>(serde_json::json!({}))
+            .unwrap()
+            .store_client_ip
+    );
+}
+
+#[test]
 fn retention_validation_bounds() {
     let mut p = RetentionPolicy::default();
     assert!(p.validate(30, &PatternLimits::default()).is_ok());
+    let days = Err(SettingsError {
+        path: "body_retention_days",
+        reason: "must be at least 1 and at most the platform ceiling",
+    });
     p.body_retention_days = 0;
-    assert!(p.validate(30, &PatternLimits::default()).is_err());
+    assert_eq!(p.validate(30, &PatternLimits::default()), days);
     p.body_retention_days = 31;
-    assert!(p.validate(30, &PatternLimits::default()).is_err());
+    assert_eq!(p.validate(30, &PatternLimits::default()), days);
     p.body_retention_days = 30;
     assert!(p.validate(30, &PatternLimits::default()).is_ok());
 }
@@ -279,16 +349,36 @@ fn retention_validation_bounds() {
 #[test]
 fn extra_patterns_over_count_length_or_compile_size_are_rejected() {
     assert!(check_patterns(&vec!["a".to_owned(); 50], &PatternLimits::default()).is_ok());
-    assert!(check_patterns(&vec!["a".to_owned(); 51], &PatternLimits::default()).is_err());
-    assert!(check_patterns(&["a".repeat(501)], &PatternLimits::default()).is_err());
-    assert!(check_patterns(&["(".to_owned()], &PatternLimits::default()).is_err());
-    assert!(
-        check_patterns(&["(a{1000}){1000}".to_owned()], &PatternLimits::default()).is_err(),
+    let limits = PatternLimits::default();
+    let not_compiled = Err(RetentionError::Pattern(
+        "a pattern does not compile within its limits",
+    ));
+    assert_eq!(
+        check_patterns(&vec!["a".to_owned(); 51], &limits),
+        Err(RetentionError::Pattern("too many patterns"))
+    );
+    assert_eq!(
+        check_patterns(&["a".repeat(501)], &limits),
+        Err(RetentionError::Pattern(
+            "a pattern is too short or too long"
+        ))
+    );
+    assert_eq!(check_patterns(&["(".to_owned()], &limits), not_compiled);
+    assert_eq!(
+        check_patterns(&["(a{1000}){1000}".to_owned()], &limits),
+        not_compiled,
         "over the compile size limit"
     );
     let mut p = RetentionPolicy::default();
     p.redaction.extra_patterns = vec!["(a{1000}){1000}".to_owned()];
-    assert!(p.validate(30, &PatternLimits::default()).is_err());
+    assert_eq!(
+        p.validate(30, &limits),
+        Err(SettingsError {
+            path: "redaction.extra_patterns",
+            reason: "too many patterns, a pattern too long, or one that does not compile within \
+                     the size limit",
+        })
+    );
 }
 
 #[test]
@@ -570,5 +660,196 @@ fn retention_days_use_the_retention_cap_minimum() {
     assert!(
         layer(0).validate(14, &limits).is_err(),
         "zero days is no retention, not unlimited"
+    );
+}
+
+#[test]
+fn a_record_lists_the_guardrails_that_decided_on_it_in_order() {
+    use litellm_domain::ids::GuardrailId;
+    use litellm_domain::request_log::record::GuardrailDecision;
+    let (first, second) = (
+        GuardrailId::new(Ulid::from_parts(1, 1)),
+        GuardrailId::new(Ulid::from_parts(1, 2)),
+    );
+    let r = RequestLogRecord {
+        guardrails: vec![
+            GuardrailDecision {
+                guardrail_id: first,
+                decision: "allow",
+                duration_ms: 3,
+            },
+            GuardrailDecision {
+                guardrail_id: second,
+                decision: "block",
+                duration_ms: 9,
+            },
+        ],
+        ..record(Outcome::RejectedForbidden)
+    };
+    assert_eq!(r.guardrail_ids(), vec![first, second]);
+    assert!(record(Outcome::Success).guardrail_ids().is_empty());
+}
+
+#[test]
+fn a_cut_inside_a_character_backs_off_to_its_start() {
+    assert_eq!(truncate_text("ééé", 3), "é");
+    assert_eq!(truncate_text("aé", 2), "a");
+    assert_eq!(truncate_text("é", 1), "");
+}
+
+#[test]
+fn the_built_in_secret_rules_count_as_one_hit() {
+    let redactor = SecretRedactor::new(16).expect("redactor");
+    let r = BodyRedactor::new(&redactor, &RetentionPolicy::default()).expect("compiles");
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+    let (out, hits) = r.redact(&format!("key {secret} and again {secret}"));
+    assert!(!out.contains(secret));
+    assert_eq!(hits, 1);
+    assert_eq!(
+        r.redact("nothing secret here"),
+        ("nothing secret here".to_owned(), 0)
+    );
+}
+
+#[test]
+fn a_layer_may_not_drop_the_guardrail_mask_or_an_extra_pattern_of_the_layer_above() {
+    use litellm_domain::admin::settings::RedactionSettings;
+    let with = |patterns: &[&str], mask: bool| RetentionPolicy {
+        redaction: RedactionSettings {
+            extra_patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
+            use_guardrail_mask: mask,
+        },
+        ..RetentionPolicy::default()
+    };
+    let card = r"\d{4}-\d{4}";
+    let platform = with(&[card], true);
+    assert_eq!(
+        with(&[card], false).loosens(&platform),
+        Some("redaction.use_guardrail_mask")
+    );
+    assert_eq!(
+        with(&[], true).loosens(&platform),
+        Some("redaction.extra_patterns")
+    );
+    assert_eq!(with(&[card], true).loosens(&platform), None);
+    assert_eq!(with(&[card, "ssn-\\d+"], true).loosens(&platform), None);
+}
+
+#[test]
+fn rollups_fold_new_keys_past_the_cardinality_guard_into_the_key_without_tenant_dimensions() {
+    use litellm_domain::request_log::RollupAccumulator;
+    let acc = RollupAccumulator::new();
+    // `record` gives every record its own organization and team, so each is a new key.
+    for _ in 0..100_000 {
+        acc.add(&record(Outcome::Success));
+    }
+    acc.add(&record(Outcome::Success));
+    acc.add(&record(Outcome::UpstreamError));
+    let drained = acc.drain();
+    assert_eq!(drained.requests.len(), 100_001);
+    let folded: Vec<_> = drained
+        .requests
+        .iter()
+        .filter(|(key, _)| key.org_id.is_none())
+        .collect();
+    assert_eq!(folded.len(), 1);
+    let (key, counts) = folded[0];
+    assert!(key.team_id.is_none() && key.provider.is_none() && key.key_id.is_none());
+    assert_eq!(key.route_family.as_str(), "chat");
+    assert_eq!((counts.requests, counts.errors), (2, 1));
+    assert!(acc.drain().is_empty());
+}
+
+#[test]
+fn a_tool_call_is_tallied_per_server_and_tool_and_a_failed_flush_is_restored() {
+    use litellm_domain::ids::McpServerId;
+    use litellm_domain::request_log::{RollupAccumulator, RollupCounts, ToolCounts};
+    let server = McpServerId::new(Ulid::from_parts(1, 7));
+    let call = RequestLogRecord {
+        surface: Surface::Mcp,
+        route_family: RouteFamily::new("mcp_tools_call").expect("family"),
+        mcp_server_id: Some(server),
+        tool_name: Some("search".to_owned()),
+        ..record(Outcome::Success)
+    };
+    let acc = RollupAccumulator::new();
+    acc.add(&call);
+    let first = acc.drain();
+    assert_eq!(first.tools.len(), 1);
+    let (tool_key, tool_counts) = first.tools[0].clone();
+    assert_eq!(tool_key.mcp_server_id, server);
+    assert_eq!(tool_key.tool_name, "search");
+    assert_eq!(
+        (tool_key.org_id, tool_key.team_id),
+        (call.org_id, call.team_id)
+    );
+    assert_eq!(
+        tool_counts,
+        ToolCounts {
+            calls: 1,
+            errors: 0,
+            duration_ms_sum: 15,
+        }
+    );
+    let (request_key, request_counts) = first.requests[0].clone();
+    acc.restore(first);
+    acc.add(&call);
+    let second = acc.drain();
+    assert_eq!(
+        second.tools,
+        vec![(
+            tool_key,
+            ToolCounts {
+                calls: 2,
+                errors: 0,
+                duration_ms_sum: 30,
+            }
+        )]
+    );
+    assert_eq!(
+        second.requests,
+        vec![(
+            request_key,
+            RollupCounts {
+                requests: 2,
+                sampled_logs: 2,
+                duration_ms_sum: 30,
+                ttft_ms_sum: 10,
+                ttft_count: 2,
+                ..request_counts
+            }
+        )]
+    );
+
+    let rejected = RequestLogRecord {
+        outcome: Outcome::RejectedAuth,
+        http_status: 401,
+        ..call
+    };
+    acc.add(&rejected);
+    let tools = acc.drain().tools;
+    assert_eq!(tools.len(), 1);
+    assert_eq!((tools[0].0.org_id, tools[0].0.team_id), (None, None));
+    assert_eq!(tools[0].1.errors, 1);
+}
+
+#[test]
+fn the_limiter_tracks_at_most_4096_addresses_until_their_minute_has_passed() {
+    let mut limiter = AuthFailureDetailLimiter::new(10_000, 20);
+    let address = |n: u32| IpAddr::from(std::net::Ipv4Addr::from(0x0A00_0000 + n));
+    for n in 0..4096 {
+        assert!(limiter.admit(address(n), at(0)), "{n}");
+    }
+    assert!(
+        !limiter.admit(address(4096), at(0)),
+        "a new address beyond the bound is refused"
+    );
+    assert!(
+        limiter.admit(address(0), at(1)),
+        "a tracked address keeps its own limit"
+    );
+    assert!(
+        limiter.admit(address(4096), at(61_001)),
+        "once the minute has passed the old addresses are dropped"
     );
 }

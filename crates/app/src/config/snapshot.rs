@@ -171,6 +171,7 @@ impl Shared {
                 kek: None,
                 overrides_revision: 0,
                 price_overrides: None,
+                websearch_interception: Default::default(),
                 mcp: McpConfig::default(),
                 guardrails: Default::default(),
                 policies: Default::default(),

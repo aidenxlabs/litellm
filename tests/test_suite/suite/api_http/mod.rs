@@ -539,7 +539,346 @@ fn inbound_cfg(max_body_bytes: usize, max_concurrency: usize) -> InboundConfig {
         data_plane_cors_origins: Vec::new(),
         admin_cors_origins: Vec::new(),
         body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::none(),
+        body_timeouts: design_timeouts(),
     }
+}
+
+/// The design defaults of `[server.inbound]` and `[uploads]` (design §4.1, l.3128).
+pub(crate) fn design_timeouts() -> litellm_api_http::inbound::BodyTimeouts {
+    litellm_api_http::inbound::BodyTimeouts {
+        idle: Duration::from_secs(30),
+        total: Duration::from_secs(120),
+        public_total: Duration::from_secs(10),
+        upload_idle: Duration::from_secs(30),
+        upload_total: Duration::from_secs(3600),
+    }
+}
+
+/// A body that sends `first` and then never another byte nor its end.
+fn stalled_body(first: &'static [u8]) -> Body {
+    Body::from_stream(
+        stream::once(async move { Ok::<_, Infallible>(Bytes::from_static(first)) })
+            .chain(stream::pending()),
+    )
+}
+
+/// A body that sends one byte every `every`, forever: never silent for long, never complete.
+fn trickled_body(every: Duration) -> Body {
+    Body::from_stream(stream::unfold((), move |()| async move {
+        tokio::time::sleep(every).await;
+        Some((Ok::<_, Infallible>(Bytes::from_static(b"x")), ()))
+    }))
+}
+
+#[tokio::test]
+async fn stalled_body_on_a_public_route_is_cut_off_with_408_and_releases_its_slot() {
+    bounded(async {
+        let e = env("inbound_public_stall").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new()
+            .route("/test/public", post(echo_len))
+            .route_layer(axum::middleware::from_fn(
+                litellm_api_http::inbound::public_body,
+            ));
+        let cfg = InboundConfig {
+            body_timeouts: litellm_api_http::inbound::BodyTimeouts {
+                public_total: Duration::from_secs(1),
+                ..design_timeouts()
+            },
+            ..inbound_cfg(1024, 1)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+
+        let started = std::time::Instant::now();
+        let (status, _, body) = send(
+            &app,
+            post_request("/test/public", stalled_body(b"{\"a\":"), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(&body[..], b"request body timeout");
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_secs(5),
+            "cut off at the public total, not the 30 s idle limit: {took:?}"
+        );
+
+        let (status, _, body) = send(
+            &app,
+            post_request("/test/public", Body::from("ok"), Some(2)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the only slot was released");
+        assert_eq!(&body[..], b"2");
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn silent_body_on_an_authenticated_route_is_cut_off_at_the_idle_limit() {
+    bounded(async {
+        let e = env("inbound_idle_stall").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new().route("/test/echo", post(echo_len));
+        let cfg = InboundConfig {
+            body_timeouts: litellm_api_http::inbound::BodyTimeouts {
+                idle: Duration::from_secs(1),
+                ..design_timeouts()
+            },
+            ..inbound_cfg(1024, 1)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+
+        let started = std::time::Instant::now();
+        let (status, _, _) = send(&app, post_request("/test/echo", stalled_body(b"x"), None)).await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let (status, _, _) =
+            send(&app, post_request("/test/echo", Body::from("ok"), Some(2))).await;
+        assert_eq!(status, StatusCode::OK, "the only slot was released");
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn trickled_body_is_cut_off_at_the_total_limit_although_never_silent() {
+    bounded(async {
+        let e = env("inbound_trickle").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new().route("/test/echo", post(echo_len));
+        let cfg = InboundConfig {
+            body_timeouts: litellm_api_http::inbound::BodyTimeouts {
+                idle: Duration::from_secs(1),
+                total: Duration::from_secs(2),
+                ..design_timeouts()
+            },
+            ..inbound_cfg(1 << 20, 1)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+
+        let started = std::time::Instant::now();
+        let (status, _, _) = send(
+            &app,
+            post_request(
+                "/test/echo",
+                trickled_body(Duration::from_millis(200)),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(2) && took < Duration::from_secs(6),
+            "{took:?}"
+        );
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multipart_body_on_a_public_route_keeps_the_public_time_limit() {
+    bounded(async {
+        let e = env("inbound_public_multipart").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new()
+            .route("/test/public", post(echo_len))
+            .route_layer(axum::middleware::from_fn(
+                litellm_api_http::inbound::public_body,
+            ));
+        let cfg = InboundConfig {
+            body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::uploads(),
+            body_timeouts: litellm_api_http::inbound::BodyTimeouts {
+                public_total: Duration::from_secs(1),
+                ..design_timeouts()
+            },
+            ..inbound_cfg(1024, 1)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+        let mut req = post_request("/test/public", stalled_body(b"--b\r\n"), None);
+        req.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("multipart/form-data; boundary=b"),
+        );
+        let started = std::time::Instant::now();
+        let (status, _, _) = send(&app, req).await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the upload exemption lifts the size limit, never the public time limit"
+        );
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pass_through_miss_restores_inbound_limit() {
+    bounded(async {
+        let e = env("inbound_exempt_miss").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new()
+            .route("/test/exempt", post(echo_len))
+            .route("/test/served", post(lifted_len));
+        let cfg = InboundConfig {
+            body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::uploads_and(
+                |parts| ["/test/exempt", "/test/served"].contains(&parts.uri.path()),
+            ),
+            ..inbound_cfg(1024, 4)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+        let (status, _, _) = send(
+            &app,
+            post_request("/test/exempt", Body::from(vec![0u8; 2048]), None),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a deferred request no handler lifted is bounded at its first read"
+        );
+        let (status, _, body) = send(
+            &app,
+            post_request("/test/exempt", Body::from(vec![0u8; 1024]), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&body[..], b"1024");
+        let (status, _, body) = send(
+            &app,
+            post_request("/test/served", Body::from(vec![0u8; 2048]), Some(2048)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the handler that serves the request lifted the bound"
+        );
+        assert_eq!(&body[..], b"2048");
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multipart_body_on_a_route_without_an_upload_parser_is_bounded_at_the_inbound_limit() {
+    bounded(async {
+        let e = env("inbound_multipart_unparsed").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new()
+            .route("/test/echo", post(echo_len))
+            .route("/test/upload", post(lifted_len));
+        let cfg = InboundConfig {
+            body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::uploads(),
+            ..inbound_cfg(1024, 4)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+        let (status, _, _) = send(
+            &app,
+            multipart_request("/test/echo", Body::from(vec![0u8; 2048]), Some(2048)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the multipart content type alone never lifts the inbound limit"
+        );
+        let (status, _, body) = send(
+            &app,
+            multipart_request("/test/upload", Body::from(vec![0u8; 2048]), Some(2048)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the upload handler lifted the bound"
+        );
+        assert_eq!(&body[..], b"2048");
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multipart_body_on_a_route_without_an_upload_parser_keeps_the_request_time_limit() {
+    bounded(async {
+        let e = env("inbound_multipart_unparsed_time").await;
+        let (_writer, handle) = e.readiness(&[]);
+        let routes = Router::new()
+            .route("/test/echo", post(echo_len))
+            .route("/test/upload", post(lifted_len));
+        let cfg = InboundConfig {
+            body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::uploads(),
+            body_timeouts: litellm_api_http::inbound::BodyTimeouts {
+                idle: Duration::from_secs(1),
+                total: Duration::from_secs(1),
+                upload_idle: Duration::from_secs(1),
+                upload_total: Duration::from_secs(3),
+                ..design_timeouts()
+            },
+            ..inbound_cfg(1 << 20, 4)
+        };
+        let app = apply(routes, router(handle), &cfg, Plane::DataPlane);
+
+        let started = std::time::Instant::now();
+        let (status, _, _) = send(
+            &app,
+            multipart_request(
+                "/test/echo",
+                trickled_body(Duration::from_millis(200)),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_secs(3),
+            "cut off at the request total, not the upload total: {took:?}"
+        );
+
+        let started = std::time::Instant::now();
+        let (status, _, _) = send(
+            &app,
+            multipart_request(
+                "/test/upload",
+                trickled_body(Duration::from_millis(200)),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(3) && took < Duration::from_secs(7),
+            "a lifted upload is read under the upload total: {took:?}"
+        );
+        e.close().await;
+    })
+    .await;
+}
+
+/// Reads the whole body after handing it to a reader that bounds it itself, as an upload or a
+/// passthrough handler does.
+async fn lifted_len(req: Request<Body>) -> (StatusCode, String) {
+    let (parts, body) = req.into_parts();
+    litellm_api_http::inbound::lift_size_limit(&parts);
+    match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => (StatusCode::OK, bytes.len().to_string()),
+        Err(_) => (StatusCode::BAD_REQUEST, String::new()),
+    }
+}
+
+fn multipart_request(path: &str, body: Body, content_length: Option<usize>) -> Request<Body> {
+    let mut req = post_request(path, body, content_length);
+    req.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("multipart/form-data; boundary=b"),
+    );
+    req
 }
 
 async fn echo_len(body: Bytes) -> String {

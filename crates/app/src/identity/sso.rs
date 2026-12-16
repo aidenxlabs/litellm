@@ -566,7 +566,10 @@ where
                 provider,
                 SamlRejection::Clock("assertion_lifetime_exceeds_replay_window"),
             )),
-            Err(_) => Err(refused(provider, SamlRejection::ReplayCacheUnavailable)),
+            Err(error) => {
+                tracing::warn!(event = "saml_replay_cache_failed", provider = %provider, %error);
+                Err(refused(provider, SamlRejection::ReplayCacheUnavailable))
+            }
         }
     }
 

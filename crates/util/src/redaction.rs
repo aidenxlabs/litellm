@@ -115,6 +115,37 @@ fn is_token_count(normalized: &str) -> bool {
     }
 }
 
+/// The redactor with [`DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH`], built once per process for the
+/// writers that have no injected one (the audit seam, the kill-switch reply). `None` only when
+/// the constant patterns fail to compile; callers then keep no free text (fail closed).
+pub fn default_redactor() -> Option<&'static SecretRedactor> {
+    static SHARED: std::sync::LazyLock<Option<SecretRedactor>> =
+        std::sync::LazyLock::new(|| SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).ok());
+    SHARED.as_ref()
+}
+
+/// Query parameter names that carry a credential although the sensitive-key rule does not name
+/// them on their own (`?key=`, `?sig=`, `?code=` of signed and keyed URLs).
+const CREDENTIAL_QUERY_NAMES: [&str; 6] = ["key", "sig", "signature", "auth", "code", "jwt"];
+
+/// Whether a URL query parameter name carries a credential: a sensitive key name of the
+/// redactor (`api_key`, `access_token`, `client_secret`, `*-key`, …) or one of the bare names of
+/// keyed and signed URLs. Without a redactor every name counts (fail closed). Used to refuse a
+/// credential in a stored URL's query at write time; the secret belongs in a credential.
+pub fn is_credential_query_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    CREDENTIAL_QUERY_NAMES.contains(&lower.as_str())
+        || default_redactor()
+            .is_none_or(|redactor| redactor.is_sensitive_key(&lower).unwrap_or(true))
+}
+
+/// Whether [`SecretRedactor::redact_json`] also replaces values by their key name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonKeys {
+    Redact,
+    Keep,
+}
+
 #[derive(Clone, Debug)]
 pub struct SecretRedactor {
     pattern: Regex,
@@ -156,6 +187,46 @@ impl SecretRedactor {
             .pattern
             .try_replacen(value, 0, NoExpand(REDACTED))?
             .into_owned())
+    }
+
+    /// `value` with every string passed through [`Self::redact`] (fail closed per string), at any
+    /// depth; object keys and the other scalars are kept as they are. With
+    /// [`JsonKeys::Redact`] the whole value under a sensitive key name is replaced as well (an
+    /// engine failure counts as sensitive); [`JsonKeys::Keep`] judges by shape only, for records
+    /// whose field names (`credential_id`) are identifiers, not secrets.
+    pub fn redact_json(&self, value: &serde_json::Value, keys: JsonKeys) -> serde_json::Value {
+        self.redact_json_under(None, value, keys)
+    }
+
+    fn redact_json_under(
+        &self,
+        key: Option<&str>,
+        value: &serde_json::Value,
+        keys: JsonKeys,
+    ) -> serde_json::Value {
+        use serde_json::Value;
+        if keys == JsonKeys::Redact
+            && key.is_some_and(|key| self.is_sensitive_key(key).unwrap_or(true))
+        {
+            return Value::String(REDACTED.to_owned());
+        }
+        match value {
+            Value::String(text) => Value::String(self.redact(text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| self.redact_json_under(key, item, keys))
+                    .collect(),
+            ),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(name, item)| {
+                        (name.clone(), self.redact_json_under(Some(name), item, keys))
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
 
     pub fn try_redact_structured(

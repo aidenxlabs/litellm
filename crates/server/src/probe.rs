@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use litellm_domain::secret_ref::{SecretField, SecretRef};
+use litellm_domain::secret_ref::SecretRef;
 use litellm_infra_secrets::backends::{env, file};
 use litellm_util::secret::SecretValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -30,7 +30,7 @@ const DRAIN_MARGIN: Duration = Duration::from_secs(5);
 const STATUS_LINE_BYTES: usize = 64;
 
 /// `healthcheck [--ready]`: 0 when the instance answers 200, 1 otherwise, 2 for an unreadable
-/// `[server]` table. Prints nothing from the response.
+/// `[server]` table or a `server.listen` on port 0. Prints nothing from the response.
 pub(crate) async fn healthcheck(config: &Path, ready: bool) -> ExitCode {
     let server = match load_server_section(config) {
         Ok(server) => server,
@@ -39,8 +39,15 @@ pub(crate) async fn healthcheck(config: &Path, ready: bool) -> ExitCode {
             return Exit::Config.code();
         }
     };
+    let addr = match target(&server) {
+        Ok(addr) => addr,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return Exit::Config.code();
+        }
+    };
     let path = if ready { READY_PATH } else { LIVE_PATH };
-    match get(loopback(server.listen), path, None, HEALTHCHECK_TIMEOUT).await {
+    match get(addr, path, None, HEALTHCHECK_TIMEOUT).await {
         Ok(200) => ExitCode::SUCCESS,
         Ok(status) => {
             eprintln!("{path} answered {status}");
@@ -54,13 +61,21 @@ pub(crate) async fn healthcheck(config: &Path, ready: bool) -> ExitCode {
 }
 
 /// `drain`: asks the instance to stop taking new work and waits for the work in flight. 0 when it
-/// answers 200, 1 for any other answer or no answer, 2 when the token cannot be obtained. The
-/// token is `server.drain_token` of the file: inline or `secret://env/<VAR>`; it is never printed.
+/// answers 200, 1 for any other answer or no answer, 2 for a `server.listen` on port 0 or when
+/// the token cannot be obtained. The token is `server.drain_token` of the file:
+/// `secret://env/<VAR>` or `secret://file/<path>`; it is never printed.
 pub(crate) async fn drain(config: &Path) -> ExitCode {
     let server = match load_server_section(config) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("{error}");
+            return Exit::Config.code();
+        }
+    };
+    let addr = match target(&server) {
+        Ok(addr) => addr,
+        Err(reason) => {
+            eprintln!("{reason}");
             return Exit::Config.code();
         }
     };
@@ -73,7 +88,7 @@ pub(crate) async fn drain(config: &Path) -> ExitCode {
     };
     let header = format!("{DRAIN_TOKEN_HEADER}: {}\r\n", token.expose());
     let timeout = server.drain_timeout + DRAIN_MARGIN;
-    match get(loopback(server.listen), DRAIN_PATH, Some(&header), timeout).await {
+    match get(addr, DRAIN_PATH, Some(&header), timeout).await {
         Ok(200) => ExitCode::SUCCESS,
         Ok(status) => {
             eprintln!("{DRAIN_PATH} answered {status}");
@@ -89,18 +104,29 @@ pub(crate) async fn drain(config: &Path) -> ExitCode {
 fn drain_token(server: &ServerSection) -> Result<SecretValue, String> {
     match &server.drain_token {
         None => Err("server.drain_token is not configured".to_owned()),
-        Some(SecretField::Inline(value)) => Ok(value.clone()),
-        Some(SecretField::Reference(SecretRef::Env { var })) => {
+        Some(SecretRef::Env { var }) => {
             env::read(var).map_err(|error| format!("server.drain_token: {error}"))
         }
-        Some(SecretField::Reference(SecretRef::File { path })) => {
+        Some(SecretRef::File { path }) => {
             file::read(path).map_err(|error| format!("server.drain_token: {error}"))
         }
-        Some(SecretField::Reference(_)) => Err(
-            "server.drain_token: only an inline value, secret://env/<VAR> or secret://file/<path> is supported here"
+        Some(_) => Err(
+            "server.drain_token: only secret://env/<VAR> or secret://file/<path> is supported here"
                 .to_owned(),
         ),
     }
+}
+
+/// The address of the instance at `server.listen`. Port 0 names no instance: the kernel picks the
+/// port when the server starts, so a probe needs the fixed port.
+fn target(server: &ServerSection) -> Result<SocketAddr, String> {
+    if server.listen.port() == 0 {
+        return Err(
+            "server.listen: port 0 is picked by the kernel at startup; the probe needs the fixed port of the instance"
+                .to_owned(),
+        );
+    }
+    Ok(loopback(server.listen))
 }
 
 /// The address to connect to for an instance that listens on `listen`: a wildcard address is

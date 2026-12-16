@@ -23,6 +23,10 @@
 //! A streamed `error` record or a failed generation is an error. The output cap is the
 //! container's to enforce and is not documented, so the cost bound is unbounded under a hard
 //! budget, after the price check (no price is refused first).
+//!
+//! Cost bound evidence (2026-12-11): the container decides whether `max_tokens` is honoured and AWS
+//! documents no guarantee for an arbitrary container, so the cap stays not enforced (matrix
+//! unverified).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

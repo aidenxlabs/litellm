@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.subscription_account_id AS \"account!\" FROM deployments d\n               JOIN model_groups mg ON mg.id = d.model_group_id\n               WHERE mg.name = 'covered'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "subscription_account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "628c137e815b511ff917119e5041de100af8853effa258880ef28136a2d7561f"
+}

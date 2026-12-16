@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IdempotencyKey, json_body};
 use super::identity::own_user;
 use super::{created, ok, parsed, shape};
 use crate::session::{PublicEdge, set_session_cookies};
@@ -104,9 +104,9 @@ async fn me<Au: AdminAuthority, P: MeFlows>(
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PasswordBody {
-    #[schema(value_type = String)]
+    #[schema(value_type = String, format = Password)]
     current_password: SecretValue,
-    #[schema(value_type = String)]
+    #[schema(value_type = String, format = Password)]
     new_password: SecretValue,
 }
 
@@ -197,16 +197,20 @@ struct PlaygroundKeyBody {
     team_id: String,
 }
 
-#[utoipa::path(post, path = "/admin/v1/me/playground-keys", tag = "me", request_body = PlaygroundKeyBody, responses((status = 201, description = "A one-hour key with scopes inference and mcp; no-store", body = crate::admin::openapi::PlaygroundKeyReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/me/playground-keys", tag = "me", request_body = PlaygroundKeyBody, params(("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key")), responses((status = 201, description = "A one-hour key with scopes inference and mcp; no-store", body = crate::admin::openapi::PlaygroundKeyReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "secret_already_issued, with the key id", body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn playground_key<Au: AdminAuthority, P: PlaygroundFlows>(
     State(st): State<Group<Au, P>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
     let body: PlaygroundKeyBody = json_body(&parts.headers, body).await?;
     let team: TeamId = parsed(&body.team_id, "team_id")?;
-    let issued = st.service.issue_playground_key(&caller.actor, team).await?;
+    let issued = st
+        .service
+        .issue_playground_key(&caller.actor, team, idem.0.as_deref())
+        .await?;
     Ok(created(&json!({
         "key_id": issued.key,
         "secret": issued.secret.expose(),
@@ -224,10 +228,11 @@ struct CliLoginKeyBody {
     admin_read: bool,
 }
 
-#[utoipa::path(post, path = "/admin/v1/me/cli-keys", tag = "me", request_body = CliLoginKeyBody, responses((status = 201, description = "A key with scope inference (and admin:read when asked for and allowed) that expires after the configured lifetime; no-store", body = crate::admin::openapi::CliLoginKeyReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/me/cli-keys", tag = "me", request_body = CliLoginKeyBody, params(("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key")), responses((status = 201, description = "A key with scope inference (and admin:read when asked for and allowed) that expires after the configured lifetime; no-store", body = crate::admin::openapi::CliLoginKeyReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "secret_already_issued, with the key id", body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn cli_login_key<Au: AdminAuthority, P: PlaygroundFlows>(
     State(st): State<Group<Au, P>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -235,7 +240,13 @@ async fn cli_login_key<Au: AdminAuthority, P: PlaygroundFlows>(
     let team: TeamId = parsed(&body.team_id, "team_id")?;
     let issued = st
         .service
-        .issue_cli_login_key(&caller.actor, team, &body.name, body.admin_read)
+        .issue_cli_login_key(
+            &caller.actor,
+            team,
+            &body.name,
+            body.admin_read,
+            idem.0.as_deref(),
+        )
         .await?;
     Ok(created(&json!({
         "key_id": issued.key,

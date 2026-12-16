@@ -94,6 +94,7 @@ fn deps() -> CompatDeps {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -176,6 +177,7 @@ pub(super) fn deployment_view<'a>(row: &'a DeploymentRow, base: &'a Url) -> Depl
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     }
@@ -1129,8 +1131,10 @@ fn settlement_statuses_follow_the_shape() {
         DeploymentParams::default(),
     );
     let gpt_row = deployment_row("azure_ai", base.as_str(), GPT, DeploymentParams::default());
+    // User ruling 260: the Foundry Claude page names 400, 401, 403 and 429 only (402, 404, 409 and
+    // 413 are Anthropic's own API, not evidence for Foundry).
     let claude = adapter.proven_zero_statuses(&deployment_view(&claude_row, &base));
-    assert!(claude.contains(&429) && claude.contains(&413));
+    assert_eq!(claude, BTreeSet::from([400, 401, 403, 429]));
     let gpt: BTreeSet<u16> = adapter.proven_zero_statuses(&deployment_view(&gpt_row, &base));
     assert_eq!(gpt, BTreeSet::from([400, 422]));
 }

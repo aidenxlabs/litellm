@@ -253,13 +253,18 @@ pub(crate) fn redirect(status: StatusCode, target: &str) -> Response {
     resp
 }
 
-/// The request body as bytes, or the reply to send when it is larger than `limit`.
+/// The request body as bytes, or the reply to send when it is larger than `limit` (413) or did not
+/// arrive within the inbound time limits (408, [`crate::inbound::BodyTimeout`]).
 pub(crate) async fn read_body(body: Body, limit: usize) -> Result<axum::body::Bytes, Early> {
-    to_bytes(body, limit).await.map_err(|_| {
-        early(error_reply(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-        ))
+    to_bytes(body, limit).await.map_err(|error| {
+        if crate::inbound::is_body_timeout(&error) {
+            early(error_reply(StatusCode::REQUEST_TIMEOUT, "request_timeout"))
+        } else {
+            early(error_reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+            ))
+        }
     })
 }
 

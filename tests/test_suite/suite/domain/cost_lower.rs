@@ -642,6 +642,21 @@ fn token_tiers_become_bands() {
     assert_eq!(p.billing().tier_scope, TierScope::WholeCall);
 }
 
+/// [协调方按推荐裁定 2026-12-07：ruling 197] The DashScope brands share the DashScope cost
+/// calculator in Python, so their tiered models are priced by the whole-call tier too.
+#[test]
+fn the_dashscope_brands_bill_a_tiered_model_in_the_whole_call_tier_like_dashscope() {
+    for id in ["qwen_ai_platform/qwen-flash", "qwencloud/qwen-flash"] {
+        let p = lowered(id).prices;
+        assert_eq!(
+            rate_of(&p, TEXT_IN, RateTier::Standard, over(256_000)).as_deref(),
+            Some("0.00000025"),
+            "{id}"
+        );
+        assert_eq!(p.billing().tier_scope, TierScope::WholeCall, "{id}");
+    }
+}
+
 #[test]
 fn result_tiers_stay_in_their_query_meter() {
     let p = lowered("exa_ai/search").prices;

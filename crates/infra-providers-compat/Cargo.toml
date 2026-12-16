@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 litellm-infra-providers-core.workspace = true
 litellm-infra-http.workspace = true
 litellm-domain.workspace = true

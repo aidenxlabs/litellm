@@ -112,8 +112,8 @@ fn float(table: &Table, path: &[&str]) -> f64 {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn hot_account_driver_smoke() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let db = TestDb::fresh("bench_hot_account_smoke").unwrap();
     let dir = dist_dir("bench_hot_account_smoke").unwrap();
     let calibration = dir.join("calibration.toml");
@@ -253,7 +253,9 @@ async fn incomplete_attestation_is_rejected() {
 }
 
 mod sql_checks {
+    use ::xtask::XtaskError;
     use ::xtask::bench_outbox::TargetPolicy;
+    use litellm_test_suite::SupportError;
     use litellm_test_suite::pg::TestDb;
     use litellm_test_suite::sql_checks::{
         BacklogArgs, MinuteBucketsArgs, OutboxLagArgs, backlog, outbox_lag, run_backlog,
@@ -302,7 +304,14 @@ mod sql_checks {
     async fn bench_policy_refuses_a_case_database_and_the_maintenance_database() {
         let db = TestDb::fresh("bench_sql_checks_policy").unwrap();
         let args = BacklogArgs::parse(&flags(&["backlog", "--db-url", &db.url()])).unwrap();
-        assert!(run_backlog(&args).await.is_err());
+        let err = run_backlog(&args).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SupportError::Xtask(XtaskError::ForeignDatabase(name)) if name == db.name()
+            ),
+            "{err:?}"
+        );
         let maintenance = BacklogArgs::parse(&flags(&[
             "backlog",
             "--db-url",
@@ -311,7 +320,15 @@ mod sql_checks {
             "owned-test-case",
         ]))
         .unwrap();
-        assert!(run_backlog(&maintenance).await.is_err());
+        let err = run_backlog(&maintenance).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SupportError::Xtask(XtaskError::ForeignDatabase(name))
+                    if name == "litellm_rust_test"
+            ),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -484,7 +501,14 @@ mod sql_checks {
             "2026-03-10T00:05:00Z",
         ]))
         .unwrap();
-        assert!(run_outbox_lag(&args).await.is_err());
+        let err = run_outbox_lag(&args).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SupportError::Xtask(XtaskError::ForeignDatabase(name)) if name == db.name()
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -549,7 +573,14 @@ mod sql_checks {
             "2026-03-10T00:05:00Z",
         ]))
         .unwrap();
-        assert!(run_minute_buckets(&args).await.is_err());
+        let err = run_minute_buckets(&args).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SupportError::Xtask(XtaskError::ForeignDatabase(name)) if name == db.name()
+            ),
+            "{err:?}"
+        );
     }
 }
 
@@ -691,8 +722,8 @@ mod seeder {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn seeding_writes_authenticating_secrets_and_a_report_without_the_url() {
+        let _heavy = litellm_test_suite::pg::heavy_exclusive();
         let db = TestDb::fresh("bench_seed_full").unwrap();
         let out = dist_dir("bench_seed_full").unwrap().join("keys");
         let report = run_seed(&args(&db.url(), &out, &["--seed", "3"]))
@@ -742,7 +773,8 @@ mod seed_async_jobs {
     use litellm_domain::managed::ManagedId;
     use litellm_infra_secrets::KeyRing;
     use litellm_ports::secrets::{Envelope, KekId};
-    use litellm_test_suite::async_job_seed::{SeedJobsArgs, run_seed_jobs};
+    use litellm_test_suite::SupportError;
+    use litellm_test_suite::async_job_seed::{SEED_JOBS_USAGE, SeedJobsArgs, run_seed_jobs};
     use litellm_test_suite::dist_dir;
     use litellm_test_suite::pg::TestDb;
     use litellm_test_suite::sql_checks::minute_buckets;
@@ -828,12 +860,21 @@ mod seed_async_jobs {
             SeedJobsArgs::parse(&flags)
         };
         assert!(parse(&[], None).is_ok());
+        let assert_usage = |err: Option<SupportError>, case: &str| {
+            assert!(
+                matches!(&err, Some(SupportError::Fixture(m)) if m == SEED_JOBS_USAGE),
+                "{case}: {err:?}"
+            );
+        };
         for name in ["--db-url", "--count", "--bench-config", "--upstream-url"] {
-            assert!(parse(&[], Some(name)).is_err(), "{name}");
+            assert_usage(parse(&[], Some(name)).err(), name);
         }
-        assert!(parse(&["--count", "0"], Some("--count")).is_err());
-        assert!(parse(&["--policy", "anything"], None).is_err());
-        assert!(parse(&["--extra", "1"], None).is_err());
+        assert_usage(parse(&["--count", "0"], Some("--count")).err(), "--count 0");
+        assert_usage(
+            parse(&["--policy", "anything"], None).err(),
+            "--policy anything",
+        );
+        assert_usage(parse(&["--extra", "1"], None).err(), "--extra 1");
     }
 
     #[tokio::test]
@@ -857,8 +898,8 @@ mod seed_async_jobs {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn seed_async_jobs_hands_each_job_over_through_accept_async_across_all_organizations() {
+        let _heavy = litellm_test_suite::pg::heavy_exclusive();
         let db = TestDb::fresh("seed_jobs_full").unwrap();
         let pool = db.pool().await.unwrap();
         TenantFixture::insert_tenants(&pool, &orgs(3))
@@ -943,8 +984,8 @@ mod seed_async_jobs {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn minute_buckets_report_the_smallest_bucket() {
+        let _heavy = litellm_test_suite::pg::heavy_exclusive();
         let db = TestDb::fresh("seed_jobs_buckets").unwrap();
         let pool = db.pool().await.unwrap();
         TenantFixture::insert_tenants(&pool, &orgs(2))

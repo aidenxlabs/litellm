@@ -1,4 +1,5 @@
 # Cerebras (plan P5 Task 24, batch C1). Evidence C1 = https://inference-docs.cerebras.ai/api-reference/chat-completions (checked 2026-11-13, doc, not recorded): the parameter list, `max_completion_tokens` "including reasoning tokens" with `max_tokens` as an alias that must not be sent together, no `stream_options`, no documented error codes.
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): https://inference-docs.cerebras.ai/api-reference/chat-completions.md, max_completion_tokens: "The maximum number of tokens that can be generated in the completion, including reasoning tokens."; reasoning_effort: "Reasoning tokens count toward `max_completion_tokens` and `usage.completion_tokens`."; finish_reason is only an enum ("stop", "length", "content_filter", "tool_calls") with "The reason the model stopped generating tokens.", no text that generation stops at the cap. output_cap_enforced is false (矩阵未核实), a hard budget refuses the call. https://inference-docs.cerebras.ai/support/error.md lists 400 to 429 with no "not billed" text, proven_zero stays empty.
 schema_version = 1
 id = "cerebras"
 display_name = "Cerebras"
@@ -41,10 +42,11 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# max_completion_tokens counts reasoning tokens [C1] and is the documented cap, so the bound holds.
+# max_completion_tokens counts reasoning tokens, but no page says generation stops at it (recheck
+# 2026-12-12), so the cap is not enforced (矩阵未核实).
 [cost_bound]
 input = "context_window"
-output_cap_enforced = true
+output_cap_enforced = false
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"

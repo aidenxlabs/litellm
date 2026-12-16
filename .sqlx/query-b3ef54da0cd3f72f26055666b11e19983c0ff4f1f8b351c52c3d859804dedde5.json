@@ -6,107 +6,213 @@
       {
         "ordinal": 0,
         "name": "team_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "team_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "owner_user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "owner_user_id"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "owner_service_account_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "owner_service_account_id"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "key_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "key_id"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "model_group_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "model_group_id"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "origin_deployment_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "origin_deployment_id"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "previous_response_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "previous_response_id"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "depth",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "depth"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "protocol",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "protocol"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "background",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "background"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "status",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "status"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "cancel_us",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 13,
         "name": "input_snapshot",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "input_snapshot"
+          }
+        }
       },
       {
         "ordinal": 14,
         "name": "output_items",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "output_items"
+          }
+        }
       },
       {
         "ordinal": 15,
         "name": "response_envelope",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "response_envelope"
+          }
+        }
       },
       {
         "ordinal": 16,
         "name": "usage",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "usage"
+          }
+        }
       },
       {
         "ordinal": 17,
         "name": "created_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 18,
         "name": "expires_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 19,
         "name": "deleted_us",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 20,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

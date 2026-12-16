@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "allowed_tags",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_tags"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "default_tags",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "default_tags"
+          }
+        }
       }
     ],
     "parameters": {

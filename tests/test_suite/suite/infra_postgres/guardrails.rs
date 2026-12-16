@@ -289,29 +289,47 @@ async fn a_row_that_does_not_decode_is_refused_with_its_id() {
         .await
         .unwrap();
 
-        sqlx::query!(
+        // An unknown failure policy never reaches the reader: the column CHECK mirrors `OnFail`.
+        let maybe = sqlx::query!(
             "UPDATE guardrail_configs SET on_unreachable = 'maybe' WHERE id = $1",
             id
         )
         .execute(&w.pool)
         .await
-        .unwrap();
-        assert_eq!(load(&w).await.map(drop), decode("on_unreachable maybe"));
-        sqlx::query!(
-            "UPDATE guardrail_configs SET on_unreachable = NULL, on_error = 'later' WHERE id = $1",
+        .unwrap_err();
+        assert_eq!(
+            maybe.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("23514"),
+            "on_unreachable outside fail_closed/fail_open is refused at write"
+        );
+        let later = sqlx::query!(
+            "UPDATE guardrail_configs SET on_error = 'later' WHERE id = $1",
             id
         )
         .execute(&w.pool)
         .await
-        .unwrap();
-        assert_eq!(load(&w).await.map(drop), decode("on_error later"));
-        sqlx::query!(
-            "UPDATE guardrail_configs SET on_error = NULL, weight = -1 WHERE id = $1",
+        .unwrap_err();
+        assert_eq!(
+            later.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("23514"),
+            "on_error outside fail_closed/fail_open is refused at write"
+        );
+        let policy = sqlx::query!(
+            "UPDATE guardrail_configs SET stream_policy = 'no_such_policy' WHERE id = $1",
             id
         )
         .execute(&w.pool)
         .await
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(
+            policy.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("23514"),
+            "a stream policy StreamPolicy does not name is refused at write"
+        );
+        sqlx::query!("UPDATE guardrail_configs SET weight = -1 WHERE id = $1", id)
+            .execute(&w.pool)
+            .await
+            .unwrap();
         assert_eq!(load(&w).await.map(drop), decode("weight -1"));
         sqlx::query!(
             "UPDATE guardrail_configs SET weight = 1, num_retries = 300 WHERE id = $1",

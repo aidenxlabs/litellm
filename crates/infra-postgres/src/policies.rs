@@ -12,6 +12,7 @@ use litellm_domain::platform::prompt::allowance::names_hash;
 use litellm_ports::config::{
     ConfigScope, PolicyAttachmentRow, PolicyConfigs, PolicyRow, SnapshotError,
 };
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::platform::{
     AttachmentRecord, DirectCounts, DraftChange, HolderBinding, NewAttachment, NewPolicyVersion,
     PolicyAdminError, PolicyAdminRepo, PolicyBindingRepo, PolicyHolder,
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -722,8 +724,22 @@ impl PolicyAdminRepo for PgPolicyRepo {
         &self,
         entry: &AuditEntry,
         new: &NewAttachment,
-    ) -> Result<AttachmentRecord, PolicyAdminError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<AttachmentRecord>, PolicyAdminError> {
         let mut tx = self.pool.begin().await.map_err(admin_db)?;
+        match claim_create(&mut tx, idem).await.map_err(admin_db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<PolicyAttachmentId>()
+                    .map_err(|_| PolicyAdminError::Corrupt)?;
+                return fetch_attachment(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(PolicyAdminError::NotFound);
+            }
+        }
         let scope_orgs: Vec<Uuid> = new
             .row
             .scope_orgs
@@ -754,8 +770,11 @@ impl PolicyAdminRepo for PgPolicyRepo {
             .ok_or(PolicyAdminError::NotFound)?;
         bump_owner(&mut tx, new.row.owner_org).await?;
         audit_attachment(&mut tx, entry, "policy_attachment.create", &record).await?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(admin_db)?;
         tx.commit().await.map_err(admin_db)?;
-        Ok(record)
+        Ok(Guarded::New(record))
     }
 
     async fn update_attachment(

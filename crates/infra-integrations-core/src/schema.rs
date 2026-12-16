@@ -1,7 +1,7 @@
 //! The configuration check of a destination (§8.19.6): the JSON Schema the manifest generates
 //! for every kind, applied to what an admin writes. The schema vocabulary is the closed set the
-//! generator accepts (type, properties, additionalProperties, items, enum, required), so a
-//! keyword the checker would not enforce never reaches a schema.
+//! generator accepts (type, properties, additionalProperties, items, enum, required, minimum,
+//! maximum), so a keyword the checker would not enforce never reaches a schema.
 
 use std::collections::BTreeMap;
 
@@ -95,8 +95,20 @@ fn walk(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
             }
             _ => Ok(()),
         },
+        Value::Number(number) if !within_range(schema, number) => Err(path.to_owned()),
         _ => Ok(()),
     }
+}
+
+/// Whether `number` lies in the schema's `minimum` to `maximum` (each bound optional, inclusive)
+/// ([协调方按推荐裁定 2026-12-08：ruling 214]): a value outside is refused, never clamped.
+fn within_range(schema: &Value, number: &serde_json::Number) -> bool {
+    let Some(value) = number.as_f64() else {
+        return false;
+    };
+    let bound = |name: &str| schema.get(name).and_then(Value::as_f64);
+    bound("minimum").is_none_or(|min| value >= min)
+        && bound("maximum").is_none_or(|max| value <= max)
 }
 
 fn walk_object(schema: &Value, map: &Map<String, Value>, path: &str) -> Result<(), String> {

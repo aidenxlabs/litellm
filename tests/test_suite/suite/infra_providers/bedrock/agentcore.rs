@@ -11,6 +11,7 @@ use litellm_protocol::search;
 
 use super::p5_aws_services::{Rejecting, organization, unsent};
 use super::*;
+use crate::support::capture_logs;
 
 const ARN: &str = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agent_1-x";
 const ENCODED_PATH: &str = "/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A123456789012%3Aruntime%2Fagent_1-x/invocations";
@@ -433,19 +434,33 @@ async fn a_search_the_connector_cannot_take_is_refused_before_anything_is_sent()
     let fake = Fake::start(vec![json_reply(&tool_result(FOUND_TEXT))]).await;
     let target = gateway(&fake.base, &[("region", "us-west-2")]);
     let too_long = "q".repeat(201);
-    for body in [
-        json!({"query": ["one", "two"]}),
-        json!({"query": ["one"]}),
-        json!({"query": too_long}),
-        json!({"query": "  "}),
-        json!({"query": "q", "max_results": 0}),
-        json!({"query": "q", "max_results": 26}),
-        json!({"query": "q", "country": "US"}),
-        json!({"query": "q", "search_domain_filter": ["example.com"]}),
-        json!({"query": "q", "search_recency_filter": "week"}),
-        json!({"query": "q", "max_tokens": 10}),
-        json!({"query": "q", "max_tokens_per_page": 10}),
-        json!({"query": "q", "tool_name": "other-target___Other"}),
+    let one_query = "agentcore_search_takes_one_query";
+    let length = "agentcore_search_query_length";
+    let count = "agentcore_search_result_count";
+    let field = "agentcore_search_field_not_taken";
+    let (logs, _guard) = capture_logs();
+    for (body, reason) in [
+        (json!({"query": ["one", "two"]}), one_query),
+        (json!({"query": ["one"]}), one_query),
+        (json!({"query": too_long}), length),
+        (json!({"query": "  "}), length),
+        (json!({"query": "q", "max_results": 0}), count),
+        (json!({"query": "q", "max_results": 26}), count),
+        (json!({"query": "q", "country": "US"}), field),
+        (
+            json!({"query": "q", "search_domain_filter": ["example.com"]}),
+            field,
+        ),
+        (
+            json!({"query": "q", "search_recency_filter": "week"}),
+            field,
+        ),
+        (json!({"query": "q", "max_tokens": 10}), field),
+        (json!({"query": "q", "max_tokens_per_page": 10}), field),
+        (
+            json!({"query": "q", "tool_name": "other-target___Other"}),
+            field,
+        ),
     ] {
         let error = search_with(&target, &sigv4(), search_request(body.clone()))
             .await
@@ -455,6 +470,13 @@ async fn a_search_the_connector_cannot_take_is_refused_before_anything_is_sent()
             (UpstreamErrorClass::BadRequest, false),
             "{body}"
         );
+        let text = logs.text();
+        let refusal = text
+            .lines()
+            .rev()
+            .find(|line| line.contains("agentcore_search_refused"))
+            .unwrap_or_else(|| panic!("{body}: no refusal was logged: {text}"));
+        assert!(refusal.contains(reason), "{body}: {refusal}");
     }
     assert!(fake.requests().is_empty());
 }
@@ -575,4 +597,36 @@ async fn a_search_tool_key_is_sent_as_the_bearer_of_a_jwt_gateway() {
 #[test]
 fn the_agentcore_provider_offers_the_search_family() {
     assert!(agentcore().ports().families.search.is_some());
+}
+
+/// Plan P5 Task 40: in P5 the agentcore adapter declares chat over the runtime and the search
+/// family over the gateway only; the AgentCore agent (A2A) protocol is P9's bridge
+/// (`infra_a2a::AgentCoreBridge`), so no protocol or family beyond those two is declared here.
+#[test]
+fn agentcore_agent_protocol_is_not_declared_in_p5() {
+    let target = runtime(
+        "https://bedrock-agentcore.us-east-1.amazonaws.com",
+        ARN,
+        &[],
+    );
+    let native = agentcore().capabilities(&target.view()).native;
+    assert_eq!(
+        native,
+        litellm_ports::provider::ProtocolSet::EMPTY.with(Protocol::Chat)
+    );
+    assert!(!native.contains(Protocol::A2a));
+    let ports = agentcore().ports();
+    assert!(ports.chat.is_some());
+    assert!(ports.messages.is_none());
+    assert!(ports.responses.is_none());
+    assert!(ports.completions.is_none());
+    assert!(ports.embeddings.is_none());
+    assert!(ports.count_tokens.is_none());
+    assert!(ports.models.is_none());
+    let families = &ports.families;
+    assert!(families.search.is_some());
+    assert!(families.interactions.is_none());
+    assert!(families.gemini_agents.is_none());
+    assert!(families.realtime.is_none());
+    assert!(families.assistants.is_none());
 }

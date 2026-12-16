@@ -204,6 +204,7 @@ async fn produce(
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -355,27 +356,71 @@ async fn run_sample(dir: &Path, target: Target, family: Family, mode: Mode) {
     upstream_result.unwrap();
 }
 
-macro_rules! cell {
-    ($name:ident, $family:expr, $mode:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            run_cell(
-                concat!("e2e::recorded::azure_ai::", stringify!($name)),
-                Target::AzureAi,
-                $family,
-                $mode,
-            )
-            .await;
-        }
-    };
+#[tokio::test]
+async fn chat_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Chat,
+        Mode::NonStream,
+    )
+    .await;
 }
 
-cell!(chat_non_stream, Family::Chat, Mode::NonStream);
-cell!(chat_stream, Family::Chat, Mode::Stream);
-cell!(msg_non_stream, Family::Msg, Mode::NonStream);
-cell!(msg_stream, Family::Msg, Mode::Stream);
-cell!(ct_non_stream, Family::Ct, Mode::NonStream);
-cell!(emb_non_stream, Family::Emb, Mode::NonStream);
+#[tokio::test]
+async fn chat_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Chat,
+        Mode::Stream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn msg_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Msg,
+        Mode::NonStream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn msg_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Msg,
+        Mode::Stream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ct_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Ct,
+        Mode::NonStream,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn emb_non_stream() {
+    run_cell(
+        &litellm_test_suite::test_id!(),
+        Target::AzureAi,
+        Family::Emb,
+        Mode::NonStream,
+    )
+    .await;
+}
 
 /// A real Claude call on Foundry: Messages answers with usage, and `count_tokens` (native and
 /// free there) counts the same prompt.
@@ -396,6 +441,7 @@ async fn live_claude_messages_and_count_tokens() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

@@ -260,8 +260,8 @@ async fn lagging_destination_is_stalled_with_its_gap_on_record() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn outbox_sequencer_leader_switch_target_5xx_poison_and_lagging_destination() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let env = setup("p8_exit_outbox").await;
     bounded(leader_switch_leaves_no_seq_hole(&env)).await;
     bounded(failing_and_poisoned_destinations_do_not_hold_back_the_healthy_one(&env)).await;
@@ -533,8 +533,8 @@ fn last_user_text(upstream: &ScriptedUpstream) -> String {
 /// hook is exercised by `e2e::p8_stream_rows`, the three MCP modes by
 /// `mcp_guardrail_modes_through_the_tool_call_pipeline`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn guardrail_eight_modes_at_their_hooks() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream =
         ScriptedUpstream::with_timing(&["ok"], Duration::from_millis(300), Duration::ZERO).await;
     let fail_open = Rule {
@@ -692,8 +692,8 @@ impl Drop for EchoUpstream {
 /// the refusal is the guardrail's decision each time and no refused answer is replayed. Refusal
 /// by admission precedes the cache lookup (design §8.5) and is not a cache question.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn a_refused_guardrail_result_is_not_cached_when_the_response_cache_is_on() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = EchoUpstream::start().await;
     let case = "e2e_p8_refusal_not_cached";
     let mut gateway = Gateway::open_configured(
@@ -789,8 +789,8 @@ fn refused(message: &Value) -> bool {
 /// `pre_mcp_call` rewrites the arguments or refuses before the upstream is reached,
 /// `during_mcp_call` refuses a call in flight, `post_mcp_call` rewrites the result.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn mcp_guardrail_modes_through_the_tool_call_pipeline() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let tools = FakeMcpUpstream::start(FakeMcpConfig::default())
         .await
         .unwrap();
@@ -938,8 +938,8 @@ async fn mcp_guardrail_modes_through_the_tool_call_pipeline() {
 /// real channel sender, alert table and ops writer. No gateway process raises all 27 types on
 /// demand, so the sender is driven directly.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn twenty_seven_alert_types_reach_a_webhook_channel_without_a_license() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(every_designed_alert_type_reaches_a_webhook_without_a_license()).await;
 }
 
@@ -953,8 +953,8 @@ const PROMPT_MARKER: &str = "tenant-prompt-marker-7f3a91";
 /// identifier of the tenant: not the organization, team, user or key ids, not the key or its
 /// parts, not the name of a private model group or the host behind it, not a prompt.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn metrics_port_has_no_tenant_text_after_a_mixed_workload() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = Upstream::start(Duration::ZERO).await;
     let (gateway, org) =
         gateway_with_private_group_over("e2e_p8_metrics_tenant", false, &upstream.base).await;

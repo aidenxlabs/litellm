@@ -686,7 +686,12 @@ async fn agent_identity_status_is_readable_exactly_when_the_agent_is() {
     );
     let (owner, someone) = (UserId::new(Ulid::new()), UserId::new(Ulid::new()));
     let reads = |owner_team, owner_user| {
-        let mut definition = row(Some(org), "https://issuer.example", ExecutionMode::Delegated, 1);
+        let mut definition = row(
+            Some(org),
+            "https://issuer.example",
+            ExecutionMode::Delegated,
+            1,
+        );
         definition.owner_team = owner_team;
         definition.owner_user = owner_user;
         definition
@@ -752,6 +757,237 @@ async fn agent_identity_status_is_readable_exactly_when_the_agent_is() {
             identities.bind(&team_admin, id, draft).await,
             Err(AdminFailure::Forbidden),
             "{case}: binding an identity stays with the organization"
+        );
+    }
+}
+
+/// Managed agent identity against Microsoft Entra (plan P9 Task 31 and Task 56 Step 3, register
+/// section "Managed agent identity (Entra)"): the production JWT verifier fetches the tenant's real
+/// JWK Set over public addresses only, and real tokens are judged against a binding of the
+/// registered application. Without the variables a case is skipped and recorded in
+/// `skipped.tsv`; each is a debt in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use litellm_app::agents::identity::{ManagedIdentityError, ManagedIdentityVerifier};
+    use litellm_domain::authz::Role;
+    use litellm_domain::identity::mapping::RoleSync;
+    use litellm_domain::identity::provider::{
+        JwtClaimMap, JwtConfig, ProviderConfig, ProviderKind, ProviderMode, Unregistered,
+    };
+    use litellm_domain::ids::{AgentId, IdentityProviderId};
+    use litellm_domain::platform::agent::identity::{
+        AgentSubject, IdentityBinding, IdentityDenied,
+    };
+    use litellm_domain::platform::agent::record::ExecutionMode;
+    use litellm_infra_http::{HttpClients, HttpConfig};
+    use litellm_infra_identity::{JwtSettings, JwtVerifier};
+    use litellm_ports::agent_identity::ManagedAgentRow;
+    use litellm_ports::identity::ProviderRow;
+    use litellm_test_suite::live;
+    use litellm_util::secret::SecretValue;
+    use serde_json::json;
+    use ulid::Ulid;
+    use url::Url;
+
+    use super::{CHAT, LoadedProvider, Providers, Repo, SharedRepo, now};
+
+    const TENANT: &str = "LITELLM_TEST_ENTRA_TENANT_ID";
+    const AUDIENCE: &str = "LITELLM_TEST_ENTRA_AGENT_AUDIENCE";
+    const CLIENT: &str = "LITELLM_TEST_ENTRA_AGENT_CLIENT_ID";
+    const SERVICE_PRINCIPAL: &str = "LITELLM_TEST_ENTRA_AGENT_SERVICE_PRINCIPAL_ID";
+
+    type Verifier = ManagedIdentityVerifier<Providers, JwtVerifier, SharedRepo>;
+
+    /// The tenant's v2.0 issuer and its published JWK Set, trusted at platform scope.
+    fn entra_provider(env: &BTreeMap<String, String>) -> (String, Arc<LoadedProvider>) {
+        let tenant = &env[TENANT];
+        let issuer = format!("https://login.microsoftonline.com/{tenant}/v2.0");
+        let cfg = JwtConfig {
+            issuer: issuer.clone(),
+            audience: env[AUDIENCE].clone(),
+            jwks_uri: Url::parse(&format!(
+                "https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys"
+            ))
+            .unwrap(),
+            tenant_claim: None,
+            claim_map: JwtClaimMap::default(),
+            max_token_lifetime_s: 86_400,
+            unregistered_behavior: Unregistered::Reject,
+            user_id_upsert: false,
+            allow_admin_scopes: false,
+            userinfo: None,
+        };
+        let provider = Arc::new(LoadedProvider {
+            row: ProviderRow {
+                id: IdentityProviderId::new(Ulid::new()),
+                owner_org: None,
+                name: "entra".to_owned(),
+                kind: ProviderKind::Jwt,
+                enabled: true,
+                mode: ProviderMode::Active,
+                config: json!({}),
+                credential_id: None,
+                aux_credential_id: None,
+                max_role: Role::Member,
+                role_sync: RoleSync::Sync,
+                jit_enabled: false,
+                created_by_role: None,
+                version: 1,
+                jwks_refreshed_at: None,
+            },
+            config: ProviderConfig::Jwt(cfg),
+            mappings: Vec::new(),
+        });
+        (issuer, provider)
+    }
+
+    /// A global agent bound to the registered application of `env`, with the roles and scopes it
+    /// requires, and the delegating people the gateway verified.
+    fn bound_verifier(
+        env: &BTreeMap<String, String>,
+        mode: ExecutionMode,
+        roles: &[String],
+        scopes: &[String],
+        subjects: &[String],
+    ) -> (Verifier, AgentId) {
+        let (issuer, provider) = entra_provider(env);
+        let agent = AgentId::new(Ulid::new());
+        let row = ManagedAgentRow {
+            id: agent,
+            owner: None,
+            owner_team: None,
+            owner_user: None,
+            enabled: true,
+            mode,
+            identity_managed: true,
+            binding: Some(IdentityBinding {
+                active: true,
+                issuer,
+                tenant_id: env[TENANT].clone(),
+                client_id: env[CLIENT].clone(),
+                service_principal_id: Some(env[SERVICE_PRINCIPAL].clone()),
+                required_roles: roles.iter().cloned().collect(),
+                required_scopes: scopes.iter().cloned().collect(),
+                revision: 1,
+            }),
+        };
+        let repo = Arc::new(Repo {
+            reads: Mutex::new(vec![row]),
+            subjects: subjects.iter().cloned().collect::<BTreeSet<String>>(),
+            touched: Mutex::new(0),
+        });
+        let jwt = JwtVerifier::with_settings(
+            HttpClients::new(HttpConfig::default()).unwrap(),
+            JwtSettings {
+                request_timeout: Duration::from_secs(20),
+                ..JwtSettings::default()
+            },
+        );
+        let providers = Providers(BTreeMap::from([(None, vec![provider])]));
+        (
+            ManagedIdentityVerifier::new(providers, jwt, SharedRepo(repo)),
+            agent,
+        )
+    }
+
+    #[tokio::test]
+    async fn an_application_token_of_the_registered_enterprise_application_is_accepted() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(
+            &case,
+            &[
+                TENANT,
+                AUDIENCE,
+                CLIENT,
+                SERVICE_PRINCIPAL,
+                "LITELLM_TEST_ENTRA_AGENT_APP_ROLE",
+                "LITELLM_TEST_ENTRA_AGENT_APP_TOKEN",
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        let (verifier, agent) = bound_verifier(
+            &env,
+            ExecutionMode::Autonomous,
+            &[env["LITELLM_TEST_ENTRA_AGENT_APP_ROLE"].clone()],
+            &[],
+            &[],
+        );
+        let token = SecretValue::new(env["LITELLM_TEST_ENTRA_AGENT_APP_TOKEN"].clone());
+        let caller = verifier
+            .authenticate(agent, CHAT, &token, now())
+            .await
+            .unwrap();
+        assert_eq!(caller.agent, agent);
+        assert_eq!(
+            caller.subject,
+            AgentSubject::Application {
+                oid: env[SERVICE_PRINCIPAL].clone()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delegated_token_of_a_verified_person_is_accepted() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(
+            &case,
+            &[
+                TENANT,
+                AUDIENCE,
+                CLIENT,
+                SERVICE_PRINCIPAL,
+                "LITELLM_TEST_ENTRA_AGENT_SCOPE",
+                "LITELLM_TEST_ENTRA_AGENT_USER_OID",
+                "LITELLM_TEST_ENTRA_AGENT_DELEGATED_TOKEN",
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        let person = env["LITELLM_TEST_ENTRA_AGENT_USER_OID"].clone();
+        let (verifier, agent) = bound_verifier(
+            &env,
+            ExecutionMode::Delegated,
+            &[],
+            &[env["LITELLM_TEST_ENTRA_AGENT_SCOPE"].clone()],
+            std::slice::from_ref(&person),
+        );
+        let token = SecretValue::new(env["LITELLM_TEST_ENTRA_AGENT_DELEGATED_TOKEN"].clone());
+        let caller = verifier
+            .authenticate(agent, CHAT, &token, now())
+            .await
+            .unwrap();
+        assert_eq!(caller.subject, AgentSubject::Delegated { oid: person });
+    }
+
+    #[tokio::test]
+    async fn a_native_agent_user_token_is_refused() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(
+            &case,
+            &[
+                TENANT,
+                AUDIENCE,
+                CLIENT,
+                SERVICE_PRINCIPAL,
+                "LITELLM_TEST_ENTRA_AGENT_USER_TOKEN",
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        let (verifier, agent) = bound_verifier(&env, ExecutionMode::Delegated, &[], &[], &[]);
+        let token = SecretValue::new(env["LITELLM_TEST_ENTRA_AGENT_USER_TOKEN"].clone());
+        assert_eq!(
+            verifier.authenticate(agent, CHAT, &token, now()).await,
+            Err(ManagedIdentityError::Denied(
+                IdentityDenied::NativeAgentUser
+            ))
         );
     }
 }

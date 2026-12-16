@@ -1,8 +1,8 @@
-//! MCP session lifecycle (§6.6, §8.10.5). A terminated session stays as a tombstone until idle timeout.
+//! MCP session states (§6.6, §8.10.5). A terminated session stays as a tombstone until idle
+//! timeout. The stores set the state directly: an administrator's termination is the only
+//! change, so there is no transition function (§6.6, ruling 215).
 
 use serde::{Deserialize, Serialize};
-
-use super::InvalidTransition;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,33 +17,5 @@ impl McpSessionState {
             Self::Active => "active",
             Self::Terminated => "terminated",
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McpSessionEvent {
-    Terminate,
-}
-
-impl McpSessionEvent {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Terminate => "terminate",
-        }
-    }
-}
-
-pub fn transition(
-    from: McpSessionState,
-    event: McpSessionEvent,
-) -> Result<McpSessionState, InvalidTransition> {
-    use McpSessionEvent as E;
-    use McpSessionState as S;
-    match (from, event) {
-        (S::Active, E::Terminate) => Ok(S::Terminated),
-        _ => Err(InvalidTransition {
-            from: from.name(),
-            event: event.name(),
-        }),
     }
 }

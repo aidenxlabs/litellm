@@ -1,5 +1,6 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::error::{Error as CkError, RvError};
@@ -40,6 +41,32 @@ fn device(e: CkError) -> SignError {
     SignError::Device(e.to_string())
 }
 
+/// The PKCS#11 modules this process has loaded, one context per path. An entry is never removed:
+/// cryptoki never calls `C_Finalize` and unloads the module (`dlclose`) when its last context is
+/// dropped, and a module that registered a thread-exit destructor (SoftHSM2 through its OpenSSL)
+/// then leaves that destructor pointing into unmapped memory, so the next exiting thread that used
+/// the module dies with SIGSEGV in `_pthread_tsd_cleanup`.
+static MODULES: Mutex<Vec<(PathBuf, Pkcs11)>> = Mutex::new(Vec::new());
+
+/// The process-wide context of `path`, loaded on first use and initialized under the lock, so
+/// concurrent signers share one `C_Initialize`. A failed initialization keeps the module loaded
+/// and is retried by the next open.
+fn module(path: &Path) -> Result<Pkcs11, SignError> {
+    let mut modules = MODULES.lock().unwrap_or_else(PoisonError::into_inner);
+    let pkcs11 = match modules.iter().find(|(loaded, _)| loaded == path) {
+        Some((_, pkcs11)) => pkcs11.clone(),
+        None => {
+            let pkcs11 = Pkcs11::new(path).map_err(device)?;
+            modules.push((path.to_owned(), pkcs11.clone()));
+            pkcs11
+        }
+    };
+    match pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
+        Ok(()) | Err(CkError::Pkcs11(RvError::CryptokiAlreadyInitialized, _)) => Ok(pkcs11),
+        Err(e) => Err(device(e)),
+    }
+}
+
 impl Pkcs11Signer {
     /// Logs into the token labelled `token_label` and locates the key pair labelled
     /// `key_label`, refusing a private key unless it is sensitive and non-extractable and always was
@@ -52,11 +79,7 @@ impl Pkcs11Signer {
         key_id: String,
         purpose: KeyPurpose,
     ) -> Result<Pkcs11Signer, SignError> {
-        let pkcs11 = Pkcs11::new(module).map_err(device)?;
-        match pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
-            Ok(()) | Err(CkError::Pkcs11(RvError::CryptokiAlreadyInitialized, _)) => {}
-            Err(e) => return Err(device(e)),
-        }
+        let pkcs11 = self::module(module)?;
         let session = pkcs11
             .open_ro_session(token_slot(&pkcs11, token_label)?)
             .map_err(device)?;

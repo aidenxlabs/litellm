@@ -156,15 +156,23 @@ impl HealthCheckReads for PgHealthChecks {
             orgs.map(|orgs| orgs.into_iter().map(|o| to_uuid(o.ulid())).collect());
         sqlx::query_as!(
             Raw,
-            r#"SELECT DISTINCT ON (c.deployment_id)
-                      c.check_id, c.deployment_id, c.model_group_id,
+            r#"SELECT c.check_id AS "check_id!", c.deployment_id AS "deployment_id!",
+                      c.model_group_id AS "model_group_id?",
                       (extract(epoch from c.checked_at) * 1000000)::bigint AS "checked_us!",
-                      c.source, c.status, c.latency_ms, c.error_class, c.error_message,
-                      c.checked_by, c.instance_id
-                 FROM deployment_health_checks c
-                 JOIN deployments d ON d.id = c.deployment_id AND d.deleted_at IS NULL
-                WHERE ($1::uuid[] IS NULL OR d.owner_org = ANY($1))
-                ORDER BY c.deployment_id, c.checked_at DESC, c.check_id DESC"#,
+                      c.source AS "source!", c.status AS "status!", c.latency_ms AS "latency_ms?",
+                      c.error_class AS "error_class?", c.error_message AS "error_message?",
+                      c.checked_by AS "checked_by?", c.instance_id AS "instance_id?"
+                 FROM deployments d
+                 CROSS JOIN LATERAL (
+                      SELECT h.check_id, h.deployment_id, h.model_group_id, h.checked_at, h.source,
+                             h.status, h.latency_ms, h.error_class, h.error_message, h.checked_by,
+                             h.instance_id
+                        FROM deployment_health_checks h
+                       WHERE h.deployment_id = d.id
+                       ORDER BY h.checked_at DESC, h.check_id DESC
+                       LIMIT 1) c
+                WHERE d.deleted_at IS NULL AND ($1::uuid[] IS NULL OR d.owner_org = ANY($1))
+                ORDER BY d.id"#,
             orgs.as_deref()
         )
         .fetch_all(&self.pool)

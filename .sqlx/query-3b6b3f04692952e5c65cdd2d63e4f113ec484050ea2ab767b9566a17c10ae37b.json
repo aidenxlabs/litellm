@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "credential_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "credential_kind"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "owner_user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "owner_user_id"
+          }
+        }
       }
     ],
     "parameters": {

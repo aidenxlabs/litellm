@@ -4,8 +4,8 @@ use litellm_domain::authz::{
 };
 use litellm_domain::ids::{OrgId, ProjectId, TeamId};
 use litellm_domain::keys::{
-    KeyFormatError, KeyHash, KeyTimes, RotationPolicy, hash_matches, lifecycle_due, parse_key,
-    render_key,
+    KEY_NAME_MAX_CHARS, KeyFormatError, KeyHash, KeyNamePattern, KeyTimes, RotationPolicy,
+    hash_matches, lifecycle_due, parse_key, render_key,
 };
 use litellm_domain::state::api_key::{ApiKeyEvent, ApiKeyState, BlockReason, BlockReasons};
 use rstest::rstest;
@@ -471,4 +471,58 @@ fn may_manage_member_requires_outranking_every_role_reaching_the_target() {
         &project_member,
         &at(9, 1, 5)
     ));
+}
+
+#[test]
+fn key_name_pattern_matches_the_whole_name_within_255_characters() {
+    let pattern = KeyNamePattern::compile("team-[a-z]+").unwrap();
+    assert_eq!(pattern.source(), "team-[a-z]+");
+    assert!(pattern.admits("team-ci"));
+    for partial in ["xteam-ci", "team-ciX", "team-", ""] {
+        assert!(!pattern.admits(partial), "`{partial}` is not a whole match");
+    }
+    let longest = format!("team-{}", "a".repeat(KEY_NAME_MAX_CHARS - 5));
+    assert!(pattern.admits(&longest));
+    assert!(
+        !pattern.admits(&format!("{longest}a")),
+        "256 characters are too many"
+    );
+    let alternation = KeyNamePattern::compile("a|b").unwrap();
+    assert!(
+        !alternation.admits("ab"),
+        "anchoring covers every alternative"
+    );
+}
+
+#[test]
+fn key_name_pattern_that_does_not_compile_is_an_error() {
+    for bad in ["(", "[a-", "(?=a)a", r"(a)\1"] {
+        let error = KeyNamePattern::compile(bad).unwrap_err().to_string();
+        assert!(
+            error.starts_with("regex parse error"),
+            "`{bad}` must not compile: {error}"
+        );
+    }
+}
+
+#[rstest]
+#[case::active_past_rotation(ApiKeyState::Active, ago(1), true)]
+#[case::active_at_rotation(ApiKeyState::Active, ago(0), true)]
+#[case::active_before_rotation(ApiKeyState::Active, ago(-1), false)]
+#[case::active_without_rotation(ApiKeyState::Active, None, false)]
+#[case::rotating_never_spawns(ApiKeyState::Rotating, ago(1), false)]
+#[case::pending_claim_never_spawns(ApiKeyState::PendingClaim, ago(1), false)]
+#[case::blocked_never_spawns(blocked(), ago(1), false)]
+#[case::expired_never_spawns(ApiKeyState::Expired, ago(1), false)]
+fn rotation_is_due_only_for_an_active_key_past_its_rotation_time(
+    #[case] state: ApiKeyState,
+    #[case] next_rotation_at: Option<Timestamp>,
+    #[case] expected: bool,
+) {
+    use litellm_domain::keys::rotation_due;
+    let facts = KeyTimes {
+        next_rotation_at,
+        ..times()
+    };
+    assert_eq!(rotation_due(&state, &facts, now()), expected);
 }

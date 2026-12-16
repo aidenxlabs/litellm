@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use ::xtask::XtaskError;
 use ::xtask::release_check::{
     FORMULA_TARGETS, asset_name, fill_formula, parse_checksums, reject_placeholders, verify_formula,
 };
@@ -79,15 +80,25 @@ fn fill_refuses_a_template_with_an_unfilled_extra_placeholder() {
 #[test]
 fn fill_refuses_a_template_missing_a_platform_placeholder() {
     let template = read_text(TEMPLATE).replace("@SHA256_AARCH64_APPLE_DARWIN@", "0");
-    assert!(fill_formula(&template, VERSION, &checksums(VERSION)).is_err());
+    let err = fill_formula(&template, VERSION, &checksums(VERSION)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Release(message)
+                if message == "template must carry `@SHA256_AARCH64_APPLE_DARWIN@` exactly once"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn fill_refuses_versions_that_are_not_release_versions() {
     for version in ["1.2", "v1.2.3", "1.2.3; rm -rf /", "1.2.x", "", "1.2.3-"] {
+        let err = fill_formula(&read_text(TEMPLATE), version, &checksums(VERSION)).unwrap_err();
+        let expected = format!("`{version}` is not a release version");
         assert!(
-            fill_formula(&read_text(TEMPLATE), version, &checksums(VERSION)).is_err(),
-            "`{version}` was accepted"
+            matches!(&err, XtaskError::Release(message) if *message == expected),
+            "`{version}`: {err:?}"
         );
     }
     let pre = "1.2.3-rc.1";
@@ -109,13 +120,28 @@ fn verify_refuses_digests_swapped_between_platforms() {
         .replace(&first, "TMP")
         .replace(&second, &first)
         .replace("TMP", &second);
-    assert!(verify_formula(&swapped, VERSION, &checksums(VERSION)).is_err());
+    let err = verify_formula(&swapped, VERSION, &checksums(VERSION)).unwrap_err();
+    let expected = format!(
+        "sha256 after `{}` differs from the checksums file",
+        asset_name(VERSION, FORMULA_TARGETS[0])
+    );
+    assert!(
+        matches!(&err, XtaskError::Release(message) if *message == expected),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn verify_refuses_a_formula_for_another_version() {
     let other = "1.2.4";
-    assert!(verify_formula(&filled(), other, &checksums(other)).is_err());
+    let err = verify_formula(&filled(), other, &checksums(other)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Release(message) if message == "formula does not declare version `1.2.4`"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -146,17 +172,25 @@ fn parse_checksums_accepts_text_and_binary_mode_lines() {
 fn parse_checksums_refuses_malformed_lines_and_conflicting_digests() {
     let digest = "a".repeat(64);
     let other = "b".repeat(64);
-    for bad in [
-        format!("{}  x.tar.gz", "a".repeat(63)),
-        format!("{}  x.tar.gz", "A".repeat(64)),
-        format!("{}  x.tar.gz", "g".repeat(64)),
-        format!("{digest} x.tar.gz"),
-        format!("{digest}  dir/x.tar.gz"),
-        format!("{digest}  "),
-        digest.clone(),
-        format!("{digest}  one.tar.gz\n{other}  one.tar.gz"),
+    let malformed = "checksums line 1 is not `<sha256>  <name>`";
+    for (bad, expected) in [
+        (format!("{}  x.tar.gz", "a".repeat(63)), malformed),
+        (format!("{}  x.tar.gz", "A".repeat(64)), malformed),
+        (format!("{}  x.tar.gz", "g".repeat(64)), malformed),
+        (format!("{digest} x.tar.gz"), malformed),
+        (format!("{digest}  dir/x.tar.gz"), malformed),
+        (format!("{digest}  "), malformed),
+        (digest.clone(), malformed),
+        (
+            format!("{digest}  one.tar.gz\n{other}  one.tar.gz"),
+            "checksums list `one.tar.gz` with two digests",
+        ),
     ] {
-        assert!(parse_checksums(&bad).is_err(), "accepted `{bad}`");
+        let err = parse_checksums(&bad).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Release(message) if message == expected),
+            "`{bad}`: {err:?}"
+        );
     }
 }
 
@@ -401,6 +435,7 @@ mod versions {
 }
 
 mod changelog {
+    use ::xtask::XtaskError;
     use ::xtask::release_check::{
         COMMIT_TYPES, check_changelog, verify_changelog, verify_cliff_config,
     };
@@ -436,13 +471,29 @@ mod changelog {
             "conventional_commits = true",
             "conventional_commits = false",
         );
-        assert!(verify_cliff_config(&text).is_err());
+        let err = verify_cliff_config(&text).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Release(message)
+                    if message == "cliff.toml must set git.conventional_commits = true"
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn cliff_config_that_does_not_write_version_headings_is_rejected() {
         let text = cliff_text().replace("## [", "## ");
-        assert!(verify_cliff_config(&text).is_err());
+        let err = verify_cliff_config(&text).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Release(message)
+                    if message == "cliff.toml body does not write `## [<version>]` headings"
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -467,6 +518,14 @@ mod changelog {
     #[test]
     fn release_check_changelog_reads_the_config_of_the_checkout_and_the_notes() {
         check_changelog(&workspace_root(), NOTES, "1.2.3").unwrap();
-        assert!(check_changelog(&workspace_root(), NOTES, "9.9.9").is_err());
+        let err = check_changelog(&workspace_root(), NOTES, "9.9.9").unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                XtaskError::Release(message)
+                    if message == "the changelog has no `## [9.9.9]` section"
+            ),
+            "{err:?}"
+        );
     }
 }

@@ -12,9 +12,8 @@ use litellm_domain::identity::provider::SamlConfig;
 use litellm_ports::identity::{
     IdpMetadataStatus, SamlExpectations, SamlRejection, SamlVerifier, SpKeys, VerifiedSaml,
 };
-use litellm_util::jws::MIN_RSA_BITS;
+use litellm_util::jws::{MIN_RSA_BITS, modulus_bits, rsa_too_large};
 use rsa::pkcs8::DecodePublicKey;
-use rsa::traits::PublicKeyParts;
 use uppsala::{Document, NodeId};
 use url::Url;
 
@@ -130,8 +129,8 @@ fn strong_enough(key: &Key) -> bool {
         return true;
     }
     key.to_spki_der()
-        .and_then(|der| rsa::RsaPublicKey::from_public_key_der(&der).ok())
-        .is_some_and(|public| public.n().bits() >= MIN_RSA_BITS)
+        .and_then(|der| rsa::PublicKey::from_public_key_der(&der).ok())
+        .is_some_and(|public| modulus_bits(&public) >= MIN_RSA_BITS && !rsa_too_large(&public))
 }
 
 /// Verifies every signature of the document with only the pinned keys, on a context that ignores

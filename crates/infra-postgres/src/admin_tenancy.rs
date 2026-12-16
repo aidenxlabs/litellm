@@ -123,6 +123,8 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
                       end_user_cap = COALESCE($6, end_user_cap),
                       end_user_default_policy = CASE WHEN $7 THEN $8::jsonb ELSE end_user_default_policy END,
                       blocked_end_users = COALESCE($9::text[], blocked_end_users),
+                      agent_access_default_deny = COALESCE($10, agent_access_default_deny),
+                      vector_store_deny_by_default = COALESCE($11, vector_store_deny_by_default),
                       version = version + 1, updated_at = now()
                 WHERE id = $1 AND version = $2 AND deleted_at IS NULL
             RETURNING version AS "version!""#,
@@ -134,7 +136,9 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             patch.end_user_cap,
             policy_set,
             policy,
-            patch.blocked_end_users.as_deref()
+            patch.blocked_end_users.as_deref(),
+            patch.agent_access_default_deny,
+            patch.vector_store_deny_by_default
         )
         .fetch_optional(&mut *tx)
         .await
@@ -196,11 +200,30 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             .map(|ids| ids.iter().map(|id| to_uuid(id.ulid())).collect());
         let priority_set = patch.priority_class.is_some();
         let priority = patch.priority_class.clone().flatten();
+        let end_user_sources: Option<Vec<String>> = patch
+            .end_user_sources
+            .as_ref()
+            .map(|sources| sources.iter().map(|s| s.name().to_owned()).collect());
         let allowed_agents: Option<Vec<Uuid>> = patch
             .allowed_agents
             .as_ref()
             .and_then(|list| list.as_ref())
             .map(|list| list.iter().map(|id| to_uuid(id.ulid())).collect());
+        let allowed_vector_stores: Option<Vec<String>> = patch
+            .allowed_vector_stores
+            .as_ref()
+            .and_then(|list| list.as_ref())
+            .map(|list| list.iter().map(ToString::to_string).collect());
+        let member_key_max_duration = patch
+            .member_key_max_duration
+            .flatten()
+            .map(|cap| i64::try_from(cap.as_secs()))
+            .transpose()
+            .map_err(|_| {
+                TenancyError::Validation(
+                    "member_key_max_duration_seconds is out of range".to_owned(),
+                )
+            })?;
         let raw = to_uuid(id.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
         let updated = sqlx::query!(
@@ -225,6 +248,10 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
                       disable_global_guardrails = COALESCE($23, disable_global_guardrails),
                       opted_out_global_guardrails = COALESCE($24::uuid[], opted_out_global_guardrails),
                       allowed_agents = CASE WHEN $25 THEN $26::uuid[] ELSE allowed_agents END,
+                      end_user_required = COALESCE($27, end_user_required),
+                      enforced_params = COALESCE($28::text[], enforced_params),
+                      allowed_vector_stores = CASE WHEN $29 THEN $30::text[] ELSE allowed_vector_stores END,
+                      member_key_max_duration = CASE WHEN $31 THEN $32::bigint ELSE member_key_max_duration END,
                       version = version + 1, updated_at = now()
                 WHERE id = $1 AND version = $2 AND deleted_at IS NULL
             RETURNING org_id, version"#,
@@ -236,7 +263,7 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             patch.blocked,
             patch.allowed_tags.as_deref(),
             patch.default_tags.as_deref(),
-            patch.end_user_sources.as_deref(),
+            end_user_sources.as_deref(),
             priority_set,
             priority,
             ptu_set,
@@ -253,7 +280,13 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             patch.disable_global_guardrails,
             opted_out.as_deref(),
             patch.allowed_agents.is_some(),
-            allowed_agents.as_deref()
+            allowed_agents.as_deref(),
+            patch.end_user_required,
+            patch.enforced_params.as_deref(),
+            patch.allowed_vector_stores.is_some(),
+            allowed_vector_stores.as_deref(),
+            patch.member_key_max_duration.is_some(),
+            member_key_max_duration
         )
         .fetch_optional(&mut *tx)
         .await
@@ -538,7 +571,8 @@ pub(crate) fn nonneg(v: i64) -> Result<u64, TenancyError> {
 impl TenancyReadRepo for PgTenancyAdminRepo {
     async fn get_org(&self, id: OrgId) -> Result<OrgRow, TenancyError> {
         let r = sqlx::query!(
-            r#"SELECT name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users
+            r#"SELECT name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users,
+                      agent_access_default_deny, vector_store_deny_by_default
                  FROM organizations WHERE id = $1 AND deleted_at IS NULL"#,
             to_uuid(id.ulid())
         )
@@ -554,6 +588,8 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
             end_user_auto_create: r.end_user_auto_create,
             end_user_cap: r.end_user_cap,
             blocked_end_users: r.blocked_end_users,
+            agent_access_default_deny: r.agent_access_default_deny,
+            vector_store_deny_by_default: r.vector_store_deny_by_default,
         })
     }
 
@@ -561,10 +597,12 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
         let r = sqlx::query!(
             r#"SELECT org_id, name, version, blocked, deleted_at IS NOT NULL AS "deleted!",
                       allowed_models, model_aliases, allowed_tags, default_tags, end_user_sources,
+                      end_user_required, enforced_params,
                       priority_class, ptu_share::text AS ptu_share, store_policy, joinable,
                       policies, allowed_prompts, allowed_plugins, allowed_search_tools,
                       allowed_harnesses, allow_request_modification, disable_global_guardrails,
-                      opted_out_global_guardrails, allowed_agents
+                      opted_out_global_guardrails, allowed_agents, allowed_vector_stores,
+                      member_key_max_duration
                  FROM teams WHERE id = $1"#,
             to_uuid(id.ulid())
         )
@@ -586,6 +624,8 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
             allowed_tags: r.allowed_tags,
             default_tags: r.default_tags,
             end_user_sources: r.end_user_sources,
+            end_user_required: r.end_user_required,
+            enforced_params: r.enforced_params,
             priority_class: r.priority_class,
             ptu_share: r.ptu_share,
             store_policy: r.store_policy,
@@ -607,6 +647,12 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                     .map(|id| AgentId::new(from_uuid(id)))
                     .collect()
             }),
+            allowed_vector_stores: r.allowed_vector_stores,
+            member_key_max_duration: r
+                .member_key_max_duration
+                .map(|s| u64::try_from(s).map(std::time::Duration::from_secs))
+                .transpose()
+                .map_err(persistence)?,
         })
     }
 
@@ -693,7 +739,8 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
             return Ok(Vec::new());
         };
         let rows = sqlx::query!(
-            "SELECT id, name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users
+            "SELECT id, name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users,
+                    agent_access_default_deny, vector_store_deny_by_default
                FROM organizations
               WHERE ($1 OR id = ANY($2) OR id IN (SELECT org_id FROM teams WHERE id = ANY($3)))
                 AND deleted_at IS NULL AND ($4::uuid IS NULL OR id > $4)
@@ -717,6 +764,8 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                     end_user_auto_create: r.end_user_auto_create,
                     end_user_cap: r.end_user_cap,
                     blocked_end_users: r.blocked_end_users,
+                    agent_access_default_deny: r.agent_access_default_deny,
+                    vector_store_deny_by_default: r.vector_store_deny_by_default,
                 })
             })
             .collect()
@@ -859,6 +908,8 @@ impl TeamJoinRepo for PgTenancyAdminRepo {
         if let Some(existing) = existing {
             return Ok(MembershipId::new(from_uuid(existing)));
         }
+        // A join of the same user that committed between the read above and this insert hits the
+        // membership unique key: that race answers 409, never 500 (ruling 145).
         sqlx::query!(
             "INSERT INTO memberships (id, user_id, org_id, team_id, role) VALUES ($1, $2, $3, $4, 'member')",
             to_uuid(id.ulid()),
@@ -868,7 +919,12 @@ impl TeamJoinRepo for PgTenancyAdminRepo {
         )
         .execute(&mut *tx)
         .await
-        .map_err(check_violation)?;
+        .map_err(|error| match error.as_database_error().and_then(|d| d.code()).as_deref() {
+            Some("23505") => {
+                TenancyError::Conflict("the user joined the team concurrently".to_owned())
+            }
+            _ => check_violation(error),
+        })?;
         let org = OrgId::new(from_uuid(found.org_id));
         record(
             &mut tx,

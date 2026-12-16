@@ -85,7 +85,7 @@ fn enable_flag_in_request_cannot_be_turned_off_by_a_false_request_value() {
 fn regex_fallback_matches_user_agent_and_strict_mode_skips_tagged_deployments() {
     let mut cands = vec![deployment(&["silver"]), deployment(&[])];
     for cand in &mut cands {
-        cand.tag_regex = vec!["curl/.*".to_owned()];
+        cand.tag_regex = vec!["curl/.*".to_owned()].into();
     }
     let mut req = request(&["gold"]);
     req.user_agent = Some("curl/8.1".to_owned());
@@ -215,4 +215,27 @@ fn negated_tags_do_not_count_toward_tag_budget_billing() {
         check_request_tags(&requested, &allowed(&["silver", "eu"]), &[]),
         TagCheck::Accept(vec!["eu".to_owned(), "silver".to_owned()])
     );
+}
+
+#[test]
+fn a_fail_open_group_still_refuses_when_no_deployment_carries_the_inherited_tags() {
+    let mut cands = vec![deployment(&["gold"]), deployment(&["silver"])];
+    cands[0].allow_fail_open = true;
+    let req = TagRequest {
+        requested: vec!["platinum".to_owned()],
+        inherited: vec!["team-z".to_owned()],
+        enable_tag_filtering: Some(true),
+        ..TagRequest::default()
+    };
+    assert_eq!(
+        select(&cands, &req, &TagCfg::default()),
+        Err(TagError::NoDeploymentsWithTagRouting)
+    );
+}
+
+#[test]
+fn tag_patterns_debug_lists_the_source_patterns() {
+    use litellm_domain::router::tag_filter::TagPatterns;
+    let patterns = TagPatterns::from(vec!["curl/.*".to_owned()]);
+    assert_eq!(format!("{patterns:?}"), r#"TagPatterns(["curl/.*"])"#);
 }

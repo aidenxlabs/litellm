@@ -9,6 +9,7 @@ use litellm_ports::budget_window::{
     StoredProviderBudget,
 };
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::AuditEntry;
 use rust_decimal::Decimal;
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::memories::reach_params;
 use crate::pools::PgPools;
@@ -137,8 +139,22 @@ impl ProviderBudgetRepo for PgProviderBudgetRepo {
         &self,
         entry: &AuditEntry,
         new: &NewProviderBudget,
-    ) -> Result<StoredProviderBudget, ProviderBudgetRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredProviderBudget>, ProviderBudgetRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<ProviderBudgetId>()
+                    .map_err(|_| db("unreadable idempotent provider budget id"))?;
+                return fetch_budget(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(ProviderBudgetRepoError::NotFound);
+            }
+        }
         sqlx::query!(
             "INSERT INTO provider_budgets (id, owner_org, provider, budget_limit, time_period)
              VALUES ($1, $2, $3, $4, $5)",
@@ -164,8 +180,11 @@ impl ProviderBudgetRepo for PgProviderBudgetRepo {
         let stored = fetch_budget(&mut tx, new.id)
             .await?
             .ok_or(ProviderBudgetRepoError::NotFound)?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(stored)
+        Ok(Guarded::New(stored))
     }
 
     async fn get(

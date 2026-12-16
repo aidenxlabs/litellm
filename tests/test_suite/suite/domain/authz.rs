@@ -50,6 +50,7 @@ fn api_key(scopes: &[KeyScope], owner: Option<UserId>, grants: Vec<RoleGrant>) -
             key: key(1),
             owner_user: owner,
             scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
+            jwt_subject: None,
         },
         grants,
     }
@@ -645,8 +646,7 @@ fn rate_limited_error_carries_whole_second_retry_after() {
 #[test]
 fn every_domain_error_variant_has_a_distinct_message() {
     let scope = LimitScope::owner(ScopeKind::Team, "t");
-    let all = vec![
-        DomainError::Unauthenticated,
+    let all = [
         DomainError::Forbidden,
         DomainError::BudgetExceeded {
             scope: scope.clone(),
@@ -655,30 +655,18 @@ fn every_domain_error_variant_has_a_distinct_message() {
             scope,
             retry_after: RetryAfter { secs: 3 },
         },
-        DomainError::ModelNotFound,
         DomainError::ModelNotAllowed,
-        DomainError::ContextWindowExceeded,
-        DomainError::ContentPolicy,
         DomainError::InvalidRequest {
             reason: "bad".into(),
         },
         DomainError::EndUserCapacityExceeded,
         DomainError::PreviousResponseNotCompleted,
-        DomainError::PinnedTargetUnavailable,
-        DomainError::SecretAlreadyIssued { key: key(1) },
-        DomainError::CascadeConflict { blocking: 4 },
-        DomainError::IdempotencyMismatch,
         DomainError::Unboundable,
-        DomainError::ResourceNotReady,
-        DomainError::JobNotCancellable,
-        DomainError::BackgroundRequiresStore,
-        DomainError::SessionLimitReached,
-        DomainError::UnsupportedMediaType,
     ];
     let msgs: BTreeSet<String> = all.iter().map(ToString::to_string).collect();
     assert_eq!(msgs.len(), all.len());
     assert!(msgs.iter().all(|m| !m.is_empty()));
-    assert_eq!(all[0], DomainError::Unauthenticated);
+    assert_eq!(all[0], DomainError::Forbidden);
     assert_ne!(all[0], all[1]);
 }
 

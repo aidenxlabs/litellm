@@ -177,6 +177,7 @@ async fn sse_rejects_2026_07_28() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "unsupported_protocol_version");
     let (_stream, _buffer, endpoint) = open(&rig, "good-a").await;
     let message = send(
         &rig,
@@ -190,6 +191,39 @@ async fn sse_rejects_2026_07_28() {
     )
     .await;
     assert_eq!(message.status, StatusCode::BAD_REQUEST);
+    assert_eq!(message.messages[0]["error"], "unsupported_protocol_version");
+}
+
+#[tokio::test]
+async fn legacy_message_that_is_not_a_json_rpc_message_is_refused_as_invalid_message() {
+    let rig = rig();
+    let (_stream, _buffer, endpoint) = open(&rig, "good-a").await;
+    let mut not_json = request("POST", &endpoint, Some("good-a"), &[], Some(&json!({})));
+    *not_json.body_mut() = Body::from("{\"jsonrpc\": \"2.0\", \"id\": 1,");
+    let reply = send(&rig, not_json).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "invalid_message");
+    let not_rpc = json!({"greeting": "hello"});
+    let reply = send(
+        &rig,
+        request("POST", &endpoint, Some("good-a"), &[], Some(&not_rpc)),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "invalid_message");
+}
+
+#[tokio::test]
+async fn legacy_message_body_that_fails_mid_read_is_refused_as_unreadable_body() {
+    let rig = rig();
+    let (_stream, _buffer, endpoint) = open(&rig, "good-a").await;
+    let mut cut = request("POST", &endpoint, Some("good-a"), &[], Some(&json!({})));
+    let reset = std::io::Error::other("connection reset");
+    *cut.body_mut() =
+        Body::from_stream(futures_util::stream::iter([Err::<bytes::Bytes, _>(reset)]));
+    let reply = send(&rig, cut).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "unreadable_body");
 }
 
 #[tokio::test]
@@ -246,16 +280,19 @@ mod across_instances {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
+    use futures_util::future::BoxFuture;
     use litellm_api_http::mcp::legacy::LegacySessions;
     use litellm_domain::ids::InstanceId;
-    use litellm_domain::mcp::session::{OwnerFp, SessionId};
+    use litellm_domain::mcp::session::{OwnerFp, SessionId, SessionOrigin};
     use litellm_infra_mcp::{
         ClientResponseSink, InstanceChannel, InstanceRevoker, RedisLegacyRelay, spawn_listener,
     };
     use litellm_infra_redis::{KeySpace, RedisMcpEvents, RedisMcpSessions};
     use litellm_ports::mcp::{
-        InstanceMsg, LegacySender, McpEventBus, McpSessionStore, SessionRevoker,
+        InstanceMsg, LegacyRelay, LegacySender, McpEventBus, McpSessionStore, RelayError,
+        SessionRevoker,
     };
     use litellm_test_suite::redis::TestRedis;
     use serde_json::Value;
@@ -294,10 +331,59 @@ mod across_instances {
         }
     }
 
+    /// The real Redis relay of a node, answering `Unavailable` while its store is marked down.
+    #[derive(Debug)]
+    struct FaultRelay {
+        inner: RedisLegacyRelay<RedisMcpSessions, RedisMcpEvents>,
+        down: Arc<AtomicBool>,
+    }
+
+    fn unavailable<'a>() -> BoxFuture<'a, Result<(), RelayError>> {
+        Box::pin(async { Err(RelayError::Unavailable) })
+    }
+
+    impl LegacyRelay for FaultRelay {
+        fn register<'a>(
+            &'a self,
+            sid: &'a SessionId,
+            origin: &'a SessionOrigin,
+        ) -> BoxFuture<'a, Result<(), RelayError>> {
+            if self.down.load(Ordering::SeqCst) {
+                return unavailable();
+            }
+            self.inner.register(sid, origin)
+        }
+
+        fn keep_alive<'a>(&'a self, sid: &'a SessionId) -> BoxFuture<'a, Result<(), RelayError>> {
+            if self.down.load(Ordering::SeqCst) {
+                return unavailable();
+            }
+            self.inner.keep_alive(sid)
+        }
+
+        fn forget<'a>(&'a self, sid: &'a SessionId) -> BoxFuture<'a, ()> {
+            self.inner.forget(sid)
+        }
+
+        fn forward<'a>(
+            &'a self,
+            sid: &'a SessionId,
+            sender: &'a LegacySender,
+            body: Value,
+        ) -> BoxFuture<'a, Result<(), RelayError>> {
+            if self.down.load(Ordering::SeqCst) {
+                return unavailable();
+            }
+            self.inner.forward(sid, sender, body)
+        }
+    }
+
     struct Nodes {
         a: Rig,
         b: Rig,
         a_instance: InstanceId,
+        a_down: Arc<AtomicBool>,
+        b_down: Arc<AtomicBool>,
         sessions: Arc<RedisMcpSessions>,
         events: Arc<RedisMcpEvents>,
         _redis: TestRedis,
@@ -311,16 +397,22 @@ mod across_instances {
         let events = Arc::new(RedisMcpEvents::new(client, keys, cfg(), TAG_KEY));
         let mut nodes = Vec::new();
         let mut instances = Vec::new();
+        let mut downs = Vec::new();
         for _ in 0..2 {
             let instance = InstanceId::new(ulid::Ulid::new());
             instances.push(instance);
             let legacy = Arc::new(LegacySessions::default());
-            let relay = Arc::new(RedisLegacyRelay::new(
-                sessions.clone(),
-                events.clone(),
-                instance,
-                Duration::from_secs(60),
-            ));
+            let down = Arc::new(AtomicBool::new(false));
+            downs.push(down.clone());
+            let relay = Arc::new(FaultRelay {
+                inner: RedisLegacyRelay::new(
+                    sessions.clone(),
+                    events.clone(),
+                    instance,
+                    Duration::from_secs(60),
+                ),
+                down,
+            });
             let listener = spawn_listener(
                 InstanceChannel::new(instance),
                 events.clone(),
@@ -341,6 +433,8 @@ mod across_instances {
             a,
             b,
             a_instance: instances[0],
+            a_down: downs[0].clone(),
+            b_down: downs[1].clone(),
             sessions,
             events,
             _redis: redis,
@@ -561,6 +655,39 @@ mod across_instances {
             StatusCode::NOT_FOUND,
             "remote path"
         );
+    }
+
+    #[tokio::test]
+    async fn relay_store_outage_is_refused_as_session_store_unavailable() {
+        let nodes = two_nodes("http_mcp_legacy_relay_down").await;
+        let (_stream, _buffer, endpoint) = open(&nodes.a, "good-a").await;
+        let init = initialize_body("2024-11-05");
+        // A message landing on the other instance cannot be handed to the holder.
+        nodes.b_down.store(true, Ordering::SeqCst);
+        let forwarded = send(
+            &nodes.b,
+            request("POST", &endpoint, Some("good-a"), &[], Some(&init)),
+        )
+        .await;
+        assert_eq!(forwarded.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(forwarded.messages[0]["error"], "session_store_unavailable");
+        // The holder itself cannot confirm its session record is still alive.
+        nodes.a_down.store(true, Ordering::SeqCst);
+        let local = send(
+            &nodes.a,
+            request("POST", &endpoint, Some("good-a"), &[], Some(&init)),
+        )
+        .await;
+        assert_eq!(local.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(local.messages[0]["error"], "session_store_unavailable");
+        // A new stream cannot record its holder, so it is not opened.
+        let opened = send(
+            &nodes.a,
+            request("GET", "/mcp/sse", Some("good-a"), &[], None),
+        )
+        .await;
+        assert_eq!(opened.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(opened.messages[0]["error"], "session_store_unavailable");
     }
 
     #[tokio::test]

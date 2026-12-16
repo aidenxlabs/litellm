@@ -177,8 +177,10 @@ async fn exec(
         .rig
         .group(BAD_MODEL, ModelGroupKind::Exact, GroupPolicy::default())
         .await;
+    // A spec whose chat cap is enforced, so the hard budget admits the line and it fails upstream
+    // (ruling 252 recheck 2026-12-12: mistral's cap has no stop text).
     w.rig
-        .deployment(bad, "mistral", closed_base(), "mistral-tiny")
+        .deployment(bad, "together_ai", closed_base(), "deepseek-ai/DeepSeek-V3")
         .await;
     w.rig.publish().await;
     let input = Arc::new(StubInput::default());
@@ -427,6 +429,7 @@ async fn small_batch_admits_every_line_in_one_transaction() {
 
 #[tokio::test]
 async fn fifty_thousand_lines_admit_in_bounded_shards() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let limit = Duration::from_secs(600);
     tokio::time::timeout(limit, async {
         let e = plain("exec_fifty_thousand", config(1000, 8)).await;
@@ -775,6 +778,31 @@ async fn lines_the_gateway_cannot_run_are_refused_before_anything_is_reserved() 
 }
 
 #[tokio::test]
+async fn a_file_over_the_configured_line_limit_is_refused_before_anything_is_reserved() {
+    crate::support::bounded(async {
+        let cfg = ExecutedBatchConfig {
+            max_lines: 2,
+            ..config(1000, 4)
+        };
+        let e = plain("exec_line_limit", cfg).await;
+        let owner = e.w.owner().await;
+        let (made, request) = e.submit(&owner, &numbered(LINE_MODEL, 3)).await;
+        assert!(
+            matches!(made, Err(AppError::InvalidRequest { .. })),
+            "three lines over a limit of two: {made:?}"
+        );
+        assert!(e.ops(request).await.is_empty());
+        assert!(e.shard_plans().is_empty());
+        assert_eq!(e.jobs_of_kind().await, 0);
+        let (made, _) = e.submit(&owner, &numbered(LINE_MODEL, 2)).await;
+        made.unwrap();
+        e.drain().await;
+        e.w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn output_file_contains_one_result_per_line_in_custom_id_order() {
     crate::support::bounded(async {
         let e = plain("exec_output_order", config(2, 3)).await;
@@ -814,7 +842,7 @@ async fn cancel_stops_remaining_lines_and_releases_their_reservations() {
         let made = made.unwrap();
         e.w.rig.call_entered().await;
         e.service.cancel(&owner, &made.id).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await; // scenario sleep: the run's 10 ms cancel watch sees the cancel while the line is paused; its token is not observable
         e.w.rig.release_call();
         e.drain().await;
         assert_eq!(
@@ -874,7 +902,7 @@ async fn every_end_of_an_executed_batch_releases_its_enqueued_tokens() {
         let cancelled = made.unwrap();
         e.w.rig.call_entered().await;
         e.service.cancel(&owner, &cancelled.id).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await; // scenario sleep: the run's 10 ms cancel watch sees the cancel while the line is paused; its token is not observable
         e.w.rig.release_call();
         e.drain().await;
         e.settle_job(&cancelled.id).await;
@@ -1012,3 +1040,5 @@ async fn lines_of_a_group_whose_deployments_are_all_covered_settle_metered_only(
     })
     .await;
 }
+
+mod executed_batch_edges;

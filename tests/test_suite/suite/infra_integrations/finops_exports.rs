@@ -18,7 +18,8 @@ use litellm_infra_integrations_finops::ternary::TernaryDriver;
 use litellm_infra_integrations_finops::vantage::VantageDriver;
 use litellm_ports::egress::{Egress, EgressProvider};
 use litellm_ports::integration::{
-    ConfigSchemas, DeliveryCx, ExportDriver, ExportReceipt, ExportRow, ExportWindow, ResolvedConfig,
+    ConfigError, ConfigSchemas, DeliveryCx, ExportDriver, ExportReceipt, ExportRow, ExportWindow,
+    ResolvedConfig,
 };
 use litellm_test_suite::fake_destination::{Behavior, FakeDestination, Received};
 use serde_json::{Value, json};
@@ -316,8 +317,9 @@ fn mavvrik_endpoint_must_be_https_on_the_configured_domain() {
         "https://example.com/tenant",
         "https://mavvrik.dev.example.org",
     ] {
-        assert!(
-            MavvrikConfig::parse(&config(refused), &org).is_err(),
+        assert_eq!(
+            MavvrikConfig::parse(&config(refused), &org).unwrap_err(),
+            ConfigError::UrlRefused,
             "{refused}"
         );
     }
@@ -331,15 +333,21 @@ fn mavvrik_endpoint_must_be_https_on_the_configured_domain() {
             "{accepted}"
         );
     }
-    assert!(
+    assert_eq!(
         MavvrikConfig::parse(
             &json!({ "endpoint": "https://api.mavvrik.dev", "connection_id": "a/b" }),
             &org
         )
-        .is_err()
+        .unwrap_err(),
+        ConfigError::InvalidField {
+            path: "connection_id".to_owned()
+        }
     );
-    assert!(
-        MavvrikConfig::parse(&json!({ "endpoint": "https://api.mavvrik.dev", "connection_id": "c", "cadence": "hourly" }), &org).is_err()
+    assert_eq!(
+        MavvrikConfig::parse(&json!({ "endpoint": "https://api.mavvrik.dev", "connection_id": "c", "cadence": "hourly" }), &org).unwrap_err(),
+        ConfigError::InvalidField {
+            path: "cadence".to_owned()
+        }
     );
 }
 
@@ -445,7 +453,13 @@ fn a_tenant_is_only_handed_google_cloud_storage_upload_urls() {
         "http://storage.googleapis.com/upload",
         "https://evilstorage.googleapis.com.example/upload",
     ] {
-        assert!(signed_target(refused, &org).is_err(), "{refused}");
+        assert_eq!(
+            signed_target(refused, &org).unwrap_err(),
+            DeliveryError::PermanentBatch {
+                reason: "upload_url_refused"
+            },
+            "{refused}"
+        );
     }
     for accepted in [
         "https://storage.googleapis.com/bucket/object?X-Goog-Signature=abc",
@@ -634,6 +648,24 @@ async fn a_missing_secret_is_permanent_and_nothing_is_sent() {
             );
         }
         assert!(dest.received().is_empty(), "{vendor:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_rollup_row_is_permanent_as_malformed_rows() {
+    let mut broken = row(9, 4, "0.1");
+    broken.values.as_object_mut().unwrap().remove("day");
+    for vendor in Vendor::ALL {
+        let (result, _) = run(vendor, &[row(1, 4, "0.1"), broken.clone()]).await;
+        assert!(
+            matches!(
+                result,
+                Err(DeliveryError::PermanentBatch {
+                    reason: "malformed_rows"
+                })
+            ),
+            "{vendor:?}: {result:?}"
+        );
     }
 }
 

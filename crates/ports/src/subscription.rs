@@ -5,6 +5,7 @@ use std::future::Future;
 use litellm_domain::ids::{OrgId, SubscriptionAccountId};
 use litellm_domain::platform::subscription::AccountFields;
 
+use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::tenancy::AuditEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -71,12 +72,15 @@ pub trait SubscriptionAdminRepo: Send + Sync {
         visible: &AccountVisibility,
     ) -> impl Future<Output = Result<Vec<(AccountRow, Vec<String>)>, SubscriptionStoreError>> + Send;
 
+    /// Creates the account under the caller's idempotency key: the claim, the row and the
+    /// completed record are one transaction; a retry of the same request reads the first row again.
     fn create(
         &self,
         audit: &AuditEntry,
         id: SubscriptionAccountId,
         draft: &AccountDraft,
-    ) -> impl Future<Output = Result<AccountRow, SubscriptionStoreError>> + Send;
+        idem: &IdempotencyKey,
+    ) -> impl Future<Output = Result<Guarded<AccountRow>, SubscriptionStoreError>> + Send;
 
     /// Replaces the account while it is at `expected_version`; the owner never changes.
     fn update(

@@ -2,12 +2,14 @@
 //! tools from, with the address it was fetched from and the digest of what was fetched.
 
 use litellm_domain::ids::{McpOpenapiSpecId, OrgId};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp_server_ops::{OpenApiSpecRepo, OpenApiSpecRepoError, StoredOpenApiSpec};
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::AuditEntry;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::memories::reach_params;
 use crate::pools::PgPools;
@@ -100,8 +102,22 @@ impl OpenApiSpecRepo for PgOpenApiSpecRepo {
         &self,
         entry: &AuditEntry,
         spec: &StoredOpenApiSpec,
-    ) -> Result<StoredOpenApiSpec, OpenApiSpecRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredOpenApiSpec>, OpenApiSpecRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<McpOpenapiSpecId>()
+                    .map_err(|_| db("unreadable idempotent openapi spec id"))?;
+                return fetch(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(OpenApiSpecRepoError::NotFound);
+            }
+        }
         let fetched_micros = spec.fetched_at.map(|at| at.as_microsecond());
         sqlx::query!(
             "INSERT INTO mcp_openapi_specs
@@ -122,8 +138,11 @@ impl OpenApiSpecRepo for PgOpenApiSpecRepo {
             .await?
             .ok_or(OpenApiSpecRepoError::NotFound)?;
         audit(&mut tx, entry, "mcp_openapi_spec.create", &created).await?;
+        finish_create(&mut tx, idem, &spec.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(created)
+        Ok(Guarded::New(created))
     }
 
     async fn get(

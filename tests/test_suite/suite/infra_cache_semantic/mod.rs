@@ -1,6 +1,8 @@
 //! The semantic stores (`RedisSemanticStore`, `QdrantSemanticStore`): ranking inside one
-//! namespace, isolation between namespaces, lifetime, bounds and the error classes.
+//! namespace, isolation between namespaces, lifetime, bounds and the error classes; `live` runs
+//! both against real servers.
 
+mod live;
 mod qdrant;
 mod redis;
 

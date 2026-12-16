@@ -364,6 +364,17 @@ fn subcall_error(error: SubCallError) -> AppError {
     }
 }
 
+/// `name`, or `name` with `extension` (the kind its bytes were judged to be) when it has none (an
+/// address ending in `/`, a part without a filename): the files store takes a file by its
+/// extension, so a name without one would refuse a document that was already accepted.
+fn named_as(name: String, extension: &str) -> String {
+    if name.contains('.') {
+        name
+    } else {
+        format!("{name}.{extension}")
+    }
+}
+
 /// `name` without its last extension, or `document` when nothing is left.
 fn stem_of(name: &str) -> &str {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -567,7 +578,7 @@ impl<A: ApiAuthentication + 'static> RagIngest<A> {
                     call,
                     options,
                     group,
-                    (filename, content_type),
+                    (named_as(filename, "pdf"), content_type),
                     whole,
                 )
                 .await
@@ -581,7 +592,7 @@ impl<A: ApiAuthentication + 'static> RagIngest<A> {
                     .files
                     .upload_bytes(ByteUpload {
                         principal: Arc::clone(principal),
-                        filename,
+                        filename: named_as(filename, "txt"),
                         content_type,
                         body,
                         purpose: FILE_PURPOSE.to_owned(),

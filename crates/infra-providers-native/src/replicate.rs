@@ -8,6 +8,10 @@
 //! and the vendor does not state, and no sampling parameter is forwarded. The poll is bound by the
 //! attempt's window and the prediction is cancelled when the window ends. The deployment's base
 //! URL is the only origin the poll and the cancel may reach, the transport refuses any other.
+//!
+//! Cost bound evidence (re-read 2026-12-11): the vendor pages above define no input names, each
+//! model's schema does, so no statement that an output cap is enforced exists for the gateway to
+//! rely on (matrix unverified).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

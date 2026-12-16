@@ -103,6 +103,128 @@ fn the_committed_data_plane_copy_is_what_the_code_produces() {
     );
 }
 
+/// The secret fields of the management document (user ruling 155): passwords, issued keys and
+/// tokens, credential material, and the agent kill switch, whose values a read masks. The maps of
+/// `ADMIN_SECRET_MAPS` hold their secrets in their values.
+const ADMIN_SECRET_FIELDS: [(&str, &str); 12] = [
+    ("BootstrapBody", "password"),
+    ("PasswordBody", "current_password"),
+    ("PasswordBody", "new_password"),
+    ("IssuedSecret", "secret"),
+    ("PlaygroundKeyReply", "secret"),
+    ("CliLoginKeyReply", "secret"),
+    ("ScimTokenIssued", "token"),
+    ("DeploymentDraftBody", "credential_secret"),
+    ("McpKeyBody", "key"),
+    ("CredentialCreateBody", "payload"),
+    ("CredentialPatchBody", "payload"),
+    ("AgentBody", "kill_switch"),
+];
+
+/// The maps of the management document whose values are secrets and whose names are not: user
+/// variables, and the static header values of an MCP server or an agent, which a read masks.
+const ADMIN_SECRET_MAPS: [(&str, &str); 3] = [
+    ("McpVariablesBody", "values"),
+    ("McpServerBody", "static_headers"),
+    ("AgentBody", "static_headers"),
+];
+
+/// The secret fields of the data plane document: OAuth client secrets, codes, verifiers and
+/// tokens, and the BYOK key a user types.
+const DATA_PLANE_SECRET_FIELDS: [(&str, &str); 14] = [
+    ("TokenRequestForm", "client_secret"),
+    ("TokenRequestForm", "code"),
+    ("TokenRequestForm", "code_verifier"),
+    ("TokenRequestForm", "refresh_token"),
+    ("TokenRequestForm", "device_code"),
+    ("TokenRequestForm", "assertion"),
+    ("TokenRequestForm", "subject_token"),
+    ("TokenReply", "access_token"),
+    ("TokenReply", "refresh_token"),
+    ("DeviceAuthorizationReply", "device_code"),
+    ("TokenRevocationForm", "token"),
+    ("TokenIntrospectionForm", "token"),
+    ("ByokAuthorizeForm", "api_key"),
+    ("VerifyTokenBody", "token"),
+];
+
+/// Member names that hold a secret whenever they are strings, in any schema of either document.
+const SECRET_MEMBER_NAMES: [&str; 14] = [
+    "password",
+    "current_password",
+    "new_password",
+    "secret",
+    "credential_secret",
+    "client_secret",
+    "token",
+    "access_token",
+    "refresh_token",
+    "subject_token",
+    "assertion",
+    "device_code",
+    "code_verifier",
+    "api_key",
+];
+
+fn data_plane() -> Value {
+    serde_json::from_str(&data_plane_document().unwrap()).unwrap()
+}
+
+fn is_string_typed(schema: &Value) -> bool {
+    schema["type"] == "string"
+        || schema["type"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t == "string"))
+}
+
+// User ruling 155: the generated client holds a `format: password` field in its redacting Secret
+// type, so every secret field of both documents carries the mark; the names of a secret map stay
+// plain.
+#[test]
+fn every_secret_field_of_both_documents_is_marked_password() {
+    for (doc, fields) in [
+        (document(), &ADMIN_SECRET_FIELDS[..]),
+        (data_plane(), &DATA_PLANE_SECRET_FIELDS[..]),
+    ] {
+        for (schema, field) in fields {
+            let member = &doc["components"]["schemas"][schema]["properties"][field];
+            assert_eq!(member["format"], "password", "{schema}.{field}: {member}");
+        }
+    }
+    let admin = document();
+    for (schema, field) in ADMIN_SECRET_MAPS {
+        let values = &admin["components"]["schemas"][schema]["properties"][field];
+        assert_eq!(
+            values["additionalProperties"]["format"], "password",
+            "{schema}.{field}: {values}"
+        );
+        assert_eq!(
+            values["propertyNames"],
+            serde_json::json!({"type": "string"}),
+            "{schema}.{field}"
+        );
+        assert!(values.get("format").is_none(), "{schema}.{field}: {values}");
+    }
+}
+
+// A string member with a secret's name is marked wherever it appears, so a new body or reply
+// that carries one cannot reach the client as a plain `String`.
+#[test]
+fn a_string_member_with_a_secret_name_is_marked_password_in_every_schema() {
+    for doc in [document(), data_plane()] {
+        for (schema, body) in doc["components"]["schemas"].as_object().unwrap() {
+            let Some(properties) = body["properties"].as_object() else {
+                continue;
+            };
+            for (field, member) in properties {
+                if SECRET_MEMBER_NAMES.contains(&field.as_str()) && is_string_typed(member) {
+                    assert_eq!(member["format"], "password", "{schema}.{field}: {member}");
+                }
+            }
+        }
+    }
+}
+
 /// A `.route(...)` call of the routers' source: its path and the methods its handlers answer.
 /// `methods` is empty when the handlers are not spelled in the call itself.
 struct SourceRoute {
@@ -308,6 +430,45 @@ fn every_admin_route_of_the_routers_is_in_the_admin_document() {
     assert!(
         missing.is_empty(),
         "undocumented admin routes: {missing:#?}"
+    );
+}
+
+#[test]
+fn every_documented_admin_route_exists_in_the_router() {
+    // The other direction of the check above: an operation of the admin document that no router
+    // mounts would send the console and the generated clients to a 404. No prefix is exempt:
+    // every phase whose routes the document lists has merged its routers.
+    let routes: Vec<SourceRoute> = source_routes()
+        .into_iter()
+        .filter(|route| route.path.starts_with("/admin/v1") || route.path.starts_with("/ui/v1"))
+        .collect();
+    assert!(
+        routes.len() > 150,
+        "the scan found only {} admin routes: it no longer reads the routers",
+        routes.len()
+    );
+    let mut mounted: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut any_method: BTreeSet<String> = BTreeSet::new();
+    for route in &routes {
+        if route.methods.is_empty() {
+            any_method.insert(route.path.clone());
+        }
+        for method in &route.methods {
+            mounted.insert(((*method).to_owned(), route.path.clone()));
+        }
+    }
+    let operations = documented(&document());
+    assert!(operations.len() > 150, "{} operations", operations.len());
+    let unmounted: Vec<String> = operations
+        .iter()
+        .filter(|(method, path)| {
+            !mounted.contains(&(method.clone(), path.clone())) && !any_method.contains(path)
+        })
+        .map(|(method, path)| format!("{method} {path}"))
+        .collect();
+    assert!(
+        unmounted.is_empty(),
+        "documented admin operations no router mounts: {unmounted:#?}"
     );
 }
 
@@ -1046,10 +1207,6 @@ fn mcp_replies_show_names_and_states_never_header_values_or_credentials() {
     // The write-only bodies are bodies only.
     assert!(members("McpKeyBody").contains("key"));
     assert!(members("McpVariablesBody").contains("values"));
-}
-
-fn data_plane() -> Value {
-    serde_json::from_str(&data_plane_document().unwrap()).unwrap()
 }
 
 #[test]

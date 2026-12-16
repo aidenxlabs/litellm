@@ -1,5 +1,8 @@
 # Bytez (plan P5 Task 34, batch E1). Evidence: https://docs.bytez.com/http-reference/oaiCompliant/chatCompletions.md and https://docs.bytez.com/model-api/docs/task/chat (read 2026-11-21, doc, not recorded) for POST https://api.bytez.com/models/v2/openai/v1/chat/completions, the parameters (max_completion_tokens with default 256, temperature, top_p, presence_penalty, frequency_penalty, logprobs, top_logprobs) and the response (id, object, created, choices), and https://docs.bytez.com/http-reference/model/run.md for the 401 and 429 statuses.
 # Auth is the raw key in the Authorization header with no scheme (the vendor pages say "Set Authorization header to BYTEZ_KEY"), the user ruled this over the plan's `Key` scheme, which no page shows. The pages document no usage object and no streamed format, so usage is estimated and a streaming call is refused. The design lists bytez as a native adapter, the OpenAI-compatible route needs only a spec, so it is served here (design A.1 and the ledger follow). The native route /models/v2/{modelId} is not used, its chat output shape is not documented. The cap is documented as a parameter, not as enforced, so a hard budget refuses.
+# Cost-bound matrix (ruling 252, checked 2026-12-11), the chat page re-read: max_completion_tokens "Maximum number of tokens
+# to generate", "default: 256"; '400': "Bad request". The evidence is unchanged and is not a statement that generation
+# stops at the cap (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning), so the earlier conclusion stands (matrix unverified); no status is stated as unbilled.
 schema_version = 1
 id = "bytez"
 display_name = "Bytez"

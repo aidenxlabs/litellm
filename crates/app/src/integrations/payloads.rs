@@ -19,12 +19,12 @@ use litellm_domain::integrations::policy::{
     header_permitted, merge,
 };
 use litellm_domain::license::feature::FeatureId;
-use litellm_domain::usage::event::EventControls;
+use litellm_domain::usage::event::{EventControls, EventTrace};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::event_payloads::{PayloadRef, PayloadRepo, PayloadRepoError, SealedPayload};
 use litellm_ports::secrets::{Envelope, TeamDekRepo};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::auth::Principal;
 use crate::config::SnapshotHandle;
@@ -285,6 +285,20 @@ pub enum PayloadError {
     Repo(#[from] PayloadRepoError),
 }
 
+impl PayloadError {
+    /// The seal of a body failed with `cause`: logged once at ERROR (ruling 146 C1).
+    pub fn seal_failed(cause: &dyn std::fmt::Display) -> PayloadError {
+        litellm_ports::cause::report("payload", litellm_ports::cause::Severity::Unexpected, cause);
+        PayloadError::Seal
+    }
+
+    /// The open of a stored body failed with `cause`: logged once at ERROR (ruling 146 C1).
+    pub fn open_failed(cause: &dyn std::fmt::Display) -> PayloadError {
+        litellm_ports::cause::report("payload", litellm_ports::cause::Severity::Unexpected, cause);
+        PayloadError::Open
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Stored<C> {
     mode: ContentMode,
@@ -339,7 +353,7 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> PayloadStore<E, R, P> {
             .sealer
             .seal(team, &aad(payload_ref, team), &plain)
             .await
-            .map_err(|_| PayloadError::Seal)?;
+            .map_err(|e| PayloadError::seal_failed(&e))?;
         Ok(SealedPayload {
             payload_ref,
             team,
@@ -373,7 +387,7 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> PayloadStore<E, R, P> {
             .sealer
             .open(team, &aad(payload_ref, team), &stored.sealed)
             .await
-            .map_err(|_| PayloadError::Open)?;
+            .map_err(|e| PayloadError::open_failed(&e))?;
         let body: Stored<EventContent> =
             serde_json::from_slice(&plain).map_err(|_| PayloadError::Format)?;
         if destination < body.mode {
@@ -537,20 +551,47 @@ pub trait RequestEventControls: Send + Sync {
     fn resolve(&self, principal: &Principal, controls: &RequestControls) -> EventControls;
 }
 
-fn masks_of(controls: &RequestControls) -> EventControls {
+/// What every request carries to its events whatever the policy: the masks (they only narrow),
+/// the trace naming (it only names the tenant's spans) and its spend metadata (A.3.13.3) redacted
+/// the way an event body is in every content mode (secret detection).
+fn ungated_of(controls: &RequestControls) -> EventControls {
+    let trace = &controls.trace;
     EventControls {
-        mask_input: controls.trace.mask_input == Some(true),
-        mask_output: controls.trace.mask_output == Some(true),
+        mask_input: trace.mask_input == Some(true),
+        mask_output: trace.mask_output == Some(true),
+        spend_metadata: controls
+            .spend_metadata
+            .as_ref()
+            .map(redacted_spend_metadata),
+        trace: EventTrace {
+            name: trace.name.clone(),
+            user_id: trace.user_id.clone(),
+            version: trace.version.clone(),
+            release: trace.release.clone(),
+            metadata: trace.metadata.clone(),
+        },
         ..EventControls::default()
     }
 }
 
-/// Honors no request to leave destinations out (the masks still apply).
+fn redacted_spend_metadata(metadata: &Map<String, Value>) -> Map<String, Value> {
+    let rules = Rules { pii: Vec::new() };
+    metadata
+        .iter()
+        .map(|(name, value)| {
+            let mut value = value.clone();
+            redact(&mut value, &rules);
+            (name.clone(), value)
+        })
+        .collect()
+}
+
+/// Honors no request to leave destinations out (the masks and the spend metadata still apply).
 pub struct NoEventControls;
 
 impl RequestEventControls for NoEventControls {
     fn resolve(&self, _: &Principal, controls: &RequestControls) -> EventControls {
-        masks_of(controls)
+        ungated_of(controls)
     }
 }
 
@@ -588,10 +629,10 @@ impl PolicyEventControls {
 
 impl RequestEventControls for PolicyEventControls {
     fn resolve(&self, principal: &Principal, controls: &RequestControls) -> EventControls {
-        let masks = masks_of(controls);
+        let ungated = ungated_of(controls);
         let requested = &controls.disable_integrations;
         if requested.is_empty() || !self.policies.policy(principal).allow_request_disable {
-            return masks;
+            return ungated;
         }
         let scope = format!("request_callback_override:{}", principal.org);
         if self
@@ -599,12 +640,12 @@ impl RequestEventControls for PolicyEventControls {
             .runtime(FeatureId::RequestCallbackOverride, &scope)
             != RuntimeDecision::Allowed
         {
-            return masks;
+            return ungated;
         }
         EventControls {
             no_log: requested.no_log && !self.ignore_no_log,
             disabled: requested.ids.clone(),
-            ..masks
+            ..ungated
         }
     }
 }

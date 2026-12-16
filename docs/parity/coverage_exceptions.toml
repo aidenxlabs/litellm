@@ -1,5 +1,502 @@
-# Lines that stay uncovered by design. Every entry names the file (suffix match), the
-# uncovered line numbers and the reason. The first source is the P2 closing ruling E-T25-1
+# Lines that stay uncovered by design. Every entry names the file (its exact path relative to the
+# repository root), the uncovered line numbers and the reason. The coverage gate checks every line
+# against the per-line data of the report: a line that is covered or not instrumented, and an entry
+# for a file the report does not have, fail the gate (ruling 218). The gate's per-file percentages
+# are counted from the same per-line data, each file's merged segments (ruling 238). The first source is the P2 closing ruling E-T25-1
 # (nine lines in app/admission and app/billing). Its line numbers have drifted since that
 # ruling, so they are transcribed from the first real `cargo llvm-cov report` run and are
 # deliberately not guessed here.
+#
+# Ruling 239: the 163 uncovered lines of the files below their threshold in capture 1210b
+# (fixture commit 6836519), one entry per line or contiguous range. Each reason starts with its
+# category: unreachable (no input through the public API reaches the line), defensive (a failure
+# arm of a dependency the suite cannot make fail deterministically) or capture-artifact (the code
+# runs, the line still reads 0: disabled-level tracing fields, `const fn` in const context).
+
+[[exception]]
+path = "crates/app/src/admission/backlog.rs"
+lines = [164]
+reason = "defensive: alert task failed (panic only)"
+
+[[exception]]
+path = "crates/app/src/admission/gate.rs"
+lines = [110, 111]
+reason = "defensive: rate-limit compensation incomplete; no deterministic construction"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [910]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [1035]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [1142, 1143]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [1939]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [2217]
+reason = "defensive: settle error inside the batch; no deterministic construction"
+
+[[exception]]
+path = "crates/app/src/admission/mod.rs"
+lines = [2297]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/billing/lease.rs"
+lines = [126]
+reason = "capture-artifact: tracing field expression"
+
+[[exception]]
+path = "crates/app/src/billing/lease.rs"
+lines = [158]
+reason = "defensive: lease keeper task failed (panic only)"
+
+[[exception]]
+path = "crates/app/src/billing/recovery.rs"
+lines = [168]
+reason = "capture-artifact: tracing field expression"
+
+[[exception]]
+path = "crates/app/src/billing/recovery_background.rs"
+lines = [75]
+reason = "capture-artifact: tracing field expression"
+
+[[exception]]
+path = "crates/app/src/router/deployment_metrics.rs"
+lines = [121, 122]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/router/health.rs"
+lines = [533]
+reason = "capture-artifact: tracing field expression"
+
+[[exception]]
+path = "crates/app/src/router/mod.rs"
+lines = [830, 831, 832, 833]
+reason = "unreachable: `invariant_broken`: selection returns only reachable candidates"
+
+[[exception]]
+path = "crates/app/src/router/mod.rs"
+lines = [1087]
+reason = "defensive: group or settings gone between selection and the neutral re-check"
+
+[[exception]]
+path = "crates/app/src/router/mod.rs"
+lines = [1090]
+reason = "defensive: group or settings gone between selection and the neutral re-check"
+
+[[exception]]
+path = "crates/app/src/router/provenance.rs"
+lines = [84]
+reason = "unreachable: `slot()` is always below `Rejection::COUNT`"
+
+[[exception]]
+path = "crates/app/src/router/queue.rs"
+lines = [51]
+reason = "defensive: queue place dropped outside a tokio runtime"
+
+[[exception]]
+path = "crates/app/src/router/smart/admin.rs"
+lines = [90, 91, 92]
+reason = "unreachable: serialization of the gateway's own profile struct"
+
+[[exception]]
+path = "crates/app/src/router/smart/admin.rs"
+lines = [435, 436]
+reason = "unreachable: `VisibleScope::Scoped` with orgs, excluded by the authz matrix"
+
+[[exception]]
+path = "crates/app/src/router/smart/admin.rs"
+lines = [520, 521, 522]
+reason = "unreachable: serialization of the gateway's own profile struct"
+
+[[exception]]
+path = "crates/app/src/router/smart/admin.rs"
+lines = [686]
+reason = "unreachable: `Scoped` team branch of `team_visible`, same matrix"
+
+[[exception]]
+path = "crates/app/src/router/smart/admin.rs"
+lines = [813]
+reason = "defensive: `may_test` refusal after the route's own authorization admitted the caller"
+
+[[exception]]
+path = "crates/app/src/router/smart/baseline_recorder.rs"
+lines = [125]
+reason = "capture-artifact: tracing field expression"
+
+[[exception]]
+path = "crates/app/src/router/smart/baseline_recorder.rs"
+lines = [255, 256, 257, 258]
+reason = "unreachable: baseline_request is asked with an empty deployment parameter map, and it returns None only when the deployment's captured parameters are over their budget"
+
+[[exception]]
+path = "crates/app/src/router/smart/baseline_recorder.rs"
+lines = [344, 345]
+reason = "defensive: token count slot unavailable; the recorder's semaphore is never closed, so acquire cannot fail"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/cache_aware.rs"
+lines = [155, 156]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/classification.rs"
+lines = [248]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/classification.rs"
+lines = [505]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/classification.rs"
+lines = [571]
+reason = "capture-artifact: tracing field expressions"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/classifier.rs"
+lines = [237]
+reason = "defensive: request body that is not a JSON object"
+
+[[exception]]
+path = "crates/app/src/router/smart/complexity/session.rs"
+lines = [106]
+reason = "unreachable: serialization of an own struct"
+
+[[exception]]
+path = "crates/app/src/router/smart/feedback.rs"
+lines = [260]
+reason = "unreachable: serialization of an own struct"
+
+[[exception]]
+path = "crates/app/src/router/smart/insight.rs"
+lines = [355, 356]
+reason = "unreachable: `Scoped` with orgs, authz matrix"
+
+[[exception]]
+path = "crates/app/src/router/smart/shadow_consumer.rs"
+lines = [231]
+reason = "defensive: usage detail that is not `Llm` for a shadowed call"
+
+[[exception]]
+path = "crates/app/src/router/smart/shadow_evals.rs"
+lines = [501, 502]
+reason = "unreachable: `Scoped` with orgs, authz matrix"
+
+[[exception]]
+path = "crates/app/src/router/smart/shadow_stage.rs"
+lines = [187]
+reason = "unreachable: serialization of an own struct"
+
+[[exception]]
+path = "crates/domain/src/admin/fallback_graph.rs"
+lines = [111]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/admission/priority.rs"
+lines = [281]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/admission/tag_mapping.rs"
+lines = [240]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/cache.rs"
+lines = [431]
+reason = "unreachable: target index from `target_indices` is always in range"
+
+[[exception]]
+path = "crates/domain/src/detect/mod.rs"
+lines = [58]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/detect/mod.rs"
+lines = [174]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [135]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [157]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [179]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [189]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [229]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/pii.rs"
+lines = [261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272]
+reason = "defensive: static regex shapes and the rule-set-unavailable path"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [114, 115, 116, 117, 118, 119, 120, 121]
+reason = "capture-artifact: `const fn` evaluated in const context"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [123, 124, 125, 126, 127, 128, 129, 130]
+reason = "capture-artifact: `const fn` evaluated in const context"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [307]
+reason = "defensive: static regex compile failure and regex-guaranteed shapes"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [320, 321, 322, 323, 324, 325, 326, 327, 328]
+reason = "defensive: static regex compile failure and regex-guaranteed shapes"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [340]
+reason = "defensive: static regex compile failure and regex-guaranteed shapes"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [348]
+reason = "defensive: static regex compile failure and regex-guaranteed shapes"
+
+[[exception]]
+path = "crates/domain/src/detect/secrets.rs"
+lines = [402]
+reason = "defensive: static regex compile failure and regex-guaranteed shapes"
+
+[[exception]]
+path = "crates/domain/src/guardrails/cel_cost.rs"
+lines = [276, 277, 278, 279]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/guardrails/cel_cost.rs"
+lines = [292, 293, 294, 295]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/guardrails/cel_cost.rs"
+lines = [818]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/license/limits.rs"
+lines = [129]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/mcp/openapi.rs"
+lines = [219, 220, 221]
+reason = "unreachable: `visit_some`: `deserialize_any` never calls it"
+
+[[exception]]
+path = "crates/domain/src/messages/context_management/compact.rs"
+lines = [117]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/messages/context_management/compact.rs"
+lines = [125]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/oauth/redirect.rs"
+lines = [104]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/passthrough/usage/token.rs"
+lines = [371]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/passthrough/usage/token.rs"
+lines = [761]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/passthrough/usage/token.rs"
+lines = [1254]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/passthrough/usage/token.rs"
+lines = [1295]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/agent/access.rs"
+lines = [71]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/agent/bridge.rs"
+lines = [168]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/compression/select.rs"
+lines = [225]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/compression/select.rs"
+lines = [237]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/policy/inherit.rs"
+lines = [73]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/prompt/dotprompt.rs"
+lines = [60]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/prompt/template.rs"
+lines = [150]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/platform/prompt/template.rs"
+lines = [282, 283, 284]
+reason = "unreachable: `visit_string`/`visit_some` of the template value visitor"
+
+[[exception]]
+path = "crates/domain/src/platform/prompt/template.rs"
+lines = [294, 295, 296]
+reason = "unreachable: `visit_string`/`visit_some` of the template value visitor"
+
+[[exception]]
+path = "crates/domain/src/router/policy.rs"
+lines = [52, 53, 54, 55]
+reason = "capture-artifact: `const fn nz32` evaluated in const context"
+
+[[exception]]
+path = "crates/domain/src/router/policy.rs"
+lines = [57]
+reason = "capture-artifact: `const fn nz32` evaluated in const context"
+
+[[exception]]
+path = "crates/domain/src/router/policy.rs"
+lines = [361]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/session/turn_bound.rs"
+lines = [224]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/smart_routing/baseline.rs"
+lines = [552]
+reason = "unreachable: `while len >= N` guarantees a minimum entry"
+
+[[exception]]
+path = "crates/domain/src/smart_routing/complexity/breaker.rs"
+lines = [117]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/smart_routing/complexity/custom_dims.rs"
+lines = [136]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/domain/src/smart_routing/semantic.rs"
+lines = [75]
+reason = "unreachable: cov-domain list"
+
+[[exception]]
+path = "crates/app/src/mcp/embedded_catalog.rs"
+lines = [67, 68, 69]
+reason = "unreachable: parse failure of the `include_str!` JSON compiled into the binary (file stays at 41/48 = 85.4% without exceptions)"
+
+[[exception]]
+path = "crates/app/src/mcp/embedded_catalog.rs"
+lines = [78, 79, 80]
+reason = "unreachable: parse failure of the `include_str!` JSON compiled into the binary (file stays at 41/48 = 85.4% without exceptions)"
+
+[[exception]]
+path = "crates/app/src/mcp/embedded_catalog.rs"
+lines = [93]
+reason = "unreachable: `Scoped { orgs }` non-empty needs McpCatalog read at org and team/project/own level; only OrgAdmin reads McpCatalog (domain authz role table)"
+
+# [协调方按推荐裁定 2026-12-13, ruling 262] New candidates of capture coverage-1213 that no input reaches; every other candidate of
+# precall.rs, plugins/runtime.rs and interception.rs is covered by a test.
+
+[[exception]]
+path = "crates/app/src/inference/rag/precall.rs"
+lines = [370]
+reason = "unreachable: a search runs here only when the request names stores (owns), and parse_ask of a request that names stores is Some or an error, never None [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/inference/rag/precall.rs"
+lines = [459, 460]
+reason = "defensive: AttachedPlan::with fails only on a phase mismatch or more than 65535 operations; the drafts are all Phase::Pre and one per named store under the parse_ask cap [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [66]
+reason = "unreachable: Wire::of_request is Responses only for a body with an input field, so the body is an object [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [409]
+reason = "unreachable: end_turn runs only after tool_uses read a content array from the body, so the Messages body is an object [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [417]
+reason = "unreachable: end_turn runs only after tool_uses read the content array, so the content is always an array [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [426]
+reason = "unreachable: end_turn runs only after tool_uses read /choices/0/message/tool_calls, so the message is an object [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [502]
+reason = "unreachable: offers found a tools array in the request, so the request is an object [协调方按推荐裁定 2026-12-13, ruling 262]"
+
+[[exception]]
+path = "crates/app/src/sandbox/interception.rs"
+lines = [513]
+reason = "unreachable: offers found a tools array in the request, and nothing removes it before this line [协调方按推荐裁定 2026-12-13, ruling 262]"

@@ -8,14 +8,15 @@ use jiff::{SignedDuration, Timestamp};
 use litellm_domain::billing::SettlementBasis;
 use litellm_domain::ids::{InstanceId, OperationId, ResponseId, TeamId, UserId};
 use litellm_domain::limits::ScopeKind;
+use litellm_domain::managed::ManagedId;
 use litellm_domain::money::Money;
 use litellm_domain::responses::{ItemHash, ResponseProtocol, Viewer};
 use litellm_domain::state::response::ResponseState;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::responses::PgResponseRepo;
 use litellm_ports::billing::{
-    AdmissionBatch, AdmitEffect, AdmitEffectResult, AdmitError, BillingRepo, EffectError, Lease,
-    ParentSnapshot, SettleEffect, SettlementBatch,
+    AdmissionBatch, AdmitEffect, AdmitEffectResult, AdmitError, BillingRepo, EffectError,
+    EnqueuedQuota, Lease, ParentSnapshot, SettleEffect, SettlementBatch,
 };
 use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::responses::{
@@ -167,7 +168,7 @@ async fn dispatched(l: &Ledger) -> (OperationId, Lease) {
     let op = l.repo.admit(l.batch(Vec::new(), "0.05")).await.unwrap().ops[0].id;
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -618,7 +619,7 @@ async fn apply_effects_saves_for_an_uncertain_operation_without_settling_it() {
         let op = l.repo.admit(l.batch(budgets, "0.05")).await.unwrap().ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -662,7 +663,7 @@ async fn settle_without_effects_matches_p3_behaviour() {
         let op = admitted.ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -715,7 +716,7 @@ async fn effects_run_before_the_account_lock() {
         let op = admitted.ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -843,6 +844,224 @@ async fn bind_response_marks_the_operations_and_identifies_the_in_flight_resourc
         assert_eq!(owner.team, TeamId::new(l.tenant.team));
         assert_eq!(owner.user, Some(UserId::new(l.tenant.user)));
         assert!(repo.in_flight_owner(&new_id()).await.unwrap().is_none());
+        l.close().await;
+    })
+    .await;
+}
+
+/// The audit row a manual health check settles with.
+fn check_audit(l: &Ledger) -> litellm_ports::audit::AuditEntry {
+    litellm_ports::audit::AuditEntry {
+        id: litellm_domain::ids::EventId::new(Ulid::new()),
+        actor_kind: litellm_ports::tenancy::AuditActorKind::User,
+        actor_id: "admin@example.test".to_owned(),
+        jwt_subject: None,
+        action: "deployment.health_check",
+        target_kind: "deployment",
+        target_id: Ulid::new().to_string(),
+        org: Some(litellm_domain::ids::OrgId::new(l.tenant.org)),
+        details: serde_json::json!({"source": "manual", "status": "healthy"}),
+    }
+}
+
+/// The settlement of `op` carrying `audit`.
+fn settling_with(
+    l: &Ledger,
+    op: OperationId,
+    lease: Lease,
+    audit: &litellm_ports::audit::AuditEntry,
+) -> SettlementBatch {
+    SettlementBatch {
+        lease: Some(lease),
+        items: vec![settlement(
+            l,
+            op,
+            Money::ZERO,
+            SettlementBasis::Authoritative,
+        )],
+        release: Vec::new(),
+        effects: vec![SettleEffect::RecordAudit {
+            op,
+            audit: Box::new(audit.clone()),
+        }],
+    }
+}
+
+/// The audit rows of `audit`'s id and their `admin_audit` outbox events.
+async fn audit_rows(l: &Ledger, audit: &litellm_ports::audit::AuditEntry) -> (i64, i64) {
+    let id = to_uuid(audit.id.ulid());
+    let rows = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log WHERE id = $1"#,
+        id
+    )
+    .fetch_one(&l.pool)
+    .await
+    .unwrap();
+    let events = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM event_outbox WHERE event_id = $1 AND kind = 'admin_audit'"#,
+        id
+    )
+    .fetch_one(&l.pool)
+    .await
+    .unwrap();
+    (rows, events)
+}
+
+#[tokio::test]
+async fn a_check_audit_commits_with_its_settlement_and_a_replay_writes_it_once() {
+    bounded(async {
+        let (l, _) = open("effects_audit_commits").await;
+        let (op, lease) = dispatched(&l).await;
+        let audit = check_audit(&l);
+        l.repo
+            .settle(settling_with(&l, op, lease, &audit))
+            .await
+            .unwrap();
+        assert_eq!(l.state(op).await, "settled");
+        assert_eq!(audit_rows(&l, &audit).await, (1, 1));
+
+        l.repo
+            .settle(settling_with(&l, op, lease, &audit))
+            .await
+            .expect("a replayed settlement answers the existing outcome");
+        assert_eq!(
+            audit_rows(&l, &audit).await,
+            (1, 1),
+            "the replay writes the row once"
+        );
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_settlement_writes_no_check_audit() {
+    bounded(async {
+        let (l, _) = open("effects_audit_rollback").await;
+        let (op, lease) = dispatched(&l).await;
+        sqlx::query!(
+            "CREATE FUNCTION fail_settled() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN IF NEW.state = 'settled' THEN RAISE EXCEPTION 'injected'; END IF; \
+             RETURN NEW; END $$"
+        )
+        .execute(&l.pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "CREATE TRIGGER fail_settled BEFORE UPDATE ON billing_operations \
+             FOR EACH ROW EXECUTE FUNCTION fail_settled()"
+        )
+        .execute(&l.pool)
+        .await
+        .unwrap();
+        let audit = check_audit(&l);
+        let failed = l.repo.settle(settling_with(&l, op, lease, &audit)).await;
+        assert!(
+            matches!(
+                failed,
+                Err(litellm_ports::billing::BillingError::Persistence(_))
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(l.state(op).await, "dispatched");
+        assert_eq!(audit_rows(&l, &audit).await, (0, 0));
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_audit_effect_without_its_settlement_is_refused() {
+    bounded(async {
+        let (l, _) = open("effects_audit_alone").await;
+        let (op, _) = dispatched(&l).await;
+        let audit = check_audit(&l);
+        assert_eq!(
+            l.repo
+                .apply_effects(vec![SettleEffect::RecordAudit {
+                    op,
+                    audit: Box::new(audit.clone()),
+                }])
+                .await,
+            Err(litellm_ports::billing::BillingError::InvalidBatch(
+                "an audit effect needs the settlement of its operation"
+            ))
+        );
+        assert_eq!(audit_rows(&l, &audit).await, (0, 0));
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_batch_file_that_is_not_on_record_refuses_the_admission_as_changed_input() {
+    bounded(async {
+        let (l, _) = open("effects_batch_file_missing").await;
+        let batch = with_effects(
+            l.batch(Vec::new(), "0.05"),
+            vec![AdmitEffect::VerifyBatchBounds {
+                file: ManagedId::generate("file", Ulid::new()).unwrap(),
+                expected: "digest-of-the-priced-file".to_owned(),
+            }],
+        );
+        assert_eq!(
+            l.repo.admit(batch).await.unwrap_err(),
+            AdmitError::Effect(EffectError::BatchInputChanged)
+        );
+        assert_eq!(l.count(Table::Operations).await, 0);
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queued_tokens_capped_on_an_organization_are_refused_as_an_invalid_batch() {
+    bounded(async {
+        let (l, _) = open("effects_enqueued_org_scope").await;
+        let batch = with_effects(
+            l.batch(Vec::new(), "0.05"),
+            vec![AdmitEffect::ReserveEnqueued {
+                quotas: vec![EnqueuedQuota {
+                    scope: l.scope(ScopeKind::Org),
+                    cap: 1_000,
+                }],
+                tokens: 10,
+            }],
+        );
+        assert_eq!(
+            l.repo.admit(batch).await.unwrap_err(),
+            AdmitError::InvalidBatch("queued tokens are capped per key or team")
+        );
+        assert_eq!(l.count(Table::Operations).await, 0);
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_replayed_admission_keeps_its_queued_token_reservation_without_a_second_one() {
+    bounded(async {
+        let (l, _) = open("effects_enqueued_replay").await;
+        let batch = with_effects(
+            l.batch(Vec::new(), "0.05"),
+            vec![AdmitEffect::ReserveEnqueued {
+                quotas: vec![EnqueuedQuota {
+                    scope: l.scope(ScopeKind::Key),
+                    cap: 15,
+                }],
+                tokens: 10,
+            }],
+        );
+        let first = l.repo.admit(batch.clone()).await.unwrap();
+        assert_eq!(first.effects, vec![AdmitEffectResult::EnqueuedReserved]);
+        let again = l.repo.admit(batch).await.unwrap();
+        assert!(again.ops[0].replayed);
+        assert_eq!(
+            again.effects,
+            vec![AdmitEffectResult::EnqueuedReserved],
+            "the replay finds its own reservation, so the cap of 15 is not taken twice"
+        );
+        assert_eq!(l.count(Table::Operations).await, 1);
         l.close().await;
     })
     .await;

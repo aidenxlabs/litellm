@@ -399,6 +399,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 row,
                 captured_model: captured,
                 base_url: &base,
+                client_base: false,
                 provider_params: &row.params.provider,
                 flags: None,
             })

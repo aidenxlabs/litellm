@@ -37,6 +37,24 @@ pub enum JwtRejection {
     BadSignature,
     #[error("token keys are unavailable")]
     JwksUnavailable,
+    /// The provider's OIDC UserInfo endpoint did not answer usably (§8.21.8): the token is
+    /// refused, never judged on its own claims alone.
+    #[error("the provider's userinfo endpoint is unavailable")]
+    UserinfoUnavailable,
+    /// The UserInfo answer is for another subject than the token's `sub` (OIDC Core §5.3.2).
+    #[error("the userinfo answer is for another subject")]
+    UserinfoSubjectMismatch,
+}
+
+impl JwtRejection {
+    /// Whether the provider could not be asked (its keys or its UserInfo endpoint): the caller
+    /// answers 503 and caches nothing, rather than refusing the token as invalid.
+    pub fn unavailable(self) -> bool {
+        matches!(
+            self,
+            JwtRejection::JwksUnavailable | JwtRejection::UserinfoUnavailable
+        )
+    }
 }
 
 /// Checked on the unverified header, before any key is chosen.

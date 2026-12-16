@@ -56,3 +56,7 @@ pub const MAX_ALLOWED_SEARCH_TOOLS: usize = 1_000;
 
 /// Agents one team or key may list in `allowed_agents` (§8.23.7).
 pub const MAX_ALLOWED_AGENTS: usize = 1_000;
+
+/// Vector stores one key, team or user may list in `allowed_vector_stores` (§8.18.7.4, ruling
+/// 157).
+pub const MAX_ALLOWED_VECTOR_STORES: usize = 1_000;

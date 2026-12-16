@@ -17,15 +17,15 @@ use litellm_domain::authz::{Action, AdminResource, Caller, Target};
 use litellm_domain::ids::{DeploymentId, EventId, OrgId};
 use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::K8sEndpoint;
-use litellm_ports::audit::{AuditEntry, AuditSink};
-use litellm_ports::billing::BillingRepo;
+use litellm_ports::audit::AuditEntry;
+use litellm_ports::billing::{BillingError, BillingRepo};
 use litellm_ports::health::{HealthKey, HealthStore};
 pub use litellm_ports::health_log::{CheckSource, HealthCheckEntry, StoredHealthCheck};
 use litellm_ports::health_log::{
     DeploymentFacts, DeploymentProbe, HealthCheckReads, HealthHistoryQuery, HealthLogError,
     MAX_ERROR_MESSAGE_BYTES, ManualCheckError, ManualCheckGate,
 };
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger, RequiredPolicy};
+use litellm_ports::idempotency::{IdempotencyKey, RequiredPolicy};
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::Actor;
 use litellm_util::redaction::SecretRedactor;
@@ -130,25 +130,22 @@ pub struct HistoryRequest {
 }
 
 /// What the health use cases are built from.
-pub struct HealthParts<R, P, B, I, K, L> {
+pub struct HealthParts<R, P, B, K, L> {
     pub reads: R,
     pub probe: P,
     pub store: Arc<dyn HealthStore>,
     pub billing: B,
-    pub idempotency: I,
     pub pods: K,
     pub limiter: L,
     pub redactor: SecretRedactor,
-    /// Where the audit row of a manual check goes.
-    pub audit: Arc<dyn AuditSink>,
 }
 
-pub struct HealthAdmin<R, P, B, I, K, L> {
-    parts: HealthParts<R, P, B, I, K, L>,
+pub struct HealthAdmin<R, P, B, K, L> {
+    parts: HealthParts<R, P, B, K, L>,
 }
 
-impl<R, P, B, I, K, L> HealthAdmin<R, P, B, I, K, L> {
-    pub fn new(parts: HealthParts<R, P, B, I, K, L>) -> Self {
+impl<R, P, B, K, L> HealthAdmin<R, P, B, K, L> {
+    pub fn new(parts: HealthParts<R, P, B, K, L>) -> Self {
         HealthAdmin { parts }
     }
 }
@@ -172,6 +169,23 @@ fn log_failure(error: HealthLogError) -> AdminFailure {
     AdminFailure::Persistence
 }
 
+/// The audit row of a manual check of `facts` by `actor`; the probe adds the check's `status` and
+/// commits it with the check's settlement.
+fn manual_check_audit(actor: &Actor, facts: &DeploymentFacts) -> AuditEntry {
+    let base = audit_entry(actor, EventId::new(ulid::Ulid::new()));
+    AuditEntry {
+        id: base.id,
+        actor_kind: base.actor_kind,
+        actor_id: base.actor_id,
+        jwt_subject: base.jwt_subject,
+        action: "deployment.health_check",
+        target_kind: "deployment",
+        target_id: facts.id.to_string(),
+        org: facts.org,
+        details: json!({"source": "manual"}),
+    }
+}
+
 fn me(actor: &Actor) -> Option<litellm_domain::ids::UserId> {
     match &actor.subject.caller {
         Caller::Session { user } => Some(*user),
@@ -181,12 +195,11 @@ fn me(actor: &Actor) -> Option<litellm_domain::ids::UserId> {
     }
 }
 
-impl<R, P, B, I, K, L> HealthAdmin<R, P, B, I, K, L>
+impl<R, P, B, K, L> HealthAdmin<R, P, B, K, L>
 where
     R: HealthCheckReads,
     P: DeploymentProbe,
     B: BillingRepo,
-    I: IdempotencyLedger,
     K: PodLookup,
     L: ManualCheckGate,
 {
@@ -245,7 +258,8 @@ where
     /// A real call against the deployment, at most once a minute each. The window is one atomic
     /// `SET NX PX` in the shared store, so it holds across instances; when the store cannot
     /// answer, the check is refused (fail closed: a check is a billed upstream call). A check that
-    /// ran writes one audit row (user ruling 2026-12-04); a refused one writes none.
+    /// ran writes one audit row (user ruling 2026-12-04), committed in the settlement transaction
+    /// of its call (ruling 145 C3); a refused one, or one whose settlement failed, writes none.
     pub async fn manual_check(
         &self,
         actor: &Actor,
@@ -263,7 +277,7 @@ where
             Some(retry_after) => return Err(AdminFailure::RateLimited { retry_after }),
         }
         let entry = self.parts.probe
-            .check(id, actor.audit_id.clone())
+            .check(id, manual_check_audit(actor, &facts))
             .await
             .map_err(|error| match error {
                 ManualCheckError::NotFound => AdminFailure::NotFound,
@@ -275,32 +289,7 @@ where
                     AdminFailure::Persistence
                 }
             })?;
-        self.record_manual_check(actor, &facts, &entry).await;
         Ok(entry)
-    }
-
-    /// The audit row of a manual check that ran. The upstream call is made and billed already, so
-    /// a failed write is logged and the check row is still returned.
-    async fn record_manual_check(
-        &self,
-        actor: &Actor,
-        facts: &DeploymentFacts,
-        entry: &HealthCheckEntry,
-    ) {
-        let base = audit_entry(actor, EventId::new(ulid::Ulid::new()));
-        let row = AuditEntry {
-            id: base.id,
-            actor_kind: base.actor_kind,
-            actor_id: base.actor_id,
-            action: "deployment.health_check",
-            target_kind: "deployment",
-            target_id: facts.id.to_string(),
-            org: facts.org,
-            details: json!({"source": "manual", "status": entry.status}),
-        };
-        if self.parts.audit.record(row).await.is_err() {
-            tracing::error!(event = "manual_health_check_audit_failed", deployment = %facts.id);
-        }
     }
 
     /// The most recent check of every deployment the caller may see, with its breaker state.
@@ -377,32 +366,19 @@ where
                 &json!({}),
             ),
         };
-        match self.parts.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a pause clearing failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay { .. }) => return Ok(()),
-            Ok(IdemOutcome::Fresh) => {}
-        }
-        if let Err(error) = self.parts.billing.clear_contract_pause(id, user).await {
-            tracing::error!(%error, deployment = %id, "a contract pause could not be cleared");
-            if let Err(release) = self.parts.idempotency.abandon(&record).await {
-                tracing::error!(%release, "an idempotency record could not be released");
-            }
-            return Err(AdminFailure::Persistence);
-        }
-        self.parts.idempotency
-            .complete(&record, 200, &json!({"deployment_id": id}))
+        match self
+            .parts
+            .billing
+            .clear_contract_pause(id, user, Some(&record))
             .await
-            .map_err(|error| {
-                tracing::error!(%error, "the idempotency record of a pause clearing was not completed");
-                AdminFailure::Persistence
-            })
+        {
+            Ok(()) => Ok(()),
+            Err(BillingError::IdempotencyMismatch) => Err(AdminFailure::IdempotencyMismatch),
+            Err(error) => {
+                tracing::error!(%error, deployment = %id, "a contract pause could not be cleared");
+                Err(AdminFailure::Persistence)
+            }
+        }
     }
 
     /// The pods behind a K8s Service deployment from a lookup made now. Platform roles only: the
@@ -442,12 +418,11 @@ where
     }
 }
 
-impl<R, P, B, I, K, L> HealthFlows for HealthAdmin<R, P, B, I, K, L>
+impl<R, P, B, K, L> HealthFlows for HealthAdmin<R, P, B, K, L>
 where
     R: HealthCheckReads + 'static,
     P: DeploymentProbe + 'static,
     B: BillingRepo + 'static,
-    I: IdempotencyLedger + 'static,
     K: PodLookup + 'static,
     L: ManualCheckGate + 'static,
 {

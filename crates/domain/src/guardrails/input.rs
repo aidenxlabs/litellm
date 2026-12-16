@@ -39,11 +39,57 @@ pub struct TextRef {
 
 /// An attachment no driver can read as text or image metadata (audio, files, video). The view
 /// lists it so the runner can apply `skip_unscannable_attachments` instead of letting it pass
-/// unseen.
+/// unseen. `content` holds the bytes of a file the request carries inline: a driver that inspects
+/// files (`GuardrailDriver::inspects_files`) reads them, for every other driver the attachment
+/// stays unscanned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnscannableRef {
     pub path: TextPath,
     pub kind: String,
+    pub content: Option<InlineFile>,
+}
+
+/// The bytes of a file the request carries inline (a chat `file` part's `file_data`, a Responses
+/// `input_file`'s `file_data`, an Anthropic base64 `document` source). `Debug` prints the size
+/// only, so the bytes reach no log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InlineFile {
+    media_type: String,
+    base64: Arc<str>,
+}
+
+impl InlineFile {
+    /// `None` unless `media_type` is a `type/subtype` media type and there is a payload.
+    pub fn new(media_type: &str, base64: &str) -> Option<InlineFile> {
+        let media_type = media_type.trim().to_ascii_lowercase();
+        let usable = media_type
+            .split_once('/')
+            .is_some_and(|(kind, sub)| !kind.is_empty() && !sub.is_empty())
+            && media_type
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"'));
+        (usable && !base64.is_empty()).then(|| InlineFile {
+            media_type,
+            base64: Arc::from(base64),
+        })
+    }
+
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    pub fn base64(&self) -> &str {
+        &self.base64
+    }
+}
+
+impl fmt::Debug for InlineFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InlineFile")
+            .field("media_type", &self.media_type)
+            .field("base64_chars", &self.base64.len())
+            .finish()
+    }
 }
 
 /// The bytes of an image the request carries inline (a base64 `data:` URL, an Anthropic base64

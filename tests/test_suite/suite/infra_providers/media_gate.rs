@@ -80,6 +80,7 @@ fn compat_deps() -> CompatDeps {
         clock: Arc::new(EpochClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -119,6 +120,7 @@ macro_rules! with_call {
             row: &row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };

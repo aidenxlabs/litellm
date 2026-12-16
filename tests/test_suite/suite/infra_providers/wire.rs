@@ -158,6 +158,7 @@ impl Target {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: self.flags,
         }
@@ -307,5 +308,25 @@ impl ServiceRig {
             adapter,
             creds,
         }
+    }
+
+    /// [`ServiceRig::new`] with the deployment owned by an organization: a tenant target, which
+    /// reaches public addresses only (design §8.14, ruling 147), so the loopback server behind its
+    /// https base must never receive a request.
+    pub(crate) async fn owned_by_an_organization(
+        provider: &str,
+        chat_base: &str,
+        model: &str,
+    ) -> ServiceRig {
+        let mut rig = ServiceRig::new(provider, chat_base, model).await;
+        let base = format!("{}{chat_base}", rig.server.base_url()).replacen("http:", "https:", 1);
+        rig.target = Target::owned(
+            provider,
+            &base,
+            model,
+            Some(OrgId::new(Ulid::new())),
+            DeploymentParams::default(),
+        );
+        rig
     }
 }

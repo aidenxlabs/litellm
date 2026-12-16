@@ -42,6 +42,14 @@ First action. Find the cause on that deployment, often a provider incident or a 
 
 Verify. `GET /admin/v1/billing-operations?state=uncertain` for that organization shrinks, and a test request is admitted again.
 
+### Contract overage
+
+Symptom. The `contract_overage` alert: a settlement's upstream-reported usage went beyond the operation's contract bound. The usage is charged as reported. For a billable call the deployment's hard-budget admissions are paused (`503 deployment_contract_paused`); for a metered-only call (a subscription-covered deployment, a guardrail outside spend) nothing is paused and the alert is the only effect.
+
+First action. Read the alert's `deployment_id`, `operation_id`, `meters`, `bound`, `cost`, `charge_policy` and `paused`. Check whether the provider still enforces the output limit the deployment's spec declares. Once the cause is fixed, clear a pause with `POST /admin/v1/deployments/{id}/clear-contract-pause` (an `Idempotency-Key` header is required).
+
+Verify. The deployment no longer appears in the contract pauses and a hard-budget test request is admitted again.
+
 ### PostgreSQL failover and the lease TTL
 
 Symptom. Writes fail during a primary failover, `GET /health/ready` goes 503, or requests return errors that name the database.
@@ -70,9 +78,27 @@ Escalate when an instance stays not ready for longer than the configured sync de
 
 Verify. `litellm_config_snapshot_revision` is equal on every instance and the snapshot age is small.
 
+### Configuration entries left out of the snapshot
+
+Symptom. `litellm_config_entry_isolated_total` rises for a `kind` (`model_group`, `model_group_preferences`, `router_profile`, `deployment` or `mcp_server`), with an ERROR log line `config_entry_isolated` naming the table and id. The entry does not decode, so each snapshot load leaves it out: a model group stays as an unavailable placeholder that answers 503 under its name, a deployment or MCP server is not used, a router profile or group preference is ignored.
+
+First action. Read the entry named in the log line through the admin API and fix or delete it. The counter rises on every load while the entry stays broken.
+
+Verify. `litellm_config_entry_isolated_total` stops rising for the kind after the next configuration change or check interval.
+
+### Stored CEL expressions the engine refuses
+
+Symptom. `litellm_cel_expressions_refused` is above zero for an `entry` (`guardrail`, `policy`, `alert_route` or `alert_silence`), and the ops alert `cel_expression_refused` arrives. The hourly job `cel_expression_sweeper` checks every stored CEL expression again with the running engine: a `cel_rule` guardrail instance, a production policy condition, an alert route or silence filter. A refused expression was saved under an older engine or older checks.
+
+First action. Read the alert: its summary and detail name the entry, the guardrail id, the policy name or the route or silence id, and the reason. The same refusal is in `audit_log` with the action `cel_expression.refused`. Until it is saved again the entry fails closed: the guardrail instance fails with its `on_error` handling, the policy is not resolvable (503), the route never matches and the silence never applies. Ask the owner of the entry to rewrite the expression and save it; the save runs the same checks and says what is wrong.
+
+Escalate when a refused entry is a gateway-wide guardrail or policy, because every organization that uses it is affected.
+
+Verify. The next pass of `cel_expression_sweeper` reports zero for the entry.
+
 ## Background jobs
 
-Symptom. A `job_failed` alert, `litellm_job_failures_total` or `litellm_background_loop_failures_total` rising, or `litellm_job_last_success_timestamp_seconds` older than the job interval.
+Symptom. A `job_failed` alert, `litellm_job_failures_total` or `litellm_background_loop_failures_total` rising, or `litellm_job_last_success_timestamp_seconds` or `litellm_background_loop_last_success_timestamp_seconds` older than the job or loop interval. The `loop` label names the per-instance loop: `model_info_refresh`, `billing_recovery`, `instance_heartbeat`, `license_evaluate`, `request_log_writer`, `adaptive_router_flush`, `shadow_eval_funnel_flush`, `backlog_refresh`, `budget_window_sync`, `live_instances` or `managed_resource_reconcile`; each instance reports its own, and a billing recovery paused for maintenance reports nothing.
 
 First action. Identify the job from the alert, read the job run record, and look at the leader. Only one instance leads at a time, shown by `litellm_job_leader`. A leader switch is normal after a restart. A job that fails on every run needs a code or data fix, not a restart loop.
 
@@ -90,11 +116,11 @@ Verify. `litellm_outbox_depth` and the cursor lag fall, and no new dead letter r
 
 ## Authorization and MCP
 
-Symptom. `litellm_request_control_rejected_total` rises for one control, or alerts for license state (`license_expiring`, `license_grace`, `license_over_limit`, `license_lapsed`, `license_clock_rollback`, `license_feature_blocked`), `scim_change_guard_tripped`, `break_glass_used`, or the MCP alerts `mcp_tool_description_blocked` and `mcp_pinned_tools_changed`.
+Symptom. `litellm_request_control_rejected_total` rises for one control, or alerts for license state (`license_expiring`, `license_grace`, `license_over_limit`, `license_lapsed`, `license_clock_rollback`, `license_feature_blocked`), `scim_change_guard_tripped`, `break_glass_used`, or the MCP alerts `mcp_tool_description_blocked`, `mcp_pinned_tools_changed`, `mcp_server_credential_rejected` and `sandbox_runner_unavailable`, or `litellm_mcp_upstream_faults_total` is above zero.
 
-First action. A rise in one rejected control usually follows a policy or budget change, so check the last audit rows. A license alert needs a new license file from the project owner, imported through `/admin/v1/licenses`. `break_glass_used` means the `master_key` was used, so find out who used it and why, and rotate it if the use was not planned. For MCP, read `litellm_mcp_tool_calls_total`, `litellm_mcp_upstream_latency_seconds`, `litellm_mcp_sessions_active`, `litellm_mcp_stream_handoffs_total`, `litellm_mcp_replay_gap_total` and `litellm_mcp_oauth_refresh_total`, together with the MCP alerts and the audit log.
+First action. A rise in one rejected control usually follows a policy or budget change, so check the last audit rows. A license alert needs a new license file from the project owner, imported through `/admin/v1/licenses`. `break_glass_used` means the `master_key` was used, so find out who used it and why, and rotate it if the use was not planned. For MCP, read `litellm_mcp_tool_calls_total`, `litellm_mcp_upstream_latency_seconds`, `litellm_mcp_sessions_active`, `litellm_mcp_stream_handoffs_total`, `litellm_mcp_replay_gap_total`, `litellm_mcp_oauth_refresh_total` and `litellm_mcp_upstream_faults_total`, together with the MCP alerts and the audit log. `mcp_server_credential_rejected` (fault `credential_rejected`) means the upstream of the server in the alert refuses the server's own platform or organization credential: the server reads `unhealthy` with class `auth_required` until the next health pass; rotate the credential through the server's admin routes, or ask the owning organization to. A user's own refused OAuth token raises no alert: the gateway renews it once and otherwise deletes it and asks that user to authorize again. `sandbox_runner_unavailable` (fault `runner_unavailable`) means no stdio server can be called: check the sandbox runner process and its socket on the gateway hosts.
 
-Verify. The rejected counter stops rising, the license state is back to valid, and the next audit rows show only expected actors.
+Verify. The rejected counter stops rising, the license state is back to valid, the next audit rows show only expected actors, and after the next MCP health pass the server or the stdio servers read `healthy` or `reachable` and `litellm_mcp_upstream_faults_total` stops rising.
 
 ## Redis loss
 
@@ -103,6 +129,18 @@ Redis holds no financial fact. If all of it is lost, rate limit windows and conc
 First action. Restore Redis and confirm the instances reconnect. Tell MCP users to reconnect.
 
 Verify. `GET /health/shared-status` shows `redis_available` true, and `GET /health/ready` is 200.
+
+During a failover Redis may answer `READONLY`, `LOADING`, `MASTERDOWN` or `CLUSTERDOWN`. The gateway treats these replies like a lost connection: it reconnects, and with `ratelimit.fail_open = true` it limits with each instance's own counters and raises `ratelimit_degraded`.
+
+### Rate-limit counters that could not be given back
+
+Symptom. The ops alert `rate_limit_compensation_failed` arrives. Its `detail.step` is `compensate` or `release`. `compensate` means the reservations of a refused or abandoned request stayed in a rate-limit window. `release` means a concurrency permit was not returned. The logs show `ratelimit_compensation_failed`, `ratelimit_compensation_incomplete`, `ratelimit_rollback_failed` or `concurrency_release_failed`. Every failure also counts in the metric `litellm_ratelimit_compensation_failures_total{step}`, and the alert baseline rule `rate_limit_compensation_failures` fires on its first increase.
+
+First action. Check Redis health as described above. Nothing needs to be undone by hand: a window gives its counts back within two minutes, a daily token counter at 00:00 UTC, and a permit when its TTL ends. Until then the scope named in the logs may be refused a little early.
+
+Escalate when the alert repeats every hour while Redis looks healthy, because then admission keeps failing to undo its writes.
+
+Verify. No new alert arrives in the next hour.
 
 ## KEK rotation
 

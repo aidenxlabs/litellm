@@ -178,7 +178,15 @@ pub enum Item {
     FunctionCall(FunctionCall),
     FunctionCallOutput(FunctionCallOutput),
     Reasoning(Reasoning),
-    Other(Box<RawValue>),
+    Other(OtherItem),
+}
+
+/// An item of a kind the bridges do not read: its `type` (always a string, since an item without
+/// one is a message and a non-string one does not parse) and its text, serialized back verbatim.
+#[derive(Clone, Debug)]
+pub struct OtherItem {
+    pub kind: String,
+    pub raw: Box<RawValue>,
 }
 
 pub type InputItem = Item;
@@ -264,7 +272,7 @@ impl Serialize for Item {
                 body,
             }
             .serialize(serializer),
-            Self::Other(raw) => raw.serialize(serializer),
+            Self::Other(item) => item.raw.serialize(serializer),
         }
     }
 }
@@ -272,12 +280,15 @@ impl Serialize for Item {
 impl<'de> Deserialize<'de> for Item {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = Box::<RawValue>::deserialize(deserializer)?;
-        match type_tag::<D::Error>(&raw)?.as_deref() {
-            None | Some("message") => parse_raw(&raw).map(Self::Message),
-            Some("function_call") => parse_body(&raw, "type").map(Self::FunctionCall),
-            Some("function_call_output") => parse_body(&raw, "type").map(Self::FunctionCallOutput),
-            Some("reasoning") => parse_body(&raw, "type").map(Self::Reasoning),
-            Some(_) => Ok(Self::Other(raw)),
+        let Some(kind) = type_tag::<D::Error>(&raw)?.map(String::from) else {
+            return parse_raw(&raw).map(Self::Message);
+        };
+        match kind.as_str() {
+            "message" => parse_raw(&raw).map(Self::Message),
+            "function_call" => parse_body(&raw, "type").map(Self::FunctionCall),
+            "function_call_output" => parse_body(&raw, "type").map(Self::FunctionCallOutput),
+            "reasoning" => parse_body(&raw, "type").map(Self::Reasoning),
+            _ => Ok(Self::Other(OtherItem { kind, raw })),
         }
     }
 }

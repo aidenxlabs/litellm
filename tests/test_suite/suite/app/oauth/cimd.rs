@@ -302,3 +302,16 @@ async fn after_expiry_a_document_that_became_unreachable_is_refused_not_served_f
     let error = rig.service.resolve_client(DOCUMENT_URL).await.unwrap_err();
     assert_eq!(error.kind, OAuthErrorKind::InvalidClient);
 }
+
+#[tokio::test]
+async fn a_document_client_that_cannot_be_stored_is_temporarily_unavailable() {
+    let rig = cimd_rig();
+    rig.fetcher.document(&[REDIRECT]);
+    rig.clients.fail("upsert");
+    let error = rig.service.resolve_client(DOCUMENT_URL).await.unwrap_err();
+    assert_eq!(error.kind, OAuthErrorKind::TemporarilyUnavailable);
+    assert!(
+        !rig.stored().await,
+        "nothing is stored when the store fails"
+    );
+}

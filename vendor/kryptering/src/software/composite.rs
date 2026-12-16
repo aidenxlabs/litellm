@@ -146,6 +146,12 @@ fn validate_traditional_public(variant: CompositeMlDsaVariant, public: &[u8]) ->
                 .map(|_| ())
                 .map_err(|error| Error::Key(format!("invalid Ed25519 public key: {error}")))
         }
+        #[cfg(not(feature = "ed448"))]
+        CompositeMlDsaVariant::MlDsa87Ed448 => Err(Error::unsupported(
+            Operation::KeyImport(KeyAlgorithm::CompositeMlDsa(variant)),
+            "ML-DSA-87-Ed448 (kryptering built without the `ed448` feature)",
+        )),
+        #[cfg(feature = "ed448")]
         CompositeMlDsaVariant::MlDsa87Ed448 => {
             let bytes: &[u8; 57] = public
                 .try_into()
@@ -227,6 +233,12 @@ fn derive_traditional_public(variant: CompositeMlDsaVariant, private: &[u8]) -> 
                 .to_bytes()
                 .to_vec())
         }
+        #[cfg(not(feature = "ed448"))]
+        CompositeMlDsaVariant::MlDsa87Ed448 => Err(Error::unsupported(
+            Operation::KeyImport(KeyAlgorithm::CompositeMlDsa(variant)),
+            "ML-DSA-87-Ed448 (kryptering built without the `ed448` feature)",
+        )),
+        #[cfg(feature = "ed448")]
         CompositeMlDsaVariant::MlDsa87Ed448 => {
             let signing_key = ed448_goldilocks::SigningKey::try_from(private)
                 .map_err(|error| Error::Key(format!("invalid Ed448 private key: {error}")))?;
@@ -343,6 +355,12 @@ fn sign_traditional(
                 .to_bytes()
                 .to_vec())
         }
+        #[cfg(not(feature = "ed448"))]
+        CompositeMlDsaVariant::MlDsa87Ed448 => Err(Error::unsupported(
+            Operation::Sign(crate::algorithm::SignatureAlgorithm::CompositeMlDsa(variant)),
+            "ML-DSA-87-Ed448 (kryptering built without the `ed448` feature)",
+        )),
+        #[cfg(feature = "ed448")]
         CompositeMlDsaVariant::MlDsa87Ed448 => {
             let signing_key = ed448_goldilocks::SigningKey::try_from(private)
                 .map_err(|error| Error::Key(format!("invalid Ed448 private key: {error}")))?;
@@ -488,6 +506,12 @@ fn verify_traditional(
             };
             verifying_key.verify_strict(message, &signature).is_ok()
         }
+        // Without the `ed448` feature the registry refuses this variant; a
+        // direct call reports an invalid signature, matching this function's
+        // malformed-input convention.
+        #[cfg(not(feature = "ed448"))]
+        CompositeMlDsaVariant::MlDsa87Ed448 => false,
+        #[cfg(feature = "ed448")]
         CompositeMlDsaVariant::MlDsa87Ed448 => {
             let Ok(public) = <&[u8; 57]>::try_from(public) else {
                 return false;
@@ -616,6 +640,9 @@ mod tests {
             .stack_size(16 * 1024 * 1024)
             .spawn(|| {
                 for variant in CompositeMlDsaVariant::ALL {
+                    if !cfg!(feature = "ed448") && variant == CompositeMlDsaVariant::MlDsa87Ed448 {
+                        continue;
+                    }
                     let key = generate_composite_ml_dsa(variant).expect("composite key generation");
                     assert_eq!(
                         key.algorithm(),

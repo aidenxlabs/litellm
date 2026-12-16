@@ -6,37 +6,74 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "part_index",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "part_index"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "settlement_basis",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settlement_basis"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "settled_amount",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settled_amount"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "evidence",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "evidence"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "writer!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

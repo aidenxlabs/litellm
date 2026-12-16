@@ -211,6 +211,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: PROJECTS,
           needs: 'projects:write',
+          widens: 'projects',
           fields: [text('team_id', true), text('name', true)],
         },
         rowActions: [remove(`${PROJECTS}/{id}`, 'projects:write')],
@@ -356,6 +357,16 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       etagFrom: `${TEAMS}/{id}`,
       needs: 'teams:write',
       fields: [id, names('allowed_models'), json('model_aliases')],
+    }),
+    // The longest lifetime a member's key of the team may have (ruling 262): a team admin governs
+    // it with `keys:write`; setting or raising it is the licensed `key_duration_policy`.
+    member_key_lifetime: form('save', {
+      method: 'PATCH',
+      path: `${TEAMS}/{id}`,
+      etagFrom: `${TEAMS}/{id}`,
+      needs: 'keys:write',
+      widens: 'key_duration_policy',
+      fields: [id, num('member_key_max_duration_seconds')],
     }),
     // A team's callbacks are its logging policy: the destinations and body mode of its own logs.
     team_callbacks: setting(`${TEAMS}/{team_id}/logging-policy`, { value: 'policy', needs: 'settings:write' }),

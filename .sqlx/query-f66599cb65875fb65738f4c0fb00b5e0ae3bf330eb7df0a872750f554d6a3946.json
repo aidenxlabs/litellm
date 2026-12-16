@@ -6,52 +6,112 @@
       {
         "ordinal": 0,
         "name": "account_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_reservations",
+            "name": "account_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "amount",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_reservations",
+            "name": "amount"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "scope_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_kind"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "scope_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_id"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "resource_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "resource_kind"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "resource_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "resource_id"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "period_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "period_type"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "hard_limit",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "hard_limit"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "soft_limit",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "soft_limit"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "policy_version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "policy_version"
+          }
+        }
       }
     ],
     "parameters": {

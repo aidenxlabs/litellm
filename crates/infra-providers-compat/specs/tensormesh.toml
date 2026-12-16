@@ -1,6 +1,7 @@
 # Tensormesh (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens on chat.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): sources tried: https://docs.tensormesh.ai (and its llms.txt and sitemap.xml: only the self-hosted KV-cache platform), https://docs.tensormesh.ai/api-reference/introduction (404), https://serverless.tensormesh.ai (401). Conclusion: no public evidence on the serverless chat or responses cap (2026-12-11), output_cap_enforced stays false, matrix unverified.
 schema_version = 1
 id = "tensormesh"
 display_name = "Tensormesh"

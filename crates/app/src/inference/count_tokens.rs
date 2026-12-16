@@ -13,8 +13,8 @@ use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::models::Resolution;
 use litellm_domain::controls::RequestControls;
 use litellm_domain::ratelimit::InputTokens;
-use litellm_ports::config::{DeploymentRow, GroupSettings, ModelGroupRow};
 use litellm_domain::router::policy::UnsupportedPolicy;
+use litellm_ports::config::{DeploymentRow, GroupSettings, ModelGroupRow};
 use litellm_ports::provider::{Call, DeploymentView, Protocol, ProviderId, upstream_model_of};
 use litellm_ports::telemetry::{
     RequestLabels, RequestOutcome, StatusClass, Surface, TokenDirections,
@@ -434,6 +434,7 @@ impl<A: ApiAuthentication + 'static> CountTokens<A> {
                             row,
                             captured_model: captured,
                             base_url: &base,
+                            client_base: false,
                             provider_params: &row.params.provider,
                             flags: None,
                         })
@@ -464,6 +465,7 @@ impl<A: ApiAuthentication + 'static> CountTokens<A> {
             row,
             captured_model: captured,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -515,6 +517,7 @@ impl<A: ApiAuthentication + 'static> CountTokens<A> {
                             row,
                             captured_model: captured,
                             base_url: &base,
+                            client_base: false,
                             provider_params: &row.params.provider,
                             flags: None,
                         })

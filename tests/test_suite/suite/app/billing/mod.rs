@@ -3,10 +3,16 @@
 //! (P3 D4), the price version fixed at admission (roadmap Review Focus 3), manual resolution and
 //! its permission (§8.7.1, R10), and budget adjustments (§8.11.3).
 
+mod background_recovery_faults;
 pub(crate) mod crash;
+mod free_quota;
+mod free_quota_period;
 mod live;
-mod p5_free_quota;
 mod recovery;
+mod recovery_races;
+mod resolution_callers;
+mod settlement_items;
+mod worker_check;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -16,7 +22,8 @@ use jiff::Timestamp;
 use litellm_app::UlidGen;
 use litellm_app::admission::AdmissionShape;
 use litellm_app::billing::{
-    ManualResolution, Pricing, settle_item_for_end, settle_item_partial, settlement_basis_for,
+    ManualResolution, Pricing, ledger_retry_pause, settle_item_for_end, settle_item_partial,
+    settlement_basis_for,
 };
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::billing::{
@@ -39,6 +46,7 @@ use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
 use litellm_infra_postgres::billing::{BillingConfig, PgBillingRepo};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::billing::{AdmitError, BillingError, BillingRepo, Lease, SettleOutcome};
+use litellm_ports::billing_ops::WorkerFacts;
 use sqlx::PgPool;
 use ulid::Ulid;
 
@@ -78,7 +86,7 @@ async fn dispatched(
     let op = l.repo.admit(batch).await.unwrap().ops[0].clone();
     let lease = l
         .repo
-        .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+        .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -430,7 +438,15 @@ async fn resolve_requires_billing_resolve_permission() {
             .await
             .unwrap();
             let evidence = serde_json::json!({"ticket": "BILL-1"});
-            let result = b.resolve_as(&actor, op, money("0.20"), evidence).await;
+            let result = b
+                .resolve_as(
+                    &actor,
+                    op,
+                    &l.worker_facts(op).await,
+                    money("0.20"),
+                    evidence,
+                )
+                .await;
             let resolutions = sqlx::query_scalar!(
                 r#"SELECT count(*) AS "n!" FROM billing_resolutions WHERE operation_id = $1"#,
                 to_uuid(op.ulid())
@@ -451,9 +467,14 @@ async fn resolve_requires_billing_resolve_permission() {
                 assert_eq!(l.state(op).await, "uncertain");
                 assert_eq!(resolutions, 0);
                 assert_eq!(
-                    b.resolve_not_executed_as(&actor, op, serde_json::json!({}))
-                        .await
-                        .unwrap_err(),
+                    b.resolve_not_executed_as(
+                        &actor,
+                        op,
+                        &l.worker_facts(op).await,
+                        serde_json::json!({}),
+                    )
+                    .await
+                    .unwrap_err(),
                     BillingError::Forbidden
                 );
             }
@@ -472,9 +493,14 @@ async fn resolve_requires_billing_resolve_permission() {
         .await
         .unwrap();
         assert_eq!(
-            b.resolve_not_executed_as(&admin, op, serde_json::json!({"note": "never sent"}))
-                .await
-                .unwrap(),
+            b.resolve_not_executed_as(
+                &admin,
+                op,
+                &l.worker_facts(op).await,
+                serde_json::json!({"note": "never sent"}),
+            )
+            .await
+            .unwrap(),
             applied(BillingOpState::Cancelled, Money::ZERO)
         );
         // A dispatched (in-flight) operation is never taken over by a resolution: the refusal
@@ -491,18 +517,29 @@ async fn resolve_requires_billing_resolve_permission() {
         };
         let before = generation().await;
         assert_eq!(
-            b.resolve_as(&admin, live, money("0.20"), serde_json::json!({}))
-                .await
-                .unwrap_err(),
+            b.resolve_as(
+                &admin,
+                live,
+                &l.worker_facts(live).await,
+                money("0.20"),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap_err(),
             BillingError::InvalidTransition {
                 from: "dispatched",
                 event: "take_over"
             }
         );
         assert_eq!(
-            b.resolve_not_executed_as(&admin, live, serde_json::json!({}))
-                .await
-                .unwrap_err(),
+            b.resolve_not_executed_as(
+                &admin,
+                live,
+                &l.worker_facts(live).await,
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap_err(),
             BillingError::InvalidTransition {
                 from: "dispatched",
                 event: "take_over"
@@ -538,6 +575,7 @@ async fn resolve_requires_billing_resolve_permission() {
             b.resolve_as(
                 &subject(user, Role::OrgAdmin, RoleScope::Org(org)),
                 unknown,
+                &l.worker_facts(unknown).await,
                 Money::ZERO,
                 serde_json::json!({})
             )
@@ -546,9 +584,15 @@ async fn resolve_requires_billing_resolve_permission() {
             BillingError::Forbidden
         );
         assert_eq!(
-            b.resolve_as(&admin, unknown, Money::ZERO, serde_json::json!({}))
-                .await
-                .unwrap_err(),
+            b.resolve_as(
+                &admin,
+                unknown,
+                &l.worker_facts(unknown).await,
+                Money::ZERO,
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap_err(),
             BillingError::NotFound(unknown)
         );
         l.close().await;
@@ -565,7 +609,7 @@ async fn budget_adjustment_raises_available() {
         let first = l.repo.admit(l.batch(team(), "1.00")).await.unwrap().ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[first], InstanceId::new(Ulid::new()))
+            .dispatch(&[first], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -845,6 +889,7 @@ async fn resolution_requires_a_user_behind_the_caller() {
             key: ApiKeyId::new(Ulid::new()),
             owner_user,
             scopes: BTreeSet::from([KeyScope::AdminWrite]),
+            jwt_subject: None,
         };
         let cases = [
             (key(Some(user)), platform(Role::BillingAdmin), true),
@@ -871,6 +916,7 @@ async fn resolution_requires_a_user_behind_the_caller() {
                 .resolve_as(
                     &actor,
                     op,
+                    &l.worker_facts(op).await,
                     money("0.20"),
                     serde_json::json!({"ticket": "BILL-2"}),
                 )
@@ -925,6 +971,11 @@ async fn resolution_reports_unreachable_storage() {
             .resolve_as(
                 &admin,
                 OperationId::new(Ulid::new()),
+                &WorkerFacts {
+                    owner: None,
+                    taken_over_at: None,
+                    last_stale_write_at: None,
+                },
                 money("0.20"),
                 serde_json::json!({}),
             )
@@ -1229,4 +1280,21 @@ async fn idempotent_adjustment_credits_once_and_refuses_another_request_on_the_s
         assert_eq!(records, 1, "only the committed adjustment holds a key");
     })
     .await;
+}
+
+/// Ruling 145: the pause between retries of an unconfirmed ledger write starts at 100 ms, doubles
+/// with each retry and stays at 5 s from the seventh retry on, however many follow.
+#[test]
+fn ledger_retry_pause_doubles_from_100_ms_and_is_capped_at_5_s() {
+    let pauses: Vec<u128> = (0..8)
+        .map(|retry| ledger_retry_pause(retry).as_millis())
+        .collect();
+    assert_eq!(pauses, vec![100, 200, 400, 800, 1600, 3200, 5000, 5000]);
+    for retry in [10, 31, 32, 1000, u32::MAX] {
+        assert_eq!(
+            ledger_retry_pause(retry),
+            Duration::from_secs(5),
+            "retry {retry}"
+        );
+    }
 }

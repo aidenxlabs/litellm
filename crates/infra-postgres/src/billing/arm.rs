@@ -30,8 +30,10 @@ pub(super) async fn settle_and_arm(
     owner: InstanceId,
     n: &mut Statements,
 ) -> Result<ArmedTurn, AdmitError> {
+    let settlement = settle::prepare(settlement).map_err(from_billing)?;
+    let (settled_ids, presented) = settlement.fence();
     let boundary = Boundary {
-        settlement: settle::prepare(settlement).map_err(from_billing)?,
+        settlement,
         next,
         admission: admit::prepare(next, ids, cfg)?
             .ok_or(AdmitError::InvalidBatch("a turn to arm has an operation"))?,
@@ -47,6 +49,12 @@ pub(super) async fn settle_and_arm(
         }
         Err(e) => {
             tx.rollback().await.map_err(persistence)?;
+            // A holder whose lease was taken over is still running (ruling 211).
+            if let AdmitError::Billing(BillingError::StaleGeneration { .. }) = e {
+                settle::record_stale_write(pool, &settled_ids, presented, n)
+                    .await
+                    .map_err(from_billing)?;
+            }
             Err(e)
         }
     }
@@ -63,7 +71,7 @@ async fn arm_in(
         .map_err(from_billing)?;
     let admitted = admit::admit_in(tx, boundary.next, boundary.admission, n).await?;
     let armed: Vec<OperationId> = admitted.ops.iter().map(|op| op.id).collect();
-    let dispatched = dispatch_in(tx, boundary.ttl_us, &armed, boundary.owner, n)
+    let dispatched = dispatch_in(tx, boundary.ttl_us, &armed, boundary.owner, &[], n)
         .await
         .map_err(from_billing)?;
     Ok(ArmedTurn {

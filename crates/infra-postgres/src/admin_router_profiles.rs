@@ -8,14 +8,18 @@ use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::ids::{OrgId, RouterProfileId};
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::router_profiles::{
-    ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
+    CapabilityClaims, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
+    RouterProfileStoreError,
 };
 use litellm_ports::tenancy::AuditEntry;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
+use crate::license::move_capability_counters;
 use crate::pools::PgPools;
 use crate::revision::bump;
 use crate::tenancy::{Audited, write_audit_details};
@@ -116,6 +120,21 @@ async fn audit_and_bump(
     .map_err(db)?;
     bump(conn, &scope_of(org)).await.map_err(db)?;
     Ok(())
+}
+
+/// The capability counter prefix of `license_usage` (§8.17.9).
+const CAPABILITY_PREFIX: &str = "auto_router:";
+
+/// Moves the `auto_router:<capability>` counters of `claims` inside the write's transaction,
+/// after the profile row, its audit row and the revision bump (§8.17.9 lock order: entity rows,
+/// then `license_usage`).
+async fn apply_claims(
+    conn: &mut PgConnection,
+    claims: &CapabilityClaims,
+) -> Result<(), RouterProfileStoreError> {
+    move_capability_counters(conn, &claims.claimed, &claims.released)
+        .await
+        .map_err(db)
 }
 
 impl PgRouterProfileAdminRepo {
@@ -226,9 +245,24 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
         audit: &AuditEntry,
         id: RouterProfileId,
         draft: &ProfileDraft,
-    ) -> Result<ProfileRow, RouterProfileStoreError> {
+        idem: &IdempotencyKey,
+        claims: &CapabilityClaims,
+    ) -> Result<Guarded<ProfileRow>, RouterProfileStoreError> {
         let config = stored(draft)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, Some(idem)).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<RouterProfileId>()
+                    .map_err(|_| corrupt("idempotent profile id"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self.get(first).await.map(Guarded::Replay);
+            }
+        }
         let version = sqlx::query_scalar!(
             r#"INSERT INTO router_profiles (id, owner_org, name, kind, config, default_target, tags)
                VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -253,12 +287,16 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
             &draft.name,
         )
         .await?;
+        apply_claims(&mut tx, claims).await?;
+        finish_create(&mut tx, Some(idem), &id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(ProfileRow {
+        Ok(Guarded::New(ProfileRow {
             id,
             version: u64::try_from(version).map_err(|_| corrupt("version"))?,
             draft: draft.clone(),
-        })
+        }))
     }
 
     async fn update(
@@ -267,6 +305,7 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
         id: RouterProfileId,
         expected_version: u64,
         draft: &ProfileDraft,
+        claims: &CapabilityClaims,
     ) -> Result<ProfileRow, RouterProfileStoreError> {
         let config = stored(draft)?;
         let expected = i64::try_from(expected_version).map_err(|_| corrupt("version"))?;
@@ -302,6 +341,7 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
             &draft.name,
         )
         .await?;
+        apply_claims(&mut tx, claims).await?;
         tx.commit().await.map_err(db)?;
         Ok(ProfileRow {
             id,
@@ -316,6 +356,7 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
         id: RouterProfileId,
         scope: Option<OrgId>,
         expected_version: u64,
+        claims: &CapabilityClaims,
     ) -> Result<(), RouterProfileStoreError> {
         let expected = i64::try_from(expected_version).map_err(|_| corrupt("version"))?;
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -349,6 +390,27 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
             return Err(self.miss(&mut tx, id, scope).await);
         };
         audit_and_bump(&mut tx, audit, "router_profile.delete", id, scope, &name).await?;
+        apply_claims(&mut tx, claims).await?;
         tx.commit().await.map_err(db)
+    }
+
+    async fn capability_usage(&self) -> Result<BTreeMap<String, u64>, RouterProfileStoreError> {
+        sqlx::query!(
+            "SELECT name, value FROM license_usage WHERE starts_with(name, $1) ORDER BY name",
+            CAPABILITY_PREFIX
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .map(|row| {
+            let capability = row
+                .name
+                .strip_prefix(CAPABILITY_PREFIX)
+                .ok_or_else(|| corrupt("license_usage.name"))?;
+            let value = u64::try_from(row.value).map_err(|_| corrupt("license_usage.value"))?;
+            Ok((capability.to_owned(), value))
+        })
+        .collect()
     }
 }

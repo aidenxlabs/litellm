@@ -3,13 +3,16 @@
 use litellm_domain::ids::{CredentialId, KeyStorageTargetId, OrgId};
 use litellm_domain::key_storage::{BackendSettings, PathTemplate};
 use litellm_ports::key_storage::{KeyStorageRepo, KeyStorageRepoError, TargetRow};
-use sqlx::PgPool;
+use litellm_ports::tenancy::AuditEntry;
+use sqlx::{PgConnection, PgPool};
 use url::Url;
 
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
+use crate::tenancy::{Audited, write_audit_details};
 
 const NAME_INDEX: &str = "key_storage_targets_name";
+const TARGET_KIND: &str = "key_storage_target";
 
 #[derive(Debug, Clone)]
 pub struct PgKeyStorageRepo {
@@ -42,6 +45,28 @@ fn write_error(error: sqlx::Error) -> KeyStorageRepoError {
     }
 }
 
+/// The audit row and `admin_audit` outbox event of a key-storage write, in the write's
+/// transaction.
+async fn audit_write(
+    conn: &mut PgConnection,
+    audit: &AuditEntry,
+    action: &'static str,
+    target_id: String,
+    org: Option<OrgId>,
+    details: &serde_json::Value,
+) -> Result<(), KeyStorageRepoError> {
+    let what = Audited {
+        action,
+        target_kind: TARGET_KIND,
+        target_id,
+        org,
+        team: None,
+    };
+    write_audit_details(conn, audit, what, details)
+        .await
+        .map_err(db)
+}
+
 impl KeyStorageRepo for PgKeyStorageRepo {
     async fn target_of_org(&self, org: OrgId) -> Result<Option<TargetRow>, KeyStorageRepoError> {
         let row = sqlx::query!(
@@ -68,8 +93,13 @@ impl KeyStorageRepo for PgKeyStorageRepo {
         .transpose()
     }
 
-    async fn upsert_target(&self, row: &TargetRow) -> Result<(), KeyStorageRepoError> {
+    async fn upsert_target(
+        &self,
+        audit: &AuditEntry,
+        row: &TargetRow,
+    ) -> Result<(), KeyStorageRepoError> {
         let settings = serde_json::to_value(&row.settings).map_err(db)?;
+        let mut tx = self.pool.begin().await.map_err(db)?;
         sqlx::query!(
             "INSERT INTO key_storage_targets
                (id, name, backend, settings, endpoint, credential_id, path_template, enabled)
@@ -88,18 +118,28 @@ impl KeyStorageRepo for PgKeyStorageRepo {
             row.path_template.as_str(),
             row.enabled,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map(|_| ())
-        .map_err(write_error)
+        .map_err(write_error)?;
+        audit_write(
+            &mut tx,
+            audit,
+            "key_storage.target_put",
+            row.id.to_string(),
+            None,
+            &serde_json::json!({ "backend": row.settings.name(), "enabled": row.enabled }),
+        )
+        .await?;
+        tx.commit().await.map_err(db)
     }
 
     async fn enable_org(
         &self,
+        audit: &AuditEntry,
         org: OrgId,
         target: KeyStorageTargetId,
-        by: &str,
     ) -> Result<(), KeyStorageRepoError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let done = sqlx::query!(
             "INSERT INTO key_storage_orgs (org_id, target_id, enabled_by)
              SELECT $1, id, $3 FROM key_storage_targets WHERE id = $2 AND enabled
@@ -107,25 +147,52 @@ impl KeyStorageRepo for PgKeyStorageRepo {
                target_id = EXCLUDED.target_id, enabled_by = EXCLUDED.enabled_by, enabled_at = now()",
             to_uuid(org.ulid()),
             to_uuid(target.ulid()),
-            by,
+            audit.actor_id,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(write_error)?;
         if done.rows_affected() == 0 {
             return Err(KeyStorageRepoError::NotFound);
         }
-        Ok(())
+        audit_write(
+            &mut tx,
+            audit,
+            "key_storage.org_enabled",
+            target.to_string(),
+            Some(org),
+            &serde_json::json!({}),
+        )
+        .await?;
+        tx.commit().await.map_err(db)
     }
 
-    async fn disable_org(&self, org: OrgId) -> Result<bool, KeyStorageRepoError> {
+    async fn disable_org(
+        &self,
+        audit: &AuditEntry,
+        org: OrgId,
+    ) -> Result<bool, KeyStorageRepoError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let done = sqlx::query!(
             "DELETE FROM key_storage_orgs WHERE org_id = $1",
             to_uuid(org.ulid()),
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(done.rows_affected() > 0)
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        audit_write(
+            &mut tx,
+            audit,
+            "key_storage.org_disabled",
+            org.to_string(),
+            Some(org),
+            &serde_json::json!({}),
+        )
+        .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 }

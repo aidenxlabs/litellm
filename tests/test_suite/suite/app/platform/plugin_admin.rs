@@ -370,3 +370,65 @@ async fn toggles_and_replacements_need_the_version_last_read() {
         Err(PluginError::Duplicate)
     );
 }
+
+#[tokio::test]
+async fn a_platform_viewer_reads_a_plugin_but_may_not_change_it() {
+    let admin = service();
+    let made = admin
+        .create(&platform_admin(), new_plugin(None, "global-one"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let viewer = actor(vec![RoleGrant {
+        role: Role::PlatformViewer,
+        scope: RoleScope::Platform,
+    }]);
+    assert_eq!(
+        admin.get(&viewer, made.id).await.map(|row| row.id),
+        Ok(made.id)
+    );
+    assert_eq!(
+        admin
+            .set_enabled(&viewer, made.id, made.version, false)
+            .await,
+        Err(PluginError::Forbidden)
+    );
+    assert_eq!(
+        admin
+            .replace(&viewer, made.id, made.version, submission())
+            .await,
+        Err(PluginError::Forbidden)
+    );
+    assert_eq!(
+        admin.delete(&viewer, made.id).await,
+        Err(PluginError::Forbidden)
+    );
+    assert_eq!(
+        admin
+            .get(&platform_admin(), made.id)
+            .await
+            .map(|row| row.enabled),
+        Ok(true),
+        "nothing changed"
+    );
+}
+
+#[tokio::test]
+async fn a_manifest_over_sixty_four_kibibytes_is_an_invalid_field() {
+    let admin = service();
+    let mut oversized = new_plugin(None, "big-one");
+    oversized.plugin.manifest = json!({
+        "source": {"source": "github", "repo": "o/r"},
+        "description": "x".repeat(64 * 1024),
+    });
+    assert_eq!(
+        admin.create(&platform_admin(), oversized).await,
+        Err(PluginError::InvalidField)
+    );
+    assert!(
+        admin
+            .list(&platform_admin())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+            .is_empty()
+    );
+}

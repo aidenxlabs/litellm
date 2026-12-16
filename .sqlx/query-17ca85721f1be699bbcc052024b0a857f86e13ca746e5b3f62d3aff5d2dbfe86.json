@@ -1,0 +1,128 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users,\n                    agent_access_default_deny, vector_store_deny_by_default\n               FROM organizations\n              WHERE ($1 OR id = ANY($2) OR id IN (SELECT org_id FROM teams WHERE id = ANY($3)))\n                AND deleted_at IS NULL AND ($4::uuid IS NULL OR id > $4)\n              ORDER BY id LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "allowed_models",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "allowed_models"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "end_user_auto_create",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "end_user_auto_create"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "end_user_cap",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "end_user_cap"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "blocked_end_users",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "blocked_end_users"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "agent_access_default_deny",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "agent_access_default_deny"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "vector_store_deny_by_default",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "vector_store_deny_by_default"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray",
+        "UuidArray",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "17ca85721f1be699bbcc052024b0a857f86e13ca746e5b3f62d3aff5d2dbfe86"
+}

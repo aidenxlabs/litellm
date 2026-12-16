@@ -6,47 +6,101 @@
       {
         "ordinal": 0,
         "name": "alert_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "alert_type"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "scope_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "scope_type"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "scope_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "scope_id"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "team_org?",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "min_level",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "min_level"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "channel_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "channel_id"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "filter_cel",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "filter_cel"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "digest_interval_s",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "digest_interval_s"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "enabled",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "enabled"
+          }
+        }
       }
     ],
     "parameters": {

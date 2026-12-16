@@ -17,7 +17,7 @@ use jiff::Timestamp;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::models::Resolution;
 use litellm_domain::billing::{
-    CallEnd, OperationRole, SettlementBasis, SettlementContract, Slot, UsageOrigin,
+    CallEnd, OperationRole, SettlementBasis, SettlementContract, Slot, UsageOrigin, partial_usage,
 };
 use litellm_domain::cost::apply::{CostBreakdown, PricingContext};
 use litellm_domain::cost::bound::{
@@ -39,8 +39,8 @@ use litellm_ports::async_jobs::{
     AsyncJobRepo, AsyncJobRow, CancelRequest, JobStoreError, NewAsyncJob, Park, StreamedRun,
 };
 use litellm_ports::billing::{
-    AdmitEffect, BillingError, BillingRepo, OperationKey, SettleEffect, SettleOutcome, Settled,
-    SettlementBatch, Suspension,
+    AdmitEffect, BillingError, BillingRepo, OperationKey, ReservationReason, SettleEffect,
+    SettleOutcome, Settled, SettlementBatch, Suspension,
 };
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::config::DeploymentRow;
@@ -49,15 +49,17 @@ use litellm_ports::provider::{
     within_request,
 };
 use litellm_ports::responses::SealedBytes;
+use litellm_ports::telemetry::{MANAGED_BATCH, NoopServiceMetrics, ServiceMetrics};
 use serde_json::Value;
 
 use crate::admission::{AdmissionFailure, AdmissionShape, CallPlan, PlannedOp};
 use crate::auth::{Principal, resolve_requested_model};
-use crate::billing::{Pricing, settle_item_for_end};
+use crate::billing::Pricing;
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::error::AppError;
 use crate::inference::{
-    CallAdmission, CredentialResolver, OwnedPricing, charge_of, failed, settle_with_retries,
+    CallAdmission, CredentialResolver, OwnedPricing, charge_of, failed, failed_item,
+    settle_with_retries,
 };
 use crate::resources::{BindingSealer, ManagedResourceService, owner_of};
 use crate::responses::expand::viewer_of;
@@ -81,6 +83,9 @@ pub struct JobsConfig {
     /// How long an assistants run that stopped for tool outputs waits for them, unless the
     /// provider expires the run first.
     pub assistants_run_input_ttl: Duration,
+    /// The async jobs one organization may have pending (`async_pending`) or being created at
+    /// once (design §8.7.1 积压隔离, ruling 212); a new one past it is refused with 429.
+    pub async_pending_per_org: u64,
 }
 
 impl JobsConfig {
@@ -104,6 +109,7 @@ impl Default for JobsConfig {
             concurrency: 8,
             settle_retries: 3,
             assistants_run_input_ttl: Duration::from_secs(3600),
+            async_pending_per_org: 10_000,
         }
     }
 }
@@ -386,6 +392,7 @@ pub trait JobLedger: Send + Sync {
         detail: UsageDetail,
         cost: CostBreakdown,
         evidence: Value,
+        settle_at_reservation: Option<ReservationReason>,
     ) -> BoxFuture<'a, Result<SettleOutcome, BillingError>>;
 }
 
@@ -417,9 +424,16 @@ impl<B: BillingRepo> JobLedger for B {
         detail: UsageDetail,
         cost: CostBreakdown,
         evidence: Value,
+        settle_at_reservation: Option<ReservationReason>,
     ) -> BoxFuture<'a, Result<SettleOutcome, BillingError>> {
         Box::pin(BillingRepo::submit_evidence(
-            self, op, basis, detail, cost, evidence,
+            self,
+            op,
+            basis,
+            detail,
+            cost,
+            evidence,
+            settle_at_reservation,
         ))
     }
 }
@@ -514,6 +528,21 @@ pub(crate) fn authorize_deployment(
         return Ok(());
     }
     Err(AppError::ModelNotFound)
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 151] A job is bound only to a deployment that is global or
+/// owned by the organization of the job's team: the schema cannot tie `async_jobs.deployment_id`
+/// to the team's organization (a global deployment has none), so the use case checks it. Any other
+/// deployment is refused as one the caller cannot see.
+pub fn job_deployment_in_tenant(
+    snapshot: &Snapshot,
+    org: OrgId,
+    deployment: DeploymentId,
+) -> Result<(), AppError> {
+    match snapshot.deployment(org, deployment) {
+        Some((row, _)) if row.owner_org.is_none_or(|owner| owner == org) => Ok(()),
+        _ => Err(AppError::ModelNotFound),
+    }
 }
 
 /// The price version a job created now is admitted under.
@@ -852,6 +881,7 @@ pub struct AsyncJobService {
     ids: Arc<dyn IdGen>,
     snapshot: SnapshotHandle,
     cfg: JobsConfig,
+    metrics: Arc<dyn ServiceMetrics>,
 }
 
 /// What an [`AsyncJobService`] runs on.
@@ -877,6 +907,24 @@ impl AsyncJobService {
             ids: parts.ids,
             snapshot: parts.snapshot,
             cfg,
+            metrics: Arc::new(NoopServiceMetrics),
+        }
+    }
+
+    /// Counts the managed batches it creates in `metrics` (an assembly without it records
+    /// nothing).
+    pub fn with_metrics(mut self, metrics: Arc<dyn ServiceMetrics>) -> AsyncJobService {
+        self.metrics = metrics;
+        self
+    }
+
+    /// The admission effect every new async job carries, last among its effects: it holds one of
+    /// the organization's pending async job slots, so an organization at its cap is refused before
+    /// anything is sent to the provider (design §8.7.1 积压隔离, ruling 212). A creation through
+    /// this service and a batch a passthrough announces both take it.
+    pub(crate) fn pending_slot(&self) -> AdmitEffect {
+        AdmitEffect::ReserveAsyncPending {
+            cap: self.cfg.async_pending_per_org,
         }
     }
 
@@ -898,7 +946,9 @@ impl AsyncJobService {
             admission,
         } = c;
         let (owner, key) = owner_of(principal)?;
-        authorize_deployment(&self.snapshot.load(), principal, group, deployment.id)?;
+        let snapshot = self.snapshot.load();
+        authorize_deployment(&snapshot, principal, group, deployment.id)?;
+        job_deployment_in_tenant(&snapshot, owner.org, deployment.id)?;
         let op_key = OperationKey {
             request_id,
             attempt_index: 0,
@@ -906,10 +956,10 @@ impl AsyncJobService {
             slot: Slot(0),
         };
         let price = admission.bound.price_version;
-        let tokens = admission
-            .input
-            .uncached
-            .saturating_add(admission.max_output);
+        let prompt = admission.input.uncached;
+        let tokens = prompt.saturating_add(admission.max_output);
+        let mut admit_effects = admission.effects;
+        admit_effects.push(self.pending_slot());
         self.admission
             .gate(principal, AdmissionShape::CALL)
             .await
@@ -937,7 +987,7 @@ impl AsyncJobService {
                 bound: admission.bound,
                 priced_at: admission.priced_at,
             }],
-            admit_effects: admission.effects,
+            admit_effects,
         };
         let mut ticket = self
             .admission
@@ -967,7 +1017,7 @@ impl AsyncJobService {
                     ticket,
                     op,
                     deployment,
-                    CallEnd::NotInvoked,
+                    (CallEnd::NotInvoked, prompt),
                     &owned.view(),
                 )
                 .await?;
@@ -986,7 +1036,7 @@ impl AsyncJobService {
                 tracing::warn!(event = "job_submit_failed", kind = E::KIND.name(),
                     class = ?error.class, status = ?error.status);
                 let end = failed(&error, &endpoint.no_charge(deployment));
-                self.settle_refusal::<E>(ticket, op, deployment, end, &owned.view())
+                self.settle_refusal::<E>(ticket, op, deployment, (end, prompt), &owned.view())
                     .await?;
                 return Err(AppError::Upstream(error));
             }
@@ -1019,7 +1069,9 @@ impl AsyncJobService {
     /// from a request: `reference` is what the provider answered to this very call.
     pub async fn adopt<E: JobEndpoint>(&self, a: Adoption<'_>) -> Result<ManagedId, AppError> {
         let (owner, key) = owner_of(a.principal)?;
-        if a.placement.is_empty() {
+        if a.placement.is_empty()
+            || job_deployment_in_tenant(&self.snapshot.load(), owner.org, a.deployment).is_err()
+        {
             self.admission.abandon(a.ticket).await;
             return Err(AppError::ModelNotFound);
         }
@@ -1118,6 +1170,7 @@ impl AsyncJobService {
         spec: StreamedRunSpec<'_>,
         provider_status: &str,
     ) -> Result<StreamedRun, AppError> {
+        job_deployment_in_tenant(&self.snapshot.load(), spec.owner.org, spec.deployment)?;
         let sealed = self
             .access
             .seal(spec.owner.team, &spec.job, spec.reference)
@@ -1201,25 +1254,39 @@ impl AsyncJobService {
             deadline_at: deadline::at(E::KIND, now, h.window),
             first_poll_in: self.cfg.first_poll_in,
         };
-        self.admission
+        let (deployment, org) = (h.deployment, h.owner.org);
+        let accepted = self
+            .admission
             .accept_async(h.ticket, h.op, new, h.tokens)
             .await
-            .map_err(AppError::Admission)
+            .map_err(AppError::Admission)?;
+        if matches!(E::KIND, JobKind::Batch | JobKind::GatewayBatch) {
+            let snapshot = self.snapshot.load();
+            if let Some(row) = deployment_row(&snapshot, org, deployment) {
+                self.metrics
+                    .managed_created(MANAGED_BATCH, row.owner_org, &row.provider);
+            }
+        }
+        Ok(accepted)
     }
 
-    /// Settles an operation whose submission did not start a job.
+    /// Settles an operation whose submission did not start a job, as it ended (`end`); a submission
+    /// that failed before any answer settles on the input counted at admission (`prompt`, user
+    /// ruling 245).
     async fn settle_refusal<E: JobEndpoint>(
         &self,
         mut ticket: crate::admission::Ticket,
         op: OperationId,
         deployment: &DeploymentRow,
-        end: CallEnd,
+        (end, prompt): (CallEnd, u64),
         pricing: &Pricing<'_>,
     ) -> Result<(), AppError> {
         ticket.attach(SettleEffect::ReleaseEnqueued { op });
         let detail = service_detail(E::KIND, deployment, Usage::default());
-        let item = settle_item_for_end(op, end, detail, pricing)
-            .map_err(|_| AppError::Internal("the refused submission cannot be settled"))?;
+        let item = failed_item(op, end, detail, pricing, |evidence| {
+            partial_usage(evidence, prompt)
+                .map_err(|_| AppError::Internal("the partial evidence overflows"))
+        })?;
         settle_with_retries(
             &*self.admission,
             self.cfg.settle_retries,

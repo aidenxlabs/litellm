@@ -2,7 +2,8 @@
 //!
 //! Each `BillingRepo` method is one transaction on the admission pool with the statement
 //! structure of D3 (adr_007 §1 caps, `BEGIN` counted, `COMMIT` not). The span of each
-//! transaction (`billing.admit_txn`, `billing.dispatch_txn`, `billing.settle_txn`,
+//! transaction (`billing.admit_txn`, `billing.dispatch_txn`, `billing.dispatch_read_back_txn`,
+//! `billing.settle_txn`,
 //! `billing.rebound_txn`, `billing.abort_txn`, `billing.accrue_txn`, `billing.evidence_txn`,
 //! `billing.take_over_txn`, `billing.effects_txn`, `billing.resolve_txn`, `billing.adjust_txn`, `billing.renew_txn`,
 //! `billing.claim_txn`, `billing.expire_txn`, `billing.backlog_txn`, `billing.archive_txn`) records
@@ -26,6 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use litellm_domain::alerting::AlertType;
 use litellm_domain::billing::{
     BillingEvent, BillingOpState, SettlementBasis, TakeOver, take_over as domain_take_over,
 };
@@ -43,8 +45,9 @@ use litellm_ports::async_jobs::{NewAsyncJob, StreamedRun};
 use litellm_ports::billing::{
     Accrual, AdjustOutcome, AdmissionAlert, AdmissionBatch, AdmitError, Admitted, ArmedTurn,
     BacklogSnapshot, BillingError, BillingRepo, Dispatched, ExpireOutcome, ExpiredOp, Lease,
-    OperationScope, SettleEffect, SettleOutcome, Settled, SettlementBatch, Suspension,
+    OperationScope, RoutedOp, SettleEffect, SettleOutcome, Settled, SettlementBatch, Suspension,
 };
+use litellm_ports::billing_ops::WorkerFacts;
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
@@ -57,6 +60,7 @@ use tracing::field::Empty;
 use uuid::Uuid;
 
 use self::settle::{Item, Metered, Payload, Resolution};
+use crate::billing_ops::worker_facts_of;
 use crate::error::DbError;
 use crate::idempotency::{claim, finish};
 use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_from_micros};
@@ -246,10 +250,25 @@ impl BillingRepo for PgBillingRepo {
         &self,
         ops: &[OperationId],
         owner: InstanceId,
+        routed: &[RoutedOp],
     ) -> Result<Dispatched, BillingError> {
         let span = txn_span!("billing.dispatch_txn");
         let mut n = Statements::default();
-        let result = dispatch(&self.pool, self.cfg, ops, owner, &mut n)
+        let result = dispatch(&self.pool, self.cfg, ops, owner, routed, &mut n)
+            .instrument(span.clone())
+            .await;
+        n.record(&span);
+        result
+    }
+
+    async fn dispatch_read_back(
+        &self,
+        ops: &[OperationId],
+        owner: InstanceId,
+    ) -> Result<Option<Dispatched>, BillingError> {
+        let span = txn_span!("billing.dispatch_read_back_txn");
+        let mut n = Statements::default();
+        let result = dispatch_read_back(&self.pool, ops, owner, &mut n)
             .instrument(span.clone())
             .await;
         n.record(&span);
@@ -486,6 +505,7 @@ impl BillingRepo for PgBillingRepo {
         detail: UsageDetail,
         cost: CostBreakdown,
         evidence: serde_json::Value,
+        settle_at_reservation: Option<litellm_ports::billing::ReservationReason>,
     ) -> Result<SettleOutcome, BillingError> {
         let item = Item {
             op,
@@ -496,17 +516,22 @@ impl BillingRepo for PgBillingRepo {
                 cost,
                 evidence: Some(evidence),
                 meta: litellm_ports::billing::EventMeta::default(),
-                settle_at_reservation: None,
+                settle_at_reservation,
             })),
         };
         self.transact_one(txn_span!("billing.evidence_txn"), None, item)
             .await
     }
 
-    async fn take_over(&self, op: OperationId, owner: InstanceId) -> Result<Lease, BillingError> {
+    async fn take_over(
+        &self,
+        op: OperationId,
+        owner: InstanceId,
+        judged: &WorkerFacts,
+    ) -> Result<Lease, BillingError> {
         let span = txn_span!("billing.take_over_txn");
         let mut n = Statements::default();
-        let result = take_over(&self.jobs, self.cfg, op, owner, &mut n)
+        let result = take_over(&self.jobs, self.cfg, op, owner, judged, &mut n)
             .instrument(span.clone())
             .await;
         n.record(&span);
@@ -592,8 +617,16 @@ impl BillingRepo for PgBillingRepo {
         &self,
         deployment: DeploymentId,
         actor: UserId,
+        idem: Option<&IdempotencyKey>,
     ) -> Result<(), BillingError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(key) = idem {
+            match claim(&mut tx, key).await.map_err(persistence)? {
+                IdemOutcome::Fresh => {}
+                IdemOutcome::Mismatch => return Err(BillingError::IdempotencyMismatch),
+                IdemOutcome::Replay { .. } => return Ok(()),
+            }
+        }
         let cleared = sqlx::query_scalar!(
             "DELETE FROM deployment_contract_pauses WHERE deployment_id = $1 RETURNING operation_id",
             to_uuid(deployment.ulid())
@@ -612,6 +645,18 @@ impl BillingRepo for PgBillingRepo {
                     org: None,
                     team: None,
                 },
+            )
+            .await
+            .map_err(persistence)?;
+        }
+        if let Some(key) = idem {
+            let reply = serde_json::json!({"deployment_id": deployment});
+            finish(
+                &mut tx,
+                key,
+                Some(&deployment.to_string()),
+                200,
+                Some(&reply),
             )
             .await
             .map_err(persistence)?;
@@ -742,8 +787,31 @@ impl BillingRepo for PgBillingRepo {
                 None,
                 format!("ratelimit_degraded:{instance}"),
                 serde_json::json!({
-                    "event": "ratelimit_degraded",
-                    "instance_id": instance.to_string(),
+                    "alert_type": AlertType::RatelimitDegraded.name(),
+                    "level": "high",
+                    "summary": format!(
+                        "instance {instance} limits fail_open scopes with its own counters while Redis is unavailable"
+                    ),
+                    "detail": {
+                        "instance_id": instance.to_string(),
+                    },
+                }),
+            ),
+            AdmissionAlert::RateLimitCompensationFailed { instance, step } => (
+                "ops",
+                None,
+                format!("rate_limit_compensation_failed:{instance}:{}", step.name()),
+                serde_json::json!({
+                    "alert_type": AlertType::RateLimitCompensationFailed.name(),
+                    "level": "medium",
+                    "summary": format!(
+                        "instance {instance} could not {} rate-limit counters; they recover when their window or lease expires",
+                        step.name()
+                    ),
+                    "detail": {
+                        "instance_id": instance.to_string(),
+                        "step": step.name(),
+                    },
                 }),
             ),
         };
@@ -838,6 +906,7 @@ fn user_audit(ids: &dyn IdGen, actor: UserId) -> AuditEntry {
         id: EventId::new(ids.ulid()),
         actor_kind: AuditActorKind::User,
         actor_id: actor.to_string(),
+        jwt_subject: None,
     }
 }
 
@@ -845,20 +914,29 @@ fn user_audit(ids: &dyn IdGen, actor: UserId) -> AuditEntry {
 /// one lease (generation = the batch's highest generation + 1), with `lease_until` and
 /// `dispatched_at` taken from one `clock_timestamp()` (D7). The rows are locked in id order first,
 /// so a concurrent dispatch of the same operations waits and then reports their committed state.
-/// Any operation that cannot move rolls the whole batch back.
+/// Any operation that cannot move rolls the whole batch back. A failed `COMMIT` may have been
+/// applied (its acknowledgement lost): it is `CommitUnconfirmed`, for the caller to read back.
 async fn dispatch(
     pool: &PgPool,
     cfg: BillingConfig,
     ops: &[OperationId],
     owner: InstanceId,
+    routed: &[RoutedOp],
     n: &mut Statements,
 ) -> Result<Dispatched, BillingError> {
     let ttl_us = duration_to_micros(cfg.lease_ttl).map_err(persistence)?;
+    if routed.iter().any(|r| !ops.contains(&r.op)) {
+        return Err(BillingError::InvalidBatch(
+            "a routed operation is not dispatched",
+        ));
+    }
     n.sent();
     let mut tx = pool.begin().await.map_err(persistence)?;
-    match dispatch_in(&mut tx, ttl_us, ops, owner, n).await {
+    match dispatch_in(&mut tx, ttl_us, ops, owner, routed, n).await {
         Ok(dispatched) => {
-            tx.commit().await.map_err(persistence)?;
+            tx.commit()
+                .await
+                .map_err(|e| BillingError::CommitUnconfirmed(e.to_string()))?;
             Ok(dispatched)
         }
         Err(e) => {
@@ -869,25 +947,39 @@ async fn dispatch(
 }
 
 /// The dispatch statement inside the open transaction `tx`; the caller commits or rolls back.
+/// An operation of `routed` whose row names no deployment gets the routed deployment and
+/// provider (ruling 232: the first attempt is admitted before routing).
 async fn dispatch_in(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     ttl_us: i64,
     ops: &[OperationId],
     owner: InstanceId,
+    routed: &[RoutedOp],
     n: &mut Statements,
 ) -> Result<Dispatched, BillingError> {
     let ids: Vec<Uuid> = ops.iter().map(|op| to_uuid(op.ulid())).collect();
+    let routed_ids: Vec<Uuid> = routed.iter().map(|r| to_uuid(r.op.ulid())).collect();
+    let routed_deployments: Vec<Uuid> = routed
+        .iter()
+        .map(|r| to_uuid(r.deployment.ulid()))
+        .collect();
+    let routed_providers: Vec<String> = routed.iter().map(|r| r.provider.clone()).collect();
     n.sent();
     let rows = sqlx::query!(
         r#"WITH locked AS (SELECT id, state, lease_generation FROM billing_operations
                             WHERE id = ANY($1) ORDER BY id FOR UPDATE),
                 now AS (SELECT clock_timestamp() AS t),
                 gen AS (SELECT COALESCE(max(lease_generation), 0) + 1 AS g FROM locked),
+                route AS (SELECT r.id, r.deployment_id, r.provider
+                            FROM unnest($4::uuid[], $5::uuid[], $6::text[])
+                                 AS r(id, deployment_id, provider)),
                 up AS (UPDATE billing_operations o
                           SET state = 'dispatched', lease_owner = $2, lease_generation = gen.g,
                               lease_until = now.t + $3::bigint * interval '1 microsecond',
-                              dispatched_at = now.t
-                         FROM locked, now, gen
+                              dispatched_at = now.t,
+                              deployment_id = COALESCE(o.deployment_id, route.deployment_id),
+                              provider = COALESCE(o.provider, route.provider)
+                         FROM locked LEFT JOIN route ON route.id = locked.id, now, gen
                         WHERE o.id = locked.id AND locked.state = 'reserved'
                     RETURNING o.id, o.lease_generation, o.lease_until)
            SELECT w.id AS "id!", up.lease_generation AS "generation?",
@@ -899,7 +991,10 @@ async fn dispatch_in(
             ORDER BY w.ord"#,
         &ids,
         to_uuid(owner.ulid()),
-        ttl_us
+        ttl_us,
+        &routed_ids,
+        &routed_deployments,
+        &routed_providers as &[String]
     )
     .fetch_all(&mut **tx)
     .await
@@ -926,21 +1021,92 @@ async fn dispatch_in(
     })
 }
 
-/// `BEGIN` + S1 the operation `FOR UPDATE` + S2 the take-over: when the domain allows it
-/// (`billing::take_over`, only an uncertain operation in P2) the lease moves to `owner` with
-/// generation + 1 and a new `lease_until` (D7), so every later write of the previous holder is
-/// fenced (§8.7.1). A refused take-over writes nothing.
+/// One statement: the state and lease of each of `ops` after a dispatch by `owner` whose `COMMIT`
+/// was not confirmed (§8.7). The rows are locked `FOR SHARE` in id order (the order dispatch locks
+/// them in), so a dispatch transaction still open on a lost connection ends, committed or rolled
+/// back, before they are read. Every operation dispatched under one lease of `owner` is that lease
+/// (with the earliest `lease_until`); every operation still reserved is `None`; anything else (a
+/// cancelled, final or foreign operation, or a mix) is `InvalidTransition` from the state found, a
+/// missing operation `NotFound`.
+async fn dispatch_read_back(
+    pool: &PgPool,
+    ops: &[OperationId],
+    owner: InstanceId,
+    n: &mut Statements,
+) -> Result<Option<Dispatched>, BillingError> {
+    let ids: Vec<Uuid> = ops.iter().map(|op| to_uuid(op.ulid())).collect();
+    let holder = to_uuid(owner.ulid());
+    n.sent();
+    let rows = sqlx::query!(
+        r#"WITH locked AS (SELECT id, state, lease_owner, lease_generation, lease_until
+                            FROM billing_operations
+                           WHERE id = ANY($1) ORDER BY id FOR SHARE)
+           SELECT w.id AS "id!", l.state AS "state?", l.lease_owner AS "lease_owner?",
+                  l.lease_generation AS "generation?",
+                  (extract(epoch FROM l.lease_until) * 1000000)::bigint AS "lease_until_us?"
+             FROM unnest($1::uuid[]) WITH ORDINALITY AS w(id, ord)
+             LEFT JOIN locked l ON l.id = w.id
+            ORDER BY w.ord"#,
+        &ids
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(persistence)?;
+    let mut reserved = 0_usize;
+    let mut held: Option<(i64, i64)> = None;
+    for row in &rows {
+        let Some(found) = row.state.as_deref() else {
+            return Err(not_dispatchable(row.id, None));
+        };
+        let state = parse_state(found).map_err(persistence)?;
+        match (state, row.lease_owner, row.generation, row.lease_until_us) {
+            (BillingOpState::Reserved, ..) => reserved += 1,
+            (BillingOpState::Dispatched, Some(by), Some(generation), Some(until))
+                if by == holder && held.is_none_or(|(seen, _)| seen == generation) =>
+            {
+                held = Some((generation, held.map_or(until, |(_, u)| u.min(until))));
+            }
+            (state, ..) => {
+                return Err(BillingError::InvalidTransition {
+                    from: state.name(),
+                    event: "dispatch",
+                });
+            }
+        }
+    }
+    match held {
+        None => Ok(None),
+        Some((generation, until)) if reserved == 0 => Ok(Some(Dispatched {
+            lease: Lease {
+                owner,
+                generation: generation_of(generation)?,
+            },
+            lease_until: ts_from_micros(until).map_err(persistence)?,
+        })),
+        Some(_) => Err(BillingError::InvalidTransition {
+            from: BillingOpState::Reserved.name(),
+            event: "dispatch",
+        }),
+    }
+}
+
+/// `BEGIN` + S1 the operation `FOR UPDATE` with its worker facts + S2 the take-over: when the
+/// domain allows it (`billing::take_over`, only an uncertain operation in P2) and the facts are
+/// still the `judged` ones (ruling 211, audit B6: the worker check ran before this lock), the lease
+/// moves to `owner` with generation + 1 and a new `lease_until` (D7), so every later write of the
+/// previous holder is fenced (§8.7.1). A refused take-over writes nothing.
 async fn take_over(
     pool: &PgPool,
     cfg: BillingConfig,
     op: OperationId,
     owner: InstanceId,
+    judged: &WorkerFacts,
     n: &mut Statements,
 ) -> Result<Lease, BillingError> {
     let ttl_us = duration_to_micros(cfg.lease_ttl).map_err(persistence)?;
     n.sent();
     let mut tx = pool.begin().await.map_err(persistence)?;
-    let lease = take_over_in(&mut tx, ttl_us, op, owner, n).await;
+    let lease = take_over_in(&mut tx, ttl_us, op, owner, judged, n).await;
     match lease {
         Ok(lease) => {
             tx.commit().await.map_err(persistence)?;
@@ -958,23 +1124,33 @@ async fn take_over_in(
     ttl_us: i64,
     op: OperationId,
     owner: InstanceId,
+    judged: &WorkerFacts,
     n: &mut Statements,
 ) -> Result<Lease, BillingError> {
     let id = to_uuid(op.ulid());
     n.sent();
-    let state = sqlx::query_scalar!(
-        "SELECT state FROM billing_operations WHERE id = $1 FOR UPDATE",
+    let row = sqlx::query!(
+        r#"SELECT state, COALESCE(taken_over_from, lease_owner) AS owner,
+                  (extract(epoch from taken_over_at) * 1000000)::bigint AS "taken_over_us",
+                  (extract(epoch from last_stale_write_at) * 1000000)::bigint
+                    AS "stale_write_us"
+             FROM billing_operations WHERE id = $1 FOR UPDATE"#,
         id
     )
     .fetch_optional(&mut **tx)
     .await
     .map_err(persistence)?
     .ok_or(BillingError::NotFound(op))?;
-    let from = parse_state(&state).map_err(persistence)?;
+    let from = parse_state(&row.state).map_err(persistence)?;
     domain_take_over(from, TakeOver::Resolution).map_err(|e| BillingError::InvalidTransition {
         from: e.from,
         event: e.event,
     })?;
+    let facts =
+        worker_facts_of(row.owner, row.taken_over_us, row.stale_write_us).map_err(persistence)?;
+    if facts != *judged {
+        return Err(BillingError::WorkerFactsChanged);
+    }
     n.sent();
     let generation = bump_lease(tx, ttl_us, id, owner).await?;
     Ok(Lease { owner, generation })
@@ -1161,7 +1337,8 @@ fn owner_entity_id(account: &AccountKey) -> Result<Option<Uuid>, BillingError> {
         | ScopeKind::AgentSession
         | ScopeKind::McpServer
         | ScopeKind::ShadowEvalJob
-        | ScopeKind::EnqueuedTokens => Ok(None),
+        | ScopeKind::EnqueuedTokens
+        | ScopeKind::AsyncPendingJobs => Ok(None),
     }
 }
 

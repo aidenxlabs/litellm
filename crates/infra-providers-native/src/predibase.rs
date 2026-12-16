@@ -12,6 +12,14 @@
 //! `n` to `best_of`. The prompt comes from the deployment's template, the generation alone is
 //! asked for (`return_full_text`, no `details`), the text is returned as the upstream gave it
 //! (the reference strips special chat tokens). Usage is estimated, no token count is read.
+//!
+//! Cost bound evidence (re-checked 2026-12-11): https://docs.predibase.com/ now answers 301 to
+//! https://www.rubrik.com/ and https://github.com/predibase/lorax answers 404, so no vendor page is
+//! reachable. The third-party TGI OpenAPI above (`max_new_tokens`: "Maximum number of tokens to
+//! generate.", re-read 2026-12-11), admitted for the wire shape by the user ruling of 2026-11-21
+//! (design E-P5T34 ④), describes the parameter, not that generation stops at it, and is not the
+//! vendor's. Under the coordinator's evidence standard of 2026-12-11 the cap is therefore not
+//! treated as enforced (matrix unverified); it is still required and sent.
 
 use std::sync::Arc;
 
@@ -129,7 +137,7 @@ impl Backend for Predibase {
     }
 
     fn enforces_cap(&self) -> bool {
-        true
+        false
     }
 
     fn generate<'a>(

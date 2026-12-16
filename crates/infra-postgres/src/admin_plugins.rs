@@ -4,6 +4,7 @@
 
 use litellm_domain::ids::{CredentialId, OrgId, PluginId};
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::plugin::{
     PluginAdminRepo, PluginDraft, PluginRow, PluginStoreError, PluginVisibility,
 };
@@ -11,6 +12,7 @@ use litellm_ports::tenancy::AuditEntry;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -176,9 +178,23 @@ impl PluginAdminRepo for PgPluginAdminRepo {
         audit: &AuditEntry,
         id: PluginId,
         d: &PluginDraft,
-    ) -> Result<PluginRow, PluginStoreError> {
+        idem: &IdempotencyKey,
+    ) -> Result<Guarded<PluginRow>, PluginStoreError> {
         let position = i32::try_from(d.position).map_err(|_| PluginStoreError::Invalid)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, Some(idem)).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<PluginId>()
+                    .map_err(|_| corrupt("idempotent plugin id"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self.get(first).await.map(Guarded::Replay);
+            }
+        }
         let version = sqlx::query_scalar!(
             r#"INSERT INTO plugins (id, owner_org, kind, enabled, position, params, credential_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -203,12 +219,15 @@ impl PluginAdminRepo for PgPluginAdminRepo {
             serde_json::json!({"kind": d.kind, "position": d.position, "enabled": d.enabled}),
         )
         .await?;
+        finish_create(&mut tx, Some(idem), &id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(PluginRow {
+        Ok(Guarded::New(PluginRow {
             id,
             version: u64::try_from(version).map_err(|_| corrupt("version"))?,
             draft: d.clone(),
-        })
+        }))
     }
 
     async fn update(

@@ -1,5 +1,6 @@
 # Crusoe (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway).
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.crusoecloud.com/llms.txt, https://docs.crusoecloud.com/serverless-inference.md, https://docs.crusoecloud.com/quickstart/getting-started-with-serverless-inference.md, https://docs.crusoecloud.com/serverless-inference/rate-limits.md. Conclusion: 无公开证据 (2026-12-11): none of the pages describes max_tokens. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "crusoe"
 display_name = "Crusoe"

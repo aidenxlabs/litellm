@@ -1,8 +1,10 @@
-//! `litellm-server` as a child process (plan D26, D29, D30). Every test here is in the
-//! `pg_heavy` serial group: each server holds about eight PostgreSQL connections.
+//! `litellm-server` as a child process (plan D26, D29, D30). Every test here holds a heavy-test
+//! slot (`litellm_test_suite::pg::heavy_slot`): each server holds about eight PostgreSQL
+//! connections.
 
 mod code_exec_config;
 mod config;
+mod config_rules;
 mod db_init;
 mod mcp_assembly;
 mod mcp_wiring;
@@ -193,6 +195,9 @@ interval = "1s"
 
 [readiness]
 probe_interval = "1s"
+
+[rag]
+pdf_in_process = true
 "#,
             auth = sizes.auth,
             admission = sizes.admission,
@@ -221,6 +226,33 @@ probe_interval = "1s"
     ) -> ServerProcess {
         ServerProcess::spawn_binary(binary, case, &toml::to_string(config).unwrap(), args, &[])
             .unwrap()
+    }
+}
+
+/// Writes `value` to the test-only file `dist/test_suite/<case>_<name>/<name>` and returns its
+/// `secret://file/` reference: the form a secret key of the bootstrap configuration takes when a
+/// rig has no [`Fixture`] at hand (inline plaintext is refused, ruling 144). The directory is kept
+/// and the file is replaced by a rename, so a server already reading the reference never sees a
+/// missing or half-written file when a second server of the same case is configured.
+pub(crate) fn case_secret_ref(case: &str, name: &str, value: &str) -> String {
+    let dir = litellm_test_suite::workspace_root()
+        .join("dist/test_suite")
+        .join(format!("{case}_{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let staged = dir.join(format!("{name}.{}", ulid::Ulid::new()));
+    std::fs::write(&staged, value).unwrap();
+    let path = dir.join(name);
+    std::fs::rename(&staged, &path).unwrap();
+    format!("secret://file{}", path.to_str().unwrap())
+}
+
+/// Names `path` as the PDF worker program. The base configuration acknowledges in-process PDF
+/// parsing instead (`rag.pdf_in_process`), and the two are refused together, so that goes.
+pub(crate) fn set_pdf_worker(config: &mut toml::Table, path: &str) {
+    set(config, "rag.pdf_worker_path", path.into());
+    if let Some(rag) = config.get_mut("rag").and_then(toml::Value::as_table_mut) {
+        rag.remove("pdf_in_process");
     }
 }
 

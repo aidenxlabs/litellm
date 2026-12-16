@@ -1,6 +1,6 @@
 use litellm_domain::cache::{
-    BreakpointDialect, CachePolicy, MAX_CACHE_CONTROL_BLOCKS, Marking, openai_takes_breakpoint,
-    tool_marks,
+    BreakpointDialect, CachePolicy, MAX_CACHE_CONTROL_BLOCKS, Marking, instruction_messages_first,
+    openai_takes_breakpoint, tool_marks,
 };
 use serde_json::{Value, json};
 
@@ -385,4 +385,109 @@ fn the_cache_policy_stays_closed_to_unknown_fields_and_defaults_to_no_points() {
     let off = CachePolicy::default();
     assert!(off.cache_control_injection_points.is_empty() && !off.auto_cache_control);
     assert!(serde_json::from_value::<CachePolicy>(json!({"cache_control_injection": []})).is_err());
+}
+
+#[test]
+fn instruction_messages_move_before_the_others_and_each_kind_keeps_its_order() {
+    let mut messages = vec![
+        json!({"role": "user", "content": "q1"}),
+        json!({"role": "system", "content": "s1"}),
+        json!({"role": "assistant", "content": "a1"}),
+        json!({"role": "developer", "content": "d1"}),
+        json!({"role": "user", "content": "q2"}),
+        json!({"role": "system", "content": "s2"}),
+    ];
+    assert!(instruction_messages_first(&mut messages));
+    let order: Vec<&str> = messages
+        .iter()
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["s1", "d1", "s2", "q1", "a1", "q2"]);
+}
+
+#[test]
+fn messages_whose_instructions_already_lead_are_left_as_they_are() {
+    for original in [
+        conversation(),
+        vec![json!({"role": "user", "content": "only"})],
+        vec![json!({"role": "system", "content": "only"})],
+        Vec::new(),
+    ] {
+        let mut messages = original.clone();
+        assert!(!instruction_messages_first(&mut messages), "{original:?}");
+        assert_eq!(messages, original);
+    }
+}
+
+#[test]
+fn a_group_moves_no_message_unless_its_policy_says_so() {
+    assert!(!CachePolicy::default().system_messages_first);
+    assert!(policy(json!({"system_messages_first": true})).system_messages_first);
+}
+
+#[test]
+fn a_threshold_is_a_similarity_in_thousandths_from_1_to_1000() {
+    use litellm_domain::cache::ThresholdMilli;
+    let half = ThresholdMilli::try_from(500u16).unwrap();
+    assert_eq!(half.score(), 0.5);
+    assert_eq!(u16::from(half), 500);
+    assert_eq!(ThresholdMilli::try_from(1000u16).unwrap().score(), 1.0);
+    for refused in [0u16, 1001] {
+        assert_eq!(
+            ThresholdMilli::try_from(refused),
+            Err("threshold_milli must be between 1 and 1000".to_owned()),
+            "{refused}"
+        );
+    }
+    assert!(serde_json::from_value::<ThresholdMilli>(json!(1001)).is_err());
+}
+
+#[test]
+fn a_five_minute_control_is_written_with_its_ttl() {
+    let mut messages = conversation();
+    let five_minutes = points(json!([
+        {"location": "message", "index": -1, "control": {"type": "ephemeral", "ttl": "5m"}}
+    ]));
+    assert_eq!(inject(&five_minutes, &mut messages, 0), 1);
+    assert_eq!(
+        messages[3]["content"],
+        json!([{"type": "text", "text": "second question",
+                "cache_control": {"type": "ephemeral", "ttl": "5m"}}])
+    );
+}
+
+#[test]
+fn a_message_without_a_content_key_is_skipped_and_a_non_object_block_never_takes_the_mark() {
+    let mut messages = vec![
+        json!({"role": "user"}),
+        json!({"role": "user", "content": [{"type": "text", "text": "look"}, "trailing"]}),
+    ];
+    let added = inject(
+        &points(json!([{"location": "message", "role": "user"}])),
+        &mut messages,
+        0,
+    );
+    assert_eq!(added, 1);
+    assert_eq!(messages[0], json!({"role": "user"}));
+    assert_eq!(
+        messages[1]["content"],
+        json!([{"type": "text", "text": "look", "cache_control": ephemeral()}, "trailing"])
+    );
+}
+
+#[test]
+fn an_empty_or_non_object_system_list_is_left_unmarked() {
+    let conf = points(json!([{"location": "message", "role": "system"}]));
+    for original in [json!([]), json!(["rules"])] {
+        let mut system = original.clone();
+        let mut messages = vec![json!({"role": "user", "content": "go"})];
+        let added = conf.inject_cache_control(Marking {
+            messages: &mut messages,
+            system: Some(&mut system),
+            external: 0,
+            dialect: BreakpointDialect::Anthropic,
+        });
+        assert_eq!((added, system), (0, original.clone()), "{original}");
+        assert_eq!(messages, vec![json!({"role": "user", "content": "go"})]);
+    }
 }

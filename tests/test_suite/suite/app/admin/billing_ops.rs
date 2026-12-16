@@ -5,16 +5,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_app::UlidGen;
-use litellm_app::admin::billing_ops::{BillingOpsAdmin, ResolveRequest};
-use litellm_app::admin::failure::AdminFailure;
-use litellm_app::billing::{HeartbeatWorkerCheck, ManualResolution, Pricing, settle_item_for_end};
+use litellm_app::admin::billing_ops::{
+    BillingOpsAdmin, ListRequest, OperationPage, ResolveRequest,
+};
+use litellm_app::admin::failure::{AdminFailure, FieldError};
+use litellm_app::billing::{
+    HeartbeatWorkerCheck, ManualResolution, Pricing, WorkerCheck, settle_item_for_end,
+};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::billing::CallEnd;
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::catalog::CatalogEntry;
-use litellm_domain::ids::{DeploymentId, InstanceId, OperationId, UserId};
+use litellm_domain::ids::{DeploymentId, InstanceId, OperationId, OrgId, UserId};
 use litellm_domain::limits::ScopeKind;
 use litellm_domain::usage::Usage;
 use litellm_infra_postgres::billing::PgBillingRepo;
@@ -22,7 +27,9 @@ use litellm_infra_postgres::billing_ops::PgBillingOpsRepo;
 use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::instances::PgInstanceRegistry;
-use litellm_ports::billing::BillingRepo;
+use litellm_ports::billing::{BillingError, BillingRepo};
+use litellm_ports::billing_ops::WorkerFacts;
+use litellm_ports::ops::RegistryError;
 use litellm_ports::tenancy::Actor;
 use litellm_util::redaction::SecretRedactor;
 use serde_json::{Value, json};
@@ -40,9 +47,12 @@ fn admin(l: &Ledger) -> Admin {
         PgIdempotencyRepo::new(&l.pools),
         UlidGen,
         SecretRedactor::new(16).unwrap(),
+        // The production defaults: `heartbeat.ttl` 60 s for liveness, `billing.lease_ttl` 600 s
+        // for the wait after a take-over (ruling 211).
         Arc::new(HeartbeatWorkerCheck::new(
             PgInstanceRegistry::new(&l.pools),
             litellm_app::SystemClock,
+            Duration::from_secs(60),
             Duration::from_secs(600),
         )),
     )
@@ -87,7 +97,7 @@ async fn operation_held_by(l: &Ledger, settle: bool, owner: InstanceId) -> Opera
     let mut batch = l.batch(vec![l.budget(ScopeKind::Team, monthly("10.00"))], "0.50");
     batch.ops[0].deployment = Some(deployment);
     let op = l.repo.admit(batch).await.unwrap().ops[0].clone();
-    let lease = l.repo.dispatch(&[op.id], owner).await.unwrap().lease;
+    let lease = l.repo.dispatch(&[op.id], owner, &[]).await.unwrap().lease;
     if settle {
         let entry = gpt4o();
         let item = settle_item_for_end(
@@ -189,9 +199,11 @@ async fn resolve_of_a_non_uncertain_operation_is_409() {
             .resolve(&actor, &dispatched.to_string(), req, "k1", &raw)
             .await
             .unwrap_err();
-        assert!(
-            matches!(refused, AdminFailure::StateConflict { .. }),
-            "{refused:?}"
+        assert_eq!(
+            refused,
+            AdminFailure::StateConflict {
+                reason: "the operation is not uncertain",
+            }
         );
         assert_eq!(l.state(dispatched).await, "dispatched");
         // An operation that is already resolved is not uncertain any more either.
@@ -205,9 +217,11 @@ async fn resolve_of_a_non_uncertain_operation_is_409() {
             .resolve(&actor, &op.to_string(), req, "k3", &raw)
             .await
             .unwrap_err();
-        assert!(
-            matches!(again, AdminFailure::StateConflict { .. }),
-            "{again:?}"
+        assert_eq!(
+            again,
+            AdminFailure::StateConflict {
+                reason: "the operation is not uncertain",
+            }
         );
     })
     .await;
@@ -511,7 +525,8 @@ async fn an_uncertain_operation_whose_worker_is_still_alive_is_not_resolved() {
             matches!(refused, AdminFailure::StateConflict { .. }),
             "a live owner that never lost the lease: {refused:?}"
         );
-        // Taken over, but not yet one full lease TTL (600 s) ago.
+        // Taken over longer ago than the heartbeat TTL (60 s), but not yet one full lease TTL
+        // (600 s) ago: the worker may still settle on its lease.
         took_over(&l, op, owner, 5).await;
         let refused = resolve_zero(&ops, &actor, op, "k2").await.unwrap_err();
         assert!(
@@ -560,6 +575,107 @@ async fn an_uncertain_operation_is_resolved_once_its_worker_is_gone() {
     .await;
 }
 
+/// Stamps a write of the taken-over generation `minutes_ago` on `op`, as the generation fence does
+/// when that holder still renews or settles (ruling 211).
+async fn stale_write(l: &Ledger, op: OperationId, minutes_ago: i32) {
+    sqlx::query!(
+        "UPDATE billing_operations
+            SET last_stale_write_at = now() - $2::int * interval '1 minute'
+          WHERE id = $1",
+        to_uuid(op.ulid()),
+        minutes_ago
+    )
+    .execute(&l.pool)
+    .await
+    .unwrap();
+}
+
+/// Ruling 211 (audit B7): a write of the taken-over generation seen within one lease TTL (600 s)
+/// keeps the operation from a manual resolution even when its owner has no heartbeat and the
+/// take-over is older than one lease TTL; once that write is a full lease TTL old it resolves.
+#[tokio::test]
+async fn a_stale_generation_write_within_one_lease_ttl_refuses_the_resolution() {
+    bounded(async {
+        let l = Ledger::open("billing_ops_stale_write", 2).await;
+        let ops = admin(&l);
+        let actor = billing_admin(&l);
+        // The owner has no live heartbeat and its lease was taken over 20 minutes ago.
+        let owner = InstanceId::new(Ulid::new());
+        let op = operation_held_by(&l, true, owner).await;
+        took_over(&l, op, owner, 20).await;
+        stale_write(&l, op, 9).await;
+        let refused = resolve_zero(&ops, &actor, op, "k1").await.unwrap_err();
+        assert_eq!(
+            refused,
+            AdminFailure::StateConflict {
+                reason: "the worker that held the operation may still be running",
+            }
+        );
+        assert_eq!(l.state(op).await, "uncertain", "nothing was written");
+        let generation = sqlx::query_scalar!(
+            "SELECT lease_generation FROM billing_operations WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(generation, 1, "the lease was not taken over by the refusal");
+
+        stale_write(&l, op, 11).await;
+        resolve_zero(&ops, &actor, op, "k2").await.unwrap();
+        assert_eq!(l.state(op).await, "settled");
+    })
+    .await;
+}
+
+/// Ruling 211 (audit B6): the worker check and the take-over are two statements. A write of the
+/// old generation that lands between them makes the take-over refuse under the operation's lock,
+/// with nothing written; the facts read again (and proving the worker gone) take it over.
+#[tokio::test]
+async fn a_take_over_refuses_worker_facts_that_changed_after_the_check() {
+    bounded(async {
+        let l = Ledger::open("billing_ops_facts_changed", 2).await;
+        let owner = InstanceId::new(Ulid::new());
+        let op = operation_held_by(&l, true, owner).await;
+        took_over(&l, op, owner, 20).await;
+        let judged = l.worker_facts(op).await;
+        // A late write of the old worker after the check (old enough not to refuse on its own).
+        stale_write(&l, op, 11).await;
+        let resolution = ManualResolution::new(l.repo.clone(), InstanceId::new(Ulid::new()));
+        assert_eq!(
+            resolution
+                .prepare(&billing_admin(&l).subject, op, &judged)
+                .await
+                .unwrap_err(),
+            BillingError::WorkerFactsChanged
+        );
+        assert_eq!(
+            l.repo
+                .take_over(op, InstanceId::new(Ulid::new()), &judged)
+                .await
+                .unwrap_err(),
+            BillingError::WorkerFactsChanged
+        );
+        assert_eq!(l.state(op).await, "uncertain");
+        let generation = sqlx::query_scalar!(
+            "SELECT lease_generation FROM billing_operations WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(generation, 1, "the refused take-overs wrote nothing");
+
+        let lease = l
+            .repo
+            .take_over(op, InstanceId::new(Ulid::new()), &l.worker_facts(op).await)
+            .await
+            .unwrap();
+        assert_eq!(lease.generation, 2);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_first_take_over_of_a_lease_keeps_the_previous_owner_and_the_time() {
     bounded(async {
@@ -583,14 +699,20 @@ async fn the_first_take_over_of_a_lease_keeps_the_previous_owner_and_the_time() 
         assert!(before.taken_over_from.is_none() && before.taken_over_at.is_none());
 
         let recovery = InstanceId::new(Ulid::new());
-        l.repo.take_over(op, recovery).await.unwrap();
+        l.repo
+            .take_over(op, recovery, &l.worker_facts(op).await)
+            .await
+            .unwrap();
         let first = facts(op).await;
         assert_eq!(first.lease_owner, Some(to_uuid(recovery.ulid())));
         assert_eq!(first.taken_over_from, Some(to_uuid(worker.ulid())));
         assert!(first.taken_over_at.is_some());
 
         let resolver = InstanceId::new(Ulid::new());
-        l.repo.take_over(op, resolver).await.unwrap();
+        l.repo
+            .take_over(op, resolver, &l.worker_facts(op).await)
+            .await
+            .unwrap();
         let second = facts(op).await;
         assert_eq!(second.lease_owner, Some(to_uuid(resolver.ulid())));
         assert_eq!(
@@ -604,6 +726,175 @@ async fn the_first_take_over_of_a_lease_keeps_the_previous_owner_and_the_time() 
             .unwrap()
             .unwrap();
         assert_eq!(worker_facts.owner, Some(worker));
+    })
+    .await;
+}
+
+/// A window of whole UTC days around `op`'s event day, for the list.
+async fn window_around(ops: &Admin, actor: &Actor, op: OperationId) -> ListRequest {
+    let seen = ops.get(actor, &op.to_string()).await.unwrap();
+    let day: jiff::civil::Date = seen.event_at[..10].parse().unwrap();
+    ListRequest {
+        state: None,
+        org_id: None,
+        request_id: None,
+        from: Some(day.yesterday().unwrap().to_string()),
+        to: Some(day.tomorrow().unwrap().tomorrow().unwrap().to_string()),
+        cursor: None,
+        limit: None,
+    }
+}
+
+fn ids(page: &OperationPage) -> Vec<OperationId> {
+    page.items.iter().map(|item| item.id).collect()
+}
+
+#[tokio::test]
+async fn the_operation_list_pages_by_cursor_and_filters_by_organization_and_request() {
+    bounded(async {
+        let l = Ledger::open("billing_ops_list_filters", 2).await;
+        let ops = admin(&l);
+        let actor = billing_admin(&l);
+        let mut both = [operation(&l, false).await, operation(&l, false).await];
+        both.sort();
+        let window = window_around(&ops, &actor, both[0]).await;
+        let first = ops
+            .list(
+                &actor,
+                ListRequest {
+                    limit: Some(1),
+                    ..window.clone()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&first), [both[0]]);
+        assert_eq!(first.next_cursor, Some(both[0].to_string()));
+        let second = ops
+            .list(
+                &actor,
+                ListRequest {
+                    limit: Some(1),
+                    cursor: first.next_cursor.clone(),
+                    ..window.clone()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&second), [both[1]]);
+        assert_eq!(second.next_cursor, None);
+
+        let in_org = |org: OrgId| ListRequest {
+            org_id: Some(org.to_string()),
+            ..window.clone()
+        };
+        let own = ops
+            .list(&actor, in_org(OrgId::new(l.tenant.org)))
+            .await
+            .unwrap();
+        assert_eq!(ids(&own), both);
+        let elsewhere = ops
+            .list(&actor, in_org(OrgId::new(Ulid::new())))
+            .await
+            .unwrap();
+        assert!(elsewhere.items.is_empty());
+
+        let request = first.items[0].request_id.clone();
+        let of_request = ops
+            .list(
+                &actor,
+                ListRequest {
+                    request_id: Some(request),
+                    ..window.clone()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&of_request), [both[0]]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_malformed_list_filter_or_cursor_is_refused() {
+    bounded(async {
+        let l = Ledger::open("billing_ops_list_malformed", 2).await;
+        let ops = admin(&l);
+        let actor = billing_admin(&l);
+        let op = operation(&l, false).await;
+        let window = window_around(&ops, &actor, op).await;
+        let field = |path: &str, reason: &str| AdminFailure::Validation {
+            fields: vec![FieldError {
+                path: path.to_owned(),
+                reason: reason.to_owned(),
+            }],
+        };
+        assert_eq!(
+            ops.list(
+                &actor,
+                ListRequest {
+                    org_id: Some("acme".to_owned()),
+                    ..window.clone()
+                }
+            )
+            .await,
+            Err(field("org_id", "is not an organization id"))
+        );
+        assert_eq!(
+            ops.list(
+                &actor,
+                ListRequest {
+                    request_id: Some(op.to_string()),
+                    ..window.clone()
+                }
+            )
+            .await,
+            Err(field("request_id", "is not a request id"))
+        );
+        assert_eq!(
+            ops.list(
+                &actor,
+                ListRequest {
+                    cursor: Some("not-a-cursor".to_owned()),
+                    ..window.clone()
+                }
+            )
+            .await,
+            Err(AdminFailure::InvalidRequest {
+                reason: "`cursor` is not valid".to_owned(),
+            })
+        );
+    })
+    .await;
+}
+
+/// The heartbeats that prove a worker gone cannot be read.
+struct UnreadableHeartbeats;
+
+impl WorkerCheck for UnreadableHeartbeats {
+    fn is_gone(&self, _facts: WorkerFacts) -> BoxFuture<'_, Result<bool, RegistryError>> {
+        Box::pin(async { Err(RegistryError::Db("heartbeats unreadable".to_owned())) })
+    }
+}
+
+#[tokio::test]
+async fn an_uncertain_operation_whose_worker_cannot_be_checked_is_not_resolved() {
+    bounded(async {
+        let l = Ledger::open("billing_ops_worker_unknown", 2).await;
+        let ops = BillingOpsAdmin::new(
+            PgBillingOpsRepo::new(&l.pools),
+            ManualResolution::new(l.repo.clone(), InstanceId::new(Ulid::new())),
+            PgIdempotencyRepo::new(&l.pools),
+            UlidGen,
+            SecretRedactor::new(16).unwrap(),
+            Arc::new(UnreadableHeartbeats),
+        );
+        let op = operation(&l, true).await;
+        assert_eq!(
+            resolve_zero(&ops, &billing_admin(&l), op, "k1").await,
+            Err(AdminFailure::Persistence)
+        );
+        assert_eq!(l.state(op).await, "uncertain", "nothing was written");
     })
     .await;
 }

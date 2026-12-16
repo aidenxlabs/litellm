@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::identity::provider::{
-    ProviderConfig, ProviderKind, ProviderScope, SamlConfig, validate_config,
+    ConfigError, ProviderConfig, ProviderKind, ProviderScope, SamlConfig, validate_config,
 };
 use litellm_domain::ids::IdentityProviderId;
 use litellm_infra_identity::saml::guard::{
@@ -809,7 +809,13 @@ fn a_config_cannot_add_sha1_to_the_allowed_signature_algorithms() {
         "sp_entity_id": SP_ENTITY,
         "allowed_signature_algorithms": [RSA_SHA1],
     });
-    assert!(validate_config(ProviderKind::Saml, ProviderScope::Platform, &json).is_err());
+    assert_eq!(
+        validate_config(ProviderKind::Saml, ProviderScope::Platform, &json).err(),
+        Some(ConfigError::Invalid {
+            field: "allowed_signature_algorithms",
+            reason: "not_allowed",
+        })
+    );
 }
 
 #[test]
@@ -1447,8 +1453,8 @@ fn authn_request_signature_covers_the_query_and_verifies_with_the_sp_certificate
         .unwrap()
         .to_spki_der()
         .unwrap();
-    let public = rsa::RsaPublicKey::from_public_key_der(&spki).unwrap();
-    let verifier = rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(public);
+    let public = rsa::PublicKey::from_public_key_der(&spki).unwrap();
+    let verifier = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(public);
     let sig = rsa::pkcs1v15::Signature::try_from(signature.as_slice()).unwrap();
     assert!(verifier.verify(signed_part.as_bytes(), &sig).is_ok());
     let tampered = signed_part.replace("RelayState=", "RelayState=x");
@@ -1921,8 +1927,8 @@ fn every_signed_authn_request_verifies_with_the_sp_certificate() {
         .unwrap()
         .to_spki_der()
         .unwrap();
-    let verifier = rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(
-        rsa::RsaPublicKey::from_public_key_der(&spki).unwrap(),
+    let verifier = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(
+        rsa::PublicKey::from_public_key_der(&spki).unwrap(),
     );
     for _ in 0..2 {
         let (_, url) = BergshamraSamlVerifier::new()

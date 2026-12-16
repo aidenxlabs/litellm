@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "cidrs?",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": "Expression"
       },
       {
         "ordinal": 1,
         "name": "routes?",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_routes"
+          }
+        }
       }
     ],
     "parameters": {

@@ -62,6 +62,8 @@ groups:
         expr: vector(5)
       - record: litellm:slo:threshold:config_listen_reconnects
         expr: vector(3)
+      - record: litellm:slo:threshold:config_entries_isolated
+        expr: vector(0)
       - record: litellm:slo:threshold:job_stale_seconds
         expr: vector(172800)
       - record: litellm:slo:threshold:job_failures
@@ -385,6 +387,20 @@ groups:
           runbook: >-
             Check the network path to PostgreSQL and any connection pooler between them, since a
             pooler in transaction mode cannot carry LISTEN.
+      - alert: LitellmConfigEntryIsolated
+        expr: |
+          sum by (kind) (increase(litellm_config_entry_isolated_total[15m]))
+            > on() group_left() litellm:slo:threshold:config_entries_isolated
+        for: *for_instant
+        labels:
+          severity: ticket
+          slo: config
+        annotations:
+          summary: A configuration entry does not decode and is left out of the snapshot.
+          runbook: >-
+            Find the ERROR log line config_entry_isolated for the kind: it names the table and id.
+            Fix or delete the entry through the admin API. An isolated model group answers 503
+            under its name, an isolated deployment or MCP server is not used.
 
   - name: litellm_slo_jobs
     rules:

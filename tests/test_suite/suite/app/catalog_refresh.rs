@@ -199,8 +199,8 @@ async fn wait_for_catalog(handle: &SnapshotHandle, sha256: &str) {
 }
 
 #[test]
-#[serial_test::serial(pg_heavy)]
 fn retry_policy_defaults_match_reference() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let policy = RetryPolicy::default();
     assert_eq!(policy.max_attempts, 3);
     assert_eq!(policy.timeout, Duration::from_secs(5));
@@ -211,8 +211,8 @@ fn retry_policy_defaults_match_reference() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn transient_failures_are_retried_up_to_max_attempts() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = Server::start(EMBEDDED_PRICE_CATALOG, 2).await.unwrap();
         let fetched = remote(&server, |_| {}).fetch().await.unwrap();
@@ -231,8 +231,8 @@ async fn transient_failures_are_retried_up_to_max_attempts() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn refresh_activates_new_version_and_bumps_global_revision() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_activates").await;
         let changed = catalog_with_changed_price().unwrap();
@@ -287,8 +287,8 @@ async fn refresh_activates_new_version_and_bumps_global_revision() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn identical_content_is_no_change() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_identical").await;
         let server = Server::start(EMBEDDED_PRICE_CATALOG, 0).await.unwrap();
@@ -306,8 +306,8 @@ async fn identical_content_is_no_change() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn integrity_failure_keeps_last_good() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_integrity").await;
         let server = Server::start(&catalog_truncated_to_40().unwrap(), 0)
@@ -363,8 +363,8 @@ async fn integrity_failure_keeps_last_good() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn expected_sha256_mismatch_is_rejected() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = Server::start(EMBEDDED_PRICE_CATALOG, 0).await.unwrap();
         let actual = content_sha256(EMBEDDED_PRICE_CATALOG);
@@ -390,8 +390,8 @@ async fn expected_sha256_mismatch_is_rejected() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn oversized_document_is_rejected() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = Server::start(EMBEDDED_PRICE_CATALOG, 0).await.unwrap();
         let source = remote(&server, |cfg| cfg.max_bytes = 1024);
@@ -416,8 +416,8 @@ async fn oversized_document_is_rejected() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn pinned_commit_must_match_url() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let other = "fedcba9876543210fedcba9876543210fedcba98";
     let github = |commit: &str| -> url::Url {
@@ -479,8 +479,8 @@ async fn pinned_commit_must_match_url() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn refresh_is_fenced() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_fenced").await;
         let stale = e.lease().await;
@@ -516,10 +516,10 @@ async fn refresh_is_fenced() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn official_source_is_reachable_and_valid() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let test = "app::catalog_refresh::official_source_is_reachable_and_valid";
-    if live::require(test, &["LITELLM_TEST_NETWORK"])
+    if live::require(test, &[litellm_test_suite::live::NETWORK])
         .unwrap()
         .is_none()
     {
@@ -541,8 +541,8 @@ async fn official_source_is_reachable_and_valid() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn urls_carrying_secrets_are_rejected() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     for bad in [
         "https://mirror.example.com/c.json?token=s3cr3t-token",
         "https://mirror.example.com/c.json#s3cr3t-token",
@@ -560,8 +560,8 @@ async fn urls_carrying_secrets_are_rejected() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn not_found_is_not_retried() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = Server::start_with(b"", 0, StatusCode::NOT_FOUND, false)
             .await
@@ -574,8 +574,8 @@ async fn not_found_is_not_retried() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn inactive_version_is_reused_by_hash() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_reuse").await;
         let changed = catalog_with_changed_price().unwrap();
@@ -600,8 +600,8 @@ async fn inactive_version_is_reused_by_hash() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn repeated_activation_of_the_same_document_changes_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_twice").await;
         let lease = e.lease().await;
@@ -631,8 +631,8 @@ async fn repeated_activation_of_the_same_document_changes_nothing() {
 /// activation is fenced (the run ends fenced), and a store unreachable while PostgreSQL is closed
 /// fails the run.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn store_failures_keep_the_active_version() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("refresh_store_failures").await;
         let changed = catalog_with_changed_price().unwrap();

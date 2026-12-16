@@ -701,3 +701,38 @@ fn variation_selectors_and_joiners_cannot_split_a_secret() {
         assert_eq!(&text[findings[0].range.clone()], variant);
     }
 }
+
+#[test]
+fn a_fence_of_two_markers_opens_no_block() {
+    assert!(fenced_blocks("``python\nprint(1)\n``").is_empty());
+    assert!(!contains_language(
+        "``python\nprint(1)\n``",
+        &["python"],
+        0.0
+    ));
+}
+
+#[test]
+fn a_private_key_header_inside_an_open_block_belongs_to_that_block() {
+    let text = "-----BEGIN PRIVATE KEY-----\nMIIB\n-----BEGIN RSA PRIVATE KEY-----\nMIIC\n-----END PRIVATE KEY-----";
+    assert_eq!(
+        scan(text),
+        vec![Finding {
+            kind: SecretKind::PrivateKey,
+            range: 0..text.len(),
+        }]
+    );
+}
+
+#[test]
+fn hangul_compatibility_and_supplementary_ideographs_are_not_word_characters() {
+    let m = matcher(&["spam".to_owned()], MatchMode::WholeWord).unwrap();
+    for neighbour in ['\u{AC00}', '\u{FA0E}', '\u{20000}'] {
+        let text = format!("{neighbour}spam{neighbour}");
+        assert!(m.is_match(&text), "U+{:04X}", neighbour as u32);
+        let found = m.find_all(&text);
+        assert_eq!(found.len(), 1, "U+{:04X}: {found:?}", neighbour as u32);
+        assert_eq!(&text[found[0].range.clone()], "spam");
+    }
+    assert!(!m.is_match("aspama"));
+}

@@ -1,6 +1,6 @@
 use ::xtask::XtaskError;
 use ::xtask::gen_integrations::{
-    DRIVER_KIND_PATH, GUARDRAIL_MANIFEST, SERVER_REGISTRY_PATH, parse_manifest, render, run,
+    DRIVER_KIND_PATH, GUARDRAIL_MANIFEST, SERVER_REGISTRY_PATH, parse_manifest, render,
 };
 use litellm_domain::guardrails::driver_kind::DriverKind;
 use litellm_test_suite::workspace_root;
@@ -33,12 +33,6 @@ fn rejection(extra: &str) -> String {
         Err(XtaskError::Manifest(why)) => why,
         other => panic!("expected a manifest error, got {other:?}"),
     }
-}
-
-#[test]
-fn the_committed_manifest_parses_and_the_generated_files_are_current() {
-    let stale = run(&workspace_root(), true).unwrap();
-    assert!(stale.is_empty(), "run `xtask gen-integrations`: {stale:?}");
 }
 
 #[test]

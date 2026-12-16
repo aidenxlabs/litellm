@@ -364,6 +364,7 @@ fn validate_signing_key(algorithm: &SignatureAlgorithm, key: &SoftwareKey) -> Re
             }
             Ok(())
         }
+        #[cfg(feature = "ed448")]
         (SignatureAlgorithm::Ed448, SoftwareKey::Ed448 { private, .. }) => {
             if private.is_none() {
                 return Err(Error::Key("Ed448 private key required for signing".into()));
@@ -487,6 +488,7 @@ fn validate_verifying_key(algorithm: &SignatureAlgorithm, key: &SoftwareKey) -> 
             SoftwareKey::EcBrainpoolP384r1 { .. },
         ) => Ok(()),
         (SignatureAlgorithm::Ed25519, SoftwareKey::Ed25519 { .. }) => Ok(()),
+        #[cfg(feature = "ed448")]
         (SignatureAlgorithm::Ed448, SoftwareKey::Ed448 { .. }) => Ok(()),
         (SignatureAlgorithm::Hmac(_), SoftwareKey::Hmac(key_bytes)) => {
             if key_bytes.is_empty() {
@@ -643,7 +645,7 @@ fn rsa_pss_verify(
 /// Largest RSA-PSS salt that fits the key's encoded message:
 /// `emLen - hLen - 2` with `emLen = ceil((modBits - 1) / 8)` (RFC 8017 §9.1.1).
 /// Returns `None` when even a zero-length salt cannot fit.
-fn rsa_pss_max_salt_len(public_key: &rsa::RsaPublicKey, hash: HashAlgorithm) -> Option<usize> {
+fn rsa_pss_max_salt_len(public_key: &rsa::PublicKey, hash: HashAlgorithm) -> Option<usize> {
     use rsa::traits::PublicKeyParts;
     macro_rules! output_len {
         ($hasher:ty) => {
@@ -651,14 +653,14 @@ fn rsa_pss_max_salt_len(public_key: &rsa::RsaPublicKey, hash: HashAlgorithm) -> 
         };
     }
     let h_len = dispatch_hash!(hash, output_len);
-    let em_len = (public_key.n().bits() as usize)
+    let em_len = (public_key.n().bit_width() as usize)
         .saturating_sub(1)
         .div_ceil(8);
     em_len.checked_sub(h_len + 2)
 }
 
 /// Extract the RSA public key from a `SoftwareKey::Rsa`.
-fn extract_rsa_public(key: &SoftwareKey) -> Result<&rsa::RsaPublicKey> {
+fn extract_rsa_public(key: &SoftwareKey) -> Result<&rsa::PublicKey> {
     match key {
         SoftwareKey::Rsa { public, .. } => Ok(public),
         _ => Err(Error::Key("RSA key required".into())),
@@ -876,6 +878,7 @@ fn ed25519_verify(key: &SoftwareKey, data: &[u8], sig_bytes: &[u8]) -> Result<bo
 // ── Ed448 ───────────────────────────────────────────────────────────
 
 /// Pure Ed448 (RFC 8032 §5.2.6) with the empty context string; 114 bytes.
+#[cfg(feature = "ed448")]
 fn ed448_sign(key: &SoftwareKey, data: &[u8]) -> Result<Vec<u8>> {
     let SoftwareKey::Ed448 {
         private: Some(sk), ..
@@ -886,6 +889,7 @@ fn ed448_sign(key: &SoftwareKey, data: &[u8]) -> Result<Vec<u8>> {
     Ok(sk.sign_raw(data).to_bytes().to_vec())
 }
 
+#[cfg(feature = "ed448")]
 fn ed448_verify(key: &SoftwareKey, data: &[u8], sig_bytes: &[u8]) -> Result<bool> {
     let vk = match key {
         SoftwareKey::Ed448 {
@@ -905,6 +909,25 @@ fn ed448_verify(key: &SoftwareKey, data: &[u8], sig_bytes: &[u8]) -> Result<bool
     // rejects, and signature bytes stay unique for callers that key on
     // them. Inputs are public, so none of this needs to be constant-time.
     Ok(vk.verify_raw(&sig, data).is_ok())
+}
+
+/// Ed448 needs the `ed448` feature (its pre-release `ed448-goldilocks`
+/// crate is optional); without it the capability registry refuses Ed448
+/// before a signer exists, and this keeps the dispatch total.
+#[cfg(not(feature = "ed448"))]
+fn ed448_sign(_key: &SoftwareKey, _data: &[u8]) -> Result<Vec<u8>> {
+    Err(Error::unsupported(
+        Operation::Sign(SignatureAlgorithm::Ed448),
+        "Ed448 (kryptering built without the `ed448` feature)",
+    ))
+}
+
+#[cfg(not(feature = "ed448"))]
+fn ed448_verify(_key: &SoftwareKey, _data: &[u8], _sig_bytes: &[u8]) -> Result<bool> {
+    Err(Error::unsupported(
+        Operation::Verify(SignatureAlgorithm::Ed448),
+        "Ed448 (kryptering built without the `ed448` feature)",
+    ))
 }
 
 // ── HMAC ────────────────────────────────────────────────────────────
@@ -1012,7 +1035,7 @@ fn dsa_verify(
 
 #[cfg(feature = "legacy")]
 fn dsa_q_len(vk: &dsa::VerifyingKey) -> usize {
-    (vk.components().q().bits() as usize).div_ceil(8)
+    (vk.components().q().bit_width() as usize).div_ceil(8)
 }
 
 #[cfg(feature = "legacy")]
@@ -1249,7 +1272,7 @@ pub fn generate_ml_dsa(variant: crate::algorithm::MlDsaVariant) -> Result<Opaque
 
 // ── Post-quantum: SLH-DSA (FIPS 205) ───────────────────────────────
 
-#[cfg(feature = "post-quantum")]
+#[cfg(feature = "slh-dsa")]
 fn pq_slh_dsa_sign_dispatch(
     key: &SoftwareKey,
     variant: crate::algorithm::SlhDsaVariant,
@@ -1281,7 +1304,7 @@ fn pq_slh_dsa_sign_dispatch(
 ///
 /// `private_der` may be either a full PKCS#8 DER document (RustCrypto format)
 /// or just the raw key bytes (OpenSSL format, extracted by the loader).
-#[cfg(feature = "post-quantum")]
+#[cfg(feature = "slh-dsa")]
 fn pq_slh_dsa_sign<P>(private_der: &[u8], data: &[u8], context: &[u8]) -> Result<Vec<u8>>
 where
     P: slh_dsa::ParameterSet,
@@ -1293,7 +1316,7 @@ where
     Ok(sig.to_bytes().to_vec())
 }
 
-#[cfg(feature = "post-quantum")]
+#[cfg(feature = "slh-dsa")]
 fn pq_slh_dsa_verify_dispatch(
     key: &SoftwareKey,
     variant: crate::algorithm::SlhDsaVariant,
@@ -1331,7 +1354,7 @@ fn pq_slh_dsa_verify_dispatch(
 }
 
 /// Verify with SLH-DSA (FIPS 205).
-#[cfg(feature = "post-quantum")]
+#[cfg(feature = "slh-dsa")]
 fn pq_slh_dsa_verify<P>(
     public_der: &[u8],
     data: &[u8],
@@ -1349,6 +1372,36 @@ where
     Ok(vk.try_verify_with_context(data, context, &sig).is_ok())
 }
 
+/// SLH-DSA needs the `slh-dsa` feature (its `slh-dsa` crate is a release
+/// candidate); without it the capability registry refuses SLH-DSA before a
+/// signer exists, and these keep the dispatch total.
+#[cfg(all(feature = "post-quantum", not(feature = "slh-dsa")))]
+fn pq_slh_dsa_sign_dispatch(
+    _key: &SoftwareKey,
+    variant: crate::algorithm::SlhDsaVariant,
+    _data: &[u8],
+    _context: &[u8],
+) -> Result<Vec<u8>> {
+    Err(Error::unsupported(
+        Operation::Sign(SignatureAlgorithm::SlhDsa(variant)),
+        "SLH-DSA (kryptering built without the `slh-dsa` feature)",
+    ))
+}
+
+#[cfg(all(feature = "post-quantum", not(feature = "slh-dsa")))]
+fn pq_slh_dsa_verify_dispatch(
+    _key: &SoftwareKey,
+    variant: crate::algorithm::SlhDsaVariant,
+    _data: &[u8],
+    _sig_bytes: &[u8],
+    _context: &[u8],
+) -> Result<bool> {
+    Err(Error::unsupported(
+        Operation::Verify(SignatureAlgorithm::SlhDsa(variant)),
+        "SLH-DSA (kryptering built without the `slh-dsa` feature)",
+    ))
+}
+
 // ── PQ key loaders ──────────────────────────────────────────────────
 
 /// Validate ML-DSA / SLH-DSA key encodings during import: the SPKI must
@@ -1360,7 +1413,9 @@ pub(crate) fn validate_pq_import(
     private_der: Option<&[u8]>,
     public_der: &[u8],
 ) -> Result<()> {
-    use crate::algorithm::{MlDsaVariant, PqAlgorithm, SlhDsaVariant};
+    use crate::algorithm::{MlDsaVariant, PqAlgorithm};
+    #[cfg(feature = "slh-dsa")]
+    use crate::algorithm::SlhDsaVariant;
     use pkcs8::spki::DecodePublicKey;
 
     fn ml_dsa<P>(private_der: Option<&[u8]>, public_der: &[u8]) -> Result<bool>
@@ -1377,6 +1432,7 @@ pub(crate) fn validate_pq_import(
         Ok(sk.verifying_key().encode() == vk.encode())
     }
 
+    #[cfg(feature = "slh-dsa")]
     fn slh_dsa<P: slh_dsa::ParameterSet>(
         private_der: Option<&[u8]>,
         public_der: &[u8],
@@ -1410,23 +1466,36 @@ pub(crate) fn validate_pq_import(
         PqAlgorithm::MlDsa(MlDsaVariant::MlDsa87) => {
             ml_dsa::<ml_dsa::MlDsa87>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_128f) => {
             slh_dsa::<slh_dsa::Sha2_128f>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_128s) => {
             slh_dsa::<slh_dsa::Sha2_128s>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_192f) => {
             slh_dsa::<slh_dsa::Sha2_192f>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_192s) => {
             slh_dsa::<slh_dsa::Sha2_192s>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_256f) => {
             slh_dsa::<slh_dsa::Sha2_256f>(private_der, public_der)
         }
+        #[cfg(feature = "slh-dsa")]
         PqAlgorithm::SlhDsa(SlhDsaVariant::Sha2_256s) => {
             slh_dsa::<slh_dsa::Sha2_256s>(private_der, public_der)
+        }
+        #[cfg(not(feature = "slh-dsa"))]
+        PqAlgorithm::SlhDsa(_) => {
+            return Err(Error::unsupported(
+                Operation::KeyImport(crate::backend::KeyAlgorithm::PostQuantum(algorithm)),
+                "SLH-DSA (kryptering built without the `slh-dsa` feature)",
+            ))
         }
         PqAlgorithm::MlKem(_) => {
             return Err(Error::Key(format!(
@@ -1469,7 +1538,7 @@ where
 }
 
 /// Load an SLH-DSA signing key from either PKCS#8 DER or raw key bytes.
-#[cfg(feature = "post-quantum")]
+#[cfg(feature = "slh-dsa")]
 fn load_slh_dsa_signing_key<P>(private_der: &[u8]) -> Result<slh_dsa::SigningKey<P>>
 where
     P: slh_dsa::ParameterSet,
@@ -1495,7 +1564,7 @@ mod tests {
     use crate::traits::{Signer, Verifier};
 
     /// Every exposed SLH-DSA key type must retain the dependency's wiping destructor.
-    #[cfg(feature = "post-quantum")]
+    #[cfg(feature = "slh-dsa")]
     #[test]
     fn slh_dsa_signing_keys_zeroize_on_drop() {
         fn requires_wiping_drop<T: zeroize::ZeroizeOnDrop>() {
@@ -1510,7 +1579,7 @@ mod tests {
     }
 
     /// Wiping typed keys preserves signing through both raw and PKCS#8 import paths.
-    #[cfg(feature = "post-quantum")]
+    #[cfg(feature = "slh-dsa")]
     #[test]
     fn slh_dsa_raw_and_pkcs8_signatures_roundtrip() {
         use crate::algorithm::{PqAlgorithm, SlhDsaVariant};
@@ -1615,7 +1684,7 @@ mod tests {
     }
 
     fn rsa_key(bits: usize) -> SoftwareKey {
-        let private = rsa::RsaPrivateKey::new(&mut test_rng(), bits).unwrap();
+        let private = rsa::PrivateKey::new(&mut test_rng(), bits).unwrap();
         let public = private.to_public_key();
         SoftwareKey::Rsa {
             private: Some(private),
@@ -1625,16 +1694,18 @@ mod tests {
 
     /// Public-only RSA key whose modulus has exactly `bits` significant bits.
     ///
-    /// `rsa` refuses to *generate* keys below 1024 bits, but the PSS encoding
-    /// bounds are a pure function of the modulus width, so a synthetic odd
-    /// modulus `2^(bits-1) + 1` exercises them without a real key pair.
+    /// RSA defaults to a 1024-bit minimum even for public keys. Override
+    /// that limit only in this test fixture: PSS encoding bounds are a pure
+    /// function of the modulus width, so the synthetic odd modulus
+    /// `2^(bits-1) + 1` exercises them without a real key pair.
     fn rsa_public_with_bits(bits: usize) -> SoftwareKey {
         let mut modulus = vec![0u8; bits.div_ceil(8)];
         modulus[0] = 1 << ((bits - 1) % 8);
         *modulus.last_mut().unwrap() |= 1;
-        let public = rsa::RsaPublicKey::new(
+        let public = rsa::PublicKey::new_with_size_limits(
             rsa::BoxedUint::from_be_slice_vartime(&modulus),
             rsa::BoxedUint::from(65_537u32),
+            bits..=bits,
         )
         .unwrap();
         SoftwareKey::Rsa {
@@ -2000,15 +2071,23 @@ mod tests {
     }
 
     // RFC 8032 §7.4 Ed448 test vectors.
+    #[cfg(feature = "ed448")]
     const ED448_BLANK_SEED: &str = "6c82a562cb808d10d632be89c8513ebf6c929f34ddfa8c9f63c9960ef6e348a3528c8a3fcc2f044e39a3fc5b94492f8f032e7549a20098f95b";
+    #[cfg(feature = "ed448")]
     const ED448_BLANK_PUBLIC: &str = "5fd7449b59b461fd2ce787ec616ad46a1da1342485a70e1f8a0ea75d80e96778edf124769b46c7061bd6783df1e50f6cd1fa1abeafe8256180";
+    #[cfg(feature = "ed448")]
     const ED448_BLANK_SIG: &str = "533a37f6bbe457251f023c0d88f976ae2dfb504a843e34d2074fd823d41a591f2b233f034f628281f2fd7a22ddd47d7828c59bd0a21bfd3980ff0d2028d4b18a9df63e006c5d1c2d345b925d8dc00b4104852db99ac5c7cdda8530a113a0f4dbb61149f05a7363268c71d95808ff2e652600";
+    #[cfg(feature = "ed448")]
     const ED448_ONE_SEED: &str = "c4eab05d357007c632f3dbb48489924d552b08fe0c353a0d4a1f00acda2c463afbea67c5e8d2877c5e3bc397a659949ef8021e954e0a12274e";
+    #[cfg(feature = "ed448")]
     const ED448_ONE_PUBLIC: &str = "43ba28f430cdff456ae531545f7ecd0ac834a55d9358c0372bfa0c6c6798c0866aea01eb00742802b8438ea4cb82169c235160627b4c3a9480";
+    #[cfg(feature = "ed448")]
     const ED448_ONE_SIG: &str = "26b8f91727bd62897af15e41eb43c377efb9c610d48f2335cb0bd0087810f4352541b143c4b981b7e18f62de8ccdf633fc1bf037ab7cd779805e0dbcc0aae1cbcee1afb2e027df36bc04dcecbf154336c19f0af7e0a6472905e799f1953d2a0ff3348ab21aa4adafd1d234441cf807c03a00";
     /// Same key and message as `ED448_ONE_SIG`, but signed with context "foo".
+    #[cfg(feature = "ed448")]
     const ED448_ONE_CTX_FOO_SIG: &str = "d4f8f6131770dd46f40867d6fd5d5055de43541f8c5e35abbcd001b32a89f7d2151f7647f11d8ca2ae279fb842d607217fce6e042f6815ea000c85741de5c8da1144a6a1aba7f96de42505d7a7298524fda538fccbbb754f578c1cad10d54d0d5428407e85dcbc98a49155c13764e66c3c00";
 
+    #[cfg(feature = "ed448")]
     fn ed448_keys(seed_hex: &str, public_hex: &str) -> (SoftwareKey, SoftwareKey) {
         let seed = hex::decode(seed_hex).unwrap();
         let sk = ed448_goldilocks::SigningKey::try_from(seed.as_slice()).unwrap();
@@ -2028,6 +2107,7 @@ mod tests {
 
     /// Invariant: pure Ed448 signing is deterministic and byte-identical to
     /// the RFC 8032 §7.4 vectors; both key shapes verify them.
+    #[cfg(feature = "ed448")]
     #[test]
     fn ed448_matches_rfc8032_vectors() {
         for (seed, public, message, expected) in [
@@ -2056,6 +2136,7 @@ mod tests {
     /// Invariant: the context string is fixed to "" (RFC 8410 / JOSE), so a
     /// signature made with a non-empty context does not verify, and callers
     /// cannot supply one through the post-quantum context path.
+    #[cfg(feature = "ed448")]
     #[test]
     fn ed448_is_pure_with_empty_context_only() {
         let (private, public) = ed448_keys(ED448_ONE_SEED, ED448_ONE_PUBLIC);
@@ -2070,6 +2151,7 @@ mod tests {
 
     /// Invariant: malformed signature lengths are errors (not `false`), and
     /// keys of another family are rejected at construction.
+    #[cfg(feature = "ed448")]
     #[test]
     fn ed448_rejects_malformed_signatures_and_foreign_keys() {
         let (_, public) = ed448_keys(ED448_BLANK_SEED, ED448_BLANK_PUBLIC);

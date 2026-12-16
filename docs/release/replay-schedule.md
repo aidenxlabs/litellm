@@ -43,7 +43,7 @@ The 10 minute quiet margins sit inside these bounds: a batch with `t1` at the la
 
 Steps outside the replay formulas, with the same `D_cut` (from the ops-evidence calendar of 2026-12-05, aligned with `D_cut` = 2027-01-29):
 - 2026-12-31, the parity freeze: the last triage of upstream capabilities is written into appendix A; nothing new enters the gate after this day (design 13, ruling 58).
-- The strict release run (`S` above) is planned for 2027-01-28, one day before `D_cut`, so that a failed gate postpones the cut-over instead of shortening it: `xtask release-gate --profile cutover --rc-report <file> --runs <dir>...` exits 0, report under `docs/release/rc/<date>/` (adr_050 decisions 5 and 6). With that `S`, nightly rc runs count from 2027-01-25 for the 72-hour families and from 2027-01-21 for the 7-day asynchronous families (plan D12). If the run moves, these two dates move with it.
+- The strict release run (`S` above) is planned for 2027-01-28, one day before `D_cut`, so that a failed gate postpones the cut-over instead of shortening it: `xtask release-gate --profile cutover --out dist/release --images <tar>... --rehearsal-run <dir> --rc-report <file> --runs <dir>...` exits 0, report under `docs/release/rc/<date>/` (adr_050 decisions 5 and 6). With that `S`, nightly rc runs count from 2027-01-25 for the 72-hour families and from 2027-01-21 for the 7-day asynchronous families (plan D12). If the run moves, these two dates move with it.
 - Import, scan and review of every batch (`replay-import`, `replay-scan`, manifest reconciliation) are done before the strict release run.
 - The release candidate source tip (the last commit that changes a source path) is fixed before the benchmark, the drills and the rehearsal; a later source change makes every bench verdict, drill record and rehearsal record stale (adr_050 decision 4).
 - By 2027-01-27: the benchmark verdict (G1 to G9, three runs each), the three drills of `docs/parity/required_drills.toml` and the staging rehearsal are recorded on the release candidate tip and committed (`docs/release/drills/README.md`, `docs/release/rehearsal-procedure.md`).
@@ -64,6 +64,6 @@ The command is in the tree (`xtask/src/replay_gate/`, P12 Task 26). With `--as-o
 
 ## Execution
 
-The batch procedure is the one in `tests/test_suite/fixtures/replay/README.md`, which P3 Task 33 creates and this plan does not repeat. In short, a batch runs with `LITELLM_TEST_MODE=record`, is imported with `xtask replay-import`, passes `xtask replay-scan`, and gets its reconciliation record in `manifest.toml`. Accounts with a discount or a non-USD currency are reconciled as adr_010 section 5 says, by recording the price page and the date it was checked.
+The batch procedure is the one in `tests/test_suite/fixtures/replay/README.md`, which P3 Task 33 creates and this plan does not repeat. In short, a batch runs with `mode = "record"` in `tests/test_suite/test-env.toml`, is imported with `xtask replay-import`, passes `xtask replay-scan`, and gets its reconciliation record in `manifest.toml`. Accounts with a discount or a non-USD currency are reconciled as adr_010 section 5 says, by recording the price page and the date it was checked.
 
 A provider whose credentials or usage export are not available keeps its cell missing in the replay gate, and that blocks the cut-over. Nothing is skipped silently.

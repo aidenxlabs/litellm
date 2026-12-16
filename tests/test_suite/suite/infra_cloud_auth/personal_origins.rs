@@ -8,7 +8,7 @@ use litellm_infra_cloud_auth::device_flow::{
     COPILOT_TOKEN_URL, PersonalConnector, PersonalOrigins, PersonalSettings, UnpinnedEndpoint,
 };
 use litellm_infra_cloud_auth::token_http::TokenEgress;
-use litellm_infra_http::Egress;
+use litellm_infra_http::TargetScope;
 use litellm_ports::provider_connections::{ExchangeError, FlowError};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_util::secret::SecretValue;
@@ -30,7 +30,7 @@ fn origins(enterprise: &[&str]) -> PersonalOrigins {
 
 fn connector() -> PersonalConnector {
     PersonalConnector::new(
-        TokenEgress::new(clients(), loopback(), Egress::Direct),
+        TokenEgress::new(clients(), TargetScope::Platform(loopback())),
         origins(&["acme.ghe.com"]),
     )
 }

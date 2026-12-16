@@ -29,7 +29,7 @@ use litellm_ports::provider::{
     PriceLookup, ProviderId, ResolvedCredentials, StreamItem, UpstreamError,
 };
 use litellm_protocol::{chat, messages};
-use litellm_test_suite::live::{self, TestMode};
+use litellm_test_suite::live;
 use litellm_test_suite::replay::{
     Expect, ExpectedHeaders, Observed, ReplayUpstream, Sample, StreamEvent, compare,
 };
@@ -47,8 +47,7 @@ const API_BASE: &str = "https://api.anthropic.com";
 const KEY_VAR: &str = "LITELLM_TEST_ANTHROPIC_API_KEY";
 const MODEL_VAR: &str = "LITELLM_TEST_ANTHROPIC_MODEL";
 const THINKING_MODEL_VAR: &str = "LITELLM_TEST_ANTHROPIC_THINKING_MODEL";
-const NETWORK_VAR: &str = "LITELLM_TEST_NETWORK";
-const NO_OPPORTUNISTIC_SAMPLE: &str = "no opportunistic sample (adr_010 §2)";
+const NETWORK_VAR: &str = litellm_test_suite::live::NETWORK;
 
 #[derive(Debug, Clone, Copy)]
 enum Family {
@@ -185,6 +184,7 @@ async fn drive(
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -433,13 +433,7 @@ async fn overload_before_commit_retried() {
         })
         .collect::<Vec<_>>();
     if found.is_empty() {
-        live::evaluate(
-            TestMode::Local,
-            TEST,
-            &[NO_OPPORTUNISTIC_SAMPLE],
-            live::skip_log().unwrap(),
-        )
-        .unwrap();
+        live::skip_opportunistic(TEST, live::skip_log().unwrap()).unwrap();
         return;
     }
     for dir in found {

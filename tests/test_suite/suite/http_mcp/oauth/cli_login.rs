@@ -110,6 +110,11 @@ async fn device_login_over_http_is_polled_pending_approved_then_redeemed_once() 
     let user_code = started.body["user_code"].as_str().unwrap().to_owned();
     assert_eq!(user_code.len(), 9);
     assert!(started.body["verification_uri"].as_str().is_some());
+    assert!(
+        started.body.get("verification_uri_complete").is_none(),
+        "the code-filled link is omitted unless configured: {}",
+        started.body
+    );
     assert!(started.body["interval"].as_u64().unwrap() > 0);
 
     let too_fast = poll(&app, &client, &device_code).await;

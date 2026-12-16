@@ -26,10 +26,13 @@ use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use zeroize::Zeroizing;
 
 use super::McpPrincipal;
-use super::call::{CallSource, McpCallError, ToolCallOutcome, ToolCallRequest};
+use super::call::{
+    ArgumentError, CallSource, McpCallError, ToolCallOutcome, ToolCallRequest, check_arguments,
+};
 use super::catalog::{CatalogError, CatalogTool};
 use crate::admission::AdmissionFailure;
 use crate::config::SnapshotHandle;
@@ -45,8 +48,6 @@ pub const PROXY_CALL_TOOL: &str = "call_tool";
 pub const AGENT_SEARCH_TOOL: &str = "mcp_agent_search";
 pub const SKILL_SEARCH_TOOL: &str = "mcp_skill_search";
 
-const MAX_ARGUMENT_DEPTH: usize = 16;
-const MAX_ARGUMENT_NODES: usize = 10_000;
 const MAX_QUERY_LEN: usize = 512;
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 50;
@@ -55,53 +56,6 @@ const DEFAULT_REGISTRY_TOP_K: usize = 5;
 const MAX_CATALOG_PAGES: usize = 64;
 const MAX_CATALOG_TOOLS: usize = 5_000;
 const PROXY_ID_BYTES: usize = 12;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ArgumentError {
-    #[error("the arguments are nested deeper than {MAX_ARGUMENT_DEPTH} levels")]
-    TooDeep,
-    #[error("the arguments hold more than {MAX_ARGUMENT_NODES} values")]
-    TooManyNodes,
-    #[error("the arguments do not match the tool schema")]
-    SchemaMismatch,
-}
-
-/// Depth and node count of `value`, walked without recursion so a hostile document cannot
-/// exhaust the stack.
-pub fn check_argument_limits(value: &Value) -> Result<(), ArgumentError> {
-    let mut stack: Vec<(&Value, usize)> = vec![(value, 1)];
-    let mut nodes = 0usize;
-    while let Some((current, depth)) = stack.pop() {
-        nodes += 1;
-        if nodes > MAX_ARGUMENT_NODES {
-            return Err(ArgumentError::TooManyNodes);
-        }
-        if depth > MAX_ARGUMENT_DEPTH {
-            return Err(ArgumentError::TooDeep);
-        }
-        match current {
-            Value::Array(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
-            Value::Object(map) => stack.extend(map.values().map(|item| (item, depth + 1))),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// Limits first, then the tool's JSON Schema. A schema that cannot be compiled refuses the call.
-pub fn validate_arguments(
-    schema: &Value,
-    arguments: &Map<String, Value>,
-) -> Result<(), ArgumentError> {
-    let document = Value::Object(arguments.clone());
-    check_argument_limits(&document)?;
-    let valid = jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(&document));
-    if valid {
-        Ok(())
-    } else {
-        Err(ArgumentError::SchemaMismatch)
-    }
-}
 
 /// The principal layers decide with `Off` and `On`; `Inherit` takes the setting's default.
 pub fn tool_search_enabled(state: TriState, default_on: bool) -> bool {
@@ -313,6 +267,19 @@ pub enum FeatureError {
     Store,
 }
 
+impl FeatureError {
+    /// The subscription store or the upstream failed with `cause`: logged once (ruling 146 C1),
+    /// answered as [`FeatureError::Store`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> FeatureError {
+        litellm_ports::cause::report(
+            "mcp_features",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        FeatureError::Store
+    }
+}
+
 impl From<CatalogError> for FeatureError {
     fn from(_: CatalogError) -> FeatureError {
         FeatureError::Catalog
@@ -521,7 +488,7 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         if !tool_search_enabled(principal.access.tool_search, default_on) {
             return None;
         }
-        if validate_arguments(&registry_search_schema(), arguments).is_err() {
+        if check_arguments(&registry_search_schema(), arguments).is_err() {
             return Some(text_result("the arguments are not valid".to_owned(), true));
         }
         let query = arguments.get("query").and_then(Value::as_str)?;
@@ -618,7 +585,7 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         source: CallSource,
         cancel: CancellationToken,
     ) -> Result<VirtualCall, FeatureError> {
-        if let Err(error) = validate_arguments(&tool.input_schema, &arguments) {
+        if let Err(error) = check_arguments(&tool.input_schema, &arguments) {
             return Ok(VirtualCall::InvalidArguments(error));
         }
         let request = ToolCallRequest {
@@ -866,6 +833,19 @@ pub enum SamplingError {
 }
 
 impl SamplingError {
+    /// A gateway collaborator failed with `cause`: logged once (ruling 146 C1), answered as the
+    /// internal [`SamplingError::Model`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> SamplingError {
+        litellm_ports::cause::report(
+            "mcp_sampling",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        SamplingError::Model
+    }
+}
+
+impl SamplingError {
     pub fn rpc_code(&self) -> i64 {
         match self {
             SamplingError::MethodNotFound => RPC_METHOD_NOT_FOUND,
@@ -1007,7 +987,13 @@ impl SamplingModels for ListedSamplingModels {
                 .listing
                 .list(&principal.principal, true)
                 .await
-                .map_err(|_| SamplingError::NoModel)?;
+                .map_err(|error| {
+                    if error.is_client_fault() {
+                        SamplingError::NoModel
+                    } else {
+                        SamplingError::from_cause(&error)
+                    }
+                })?;
             Ok(list
                 .data
                 .into_iter()
@@ -1839,8 +1825,13 @@ impl<S: SubscriptionStore, A: ListenAdmission, U: UpstreamListen> SubscriptionMa
         Ok(())
     }
 
+    /// A store that cannot list keeps the listen and its permit: subscriptions may remain
+    /// (reaudit S11).
     async fn release_if_empty(&self, sid: &SessionId, server: McpServerId) {
-        let remaining = self.store.list(sid).await.unwrap_or_default();
+        let Ok(remaining) = self.store.list(sid).await else {
+            tracing::warn!(%server, "mcp_subscription_release_deferred");
+            return;
+        };
         if !remaining.iter().any(|(held, _)| *held == server) {
             locked(&self.listeners).remove(&(sid.clone(), server));
         }
@@ -1888,10 +1879,16 @@ impl<S: SubscriptionStore, A: ListenAdmission, U: UpstreamListen> SubscriptionMa
         server: McpServerId,
         session: &Arc<dyn SessionSubscriber>,
     ) {
-        for (held, uri) in self.store.list(sid).await.unwrap_or_default() {
-            if held == server && self.store.remove(sid, held, &uri).await.is_err() {
-                tracing::warn!(%server, "mcp_subscription_not_removed");
+        match self.store.list(sid).await {
+            Ok(stored) => {
+                for (held, uri) in stored {
+                    if held == server && self.store.remove(sid, held, &uri).await.is_err() {
+                        tracing::warn!(%server, "mcp_subscription_not_removed");
+                    }
+                }
             }
+            // The listen below still closes; the stored rows stay until the session expires.
+            Err(_) => tracing::warn!(%server, "mcp_subscription_not_removed"),
         }
         locked(&self.listeners).remove(&(sid.clone(), server));
         if session
@@ -1928,7 +1925,11 @@ impl<S: SubscriptionStore, A: ListenAdmission, U: UpstreamListen> SubscriptionMa
 
     /// Removes the stored subscriptions of `sid`, for a session that will not come back.
     pub async fn forget(&self, sid: &SessionId) {
-        for (server, uri) in self.store.list(sid).await.unwrap_or_default() {
+        let Ok(stored) = self.store.list(sid).await else {
+            tracing::warn!("mcp_subscriptions_not_forgotten");
+            return;
+        };
+        for (server, uri) in stored {
             if self.store.remove(sid, server, &uri).await.is_err() {
                 tracing::warn!(%server, "mcp_subscription_not_removed");
             }
@@ -1938,7 +1939,10 @@ impl<S: SubscriptionStore, A: ListenAdmission, U: UpstreamListen> SubscriptionMa
     /// This instance now holds the stream of `sid`: it listens upstream again for every stored
     /// subscription the caller can still reach and takes one permit per server.
     pub async fn adopt(&self, sid: &SessionId, session: Arc<dyn SessionSubscriber>) {
-        let stored = self.store.list(sid).await.unwrap_or_default();
+        let Ok(stored) = self.store.list(sid).await else {
+            tracing::warn!("mcp_subscriptions_not_adopted");
+            return;
+        };
         let Some(principal) = session.current().await else {
             return;
         };
@@ -2424,7 +2428,7 @@ impl<T: litellm_ports::mcp::McpSubscriptions + 'static> SubscriptionStore for Po
             self.0
                 .add(sid, server, uri)
                 .await
-                .map_err(|_| FeatureError::Store)
+                .map_err(|e| FeatureError::from_cause(&e))
         })
     }
 
@@ -2438,7 +2442,7 @@ impl<T: litellm_ports::mcp::McpSubscriptions + 'static> SubscriptionStore for Po
             self.0
                 .remove(sid, server, uri)
                 .await
-                .map_err(|_| FeatureError::Store)
+                .map_err(|e| FeatureError::from_cause(&e))
         })
     }
 
@@ -2446,12 +2450,18 @@ impl<T: litellm_ports::mcp::McpSubscriptions + 'static> SubscriptionStore for Po
         &'a self,
         sid: &'a SessionId,
     ) -> BoxFuture<'a, Result<Vec<(McpServerId, String)>, FeatureError>> {
-        Box::pin(async move { self.0.list(sid).await.map_err(|_| FeatureError::Store) })
+        Box::pin(async move {
+            self.0
+                .list(sid)
+                .await
+                .map_err(|e| FeatureError::from_cause(&e))
+        })
     }
 }
 
 /// A permit of the admission service held for a listen; it goes back, with its rate window left
-/// counted, when the value is dropped.
+/// counted, when the value is dropped. The abandon runs on the service task tracker, so shutdown
+/// waits for it (design, shared services: 关停时在宽限期内 join 这些任务).
 struct HeldListen<B, L, E, Ck, G>
 where
     B: litellm_ports::billing::BillingRepo + Clone + 'static,
@@ -2462,6 +2472,7 @@ where
 {
     service: Arc<crate::admission::AdmissionService<B, L, E, Ck, G>>,
     ticket: std::sync::Mutex<Option<crate::admission::Ticket>>,
+    tasks: TaskTracker,
 }
 
 impl<B, L, E, Ck, G> Drop for HeldListen<B, L, E, Ck, G>
@@ -2479,7 +2490,8 @@ where
         let service = Arc::clone(&self.service);
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(async move { service.abandon(ticket).await });
+                self.tasks
+                    .spawn_on(async move { service.abandon(ticket).await }, &runtime);
             }
             // Without a runtime the ticket's own drop gives the permit back.
             Err(_) => drop(ticket),
@@ -2497,6 +2509,7 @@ where
     G: litellm_ports::clock::IdGen,
 {
     service: Arc<crate::admission::AdmissionService<B, L, E, Ck, G>>,
+    tasks: TaskTracker,
 }
 
 impl<B, L, E, Ck, G> GatewayListenAdmission<B, L, E, Ck, G>
@@ -2507,10 +2520,12 @@ where
     Ck: litellm_ports::clock::Clock,
     G: litellm_ports::clock::IdGen,
 {
+    /// `tasks` is the tracker shutdown waits on; a dropped listen gives its permit back there.
     pub fn new(
         service: Arc<crate::admission::AdmissionService<B, L, E, Ck, G>>,
+        tasks: TaskTracker,
     ) -> GatewayListenAdmission<B, L, E, Ck, G> {
-        GatewayListenAdmission { service }
+        GatewayListenAdmission { service, tasks }
     }
 }
 
@@ -2535,6 +2550,7 @@ where
             Ok(Box::new(HeldListen {
                 service: Arc::clone(&self.service),
                 ticket: std::sync::Mutex::new(Some(ticket)),
+                tasks: self.tasks.clone(),
             }) as ListenPermit)
         })
     }
@@ -2576,7 +2592,7 @@ where
             client
                 .subscribe(uri, &CancellationToken::new())
                 .await
-                .map_err(|_| FeatureError::Store)
+                .map_err(|e| FeatureError::from_cause(&e))
         })
     }
 }
@@ -2603,7 +2619,7 @@ where
             client
                 .set_level(level, &CancellationToken::new())
                 .await
-                .map_err(|_| FeatureError::Store)
+                .map_err(|e| FeatureError::from_cause(&e))
         })
     }
 }
@@ -2643,6 +2659,7 @@ impl<R: litellm_ports::mcp::McpPermissionRepo + 'static> SessionSubscriber for C
                 .authorizer
                 .effective(&self.captured.principal, &request)
                 .await
+                .inspect_err(|error| tracing::debug!(%error, "mcp_feature_access_denied"))
                 .ok()?;
             Some(McpPrincipal {
                 access,
@@ -3300,6 +3317,11 @@ where
         scope: &'a RouteScope,
         uri: &'a str,
     ) -> BoxFuture<'a, Option<McpServerId>> {
-        Box::pin(async move { self.resource_server(principal, scope, uri).await.ok() })
+        Box::pin(async move {
+            self.resource_server(principal, scope, uri)
+                .await
+                .inspect_err(|error| tracing::debug!(%error, "mcp_resource_server_unresolved"))
+                .ok()
+        })
     }
 }

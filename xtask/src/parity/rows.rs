@@ -81,9 +81,11 @@ pub struct Inventory {
     pub baseline_commit: String,
 }
 
-struct Table<'a> {
-    header: Vec<&'a str>,
-    rows: Vec<Vec<&'a str>>,
+/// A markdown table of the design: its header cells and its rows, each with as many cells as the
+/// header (also read by the A.3.14 config-key gate).
+pub(crate) struct Table<'a> {
+    pub(crate) header: Vec<&'a str>,
+    pub(crate) rows: Vec<Vec<&'a str>>,
 }
 
 fn split_cells(line: &str) -> Option<Vec<&str>> {
@@ -108,7 +110,7 @@ fn is_separator(cells: &[&str]) -> bool {
         .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'))
 }
 
-fn tables<'a>(lines: &[&'a str]) -> Result<Vec<Table<'a>>, XtaskError> {
+pub(crate) fn tables<'a>(lines: &[&'a str]) -> Result<Vec<Table<'a>>, XtaskError> {
     let mut out: Vec<Table<'a>> = Vec::new();
     let mut open = false;
     let mut awaiting_separator = false;

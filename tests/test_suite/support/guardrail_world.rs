@@ -52,6 +52,7 @@ impl Tenant {
             team: Some(self.team),
             project: Some(self.project),
             key: Some(self.key),
+            jwt_subject: None,
             model_group: None,
             tags: Vec::new(),
             policy: Default::default(),

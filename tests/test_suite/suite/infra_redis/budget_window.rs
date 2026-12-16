@@ -6,6 +6,7 @@ use litellm_domain::router::budget_window::{BudgetKind, CounterKey};
 use litellm_infra_redis::{KeySpace, RedisBudgetWindow};
 use litellm_ports::budget_window::BudgetWindow;
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
 
 use super::limiter::connect;
@@ -76,7 +77,18 @@ async fn a_counter_expires_with_its_window_and_a_zero_addition_stores_nothing() 
     )
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (c_ref, k_ref) = (&c, &k);
+    wait::until(
+        "the 150 ms counter to expire",
+        Duration::from_secs(5),
+        move || async move {
+            c_ref
+                .read_many(&[k_ref.clone(), key(BudgetKind::Deployment, "zero", 9)])
+                .await
+                .is_ok_and(|read| read == vec![Decimal::ZERO, Decimal::ZERO])
+        },
+    )
+    .await;
     assert_eq!(
         c.read_many(&[k, key(BudgetKind::Deployment, "zero", 9)])
             .await

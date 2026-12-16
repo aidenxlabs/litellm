@@ -245,11 +245,13 @@ impl Resolver {
             } => {
                 let azure = require(self.azure.as_ref(), azure_kv::BACKEND)?;
                 let base = azure_kv::base_url(&azure.endpoints, vault)?;
-                let token = azure
-                    .auth
-                    .token(AZURE_SCOPE)
-                    .await
-                    .map_err(|_| credentials_unavailable(azure_kv::BACKEND))?;
+                let token = azure.auth.token(AZURE_SCOPE).await.map_err(|e| {
+                    litellm_ports::cause::transient(
+                        "secret_resolver",
+                        &e,
+                        credentials_unavailable(azure_kv::BACKEND),
+                    )
+                })?;
                 azure_kv::read(t, &base, &token, name, version.as_deref()).await
             }
             SecretRef::Vault { mount, path, field } => {
@@ -362,11 +364,9 @@ fn azure_state(
 }
 
 async fn gcp_token(state: &GcpState, backend: &'static str) -> Result<SecretValue, SecretError> {
-    state
-        .auth
-        .token()
-        .await
-        .map_err(|_| credentials_unavailable(backend))
+    state.auth.token().await.map_err(|e| {
+        litellm_ports::cause::transient("secret_resolver", &e, credentials_unavailable(backend))
+    })
 }
 
 fn backend_name(r: &SecretRef) -> &'static str {

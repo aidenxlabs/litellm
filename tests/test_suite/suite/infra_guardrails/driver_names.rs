@@ -93,6 +93,29 @@ fn every_gateway_owned_name_resolves_to_a_driver_with_the_manifest_modes_and_cap
     );
 }
 
+/// The runner lets an inline file through unscanned-attachment handling only for a driver that
+/// inspects files, so the manifest's `inspects = ["files"]` and the driver must agree.
+#[test]
+fn a_driver_inspects_inline_files_exactly_when_the_manifest_lists_files() {
+    let registry = guardrail_registry().unwrap();
+    let mut inspecting = BTreeSet::new();
+    for entry in entries().iter().filter(|e| e.owner == Owner::P8) {
+        let driver = registry
+            .driver(&entry.id)
+            .unwrap_or_else(|| panic!("`{}` is not registered", entry.id));
+        assert_eq!(
+            driver.inspects_files(),
+            entry.inspects.iter().any(|what| what == "files"),
+            "`{}` inspects files",
+            entry.id
+        );
+        if driver.inspects_files() {
+            inspecting.insert(entry.id.clone());
+        }
+    }
+    assert!(inspecting.contains("prompt_security"), "{inspecting:?}");
+}
+
 #[test]
 fn the_names_the_mcp_pipeline_owns_and_the_names_without_a_driver_resolve_to_nothing() {
     let registry = guardrail_registry().unwrap();

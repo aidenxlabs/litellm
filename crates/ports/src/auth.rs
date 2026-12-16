@@ -75,6 +75,9 @@ pub struct KeyRecord {
     /// The cache controls the key may set on a request (`cache_control_check`); `None` allows
     /// every cache control, an empty list none.
     pub allowed_cache_controls: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's (`api_keys.enforced_params`).
+    pub enforced_params: Vec<String>,
     /// The key was issued with a harness session (`api_keys.kind = 'sandbox_session'`).
     pub session_key: bool,
 }

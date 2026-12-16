@@ -18,8 +18,7 @@ mod bridges;
 mod cache;
 mod cohere;
 mod compat;
-#[path = "embeddings.rs"]
-mod embeddings_cases;
+mod embeddings;
 mod gemini;
 mod openai;
 mod routing;
@@ -49,7 +48,7 @@ use litellm_ports::provider::{
     Call, ChatProvider, CompletionProvider, DeploymentView, EmbeddingsProvider, Outcome,
     PriceLookup, ProviderId, ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
 };
-use litellm_protocol::{chat, completions, embeddings, responses};
+use litellm_protocol::{chat, completions, responses};
 use litellm_test_suite::live;
 use litellm_test_suite::replay::{Expect, Observed, ReplayUpstream, Sample, StreamEvent, compare};
 
@@ -147,6 +146,7 @@ fn deps() -> CompatDeps {
         clock: Arc::new(ReplayClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -402,6 +402,7 @@ async fn produce(
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -458,7 +459,9 @@ async fn produce(
                 }
                 Family::Emb => {
                     match adapter
-                        .embed(call!(typed::<embeddings::Request>(request)))
+                        .embed(call!(typed::<litellm_protocol::embeddings::Request>(
+                            request
+                        )))
                         .await
                     {
                         Ok((resp, usage)) => Produced::Complete(json_of(&resp), usage),

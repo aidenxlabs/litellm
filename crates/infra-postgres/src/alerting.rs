@@ -18,13 +18,15 @@ use litellm_ports::alerting::{
     AlertAdminExtraRepo, AlertAdminRepo, AlertDelivery, AlertRepo, AlertStateRow, ChannelKind,
     ChannelRow, ConsumerLag, CoreChannelRepo, DetectorSetting, EmailEventRow, EmailEventSettings,
     EmailEventSettingsStore, FailedJob, FailedJobs, HangingOperation, HangingRepo, HistoryRow,
-    ProblemCursor, ProblemCursors, ProblemState, RecipientRepo, StoredRoute, StoredSilence,
+    ProblemCursor, ProblemCursors, ProblemState, RecipientRepo, SilenceRow, StoredRoute,
+    StoredSilence,
 };
 use litellm_ports::integration::RepoError;
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::AuditEntry;
 use serde_json::Value;
 use sqlx::PgPool;
+use ulid::Ulid;
 
 use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::integrations::{Boxed, repo_db};
@@ -78,30 +80,39 @@ fn scope_of(
     }
 }
 
-/// `{"alert_type": "<name>" | "*", "scope": {"type": "global" | "org" | "team", "org_id": …,
-/// "team_id": …}, "filter": "<cel>"}`; a matcher with no scope covers every scope.
-fn silence_of(matcher: &Value, starts_at: Timestamp, ends_at: Timestamp) -> Option<Silence> {
+/// The scope of a silence from its owner columns: neither = global, `owner_org` alone = that
+/// organization, both = that team of that organization; a team without an organization is
+/// unreadable (the table CHECK refuses it).
+fn silence_scope(
+    owner_org: Option<uuid::Uuid>,
+    owner_team: Option<uuid::Uuid>,
+) -> Option<RouteScope> {
+    match (owner_org, owner_team) {
+        (None, None) => Some(RouteScope::Global),
+        (Some(org), None) => Some(RouteScope::Org(OrgId::new(from_uuid(org)))),
+        (Some(org), Some(team)) => Some(RouteScope::Team {
+            org: OrgId::new(from_uuid(org)),
+            team: TeamId::new(from_uuid(team)),
+        }),
+        (None, Some(_)) => None,
+    }
+}
+
+/// `{"alert_type": "<name>" | "*", "filter": "<cel>"}`; the scope is the owner columns
+/// (`silence_scope`).
+fn silence_of(
+    matcher: &Value,
+    scope: Option<RouteScope>,
+    starts_at: Timestamp,
+    ends_at: Timestamp,
+) -> Option<Silence> {
     let pattern = pattern_of(
         matcher
             .get("alert_type")
             .and_then(Value::as_str)
             .unwrap_or(ANY_TYPE),
     )?;
-    let scope = match matcher.get("scope") {
-        None | Some(Value::Null) => RouteScope::Global,
-        Some(scope) => {
-            let id = |key: &str| scope.get(key).and_then(Value::as_str);
-            match scope.get("type").and_then(Value::as_str)? {
-                "global" => RouteScope::Global,
-                "org" => RouteScope::Org(id("org_id")?.parse().ok()?),
-                "team" => RouteScope::Team {
-                    org: id("org_id")?.parse().ok()?,
-                    team: id("team_id")?.parse().ok()?,
-                },
-                _ => return None,
-            }
-        }
-    };
+    let scope = scope?;
     Some(Silence {
         pattern,
         scope,
@@ -112,6 +123,56 @@ fn silence_of(matcher: &Value, starts_at: Timestamp, ends_at: Timestamp) -> Opti
         starts_at,
         ends_at,
     })
+}
+
+/// The silences the `(all, orgs)` reach covers, or the one `id`, with an id above `after`, at most
+/// `limit`, in id order (the keyset of the management list, ruling 144 C1). A row whose matcher
+/// cannot be read keeps its id and loses its silence.
+async fn select_silences(
+    pool: &PgPool,
+    (all, orgs): (bool, &[uuid::Uuid]),
+    id: Option<Ulid>,
+    after: Option<Ulid>,
+    limit: u32,
+) -> Result<Vec<SilenceRow>, RepoError> {
+    let rows = sqlx::query!(
+        r#"SELECT id, matcher, created_by, reason, owner_org, owner_team,
+                  (extract(epoch FROM starts_at) * 1000000)::bigint AS "starts!",
+                  (extract(epoch FROM ends_at) * 1000000)::bigint AS "ends!"
+             FROM alert_silences
+            WHERE ($1 OR owner_org = ANY($2))
+              AND ($3::uuid IS NULL OR id = $3) AND ($4::uuid IS NULL OR id > $4)
+            ORDER BY id
+            LIMIT $5"#,
+        all,
+        orgs,
+        id.map(to_uuid),
+        after.map(to_uuid),
+        i64::from(limit)
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(repo_db)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (starts, ends) = (
+            ts_from_micros(row.starts).map_err(repo_db)?,
+            ts_from_micros(row.ends).map_err(repo_db)?,
+        );
+        let id = from_uuid(row.id);
+        let scope = silence_scope(row.owner_org, row.owner_team);
+        let stored = silence_of(&row.matcher, scope, starts, ends).map(|silence| StoredSilence {
+            id,
+            silence,
+            created_by: row.created_by,
+            reason: row.reason,
+        });
+        if stored.is_none() {
+            tracing::warn!(silence = %id, "alert silence is unreadable and is skipped");
+        }
+        out.push(SilenceRow { id, stored });
+    }
+    Ok(out)
 }
 
 impl AlertRepo for PgAlerts {
@@ -158,7 +219,7 @@ impl AlertRepo for PgAlerts {
     fn silences(&self, now: Timestamp) -> Boxed<'_, Result<Vec<Silence>, RepoError>> {
         Box::pin(async move {
             let rows = sqlx::query!(
-                r#"SELECT matcher,
+                r#"SELECT matcher, owner_org, owner_team,
                           (extract(epoch FROM starts_at) * 1000000)::bigint AS "starts!",
                           (extract(epoch FROM ends_at) * 1000000)::bigint AS "ends!"
                      FROM alert_silences
@@ -175,7 +236,8 @@ impl AlertRepo for PgAlerts {
                     ts_from_micros(row.starts).map_err(repo_db)?,
                     ts_from_micros(row.ends).map_err(repo_db)?,
                 );
-                match silence_of(&row.matcher, starts, ends) {
+                let scope = silence_scope(row.owner_org, row.owner_team);
+                match silence_of(&row.matcher, scope, starts, ends) {
                     Some(silence) => silences.push(silence),
                     None => tracing::warn!("alert silence is unreadable and is skipped"),
                 }
@@ -500,17 +562,10 @@ fn scope_owner(scope: &RouteScope) -> (Option<OrgId>, Option<TeamId>) {
     }
 }
 
+/// The matcher JSON of a silence; its scope is written to the owner columns (`scope_owner`).
 fn matcher_of(silence: &Silence) -> Value {
-    let scope = match &silence.scope {
-        RouteScope::Global => serde_json::json!({ "type": "global" }),
-        RouteScope::Org(org) => serde_json::json!({ "type": "org", "org_id": org.to_string() }),
-        RouteScope::Team { org, team } => serde_json::json!({
-            "type": "team", "org_id": org.to_string(), "team_id": team.to_string()
-        }),
-    };
     let mut matcher = serde_json::json!({
         "alert_type": pattern_name(silence.pattern),
-        "scope": scope,
     });
     if let (Some(filter), Some(object)) = (&silence.filter, matcher.as_object_mut()) {
         object.insert("filter".to_owned(), Value::String(filter.clone()));
@@ -555,10 +610,7 @@ impl AlertAdminRepo for PgAlerts {
         })
     }
 
-    fn channels(
-        &self,
-        reach: &AdminReach,
-    ) -> Boxed<'_, Result<Vec<ChannelRow>, RepoError>> {
+    fn channels(&self, reach: &AdminReach) -> Boxed<'_, Result<Vec<ChannelRow>, RepoError>> {
         let (all, orgs) = reach_params(reach);
         Box::pin(async move {
             let rows = sqlx::query!(
@@ -673,10 +725,7 @@ impl AlertAdminRepo for PgAlerts {
         })
     }
 
-    fn stored_routes(
-        &self,
-        reach: &AdminReach,
-    ) -> Boxed<'_, Result<Vec<StoredRoute>, RepoError>> {
+    fn stored_routes(&self, reach: &AdminReach) -> Boxed<'_, Result<Vec<StoredRoute>, RepoError>> {
         let (all, orgs) = reach_params(reach);
         Box::pin(async move {
             let rows = sqlx::query!(
@@ -757,22 +806,25 @@ impl AlertAdminRepo for PgAlerts {
     ) -> Boxed<'a, Result<(), RepoError>> {
         Box::pin(async move {
             let mut tx = self.pool.begin().await.map_err(repo_db)?;
+            let (org, team) = scope_owner(&stored.silence.scope);
             sqlx::query!(
-                "INSERT INTO alert_silences (id, matcher, starts_at, ends_at, created_by, reason)
+                "INSERT INTO alert_silences (id, matcher, starts_at, ends_at, created_by, reason,
+                                             owner_org, owner_team)
                  VALUES ($1, $2,
                          timestamptz 'epoch' + $3::bigint * interval '1 microsecond',
-                         timestamptz 'epoch' + $4::bigint * interval '1 microsecond', $5, $6)",
+                         timestamptz 'epoch' + $4::bigint * interval '1 microsecond', $5, $6, $7, $8)",
                 to_uuid(stored.id),
                 matcher_of(&stored.silence),
                 ts_to_micros(stored.silence.starts_at),
                 ts_to_micros(stored.silence.ends_at),
                 stored.created_by,
-                stored.reason
+                stored.reason,
+                org.map(|o| to_uuid(o.ulid())),
+                team.map(|t| to_uuid(t.ulid()))
             )
             .execute(&mut *tx)
             .await
             .map_err(repo_db)?;
-            let (org, team) = scope_owner(&stored.silence.scope);
             write_audit(
                 &mut tx,
                 audit,
@@ -793,43 +845,20 @@ impl AlertAdminRepo for PgAlerts {
     fn stored_silences(
         &self,
         reach: &AdminReach,
-    ) -> Boxed<'_, Result<Vec<StoredSilence>, RepoError>> {
-        // The matcher keeps the scope's organization as its text id (`matcher_of`).
-        let (all, orgs): (bool, Vec<String>) = match reach {
+        after: Option<Ulid>,
+        limit: u32,
+    ) -> Boxed<'_, Result<Vec<SilenceRow>, RepoError>> {
+        let (all, orgs): (bool, Vec<uuid::Uuid>) = match reach {
             AdminReach::All => (true, Vec::new()),
-            AdminReach::Orgs(orgs) => (false, orgs.iter().map(ToString::to_string).collect()),
+            AdminReach::Orgs(orgs) => (false, orgs.iter().map(|o| to_uuid(o.ulid())).collect()),
         };
+        Box::pin(async move { select_silences(&self.pool, (all, &orgs), None, after, limit).await })
+    }
+
+    fn stored_silence(&self, id: Ulid) -> Boxed<'_, Result<Option<StoredSilence>, RepoError>> {
         Box::pin(async move {
-            let rows = sqlx::query!(
-                r#"SELECT id, matcher, created_by, reason,
-                          (extract(epoch FROM starts_at) * 1000000)::bigint AS "starts!",
-                          (extract(epoch FROM ends_at) * 1000000)::bigint AS "ends!"
-                     FROM alert_silences
-                    WHERE $1 OR matcher->'scope'->>'org_id' = ANY($2)
-                    ORDER BY id"#,
-                all,
-                &orgs
-            )
-            .fetch_all(&self.pool)
-            .await
-            .map_err(repo_db)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                let (starts, ends) = (
-                    ts_from_micros(row.starts).map_err(repo_db)?,
-                    ts_from_micros(row.ends).map_err(repo_db)?,
-                );
-                match silence_of(&row.matcher, starts, ends) {
-                    Some(silence) => out.push(StoredSilence {
-                        id: from_uuid(row.id),
-                        silence,
-                        created_by: row.created_by,
-                        reason: row.reason,
-                    }),
-                    None => tracing::warn!("alert silence is unreadable and is skipped"),
-                }
-            }
-            Ok(out)
+            let rows = select_silences(&self.pool, (true, &[]), Some(id), None, 1).await?;
+            Ok(rows.into_iter().next().and_then(|row| row.stored))
         })
     }
 

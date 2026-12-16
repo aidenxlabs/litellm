@@ -146,7 +146,7 @@ where
             .verify_jwt(&provider.row, cfg, token, now)
             .await
             .map_err(|rejection| match rejection {
-                JwtRejection::JwksUnavailable => ManagedIdentityError::Unavailable,
+                rejection if rejection.unavailable() => ManagedIdentityError::Unavailable,
                 other => ManagedIdentityError::Token(other),
             })?;
         let subject = classify(binding, &verified.claims, row.mode)?;

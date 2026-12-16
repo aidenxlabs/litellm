@@ -512,14 +512,14 @@ async fn usage_is_scoped_to_the_organizations_the_caller_reads() {
     bounded(async {
         let site = Site::open("cfl_usage").await;
         let guardrail = Ulid::new();
-        site.rollup(guardrail, site.a.org, site.a.team, "allow", 3)
+        site.rollup(guardrail, site.a.org, site.a.team, "success", 3)
             .await;
-        site.rollup(guardrail, site.a.org, site.a.team, "block", 1)
+        site.rollup(guardrail, site.a.org, site.a.team, "intervened", 1)
             .await;
-        site.rollup(guardrail, site.b.org, site.b.team, "allow", 10)
+        site.rollup(guardrail, site.b.org, site.b.team, "success", 10)
             .await;
         let other = Ulid::new();
-        site.rollup(other, site.b.org, site.b.team, "allow", 7)
+        site.rollup(other, site.b.org, site.b.team, "success", 7)
             .await;
 
         let total = |body: &Value, id: Ulid, decision: &str| -> Option<u64> {
@@ -532,14 +532,14 @@ async fn usage_is_scoped_to_the_organizations_the_caller_reads() {
             .get(PLATFORM, "/admin/v1/guardrail-usage/overview")
             .await;
         assert_eq!(status, StatusCode::OK, "{all}");
-        assert_eq!(total(&all, guardrail, "allow"), Some(13));
-        assert_eq!(total(&all, guardrail, "block"), Some(1));
-        assert_eq!(total(&all, other, "allow"), Some(7));
+        assert_eq!(total(&all, guardrail, "success"), Some(13));
+        assert_eq!(total(&all, guardrail, "intervened"), Some(1));
+        assert_eq!(total(&all, other, "success"), Some(7));
 
         let (_, mine) = site.get(ORG_A, "/admin/v1/guardrail-usage/overview").await;
-        assert_eq!(total(&mine, guardrail, "allow"), Some(3));
+        assert_eq!(total(&mine, guardrail, "success"), Some(3));
         assert_eq!(
-            total(&mine, other, "allow"),
+            total(&mine, other, "success"),
             None,
             "another organization's guardrail"
         );

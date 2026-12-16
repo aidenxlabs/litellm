@@ -88,7 +88,9 @@ impl CloudTokens for SdkTokens {
     ) -> BoxFuture<'a, Result<SecretValue, TokenError>> {
         Box::pin(async move {
             let auth = self.gcp_auth(service_account_json, scope)?;
-            auth.token().await.map_err(|_| TokenError::Unavailable)
+            auth.token().await.map_err(|e| {
+                litellm_ports::cause::transient("sink_tokens", &e, TokenError::Unavailable)
+            })
         })
     }
 
@@ -101,7 +103,9 @@ impl CloudTokens for SdkTokens {
     ) -> BoxFuture<'a, Result<SecretValue, TokenError>> {
         Box::pin(async move {
             let auth = self.azure_auth(tenant, client_id, client_secret)?;
-            auth.token(scope).await.map_err(|_| TokenError::Unavailable)
+            auth.token(scope).await.map_err(|e| {
+                litellm_ports::cause::transient("sink_tokens", &e, TokenError::Unavailable)
+            })
         })
     }
 }

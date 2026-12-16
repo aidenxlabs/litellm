@@ -22,7 +22,7 @@ use ipnet::IpNet;
 use litellm_api_http::admin::{mcp_me, mcp_server_ops, mcp_servers, mcp_stdio, oauth_clients};
 use litellm_api_http::inference::AuthHeaderNames;
 use litellm_api_http::mcp::legacy::LegacySessions;
-use litellm_api_http::mcp::public::{self as mcp_public, IpLimiter, PublicRateLimit};
+use litellm_api_http::mcp::public as mcp_public;
 use litellm_api_http::mcp::{
     HostOriginPolicy, McpHttpConfig, McpLimits, ProtocolPolicy, policy::KNOWN_VERSIONS,
 };
@@ -53,7 +53,8 @@ use litellm_app::mcp::features::{
     UpstreamOps,
 };
 use litellm_app::mcp::jobs::{
-    McpDiscoveryRetry, McpHealthCheck, McpServerSource, OauthRecordCleanup, OpenApiSpecRefresh,
+    HealthFaults, McpDiscoveryRetry, McpHealthCheck, McpServerSource, OauthRecordCleanup,
+    OpenApiSpecRefresh,
 };
 use litellm_app::mcp::me::CredentialAdminService;
 use litellm_app::mcp::openapi_specs::OpenApiSpecService;
@@ -75,6 +76,7 @@ use litellm_app::mcp::stdio_inputs::ServerStdioInputs;
 use litellm_app::mcp::stdio_specs::StdioSpecService;
 use litellm_app::oauth::authorize::SnapshotResources;
 use litellm_app::oauth::grants::{GatewayAdmission, OAuthClientAdmin};
+use litellm_app::ops::edge::{IpCounter, IpThrottle};
 use litellm_app::secrets::{CredentialService, OrgSealer};
 use litellm_app::{OsSecretRng, SystemClock, UlidGen};
 use litellm_domain::ids::{InstanceId, UserId};
@@ -83,7 +85,7 @@ use litellm_domain::mcp::exposure::{AllowedClient, ClientAllowlist};
 use litellm_domain::mcp::name::PrefixSep;
 use litellm_domain::mcp::openapi::SpecLimits;
 use litellm_domain::mcp::session::SessionCaps;
-use litellm_infra_http::{Egress, HttpClients, HttpDocumentFetcher, UrlPolicy};
+use litellm_infra_http::{HttpClients, HttpDocumentFetcher, TargetScope};
 use litellm_infra_identity::{OidcSettings, OpenIdClient};
 use litellm_infra_mcp::BackendLimits;
 use litellm_infra_mcp::oauth::{
@@ -100,6 +102,7 @@ use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::billing::PgBillingRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::end_users::PgEndUserRepo;
+use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_infra_postgres::kek::PgKekStore;
 use litellm_infra_postgres::mcp::{McpRepo, McpUsageOutbox};
 use litellm_infra_postgres::mcp_catalog::PgMcpCatalogRepo;
@@ -126,6 +129,7 @@ use litellm_ports::mcp::{LoginCaptureSink, LoginIdpKinds, SessionEndHook, Upstre
 use litellm_ports::secrets::{SecretResolver, SubkeyPurpose, SubkeySource};
 use litellm_ports::telemetry::McpMetrics;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use zeroize::Zeroizing;
 
 use crate::config::BootstrapConfig;
@@ -350,6 +354,9 @@ pub(crate) struct GatewayParts<'a> {
     /// Filled with the per-user delegated OAuth tokens a provider call carries (design §7.3.5,
     /// user ruling 28 of 2026-12-04), once the per-user credential service exists.
     pub(crate) delegated: crate::providers::LateDelegated,
+    /// The tracker of the calls shutdown waits for within its grace (the inference services'
+    /// own): REST tool calls and the permit returns of dropped listens run on it.
+    pub(crate) calls: TaskTracker,
 }
 
 /// The MCP routes and what shutdown needs of them.
@@ -467,8 +474,7 @@ macro_rules! user_stack {
 
         let oauth_http = OAuthHttp::new(
             $http.clone(),
-            UrlPolicy::public_only(),
-            Egress::Direct,
+            TargetScope::Tenant,
             OAuthLimits {
                 timeout: $cfg.http.request_timeout(),
                 connect_timeout: $cfg.http.connect_timeout(),
@@ -577,7 +583,6 @@ macro_rules! user_stack {
             $http.clone(),
             ConnectorConfig {
                 global_policy: $cfg.http.global_url_policy(),
-                org_policy: UrlPolicy::public_only(),
                 limits: BackendLimits {
                     max_response_bytes: UPSTREAM_MAX_RESPONSE_BYTES,
                     max_sse_event_bytes: mcp.max_sse_event_bytes,
@@ -598,7 +603,6 @@ macro_rules! user_stack {
             Arc::new(RepoSpecSource(PgOpenApiSpecRepo::new($pools))),
             OpenApiConfig {
                 global_policy: $cfg.http.global_url_policy(),
-                org_policy: UrlPolicy::public_only(),
                 spec_limits: SpecLimits {
                     max_bytes: usize::try_from(OPENAPI_MAX_BYTES).unwrap_or(usize::MAX),
                     ..SpecLimits::default()
@@ -642,6 +646,7 @@ pub(crate) async fn gateway(
         chat,
         models,
         delegated,
+        calls,
     } = parts;
     let mcp = &cfg.mcp;
     let Tasks { stop, set } = tasks;
@@ -725,7 +730,12 @@ pub(crate) async fn gateway(
         Arc::clone(&ids),
     )
     .with_metrics(Arc::clone(&metrics))
-    .with_server_requests(Arc::new(server_requests));
+    .with_server_requests(Arc::new(server_requests))
+    .with_faults(Arc::new(HealthFaults::new(
+        PgMcpServerRepo::new(pools),
+        Arc::new(PgOpsAlertWriter::new(pools, Arc::clone(&clock))),
+        instance.to_string(),
+    )));
     let pipeline = Arc::new(match request_log {
         Some(hook) => pipeline.with_request_log(hook),
         None => pipeline,
@@ -784,13 +794,19 @@ pub(crate) async fn gateway(
     let upstream_ops = Arc::new(UpstreamOps::new(Arc::clone(&catalog)));
     let subscriptions = Arc::new(SubscriptionManager::new(
         Arc::new(PortSubscriptions(Arc::clone(&sessions))),
-        Arc::new(GatewayListenAdmission::new(Arc::clone(&admission))),
+        Arc::new(GatewayListenAdmission::new(
+            Arc::clone(&admission),
+            calls.clone(),
+        )),
         Arc::clone(&upstream_ops),
     ));
     let changes = Arc::new(ListChangedRouter::new(Arc::clone(&catalog)));
     let listens = Arc::new(SubscriptionManager::new(
         Arc::new(MemorySubscriptions::default()),
-        Arc::new(GatewayListenAdmission::new(Arc::clone(&admission))),
+        Arc::new(GatewayListenAdmission::new(
+            Arc::clone(&admission),
+            calls.clone(),
+        )),
         Arc::clone(&upstream_ops),
     ));
     let logging = Arc::new(LoggingRelay::new(upstream_ops));
@@ -933,6 +949,7 @@ pub(crate) async fn gateway(
             relay: Some(relay),
             peers: Some(peers),
             sessions: Some(session_flows),
+            calls,
         },
     );
     let router = router.layer(middleware::from_fn_with_state(
@@ -1271,13 +1288,6 @@ fn public_registry(
     ))
 }
 
-/// The authorization server routes: the token endpoint requests per address and window.
-const OAUTH_RATE: PublicRateLimit = PublicRateLimit {
-    requests: 60,
-    window: Duration::from_secs(60),
-};
-const OAUTH_RATE_ADDRESSES: usize = 10_000;
-
 /// What the OAuth relay of server drafts is assembled from.
 struct DraftParts<'a, S> {
     cfg: &'a BootstrapConfig,
@@ -1316,8 +1326,7 @@ fn draft_oauth<S: ServerOpsFlows>(
     let lock = || RedisTokenLock::new(redis.clone(), keys.clone());
     let oauth_http = OAuthHttp::new(
         http.clone(),
-        UrlPolicy::public_only(),
-        Egress::Direct,
+        TargetScope::Tenant,
         OAuthLimits {
             timeout: cfg.http.request_timeout(),
             connect_timeout: cfg.http.connect_timeout(),
@@ -1344,25 +1353,30 @@ fn draft_oauth<S: ServerOpsFlows>(
         },
     );
     let subkeys: Arc<dyn SubkeySource> = identity.subkeys();
-    let relay = Arc::new(DraftOAuth::new(
-        OpsDrafts(Arc::clone(ops)),
-        DraftRelayClient::new(oauth_http.clone(), flows(), code_client),
-        flows(),
-        lock(),
-        PgCredentialUsers::new(pools),
-        UserActors(PgMcpDirectory::new(pools)),
-        litellm_app::oauth::SharedKeys(subkeys),
-        Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
-        clock,
-        oauth_config(cfg, public),
-        DraftOAuthConfig {
-            ephemeral_ttl: EPHEMERAL_CLIENT_TTL,
-            state_ttl: AUTH_STATE_TTL,
-            lock_ttl: LOCK_TTL,
-            lock_poll: LOCK_POLL,
-        },
-        Arc::new(PgAuditSink::new(pools)),
-    ));
+    let relay = Arc::new(
+        DraftOAuth::new(
+            OpsDrafts(Arc::clone(ops)),
+            DraftRelayClient::new(oauth_http.clone(), flows(), code_client),
+            flows(),
+            lock(),
+            PgCredentialUsers::new(pools),
+            UserActors(PgMcpDirectory::new(pools)),
+            litellm_app::oauth::SharedKeys(subkeys),
+            Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
+            clock,
+            oauth_config(cfg, public),
+            DraftOAuthConfig {
+                ephemeral_ttl: EPHEMERAL_CLIENT_TTL,
+                state_ttl: AUTH_STATE_TTL,
+                lock_ttl: LOCK_TTL,
+                lock_poll: LOCK_POLL,
+            },
+            Arc::new(PgAuditSink::new(pools)),
+        )
+        .with_pending_records(Arc::new(
+            litellm_infra_postgres::idempotency::PgIdempotencyRepo::new(pools),
+        )),
+    );
     let router = mcp_server_ops::draft_oauth_router(
         identity.admin_auth(),
         Arc::clone(ops),
@@ -1433,22 +1447,35 @@ where
         Arc::clone(&oauth_cfg),
     ));
     let issuer = oauth_cfg.issuer();
-    let grants = Arc::new(litellm_app::oauth::grants::GrantService::new(
-        litellm_infra_postgres::oauth::PgGrants::new(pools),
-        Arc::new(litellm_infra_identity::GatewayTokenSigner::new(
-            Arc::clone(&gateway_keys),
-            issuer.clone(),
+    let grants = Arc::new(
+        litellm_app::oauth::grants::GrantService::new(
+            litellm_infra_postgres::oauth::PgGrants::new(pools),
+            Arc::new(litellm_infra_identity::GatewayTokenSigner::new(
+                Arc::clone(&gateway_keys),
+                issuer.clone(),
+                Arc::clone(&clock),
+                Arc::new(OsSecretRng),
+            )),
+            Arc::new(litellm_infra_identity::GatewayTokenVerifier::new(
+                Arc::clone(&gateway_keys),
+                issuer,
+            )),
             Arc::clone(&clock),
             Arc::new(OsSecretRng),
+            Arc::clone(&ids),
+        )
+        .with_session_keys(Arc::new(
+            litellm_app::oauth::grants::GrantSessionKeys::new(
+                litellm_infra_postgres::keys::PgKeyRepo::new(pools),
+                litellm_infra_postgres::tenancy::PgTenancyRepo::new(pools),
+                OsSecretRng,
+                Arc::clone(&ids),
+                Arc::clone(&clock),
+                cfg.keys.cli_login_ttl,
+            )
+            .with_max_duration(cfg.keys.max_duration),
         )),
-        Arc::new(litellm_infra_identity::GatewayTokenVerifier::new(
-            Arc::clone(&gateway_keys),
-            issuer,
-        )),
-        Arc::clone(&clock),
-        Arc::new(OsSecretRng),
-        Arc::clone(&ids),
-    ));
+    );
     let logout: Arc<dyn LogoutHook> = Arc::new(litellm_app::oauth::grants::RevokeGrantsOnLogout(
         Arc::clone(&grants),
     ));
@@ -1457,8 +1484,7 @@ where
     }
     let oauth_http = OAuthHttp::new(
         http.clone(),
-        UrlPolicy::public_only(),
-        Egress::Direct,
+        TargetScope::Tenant,
         OAuthLimits {
             timeout: cfg.http.request_timeout(),
             connect_timeout: cfg.http.connect_timeout(),
@@ -1549,18 +1575,35 @@ where
         Some(drafts) => server.with_draft_callbacks(drafts),
         None => server,
     });
-    let limiter = Arc::new(IpLimiter::new(OAUTH_RATE, OAUTH_RATE_ADDRESSES));
+    let limiter = Arc::new(litellm_infra_redis::RedisLimiter::new(
+        redis.clone(),
+        keys.clone(),
+        crate::startup::PERMIT_TTL,
+    ));
+    let gates = litellm_api_http::oauth::OAuthGates {
+        routes: Arc::new(IpThrottle::new(
+            Arc::clone(&limiter),
+            IpCounter::OAuth,
+            u64::from(cfg.oauth.routes_per_minute),
+        )),
+        register: Arc::new(IpThrottle::new(
+            limiter,
+            IpCounter::OAuthRegister,
+            u64::from(cfg.oauth.register_per_minute),
+        )),
+    };
+    let introspect = Arc::clone(&gates.routes);
     let edge = identity.edge();
     Ok(litellm_api_http::oauth::router(
         Arc::clone(&server),
         identity.sessions(),
-        Arc::clone(&limiter),
+        gates,
         edge.clone(),
     )
     .merge(litellm_api_http::oauth::introspect_router(
         server,
         identity.admin_auth(),
-        limiter,
+        introspect,
         edge,
     )))
 }
@@ -1607,7 +1650,8 @@ fn oauth_config(cfg: &BootstrapConfig, public: url::Url) -> Arc<litellm_app::oau
         .with_console(console)
         // The console is served under `/ui` of the external base when it is on
         // (`console_assets::routes`); the draft OAuth flow's callback page lives there.
-        .with_console_served(cfg.console.enabled),
+        .with_console_served(cfg.console.enabled)
+        .with_device_verification_uri_complete(cfg.oauth.device_verification_uri_complete),
     )
 }
 
@@ -1851,8 +1895,7 @@ fn jobs(parts: JobParts<'_>) -> Vec<Box<dyn DynJob>> {
     let discovery = MetadataDiscovery::new(
         OAuthHttp::new(
             http.clone(),
-            UrlPolicy::public_only(),
-            Egress::Direct,
+            TargetScope::Tenant,
             OAuthLimits {
                 timeout: cfg.http.request_timeout(),
                 connect_timeout: cfg.http.connect_timeout(),
@@ -1867,6 +1910,7 @@ fn jobs(parts: JobParts<'_>) -> Vec<Box<dyn DynJob>> {
             servers: Arc::clone(&servers),
             probe,
             store: PgMcpJobStore::new(pools),
+            ops: Arc::new(PgOpsAlertWriter::new(pools, Arc::new(SystemClock))),
             instance: instance.to_string(),
             period: cfg.mcp.health_check_interval,
         }),

@@ -7,7 +7,7 @@
 //! never used as a path. A type is accepted only when the name, the declared type and the first
 //! bytes agree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,8 +16,9 @@ use bytes::Bytes;
 use futures_util::future::{BoxFuture, join_all};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
-use litellm_domain::authz::{Role, RoleScope, Subject};
+use litellm_domain::authz::{Action, Decision, Subject, Target, authorize};
 use litellm_domain::ids::DeploymentId;
+use litellm_domain::jobs::bounds::MAX_BATCH_LINES;
 pub use litellm_ports::upload::{BodyError, BodyStream};
 use litellm_ports::upload::{
     CHANNEL_CHUNKS, FileBody, TEXT_FIELDS_BYTES, UploadError, UploadLimits,
@@ -45,12 +46,11 @@ pub enum UploadRoute {
     RagIngest,
     Videos,
     ContainerFiles,
-    VectorStoreFiles,
     Passthrough,
 }
 
 impl UploadRoute {
-    pub const ALL: [UploadRoute; 12] = [
+    pub const ALL: [UploadRoute; 11] = [
         UploadRoute::FilesCreate,
         UploadRoute::FilesBatch,
         UploadRoute::AudioTranscription,
@@ -61,17 +61,14 @@ impl UploadRoute {
         UploadRoute::RagIngest,
         UploadRoute::Videos,
         UploadRoute::ContainerFiles,
-        UploadRoute::VectorStoreFiles,
         UploadRoute::Passthrough,
     ];
 
     fn default_limit(self) -> RouteLimit {
         match self {
-            UploadRoute::FilesCreate
-            | UploadRoute::ContainerFiles
-            | UploadRoute::VectorStoreFiles => RouteLimit::one(512 * MIB),
+            UploadRoute::FilesCreate | UploadRoute::ContainerFiles => RouteLimit::one(512 * MIB),
             UploadRoute::FilesBatch => RouteLimit {
-                max_lines: Some(50_000),
+                max_lines: Some(MAX_BATCH_LINES),
                 ..RouteLimit::one(200 * MIB)
             },
             UploadRoute::AudioTranscription | UploadRoute::AudioTranslation => {
@@ -139,8 +136,8 @@ impl UploadRoute {
                 &["model", "prompt", "seconds", "size", "name"],
                 &["input_reference", "video"],
             ),
-            UploadRoute::ContainerFiles => (&["purpose"], &["file"]),
-            UploadRoute::VectorStoreFiles => (&["purpose", "chunking_strategy"], &["file"]),
+            // The reference forwards the `file` part only (ruling 174).
+            UploadRoute::ContainerFiles => (&[], &["file"]),
             UploadRoute::Passthrough => (&[], &[]),
         }
     }
@@ -163,9 +160,7 @@ impl UploadRoute {
                 &[FileKind::Text, FileKind::Document, FileKind::Image]
             }
             UploadRoute::Videos => &[FileKind::Image, FileKind::Video],
-            UploadRoute::ContainerFiles | UploadRoute::VectorStoreFiles => {
-                &[FileKind::Text, FileKind::Document]
-            }
+            UploadRoute::ContainerFiles => &[FileKind::Text, FileKind::Document],
             UploadRoute::Passthrough => &[],
         }
     }
@@ -211,6 +206,17 @@ pub enum LimitChangeError {
     NeedsPlatformAdmin,
     #[error("a body limit cannot be zero")]
     Zero,
+    #[error("a batch input file is limited to between 1 and {MAX_BATCH_LINES} lines")]
+    BatchLinesOutOfRange,
+}
+
+/// An extension allowlist that would widen what a route accepts or lets nothing through.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExtensionListError {
+    #[error("an extension allowlist cannot be empty")]
+    Empty,
+    #[error("`{0}` is not an extension this route accepts")]
+    NotAccepted(String),
 }
 
 /// The body limit table (design §8.18.2). A route can be limited lower by anyone who administers
@@ -227,6 +233,10 @@ pub struct BodyLimits {
     pub idle_timeout: Duration,
     /// Longest an upload body may take to arrive.
     pub total_timeout: Duration,
+    /// Routes whose files are narrowed to these extensions (`uploads.allowed_extensions`, old
+    /// `allowed_file_extensions`, ruling 152); a route that is not listed accepts every extension
+    /// of its built-in table.
+    allowed_extensions: BTreeMap<UploadRoute, BTreeSet<String>>,
 }
 
 impl Default for BodyLimits {
@@ -240,6 +250,7 @@ impl Default for BodyLimits {
             ws_frame_bytes: 15 * MIB,
             idle_timeout: Duration::from_secs(30),
             total_timeout: Duration::from_secs(3600),
+            allowed_extensions: BTreeMap::new(),
         }
     }
 }
@@ -270,12 +281,79 @@ impl BodyLimits {
         if file_bytes == 0 {
             return Err(LimitChangeError::Zero);
         }
-        if file_bytes > route.default_limit().file_bytes && !is_platform_admin(actor) {
+        if file_bytes > route.default_limit().file_bytes && !may_raise(actor) {
             return Err(LimitChangeError::NeedsPlatformAdmin);
         }
-        let limit = route.default_limit().with_file_bytes(file_bytes);
+        let limit = RouteLimit {
+            max_lines: self.resolve(route, None).max_lines,
+            ..route.default_limit().with_file_bytes(file_bytes)
+        };
         self.routes.insert(route, limit);
         Ok(())
+    }
+
+    /// Sets the most lines a batch input file may have (`uploads.max_batch_file_records`, design
+    /// §8.18.6.4). It only narrows: zero and anything above [`MAX_BATCH_LINES`] are refused, never
+    /// clamped.
+    pub fn set_batch_file_max_lines(&mut self, lines: u64) -> Result<(), LimitChangeError> {
+        if lines == 0 || lines > MAX_BATCH_LINES {
+            return Err(LimitChangeError::BatchLinesOutOfRange);
+        }
+        let limit = RouteLimit {
+            max_lines: Some(lines),
+            ..self.resolve(UploadRoute::FilesBatch, None)
+        };
+        self.routes.insert(UploadRoute::FilesBatch, limit);
+        Ok(())
+    }
+
+    /// The most lines a batch input file may have, at upload and when the gateway runs the batch.
+    pub fn batch_file_max_lines(&self) -> u64 {
+        self.resolve(UploadRoute::FilesBatch, None)
+            .max_lines
+            .unwrap_or(MAX_BATCH_LINES)
+    }
+
+    /// Narrows `route` to `extensions`, each one the built-in table accepts on the route. The list
+    /// only narrows: an extension outside the table, or an empty list, is refused (fail closed).
+    pub fn set_allowed_extensions(
+        &mut self,
+        route: UploadRoute,
+        extensions: &[String],
+    ) -> Result<(), ExtensionListError> {
+        if extensions.is_empty() {
+            return Err(ExtensionListError::Empty);
+        }
+        let mut allowed = BTreeSet::new();
+        for extension in extensions {
+            let lowered = extension.trim_start_matches('.').to_ascii_lowercase();
+            let accepted = RULES
+                .iter()
+                .any(|rule| rule.ext == lowered && route.kinds().contains(&rule.kind));
+            if !accepted {
+                return Err(ExtensionListError::NotAccepted(extension.clone()));
+            }
+            allowed.insert(lowered);
+        }
+        self.allowed_extensions.insert(route, allowed);
+        Ok(())
+    }
+
+    /// [`FileCheck::of`] for a part arriving on `route`, then the route's extension allowlist when
+    /// one is configured: an extension outside it is 415 like any type the route does not take.
+    pub fn check_file(
+        &self,
+        route: UploadRoute,
+        filename: Option<&str>,
+        content_type: Option<&str>,
+    ) -> Result<FileCheck, UploadError> {
+        let check = FileCheck::of(route, filename, content_type)?;
+        match self.allowed_extensions.get(&route) {
+            Some(allowed) if !allowed.contains(check.extension()) => {
+                Err(UploadError::UnsupportedMedia)
+            }
+            _ => Ok(check),
+        }
     }
 
     /// The bounds the parser enforces for `route`: the body is the files, the text fields and the
@@ -302,11 +380,13 @@ impl BodyLimits {
     }
 }
 
-fn is_platform_admin(actor: &Subject) -> bool {
-    actor
-        .grants
-        .iter()
-        .any(|grant| grant.role == Role::PlatformAdmin && grant.scope == RoleScope::Platform)
+/// Whether `actor` may set a limit above the table's default ([`Action::RaiseBodyLimit`], the
+/// rule passthrough endpoint limits share).
+fn may_raise(actor: &Subject) -> bool {
+    matches!(
+        authorize(actor, &Action::RaiseBodyLimit, &Target::default()),
+        Decision::Allow
+    )
 }
 
 /// What a client may be told of an upload that was refused.
@@ -834,12 +914,30 @@ impl Fanout {
         if let Some(pending) = ready {
             tokio::spawn(pump(pending, Arc::clone(&self.end)));
         }
-        Some(
-            stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|item| (item, rx))
-            })
-            .boxed(),
-        )
+        Some(branch(rx))
+    }
+
+    /// The file for one upstream that is chosen later (a container file goes to the deployment of
+    /// its container): one branch, read at once and paced by its consumer, judged like every
+    /// branch of [`Fanout::take`]. A consumer that drops the branch abandons the read.
+    pub fn single(
+        source: FileBody,
+        spec: FanoutSpec,
+    ) -> (Arc<Fanout>, BoxStream<'static, Result<Bytes, io::Error>>) {
+        let fanout = Arc::new(Fanout {
+            pending: Mutex::new(None),
+            branches: Mutex::new(BTreeMap::new()),
+            end: Arc::new(Mutex::new(None)),
+        });
+        let (tx, rx) = mpsc::channel(CHANNEL_CHUNKS);
+        let pending = Pending {
+            source,
+            spec,
+            senders: vec![tx],
+            waiting: 0,
+        };
+        tokio::spawn(pump(pending, Arc::clone(&fanout.end)));
+        (fanout, branch(rx))
     }
 
     /// The bytes the file turned out to have, once every one of them was read and judged.
@@ -854,6 +952,13 @@ impl Fanout {
     pub fn take_end(&self) -> Option<FanoutEnd> {
         locked(&self.end).take()
     }
+}
+
+fn branch(rx: Branch) -> BoxStream<'static, Result<Bytes, io::Error>> {
+    stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    })
+    .boxed()
 }
 
 struct Pump {

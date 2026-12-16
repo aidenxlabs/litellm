@@ -1,9 +1,11 @@
 //! Idempotency records of management writes (design §8.11; plan D28, R3).
 //!
 //! A record is written only inside the business transaction it guards (the issuing
-//! [`crate::keys::KeyRepo`] methods), so a rolled-back write leaves no record and the same key can
-//! be retried. Records hold the request digest, the completion flag and the resource id; a
-//! response carrying key plaintext is never stored.
+//! [`crate::keys::KeyRepo`] methods and every create that returns [`Guarded`]), so a rolled-back
+//! write leaves no record and the same key can be retried. Work that is not one PostgreSQL
+//! transaction and is harmless to repeat claims and completes its record in one transaction after
+//! the work ([`IdempotencyRepo::record`]). Records hold the request digest, the completion flag
+//! and the resource id; a response carrying key plaintext is never stored.
 
 use std::future::Future;
 
@@ -48,12 +50,56 @@ pub trait IdempotencyRepo: Send + Sync {
         k: &IdempotencyKey,
     ) -> impl Future<Output = Result<IdemState, KeyError>> + Send;
 
+    /// Claims and completes the record of `k` with the answer of work that already ran, in one
+    /// transaction, for a request whose work is not one transaction of its own (a bulk edit that
+    /// commits item by item, an import that commits record by record, a cache retirement). Only
+    /// work whose repetition is harmless records this way: a request that dies between its work
+    /// and this call leaves no record, so the retry runs the work again. `Fresh` means this
+    /// answer is now the record; a concurrent request that recorded first is `Replay` with its
+    /// answer, or `Mismatch` when it carried another request.
+    fn record(
+        &self,
+        k: &IdempotencyKey,
+        status: u16,
+        body: &serde_json::Value,
+    ) -> impl Future<Output = Result<IdemOutcome, KeyError>> + Send;
+
     /// Deletes the expired records in one transaction that starts with the lease's fence
     /// (`KeyError::Fenced` for a deposed leader); returns how many went.
     fn delete_expired(
         &self,
         lease: &LeaderLease,
     ) -> impl Future<Output = Result<u64, KeyError>> + Send;
+}
+
+/// Records of work whose side effect lies outside PostgreSQL and must not run twice: an upstream
+/// OAuth client registration (design §8.11, ruling 150). Unlike every other record, the claim is
+/// committed unfinished before the work (the pending record), and completed afterwards in a
+/// transaction of its own.
+pub trait PendingRecords: Send + Sync {
+    /// Claims `k` and commits the record unfinished in one transaction. `Fresh`: the work may run.
+    /// A live record of the same request is `Replay` (status 0 and no body while it is pending);
+    /// one of another request is `Mismatch`.
+    fn hold<'a>(
+        &'a self,
+        k: &'a IdempotencyKey,
+    ) -> futures_util::future::BoxFuture<'a, Result<IdemOutcome, KeyError>>;
+
+    /// Completes the pending record of `k` in one transaction with the id of what the work made
+    /// and the 201 reply `body`, which carries no secret.
+    fn settle<'a>(
+        &'a self,
+        k: &'a IdempotencyKey,
+        resource_id: &'a str,
+        body: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), KeyError>>;
+
+    /// Deletes the pending record of `k` after work that provably did nothing, so the key can be
+    /// retried; a completed record is never deleted.
+    fn release<'a>(
+        &'a self,
+        k: &'a IdempotencyKey,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), KeyError>>;
 }
 
 /// The idempotency principal of `actor`: `user:<ulid>`, `key:<ulid>`, `external:<audit id>` or
@@ -98,22 +144,15 @@ pub enum RequiredPolicy {
 #[error("idempotency persistence failed: {0}")]
 pub struct IdemError(pub String);
 
-/// Record keeping for a request that does its work in several transactions of its own (a bulk
-/// edit), where the claim cannot ride inside one business transaction. The record is claimed and
-/// committed first and completed afterwards; a request that did nothing hands the key back with
-/// `abandon`. A same-key request that finds the record unfinished (`status` 0) is still running.
-pub trait IdempotencyLedger: Send + Sync {
-    fn begin(
-        &self,
-        k: &IdempotencyKey,
-    ) -> impl Future<Output = Result<IdemOutcome, IdemError>> + Send;
-
-    fn complete(
-        &self,
-        k: &IdempotencyKey,
-        status: u16,
-        body: &serde_json::Value,
-    ) -> impl Future<Output = Result<(), IdemError>> + Send;
-
-    fn abandon(&self, k: &IdempotencyKey) -> impl Future<Output = Result<(), IdemError>> + Send;
+/// What a create guarded by an `Idempotency-Key` answered (design §8.11). The claim, the write and
+/// the completed record are one transaction of the repository, so a create that dies before its
+/// commit leaves neither the resource nor the record.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Guarded<T> {
+    /// The write ran in this request's transaction.
+    New(T),
+    /// A retry of the same request: what the first attempt created, read again.
+    Replay(T),
+    /// The key was used with a different request (422).
+    Mismatch,
 }

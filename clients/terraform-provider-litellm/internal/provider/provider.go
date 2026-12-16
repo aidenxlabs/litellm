@@ -3,7 +3,6 @@ package provider
 
 import (
 	"context"
-	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -21,9 +20,6 @@ import (
 // main.go) and the value `terraform-registry-manifest.json` must declare. Checked 2026-12-02 against
 // terraform-plugin-framework v1.19.0, whose providerserver serves protocol 6.
 const ProtocolVersion = "6.0"
-
-// APIKeyVariable is the one environment variable the provider reads: the fallback of `api_key`.
-const APIKeyVariable = "LITELLM_API_KEY"
 
 var _ provider.Provider = (*litellm)(nil)
 
@@ -73,9 +69,9 @@ func (p *litellm) Schema(_ context.Context, _ provider.SchemaRequest, resp *prov
 				Validators:  []validator.String{endpointValidator{}},
 			},
 			"api_key": schema.StringAttribute{
-				Optional:    true,
+				Required:    true,
 				Sensitive:   true,
-				Description: "A ServiceAccount key with the admin:write scope. Falls back to the " + APIKeyVariable + " environment variable.",
+				Description: "A ServiceAccount key with the admin:write scope. The provider reads no environment variable: pass it from a sensitive variable.",
 			},
 			"ca_bundle_file": schema.StringAttribute{
 				Optional:    true,
@@ -96,11 +92,8 @@ func (p *litellm) Configure(ctx context.Context, req provider.ConfigureRequest, 
 		return
 	}
 	apiKey := cfg.APIKey.ValueString()
-	if cfg.APIKey.IsNull() {
-		apiKey = os.Getenv(APIKeyVariable)
-	}
 	if apiKey == "" {
-		resp.Diagnostics.AddError("Missing api_key", "set api_key in the provider block or the "+APIKeyVariable+" environment variable")
+		resp.Diagnostics.AddError("Missing api_key", "set api_key in the provider block (from a sensitive variable); the provider reads no environment variable")
 		return
 	}
 	c, err := client.New(cfg.Endpoint.ValueString(), apiKey, cfg.CABundleFile.ValueString())

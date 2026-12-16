@@ -32,12 +32,13 @@ use litellm_ports::cache::{RetentionError, RetentionSource};
 use litellm_ports::provider::UpstreamError;
 use litellm_ports::smart_state::{AdaptiveSessions, SmartStateError};
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
 
 use super::rig::{Rig, STUB, closed_base};
 use super::success::PRICED_MODEL;
 use crate::app::admission::e2e::Setup;
-use crate::support::bounded;
+use crate::support::{RecordedLoops, bounded};
 
 const SESSION: (&str, &str) = ("x-litellm-session-id", "feedback-session");
 const FLOOR: (&str, &str) = (MIN_TIER_HEADER, "3");
@@ -318,9 +319,13 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 async fn flushed(world: &World) -> Vec<CellDelta> {
-    AdaptiveFlusher::new(Arc::clone(&world.accumulator), world.store.clone())
-        .flush_once()
-        .await;
+    AdaptiveFlusher::new(
+        Arc::clone(&world.accumulator),
+        world.store.clone(),
+        Arc::new(RecordedLoops::default()),
+    )
+    .flush_once()
+    .await;
     world.store.cells()
 }
 
@@ -464,7 +469,12 @@ async fn the_lifetime_is_the_shortest_retention_and_a_zero_retention_keeps_nothi
             call.is_ok(),
             "zero retention degrades, it does not fail the call"
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "no remembered turn under a zero retention",
+            Duration::from_millis(300),
+            || std::future::ready(zero.sessions.entries.lock().unwrap().is_empty()),
+        )
+        .await;
         assert!(zero.sessions.entries.lock().unwrap().is_empty());
         zero.rig.close().await;
     })
@@ -517,7 +527,14 @@ async fn a_context_store_that_fails_skips_the_learning_and_never_fails_the_call(
             .call(conversation(3, "never mind, forget it"), &[FLOOR, SESSION])
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Polls the session writes only: flushing inside the window would drain the accumulator
+        // the assertion below reads.
+        wait::holds_for(
+            "no session snapshot written while the context store fails",
+            Duration::from_millis(300),
+            || std::future::ready(w.store.sessions().is_empty()),
+        )
+        .await;
 
         assert_eq!(response.headers.model_group, "strong");
         assert!(flushed(&w).await.is_empty());

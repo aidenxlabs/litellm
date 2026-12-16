@@ -1,5 +1,8 @@
 # Anyscale (plan P5 Task 24, batch C1). Evidence: reference litellm_core_utils/get_llm_provider_logic.py (anyscale branch).
 # Upstream availability is judged by a live case with a credential.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources tried: https://docs.anyscale.com/endpoints/intro (now the
+# general Anyscale documentation landing page) and https://docs.anyscale.com/llms.txt (Ray Serve self-hosting only, no
+# Endpoints API). Conclusion: no public evidence (2026-12-11), every cell stays conservative (matrix unverified).
 schema_version = 1
 id = "anyscale"
 display_name = "Anyscale"

@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use litellm_app::session::{RealtimeEndpoint, SessionConfig, SessionEnd};
 use litellm_domain::session::limits::{LimitHit, SessionLimits};
+use litellm_test_suite::wait;
 
 use super::{MODEL, World, audio, response_created, response_done, text_usage};
 use crate::app::admission::e2e::{Setup, policy, rates};
-use crate::support::bounded;
+use crate::support::{bounded, capture_logs};
 
 fn config(edit: impl FnOnce(&mut SessionLimits)) -> SessionConfig {
     let mut cfg = SessionConfig::default();
@@ -106,18 +107,34 @@ async fn a_turn_in_flight_is_not_cut_by_the_window_limit() {
         let w = World::open("rt_window_flight", Setup::default(), MODEL, Some(512)).await;
         let cfg = config(|l| l.max_turn_window = Duration::from_millis(200));
         let mut run = w.start::<RealtimeEndpoint>(cfg, &[]);
-        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+        // Idle windows expire every 200 ms until the turn starts, however late this test looks:
+        // the turn opens in whichever window is current then.
+        w.until(run.request, "a window armed", |r| !r.is_empty())
             .await;
         w.stub().push_json(response_created());
         assert_eq!(run.client.next().await["type"], "response.created");
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        let open = |rows: &[super::OpRow]| rows.last().is_some_and(|row| row.state == "dispatched");
+        let windows = w
+            .until(run.request, "the window of the turn open", open)
+            .await
+            .len();
+        let (world, request) = (&w, run.request);
+        wait::holds_for(
+            "the window of the turn in flight staying open",
+            Duration::from_millis(800),
+            move || async move {
+                let rows = world.ops(request).await;
+                rows.len() == windows && open(&rows)
+            },
+        )
+        .await;
         let rows = w.ops(run.request).await;
         assert_eq!(
             rows.len(),
-            1,
+            windows,
             "the window of a turn in flight stays open: {rows:?}"
         );
-        assert_eq!(rows[0].state, "dispatched");
+        assert!(open(&rows), "{rows:?}");
         run.client.disconnect();
         run.finished().await.unwrap();
         w.close().await;
@@ -174,6 +191,41 @@ async fn concurrency_permit_renewed_every_ttl_third_and_released_on_all_exits() 
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
+        w.close().await;
+    })
+    .await;
+}
+
+/// The exit the loop above cannot reach: a session whose upstream connect fails after its permit
+/// was acquired and window 0 armed finishes both tickets (window 0 settled as not invoked, the
+/// permit released), and never leaves one to the dropped-ticket cleanup.
+#[tokio::test]
+async fn a_connect_failure_releases_the_concurrency_permit_and_finishes_both_tickets() {
+    bounded(async {
+        let setup = Setup {
+            team_policy: Some(policy(None, Some(rates(None, None, Some(5))))),
+            ..Setup::default()
+        };
+        let w = World::open("rt_permit_connect_fail", setup, MODEL, Some(512)).await;
+        let scope = w.rig.stack.team_scope();
+        let (logs, _guard) = capture_logs();
+        w.stub().refuse.store(true, Ordering::SeqCst);
+        let mut run = w.start::<RealtimeEndpoint>(SessionConfig::default(), &[]);
+        assert_eq!(run.client.next().await["type"], "error");
+        assert!(run.finished().await.is_err());
+        let rows = w.ops(run.request).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].settled_as("proven_zero"), "{rows:?}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !w.rig.stack.permits(&scope).await.is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the permit was not released"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let text = logs.text();
+        assert!(!text.contains("ticket_dropped_without_finish"), "{text}");
         w.close().await;
     })
     .await;

@@ -3,11 +3,13 @@
 //! told to answer a stage with a 4xx or 5xx line or to drop the connection. It imitates no mail
 //! provider and keeps the test's own certificate authority, so no client has to skip verification.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use ipnet::IpNet;
+use litellm_infra_http::{HttpClients, HttpConfig, PolicyLookup, UrlPolicy};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -15,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
 use crate::SupportError;
+use crate::http_fixture::StaticResolver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsKind {
@@ -52,6 +55,17 @@ struct Inner {
     plaintext_commands: Vec<String>,
     fault: Option<Fault>,
     seen: usize,
+}
+
+/// The platform SMTP lookup of a test: `localhost` answers 127.0.0.1 only (where the fake
+/// listens), and the policy allows loopback as an operator's `allow_private_cidrs` would.
+pub fn smtp_lookup() -> Result<PolicyLookup, SupportError> {
+    let loopback = IpAddr::from([127, 0, 0, 1]);
+    let resolver = Arc::new(StaticResolver::new(&[("localhost", &[loopback])]));
+    let policy = UrlPolicy::with_allowed(vec![IpNet::from(loopback)]);
+    HttpClients::with_resolver(HttpConfig::default(), resolver)
+        .map(|clients| clients.policy_lookup(policy))
+        .map_err(|error| SupportError::Fixture(format!("test clients: {error}")))
 }
 
 pub struct FakeSmtp {

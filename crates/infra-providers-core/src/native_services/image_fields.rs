@@ -2,7 +2,8 @@
 //! request and the answer are the OpenAI wire, and a canonical field outside the vendor's list is
 //! refused before anything is sent, never dropped. References (read 2026-12-05):
 //! `litellm/llms/cometapi/image_generation`, `litellm/llms/modelscope/image_generation`,
-//! `litellm/llms/edenai/image_generation` and `litellm/llms/hosted_vllm/image_edit`.
+//! `litellm/llms/edenai/image_generation`, `litellm/llms/hosted_vllm/image_edit` and
+//! `litellm/llms/xinference/image_generation` (read 2026-12-07).
 
 use bytes::Bytes;
 use litellm_domain::router::UpstreamErrorClass;

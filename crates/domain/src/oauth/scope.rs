@@ -130,6 +130,18 @@ pub fn audience_for(route: &RouteScope, public_base: &Url) -> Option<Url> {
     Url::parse(&resource(route, public_base)).ok()
 }
 
+/// The resource of the proxy API (ruling 262): the gateway's external base URL itself, which a
+/// native client names as its RFC 8707 `resource` to get a key for the inference API instead of
+/// an MCP token. Equal up to a trailing slash, with no query, fragment or user information.
+pub fn is_proxy_api_resource(resource: &Url, public_base: &Url) -> bool {
+    resource.origin() == public_base.origin()
+        && resource.query().is_none()
+        && resource.fragment().is_none()
+        && resource.username().is_empty()
+        && resource.password().is_none()
+        && resource.path().trim_end_matches('/') == public_base.path().trim_end_matches('/')
+}
+
 /// OD-7: exact match, except that an aggregate token may be used on routes that only narrow.
 pub fn audience_ok(aud: &Url, route: &RouteScope, public_base: &Url) -> bool {
     let narrowing = matches!(route, RouteScope::Server(_) | RouteScope::Toolset(_));

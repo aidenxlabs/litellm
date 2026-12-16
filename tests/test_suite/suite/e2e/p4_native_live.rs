@@ -5,43 +5,59 @@
 
 use litellm_test_suite::live;
 
-macro_rules! live_case {
-    ($name:ident, $test:literal, [$($var:literal),+], $arrives:literal) => {
-        #[tokio::test]
-        async fn $name() {
-            let Some(env) = live::require($test, &[$($var),+]).unwrap() else {
-                return;
-            };
-            assert!(
-                env.values().all(|value| !value.is_empty()),
-                "{}: a variable is set but empty",
-                $test
-            );
-            panic!(concat!($test, ": the live provider path is not wired yet (", $arrives, ")"));
-        }
+#[tokio::test]
+async fn gemini_generate_content_stream() {
+    let Some(env) = live::require(
+        "e2e::p4_native_live::gemini_generate_content_stream",
+        &["LITELLM_TEST_GEMINI_API_KEY", "LITELLM_TEST_GEMINI_MODEL"],
+    )
+    .unwrap() else {
+        return;
     };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_native_live::gemini_generate_content_stream: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_native_live::gemini_generate_content_stream: the live provider path is not wired yet (Task 27)"
+    );
 }
 
-live_case!(
-    gemini_generate_content_stream,
-    "e2e::p4_native_live::gemini_generate_content_stream",
-    ["LITELLM_TEST_GEMINI_API_KEY", "LITELLM_TEST_GEMINI_MODEL"],
-    "Task 27"
-);
+#[tokio::test]
+async fn gemini_live_session() {
+    let Some(env) = live::require(
+        "e2e::p4_native_live::gemini_live_session",
+        &[
+            "LITELLM_TEST_GEMINI_API_KEY",
+            "LITELLM_TEST_GEMINI_LIVE_MODEL",
+        ],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_native_live::gemini_live_session: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_native_live::gemini_live_session: the live provider path is not wired yet (Task 27)"
+    );
+}
 
-live_case!(
-    gemini_live_session,
-    "e2e::p4_native_live::gemini_live_session",
-    [
-        "LITELLM_TEST_GEMINI_API_KEY",
-        "LITELLM_TEST_GEMINI_LIVE_MODEL"
-    ],
-    "Task 27"
-);
-
-live_case!(
-    anthropic_skill_roundtrip,
-    "e2e::p4_native_live::anthropic_skill_roundtrip",
-    ["LITELLM_TEST_ANTHROPIC_API_KEY"],
-    "Task 27"
-);
+#[tokio::test]
+async fn anthropic_skill_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_native_live::anthropic_skill_roundtrip",
+        &["LITELLM_TEST_ANTHROPIC_API_KEY"],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_native_live::anthropic_skill_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_native_live::anthropic_skill_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
+}

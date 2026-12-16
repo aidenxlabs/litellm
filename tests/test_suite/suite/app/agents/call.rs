@@ -293,6 +293,7 @@ impl World {
                 agent,
                 Grantee::Org(self.env.org),
                 self.env.rig.stack.fx.owner,
+                None,
             )
             .await
             .unwrap();
@@ -606,7 +607,8 @@ impl AgentRepo for Down {
         _: AgentId,
         _: Grantee,
         _: UserId,
-    ) -> Result<(), AgentRepoError> {
+        _: Option<&IdempotencyKey>,
+    ) -> Result<GrantId, AgentRepoError> {
         Err(down())
     }
     async fn revoke_grant(
@@ -1084,7 +1086,7 @@ async fn a_forwarded_method_that_outlasts_the_forward_timeout_is_a_504() {
         let addr = listener.local_addr().unwrap();
         let slow = tokio::spawn(async move {
             let app = Router::new().fallback(|| async {
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(30)).await; // scenario sleep: the agent stalls past the 300 ms forward timeout
                 "late"
             });
             if let Err(error) = axum::serve(listener, app).await {
@@ -1252,7 +1254,7 @@ async fn a_client_that_leaves_while_the_stream_opens_settles_partial_evidence_no
         let cancel = CancellationToken::new();
         let later = cancel.clone();
         let canceller = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await; // scenario sleep: the client leaves while the stalled agent is still opening the stream
             later.cancel();
         });
         let request = request(&message("message/stream"), &[], cancel);
@@ -1506,6 +1508,7 @@ async fn message_send_is_denied_for_an_agent_outside_the_key_and_team_intersecti
             key: Some(vec![allowed, key_only]),
             team: Some(vec![allowed, team_only]),
             actor: None,
+            default_deny: false,
         };
         let mut w = w;
         let (mut parts, _) = parts_of(&w.env, A2aLimits::default(), Duration::from_secs(60));
@@ -1571,6 +1574,60 @@ async fn grants_that_cannot_be_read_or_are_empty_deny_every_agent() {
         let result = empty.call("planner", &message("message/send"), &[]).await;
         assert!(matches!(result, Err(AppError::NotFound)), "{result:?}");
         empty.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn default_deny_refuses_a_caller_whose_key_and_team_leave_agents_unrestricted() {
+    bounded(async {
+        let denied = world_with_policy(
+            "a2a_default_deny",
+            Ok(AgentGrantFacts {
+                default_deny: true,
+                ..AgentGrantFacts::default()
+            }),
+            Guards::answering(GuardrailAnswer::Allow),
+        )
+        .await;
+        denied.add(denied.spec_of("planner")).await;
+        let result = denied.call("planner", &message("message/send"), &[]).await;
+        assert!(matches!(result, Err(AppError::NotFound)), "{result:?}");
+        let card = denied
+            .caller
+            .card(&denied.principal, "planner", GATEWAY, &[])
+            .await;
+        assert!(matches!(card, Err(AppError::NotFound)));
+        assert!(denied.server.requests().is_empty());
+        denied.close().await;
+
+        let listed = world_with_policy(
+            "a2a_default_deny_listed",
+            Ok(AgentGrantFacts {
+                default_deny: true,
+                ..AgentGrantFacts::default()
+            }),
+            Guards::answering(GuardrailAnswer::Allow),
+        )
+        .await;
+        let planner = listed.add(listed.spec_of("planner")).await;
+        let mut listed = listed;
+        let (mut parts, _) = parts_of(&listed.env, A2aLimits::default(), Duration::from_secs(60));
+        parts.grants = Arc::new(Grants(Ok(AgentGrantFacts {
+            team: Some(vec![planner]),
+            default_deny: true,
+            ..AgentGrantFacts::default()
+        })));
+        listed.caller = AgentCaller::new(parts);
+        listed.server.queue(Reply::json(200, &answer()));
+        let (status, _) = json_body(
+            listed
+                .call("planner", &message("message/send"), &[])
+                .await
+                .unwrap(),
+        );
+        assert_eq!(status, 200, "an explicit grant still reaches the agent");
+        listed.close().await;
     })
     .await;
 }
@@ -1780,18 +1837,24 @@ async fn a_stream_of_an_agent_with_an_output_check_is_held_whole_and_sent_only_w
 /// A world whose caller serves stored agent definitions through the rig's own chat pipeline
 /// (§8.23.7.1), so the model call is authenticated, admitted and billed as the caller's.
 async fn definition_world(case: &str) -> World {
-    definition_world_with(case, ToolLoopSlot::default()).await
+    definition_world_with(case, ToolLoopSlot::default(), false).await
 }
 
-/// [`definition_world`] whose model runner finds the tool loop in `tool_loop`.
-async fn definition_world_with(case: &str, tool_loop: ToolLoopSlot) -> World {
+/// [`definition_world`] whose model runner finds the tool loop in `tool_loop`, with the MCP
+/// family switched off when `mcp_switched_off`.
+async fn definition_world_with(
+    case: &str,
+    tool_loop: ToolLoopSlot,
+    mcp_switched_off: bool,
+) -> World {
     let env = env_with(case, Setup::default()).await;
     let server = RecordingServer::start().await.unwrap();
     let (mut parts, creds) = parts_of(&env, A2aLimits::default(), Duration::from_secs(60));
-    parts.models = Some(
-        Arc::new(PipelineAgentModels::new(env.rig.services(), tool_loop))
-            as Arc<dyn AgentModelCalls>,
-    );
+    parts.models = Some(Arc::new(PipelineAgentModels::new(
+        env.rig.services(),
+        tool_loop,
+        mcp_switched_off,
+    )) as Arc<dyn AgentModelCalls>);
     let caller = AgentCaller::new(parts);
     let principal = principal(&env).await;
     World {
@@ -2101,7 +2164,8 @@ fn chunk_of(frame: &Bytes) -> Value {
 async fn definition_tool_waiting_for_approval_never_runs_and_hands_the_call_to_the_client() {
     bounded(async {
         let tool_loop = ToolLoopSlot::default();
-        let mut w = definition_world_with("agent_definition_approval", tool_loop.clone()).await;
+        let mut w =
+            definition_world_with("agent_definition_approval", tool_loop.clone(), false).await;
         let mcp = ScriptedMcp::new("tool-answer");
         tool_loop.set(tool_loop_service(&w.env.rig, &mcp));
         let server = w.org_mcp_server("def_tools").await;
@@ -2257,6 +2321,56 @@ async fn definition_call_spend_event_names_the_definition_and_the_callers_key_pa
         assert_eq!(row.agent_billing_id, Some(to_uuid(agent.ulid())));
         assert_eq!(row.agent_actor_id, None);
         assert_ne!(row.resource_kind, "agent", "no agent price is booked");
+        w.close().await;
+    })
+    .await;
+}
+
+/// With the MCP family switched off (`[endpoints] disabled`, ruling 246), a definition that
+/// offers MCP servers fails closed as one whose servers are out of reach: no tool runs, no model
+/// is called and nothing is settled.
+#[tokio::test]
+async fn definition_with_mcp_tools_fails_closed_when_the_mcp_family_is_switched_off() {
+    bounded(async {
+        let tool_loop = ToolLoopSlot::default();
+        let mut w =
+            definition_world_with("agent_definition_mcp_off", tool_loop.clone(), true).await;
+        let mcp = ScriptedMcp::new("tool-answer");
+        tool_loop.set(tool_loop_service(&w.env.rig, &mcp));
+        let server = w.org_mcp_server("def_tools_off").await;
+        let tool = AgentMcpTool {
+            server_id: server,
+            allowed_tools: None,
+            auto_execute: true,
+        };
+        w.served_definition_with("switched", vec![tool]).await;
+        let body =
+            json!({"model": "a2a/switched", "messages": [{"role": "user", "content": "search"}]});
+        let result = w.definition_chat(body, Some(w.caller_call())).await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Platform(PlatformError::AgentBackendUnavailable))
+            ),
+            "{result:?}"
+        );
+        assert!(
+            mcp.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+            "a tool ran"
+        );
+        assert_eq!(
+            w.env
+                .rig
+                .stub
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a model was called"
+        );
+        assert!(w.settled().is_empty());
         w.close().await;
     })
     .await;

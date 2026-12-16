@@ -22,6 +22,7 @@ pub trait PlaygroundFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<PlaygroundKey, KeyError>> + Send;
 
     /// Mints the actor's CLI login key for `team` under `name`, revoking their earlier key of
@@ -32,6 +33,7 @@ pub trait PlaygroundFlows: Send + Sync + 'static {
         team: TeamId,
         name: &str,
         admin_read: bool,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<CliLoginKey, KeyError>> + Send;
 }
 
@@ -49,8 +51,9 @@ where
         &self,
         actor: &Actor,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> Result<PlaygroundKey, KeyError> {
-        self.issue_playground(actor, team).await
+        self.issue_playground(actor, team, idem_key).await
     }
 
     async fn issue_cli_login_key(
@@ -59,8 +62,10 @@ where
         team: TeamId,
         name: &str,
         admin_read: bool,
+        idem_key: Option<&str>,
     ) -> Result<CliLoginKey, KeyError> {
-        self.issue_cli_login(actor, team, name, admin_read).await
+        self.issue_cli_login(actor, team, name, admin_read, idem_key)
+            .await
     }
 }
 

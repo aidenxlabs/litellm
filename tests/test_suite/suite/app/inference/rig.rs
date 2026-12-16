@@ -99,6 +99,11 @@ pub(in crate::app) type Api = ApiAuthenticator<CountingRepo, RedisLimiter, TestC
 pub(in crate::app) type Pipe = CallPipeline<ChatEndpoint, Api>;
 
 const PROVIDER_KEY: &str = "upstream-test-key";
+/// The group the rig's `/v1/messages` safeguards classifier is (§8.18.11); a test that needs it
+/// creates it.
+pub(in crate::app) const SAFEGUARD_CLASSIFIER: &str = "safeguard-classifier";
+/// The group that writes the rig's `compact_20260112` summaries; a test that needs it creates it.
+pub(in crate::app) const CONTEXT_SUMMARY: &str = "context-summary";
 const IDS: [&str; 6] = [
     "mistral",
     "deepseek",
@@ -132,6 +137,7 @@ fn adapter(id: &str, snapshot: &SnapshotHandle) -> CompatAdapter {
             clock: Arc::new(SystemClock),
             estimate_margin_permille: 100,
             ids: Arc::new(litellm_app::UlidGen),
+            max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
         },
         Arc::clone(spec_set().get(id).unwrap()),
     )
@@ -427,10 +433,18 @@ impl CallAdmission for Admission {
         self.inner.settle(t, items, actual_tokens)
     }
 
+    fn settle_later(
+        &self,
+        again: Box<SettleRetry>,
+        actual_tokens: u64,
+    ) -> Result<(), Box<SettleRetry>> {
+        self.inner.settle_later(again, actual_tokens)
+    }
+
     fn rebound<'a>(
         &'a self,
         p: &'a Principal,
-        t: &'a Ticket,
+        t: &'a mut Ticket,
         key: &'a OperationKey,
         new_bound: litellm_domain::cost::bound::UpperBound,
     ) -> BoxFuture<'a, Result<(), AdmissionFailure>> {
@@ -502,9 +516,9 @@ impl SessionSummaryFallback for ScriptedFallback {
 }
 
 /// The real session summary store, which can be made to fail.
-pub(in crate::app) struct FlakySessions {
+pub(crate) struct FlakySessions {
     inner: RedisSessionSummaries,
-    pub(in crate::app) down: AtomicBool,
+    pub(crate) down: AtomicBool,
     pub(in crate::app) writes: AtomicU64,
 }
 
@@ -783,7 +797,7 @@ pub(crate) struct Rig {
     pub(in crate::app) admit_window: Window,
     pub(in crate::app) affinity_delay: Arc<AtomicU64>,
     pub(in crate::app) affinity_window: Window,
-    pub(in crate::app) sessions_store: Arc<FlakySessions>,
+    pub(crate) sessions_store: Arc<FlakySessions>,
     pub(crate) session_fallback: Arc<ScriptedFallback>,
     pub(crate) guardrails: Arc<GuardrailSlot>,
     pub(crate) prompt_gate: Arc<PromptGate>,
@@ -1109,6 +1123,8 @@ impl Rig {
         queue: Option<litellm_domain::router::priority_queue::QueueLimits>,
         anthropic_messages_native: bool,
     ) -> Rig {
+        let messages_polyfill = setup.messages_polyfill.clone();
+        let tag_mappings = Arc::new(setup.tag_mappings.clone());
         let mut stack = Stack::open(case, setup).await;
         stack.running.caught_up(&stack.fx).await;
         let responses_kek = KekId("responses-kek".to_owned());
@@ -1298,6 +1314,9 @@ impl Rig {
             Arc::new(UlidGen),
             litellm_app::resources::Deleters::default(),
             litellm_app::resources::ResourcesConfig::default(),
+            Arc::new(litellm_infra_postgres::resources::PgVectorStoreGrants::new(
+                &stack.pools,
+            )),
         ));
         let tokenizers: Tokenizers = BTreeMap::from([
             (
@@ -1437,6 +1456,8 @@ impl Rig {
             shadow: Arc::clone(&shadow)
                 as Arc<dyn litellm_app::router::smart::shadow_stage::ShadowStaging>,
             agents,
+            tag_mappings,
+            messages_polyfill,
         };
         let svc = Arc::new(svc);
         Rig {
@@ -1762,6 +1783,77 @@ pub(crate) fn chat(model: &str) -> Value {
     json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] })
 }
 
+/// A request log sink that keeps every record it is given.
+#[derive(Default)]
+pub(in crate::app) struct LoggedRecords(Mutex<Vec<litellm_domain::request_log::RequestLogRecord>>);
+
+impl litellm_ports::request_log::RequestLogSink for LoggedRecords {
+    fn try_record(
+        &self,
+        record: litellm_domain::request_log::RequestLogRecord,
+        _body: Option<litellm_ports::request_log::BodyPayload>,
+    ) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
+    }
+}
+
+impl Rig {
+    /// Runs `work` inside the request log context the edge opens for an inference request whose
+    /// response ends with `status`, and returns its result with the outcome the record names.
+    pub(in crate::app) async fn logged<T>(
+        &self,
+        status: u16,
+        work: impl std::future::Future<Output = T>,
+    ) -> (T, litellm_domain::request_log::Outcome) {
+        let records = Arc::new(LoggedRecords::default());
+        let hook = litellm_app::request_log::RequestLogHook::new(
+            records.clone(),
+            Arc::new(litellm_app::request_log::PolicyCache::new()),
+            litellm_util::redaction::SecretRedactor::new(16).unwrap(),
+            litellm_domain::request_log::AuthFailureDetailLimiter::new(50, 20),
+            Arc::new(litellm_app::OsRandom),
+            Arc::new(SystemClock),
+            uuid::Uuid::nil(),
+        );
+        let ctx = hook.begin(
+            std::net::IpAddr::from([10, 1, 1, 1]),
+            Some("suite"),
+            litellm_domain::request_log::Surface::Inference,
+            litellm_domain::request_log::RouteFamily::new("chat").unwrap(),
+        );
+        ctx.set_principal(self.principal().await.as_ref());
+        let out = ctx.scope(work).await;
+        ctx.end_response(litellm_app::request_log::ResponseEnd {
+            request_id: Some(RequestId::from_ulid(Ulid::new())),
+            http_status: status,
+            ended_at: jiff::Timestamp::now(),
+            cancelled_by_client: false,
+            ttft_ms: None,
+        });
+        // A hold of work that outlives the response (a settlement) records when it is released.
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let first = records
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .first()
+                    .map(|record| record.outcome);
+                if let Some(outcome) = first {
+                    return outcome;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the request was recorded");
+        (out, outcome)
+    }
+}
+
 impl Rig {
     pub(crate) async fn close(self) {
         self.stack.close().await;
@@ -1913,13 +2005,16 @@ pub(crate) struct StubChat {
     pub(in crate::app) fail: Mutex<Option<litellm_ports::provider::UpstreamError>>,
     /// The requests the provider received.
     pub(in crate::app) seen: Mutex<Vec<litellm_protocol::chat::Request>>,
+    /// The request budget each call was sent with.
+    pub(in crate::app) budgets: Mutex<Vec<Instant>>,
     /// The frozen request bytes the cost bound was asked about.
     pub(in crate::app) raws: Mutex<Vec<bytes::Bytes>>,
     /// The client headers each call carried.
     pub(crate) client_headers: Mutex<Vec<litellm_ports::provider::ClientHeaders>>,
     /// Return a usage whose prompt total overflows (the call then cannot be priced).
     pub(in crate::app) overflow: AtomicBool,
-    /// Hold the next call until `release` (after announcing itself on `entered`).
+    /// Hold the next call until `release` (after announcing itself on `entered`); as an adapter
+    /// does, a held call gives up at its request budget with a timeout after the send.
     pub(in crate::app) pause: AtomicBool,
     pub(in crate::app) entered: tokio::sync::Notify,
     pub(in crate::app) release: tokio::sync::Notify,
@@ -1937,6 +2032,11 @@ pub(crate) struct StubChat {
     pub(in crate::app) bound_per_input_token: Mutex<rust_decimal::Decimal>,
     /// The refusal the cost bound answers instead of a bound (`None`: it bounds the call).
     pub(in crate::app) bound_refusal: Mutex<Option<litellm_domain::cost::bound::Unboundable>>,
+    /// The units the cost bound declares (empty: every family is bound at 0, so any reported
+    /// usage settles as a contract overage, R8, that pauses the deployment's hard-budget
+    /// admissions when the call is billable; a metered-only call's overage only alerts, ruling 261).
+    pub(in crate::app) bound_units:
+        Mutex<BTreeMap<litellm_domain::cost::meter::Meter, litellm_domain::money::Quantity>>,
     /// The assistant messages the next complete calls answer with, one per call (a message that
     /// carries `tool_calls` makes the call a tool-calling turn); a call with none left answers
     /// with the plain text `original`.
@@ -2015,6 +2115,7 @@ impl Default for StubChat {
             reported: Mutex::new(None),
             fail: Mutex::new(None),
             seen: Mutex::new(Vec::new()),
+            budgets: Mutex::new(Vec::new()),
             raws: Mutex::new(Vec::new()),
             client_headers: Mutex::new(Vec::new()),
             overflow: AtomicBool::new(false),
@@ -2027,6 +2128,7 @@ impl Default for StubChat {
             no_prefill: AtomicBool::new(false),
             bound_per_input_token: Mutex::new(rust_decimal::Decimal::ZERO),
             bound_refusal: Mutex::new(None),
+            bound_units: Mutex::new(BTreeMap::new()),
             answers: Mutex::new(VecDeque::new()),
         }
     }
@@ -2081,8 +2183,7 @@ impl litellm_ports::provider::Provider for StubChat {
         let mut accepted = self.capabilities(d).params.supported;
         if protocol == litellm_ports::provider::Protocol::Chat {
             accepted.extend(
-                ["messages.cache_control", "messages.content.cache_control"]
-                    .map(str::to_owned),
+                ["messages.cache_control", "messages.content.cache_control"].map(str::to_owned),
             );
         }
         accepted
@@ -2141,7 +2242,11 @@ impl litellm_ports::provider::CostBoundProvider for StubChat {
             amount: litellm_domain::money::Money::new(
                 rust_decimal::Decimal::new(1, 2) + per_token * tokens,
             ),
-            units: BTreeMap::new(),
+            units: self
+                .bound_units
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
             price_version: *price,
         })
     }
@@ -2254,6 +2359,10 @@ impl litellm_ports::provider::ChatProvider for StubChat {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call.request.clone());
+        self.budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call.request_budget);
         self.client_headers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2299,10 +2408,22 @@ impl litellm_ports::provider::ChatProvider for StubChat {
             usage.cache_read = 1;
         }
         let paused = self.pause.swap(false, Ordering::SeqCst);
+        let budget = tokio::time::Instant::from_std(call.request_budget);
         Box::pin(async move {
             if paused {
                 self.entered.notify_one();
-                self.release.notified().await;
+                tokio::select! {
+                    () = self.release.notified() => {}
+                    () = tokio::time::sleep_until(budget) => {
+                        return Err(litellm_ports::provider::UpstreamError {
+                            class: litellm_domain::router::UpstreamErrorClass::Timeout,
+                            status: None,
+                            provider_code: None,
+                            retry_after: None,
+                            sent: true,
+                        });
+                    }
+                }
             }
             match response {
                 Ok(response) => Ok(litellm_ports::provider::Outcome::Complete(response, usage)),
@@ -2325,14 +2446,17 @@ pub(in crate::app) struct EventRow {
     pub(in crate::app) controls_used: Value,
     pub(in crate::app) credential_source: Option<String>,
     pub(in crate::app) routing_decision: Option<Value>,
+    pub(in crate::app) deployment: Option<litellm_domain::ids::DeploymentId>,
+    pub(in crate::app) provider: Option<String>,
 }
 
 impl Rig {
-    /// The mock, controls, credential source and routing decision of every usage event.
+    /// The mock, controls, credential source, routing decision, deployment and provider of every
+    /// usage event.
     pub(in crate::app) async fn events(&self) -> Vec<EventRow> {
         sqlx::query!(
             r#"SELECT mock AS "mock!", controls_used AS "controls_used!", credential_source,
-                      routing_decision
+                      routing_decision, deployment_id, provider
                  FROM spend_events ORDER BY event_at"#
         )
         .fetch_all(&self.stack.fx.h.pool)
@@ -2344,6 +2468,10 @@ impl Rig {
             controls_used: row.controls_used,
             credential_source: row.credential_source,
             routing_decision: row.routing_decision,
+            deployment: row.deployment_id.map(|id| {
+                litellm_domain::ids::DeploymentId::new(litellm_infra_postgres::ids::from_uuid(id))
+            }),
+            provider: row.provider,
         })
         .collect()
     }
@@ -2411,17 +2539,21 @@ impl Rig {
 }
 
 impl Rig {
-    /// Publishes a price-override version that sets `field` to `value` on `model` and reloads the
-    /// snapshot, the way an operator's override reaches admission.
+    /// Publishes a price-override version that sets `field` to `value` on the row `model` served
+    /// by `provider` is priced from and reloads the snapshot, the way an operator's override
+    /// reaches admission. The row is `{provider}/{model}`, the one `catalog::lookup` reads first
+    /// (ruling 228): a stub prices its vendor model from such a row of `stub_priced_catalog`, so
+    /// an override of the bare name would never reach it.
     pub(in crate::app) async fn publish_price_override(
         &self,
+        provider: &str,
         model: &str,
         field: &str,
         value: serde_json::Value,
     ) {
-        self.publish_price_content(
-            serde_json::json!({ "model_price_overrides": { model: { field: value } } }),
-        )
+        self.publish_price_content(serde_json::json!({ "model_price_overrides": {
+            format!("{provider}/{model}"): { field: value }
+        } }))
         .await;
     }
 
@@ -2781,6 +2913,7 @@ fn tokenizing_adapter(snapshot: &SnapshotHandle) -> CompatAdapter {
             clock: Arc::new(SystemClock),
             estimate_margin_permille: 100,
             ids: Arc::new(litellm_app::UlidGen),
+            max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
         },
         Arc::new(spec),
     )
@@ -2816,6 +2949,9 @@ pub(in crate::app) struct StubEmbeddings {
     pub(in crate::app) unboundable: AtomicBool,
     /// A call carrying this input reports an estimated usage.
     pub(in crate::app) estimated_on: Mutex<Option<String>>,
+    /// Every call reports no input count (an estimated usage of zero tokens), as an upstream
+    /// that answers none.
+    pub(in crate::app) uncounted: AtomicBool,
     /// Report a usage whose prompt total overflows, which cannot be priced.
     pub(in crate::app) overflow: AtomicBool,
     /// How long each call takes; a call whose token is cancelled meanwhile fails.
@@ -2937,6 +3073,7 @@ impl litellm_ports::provider::EmbeddingsProvider for StubEmbeddings {
         let base64 = self.base64.load(Ordering::SeqCst);
         let short = self.short.load(Ordering::SeqCst);
         let overflow = self.overflow.load(Ordering::SeqCst);
+        let uncounted = self.uncounted.load(Ordering::SeqCst);
         let index_mode = self.index_mode.load(Ordering::SeqCst);
         let estimated = self
             .estimated_on
@@ -3021,10 +3158,16 @@ impl litellm_ports::provider::EmbeddingsProvider for StubEmbeddings {
                     extra: Default::default(),
                 },
                 litellm_domain::usage::Usage {
-                    input_uncached: if overflow { u64::MAX } else { tokens },
+                    input_uncached: if uncounted {
+                        0
+                    } else if overflow {
+                        u64::MAX
+                    } else {
+                        tokens
+                    },
                     cache_read: u64::from(overflow),
                     requests: 1,
-                    usage_source: if estimated {
+                    usage_source: if estimated || uncounted {
                         litellm_domain::usage::UsageSource::Estimated
                     } else {
                         litellm_domain::usage::UsageSource::Upstream
@@ -3182,6 +3325,7 @@ impl Rig {
                                 name: idem.to_owned(),
                                 role: Role::Member,
                             },
+                            None,
                         )
                         .await
                         .unwrap();

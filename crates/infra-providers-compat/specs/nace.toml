@@ -1,5 +1,6 @@
 # NACE (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/nace/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), no vendor documentation was read, so the cost bound is the catalog context window in and the questions out.
 # The path is the base class default; a deployment base ending in /v1 is read as the server root.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://www.nace.ai/ (no public API reference found). Conclusion: no public evidence (2026-12-11). The spec serves decisions only and declares no output cap. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "nace"
 display_name = "NACE"

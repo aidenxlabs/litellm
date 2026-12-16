@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use litellm_domain::alerting::{AlertFacts, dedup_key, exception_class};
+use litellm_domain::alerting::{AlertFacts, AlertType, dedup_key, exception_class};
 use litellm_domain::billing::{
     BillingEvent, BillingOpState, BillingOutcome, BillingStep, ChargePolicy, Fencing,
     OperationRole, ReservationEffect, SettlementBasis, SettlementContract, Slot, TakeOver,
@@ -169,6 +169,13 @@ enum Effect {
     /// Into uncertain: the reservation is kept.
     Uncertain {
         evidence: Option<Value>,
+        /// Why the attempt ended, as its settlement item states it (`None` for a lease expiry).
+        error: Option<ErrorClass>,
+        /// The deployment and provider the attempt's usage detail names (`None` for a lease
+        /// expiry): an operation admitted before routing whose dispatch named no route has
+        /// neither on its row (ruling 232 writes the route at dispatch).
+        deployment: Option<DeploymentId>,
+        provider: Option<String>,
     },
     /// Cancelled: the reservation is released.
     Release,
@@ -201,6 +208,52 @@ impl Applied {
             Effect::Uncertain { .. } | Effect::Release => None,
         }
     }
+
+    /// The error class the attempt ended with, whether it settled (proven zero) or went
+    /// uncertain (a failure after the send, §8.7.1).
+    fn error(&self) -> Option<ErrorClass> {
+        match &self.effect {
+            Effect::Settle(s) => s.meta.error,
+            Effect::Uncertain { error, .. } => *error,
+            Effect::Release => None,
+        }
+    }
+
+    /// The deployment and provider the attempt's usage detail names, whether it settled or went
+    /// uncertain; `(None, None)` for a release or a lease expiry.
+    fn served(&self) -> (Option<DeploymentId>, Option<String>) {
+        match &self.effect {
+            Effect::Settle(s) => served_by(&s.detail),
+            Effect::Uncertain {
+                deployment,
+                provider,
+                ..
+            } => (*deployment, provider.clone()),
+            Effect::Release => (None, None),
+        }
+    }
+}
+
+/// The deployment and provider a usage detail names.
+fn served_by(detail: &UsageDetail) -> (Option<DeploymentId>, Option<String>) {
+    match detail {
+        UsageDetail::Llm {
+            deployment,
+            provider,
+            ..
+        } => (Some(*deployment), Some(provider.clone())),
+        UsageDetail::Service {
+            deployment,
+            provider,
+            ..
+        } => (*deployment, Some(provider.clone())),
+        UsageDetail::Operation {
+            deployment,
+            provider,
+            ..
+        } => (*deployment, provider.clone()),
+        UsageDetail::Tool { .. } | UsageDetail::Storage { .. } => (None, None),
+    }
 }
 
 /// `settle`: only settlement events (`CacheHitSettle`, `SettleNotInvoked`, `Settle`), plus an
@@ -230,6 +283,20 @@ pub(super) struct Prepared {
     effects: Vec<SettleEffect>,
 }
 
+impl Prepared {
+    /// The operations this settlement writes and the lease generation it presents (0 without a
+    /// lease): what [`record_stale_write`] needs once the settlement was refused as stale.
+    pub(super) fn fence(&self) -> (Vec<Uuid>, u64) {
+        (
+            self.items
+                .iter()
+                .map(|item| to_uuid(item.op.ulid()))
+                .collect(),
+            self.lease.map_or(0, |lease| lease.generation),
+        )
+    }
+}
+
 /// The checks of `settle` before any statement: only settlement events, effects naming
 /// operations of the batch, a job's end carrying its finish effect; the `release` operations
 /// become `AbortBeforeDispatch` items.
@@ -238,6 +305,7 @@ pub(super) fn prepare(b: SettlementBatch) -> Result<Prepared, BillingError> {
         SettleEffect::SaveResponse { op, .. }
         | SettleEffect::ActivateResource { op, .. }
         | SettleEffect::ReleaseEnqueued { op }
+        | SettleEffect::RecordAudit { op, .. }
         | SettleEffect::FinishAsyncJob { op, .. }
         | SettleEffect::RecordStreamedRun { op, .. } => !b.items.iter().any(|item| item.op == *op),
         SettleEffect::RecordConversation(_) => false,
@@ -361,9 +429,43 @@ pub(super) async fn transact(
         }
         Err(e) => {
             tx.rollback().await.map_err(persistence)?;
+            if let BillingError::StaleGeneration { .. } = e {
+                record_stale_write(pool, &ids, presented, n).await?;
+            }
             Err(e)
         }
     }
+}
+
+/// After a write presenting lease generation `presented` was refused as
+/// [`BillingError::StaleGeneration`]: one statement stamping `last_stale_write_at` on every
+/// operation of `ids` whose lease was taken over to a later generation (ruling 211, D8). The
+/// stamp proves the previous holder was still running then, so a manual resolution waits one more
+/// lease TTL. A writer that presented no lease (generation 0) held nothing a take-over fenced, so
+/// nothing is stamped. A stamp that cannot be written fails the call as a persistence error (fail
+/// closed: the holder retries and is refused, and stamped, again).
+pub(super) async fn record_stale_write(
+    pool: &PgPool,
+    ids: &[Uuid],
+    presented: u64,
+    n: &mut Statements,
+) -> Result<(), BillingError> {
+    if presented == 0 {
+        return Ok(());
+    }
+    let presented = i64::try_from(presented)
+        .map_err(|_| persistence(DbError::IntegerOutOfRange("lease_generation")))?;
+    n.sent();
+    sqlx::query!(
+        "UPDATE billing_operations SET last_stale_write_at = clock_timestamp()
+          WHERE id = ANY($1) AND lease_generation > $2 AND taken_over_at IS NOT NULL",
+        ids,
+        presented
+    )
+    .execute(pool)
+    .await
+    .map_err(persistence)?;
+    Ok(())
 }
 
 /// A manual resolution in one transaction (§8.7.1, §8.11.8): the idempotency slot, the
@@ -846,20 +948,32 @@ fn decide(
             }
             (Effect::Settle(Box::new(resolved(&row, verified)?)), Some(r))
         }
-        (BillingOpState::Uncertain, ReservationEffect::Keep, Payload::Usage(m)) => (
-            Effect::Uncertain {
-                evidence: m.evidence,
-            },
-            None,
-        ),
+        (BillingOpState::Uncertain, ReservationEffect::Keep, Payload::Usage(m)) => {
+            let (deployment, provider) = served_by(&m.detail);
+            (
+                Effect::Uncertain {
+                    evidence: m.evidence,
+                    error: m.meta.error,
+                    deployment,
+                    provider,
+                },
+                None,
+            )
+        }
         (
             BillingOpState::Cancelled,
             ReservationEffect::Release,
             Payload::Bare | Payload::Expiry,
         ) => (Effect::Release, None),
-        (BillingOpState::Uncertain, ReservationEffect::Keep, Payload::Expiry) => {
-            (Effect::Uncertain { evidence: None }, None)
-        }
+        (BillingOpState::Uncertain, ReservationEffect::Keep, Payload::Expiry) => (
+            Effect::Uncertain {
+                evidence: None,
+                error: None,
+                deployment: None,
+                provider: None,
+            },
+            None,
+        ),
         (BillingOpState::Settled, ReservationEffect::ConvertToSettled, Payload::Expiry) => (
             Effect::Settle(Box::new(contract_settlement(&row, step.basis, contract)?)),
             None,
@@ -933,9 +1047,9 @@ fn reservation_reason(m: &Metered) -> Option<&'static str> {
 /// A metered settlement: a proven-zero basis carries amount 0, the cost is priced under the
 /// admission's price version, a contract estimate carries estimated usage (M7). Upstream-reported
 /// usage (`Authoritative` on a metered contract) beyond the operation's bound is a contract
-/// overage of its deployment (R8); estimates and price-contract amounts are not compared. A cost
-/// with any unpriced meter, or an item that asks for it, settles at the reservation
-/// (`reserved_cost`).
+/// overage of its deployment (R8; whether it pauses is decided by [`overage`]); estimates and
+/// price-contract amounts are not compared. A cost with any unpriced meter, or an item that asks
+/// for it, settles at the reservation (`reserved_cost`).
 fn settlement(
     row: &OpRow,
     basis: Option<SettlementBasis>,
@@ -992,6 +1106,12 @@ fn settlement(
 /// reservation (user rulings 2026-12-05). The breakdown keeps the unpriced meters and has no lines,
 /// so its total is the reservation; the evidence records why (`settled_by`) and what was reported.
 /// Such an event is not backfilled: the reservation already charged what was not priced.
+///
+/// An operation reserved at zero is refused here and writes nothing (audit B5, user ruling
+/// 2026-12-06 "零预留不按预留结算"): its reservation would bill 0. The callers already turn such
+/// an item into `Unknown` (`Ticket::fail_closed`, the job poller); this is the ledger's own guard,
+/// so no caller can settle at a zero reservation. The operation keeps its state (a dispatched one
+/// goes to recovery, an uncertain one waits for evidence or a manual resolution).
 fn reserved_cost(
     row: &OpRow,
     settled_by: &'static str,
@@ -999,6 +1119,17 @@ fn reserved_cost(
     evidence: Option<Value>,
 ) -> Result<(CostBreakdown, Option<Value>), BillingError> {
     let reserved = Money::new(row.upper_bound);
+    if reserved == Money::ZERO {
+        tracing::error!(
+            event = "settlement_at_zero_reservation_refused",
+            settled_by,
+            operation = %row.id,
+            reported = %reported.total.amount(),
+        );
+        return Err(BillingError::InvalidBatch(
+            "an operation reserved at zero cannot settle at its reservation",
+        ));
+    }
     let missing = serde_json::to_value(&reported.price_missing).map_err(persistence)?;
     tracing::warn!(
         event = "settlement_at_reservation",
@@ -1286,16 +1417,18 @@ impl Plan {
                     dedup_key: None,
                 });
                 add_rollups(&mut rollups, a, s)?;
-                if let Some(row) = llm_exception(a, s, idgen)? {
-                    outbox.push(row);
-                }
                 if let (Some(deployment), false) = (a.row.deployment_id, s.overage.is_empty()) {
                     let (row, pause) = overage(a, deployment, &s.overage, idgen)?;
                     outbox.push(row);
-                    if paused.insert(deployment) {
+                    if let Some(pause) = pause
+                        && paused.insert(deployment)
+                    {
                         pauses.push(pause);
                     }
                 }
+            }
+            if let Some(row) = llm_exception(a, idgen)? {
+                outbox.push(row);
             }
             // An operation without a deployment counts in its organization-level backlog
             // (`deployment_id` NULL, E-FR-1 ⑥).
@@ -1319,24 +1452,26 @@ impl Plan {
 }
 
 /// The `llm_exceptions` alert of an attempt that ended in an upstream failure worth paging on
-/// (design §8.22.2): never a client error, an authentication failure or a cancellation. The
-/// outbox key is the dedup key, so a burst inside one window writes one row.
-fn llm_exception(
-    a: &Applied,
-    s: &Settlement,
-    idgen: &dyn IdGen,
-) -> Result<Option<OutboxRow>, BillingError> {
-    let Some(ErrorClass::Upstream(class)) = s.meta.error else {
+/// (design §8.22.2, A.3.8): never a client error, an authentication failure or a cancellation.
+/// It is written whatever the attempt settled on: proven zero, the estimate of a server error
+/// before any answer (user ruling 245), or uncertain. The deployment and provider are the operation's, or, for an operation
+/// admitted before routing whose dispatch named no route, the ones its usage detail names. The outbox key is the dedup key, so
+/// a burst inside one window writes one row.
+fn llm_exception(a: &Applied, idgen: &dyn IdGen) -> Result<Option<OutboxRow>, BillingError> {
+    let Some(ErrorClass::Upstream(class)) = a.error() else {
         return Ok(None);
     };
     let Some(class_name) = exception_class(class) else {
         return Ok(None);
     };
     let r = &a.row;
-    let deployment = r.deployment_id.map_or_else(
-        || "none".to_owned(),
-        |d| DeploymentId::new(from_uuid(d)).to_string(),
-    );
+    let (served_deployment, served_provider) = a.served();
+    let deployment = r
+        .deployment_id
+        .map(|d| DeploymentId::new(from_uuid(d)))
+        .or(served_deployment)
+        .map_or_else(|| "none".to_owned(), |d| d.to_string());
+    let provider = r.provider.clone().or(served_provider);
     let key = dedup_key(&AlertFacts::LlmException {
         org: OrgId::new(from_uuid(r.org_id)),
         team: TeamId::new(from_uuid(r.team_id)),
@@ -1353,7 +1488,7 @@ fn llm_exception(
             "alert_type": "llm_exceptions",
             "dedup_key": key,
             "deployment_id": deployment,
-            "provider": r.provider,
+            "provider": provider,
             "error_class": class_name,
             "request_id": RequestId::from_ulid(from_uuid(r.request_id)).to_string(),
             "key_id": r.key_id.map(|id| ApiKeyId::new(from_uuid(id)).to_string()),
@@ -1363,39 +1498,61 @@ fn llm_exception(
     }))
 }
 
-/// The `contract_overage` event of an operation (one per operation and deployment) and the pause
-/// of its deployment (R8).
+/// The `contract_overage` event of an operation (one per operation and deployment), and the pause
+/// of its deployment when the operation is `Billable` (R8). The event is the evidence (meters,
+/// bound, cost, charge policy, whether it paused) and the `contract_overage` alert; the alert's
+/// dedup key names the deployment, so the overages of one deployment inside the alert's window
+/// alert once. A `MeteredOnly` operation (a subscription-covered deployment, a guardrail outside
+/// spend; §8.7.1, §8.23.20) reaches no budget account, so its overage pauses no hard-budget
+/// admission: it is recorded and alerted only (user ruling 261, 2026-12-12).
 fn overage(
     a: &Applied,
     deployment: Uuid,
     meters: &[Meter],
     idgen: &dyn IdGen,
-) -> Result<(OutboxRow, PauseRow), BillingError> {
+) -> Result<(OutboxRow, Option<PauseRow>), BillingError> {
     let meters = serde_json::to_value(meters).map_err(persistence)?;
     let deployment_id = DeploymentId::new(from_uuid(deployment));
     let op = OperationId::new(from_uuid(a.row.id));
-    Ok((
-        OutboxRow {
-            event_id: to_uuid(idgen.ulid()),
-            kind: "contract_overage",
-            org_id: a.row.org_id,
-            team_id: a.row.team_id,
-            metadata: serde_json::json!({
-                "deployment_id": deployment_id.to_string(),
-                "operation_id": op.to_string(),
-                "meters": meters,
-                "bound": a.row.upper_bound,
-                "cost": a.amount,
-            }),
-            payload_ref: None,
-            dedup_key: Some(format!("contract_overage:{deployment_id}:{op}")),
-        },
-        PauseRow {
-            deployment_id: deployment,
-            operation_id: a.row.id,
-            meters,
-        },
-    ))
+    let pauses = match a.charge {
+        ChargePolicy::Billable => true,
+        ChargePolicy::MeteredOnly => false,
+    };
+    tracing::warn!(
+        event = "contract_overage",
+        deployment = %deployment_id,
+        operation = %op,
+        charge_policy = a.charge.name(),
+        pauses,
+        meters = %meters,
+    );
+    let alert = AlertType::ContractOverage;
+    let row = OutboxRow {
+        event_id: to_uuid(idgen.ulid()),
+        kind: "contract_overage",
+        org_id: a.row.org_id,
+        team_id: a.row.team_id,
+        metadata: serde_json::json!({
+            "alert_type": alert.name(),
+            "dedup_key": format!("{}:{deployment_id}", alert.name()),
+            "deployment_id": deployment_id.to_string(),
+            "operation_id": op.to_string(),
+            "request_id": RequestId::from_ulid(from_uuid(a.row.request_id)).to_string(),
+            "charge_policy": a.charge.name(),
+            "paused": pauses,
+            "meters": meters.clone(),
+            "bound": a.row.upper_bound,
+            "cost": a.amount,
+        }),
+        payload_ref: None,
+        dedup_key: Some(format!("contract_overage:{deployment_id}:{op}")),
+    };
+    let pause = pauses.then_some(PauseRow {
+        deployment_id: deployment,
+        operation_id: a.row.id,
+        meters,
+    });
+    Ok((row, pause))
 }
 
 /// `budget_alert` rows for every threshold an account's settled amount crosses (D21); the
@@ -1741,6 +1898,8 @@ struct TransitionColumns {
     agent_actors: Vec<Option<Uuid>>,
     agent_targets: Vec<Option<Uuid>>,
     agent_billings: Vec<Option<Uuid>>,
+    baseline_costs: Vec<Option<Decimal>>,
+    saved_spends: Vec<Option<Decimal>>,
     rz_ids: Vec<Uuid>,
     rz_ops: Vec<Uuid>,
     rz_decisions: Vec<String>,
@@ -1775,7 +1934,7 @@ impl TransitionColumns {
             c.amounts.push(settlement.map(|_| a.amount.amount()));
             c.evidence.push(match &a.effect {
                 Effect::Settle(s) => s.evidence.clone(),
-                Effect::Uncertain { evidence } => evidence.clone(),
+                Effect::Uncertain { evidence, .. } => evidence.clone(),
                 Effect::Release => None,
             });
             c.resolved
@@ -1810,6 +1969,10 @@ impl TransitionColumns {
                     .push(agent.target.map(|id| to_uuid(id.ulid())));
                 c.agent_billings
                     .push(agent.billing().map(|id| to_uuid(id.ulid())));
+                c.baseline_costs
+                    .push(s.meta.savings.map(|savings| savings.baseline_cost));
+                c.saved_spends
+                    .push(s.meta.savings.map(|savings| savings.saved));
             }
             if let Some(r) = &a.resolution {
                 c.rz_ids.push(to_uuid(idgen.ulid()));
@@ -1899,7 +2062,8 @@ async fn write_transitions(
                 catalog_version_id, overrides_revision, cost, price_missing, detail,
                 cost_breakdown, evidence, requested_group_id, served_group_id, cache_hit,
                 mock, controls_used, credential_source, routing_decision, free_units,
-                event_controls, agent_actor_id, agent_target_id, agent_billing_id)
+                event_controls, agent_actor_id, agent_target_id, agent_billing_id, baseline_cost,
+                saved_spend)
              SELECT u.event_at, u.event_id, u.id, u.request_id, u.attempt_index, u.part_index,
                     u.slot, u.role, u.attached_role, u.origin, u.parent_operation_id,
                     e.parent_request_id, u.org_id, u.team_id, u.project_id, u.key_id, u.user_id,
@@ -1909,15 +2073,17 @@ async fn write_transitions(
                     e.price_missing, e.detail, e.cost_breakdown, u.evidence, e.requested_group,
                     e.served_group, e.cache_hit, e.mock, e.controls_used,
                     e.credential_source, e.routing_decision, e.free_units, u.event_controls,
-                    e.agent_actor_id, e.agent_target_id, e.agent_billing_id
+                    e.agent_actor_id, e.agent_target_id, e.agent_billing_id, e.baseline_cost,
+                    e.saved_spend
                FROM upd u
                JOIN unnest($14::uuid[], $15::uuid[], $16::bool[], $17::jsonb[], $18::jsonb[],
                            $19::text[], $48::uuid[], $49::uuid[], $50::bool[], $51::bool[], $52::jsonb[],
-                           $53::text[], $54::jsonb[], $55::int8[], $56::uuid[], $57::uuid[], $58::uuid[])
+                           $53::text[], $54::jsonb[], $55::int8[], $56::uuid[], $57::uuid[], $58::uuid[],
+                           $59::numeric[], $60::numeric[])
                     AS e(id, parent_request_id, price_missing, detail, cost_breakdown, status,
                          requested_group, served_group, cache_hit, mock, controls_used,
                          credential_source, routing_decision, free_units, agent_actor_id,
-                         agent_target_id, agent_billing_id)
+                         agent_target_id, agent_billing_id, baseline_cost, saved_spend)
                  ON e.id = u.id
              RETURNING event_id),
            ru AS (
@@ -2038,7 +2204,9 @@ async fn write_transitions(
         &c.free_units,
         &c.agent_actors as &[Option<Uuid>],
         &c.agent_targets as &[Option<Uuid>],
-        &c.agent_billings as &[Option<Uuid>]
+        &c.agent_billings as &[Option<Uuid>],
+        &c.baseline_costs as &[Option<Decimal>],
+        &c.saved_spends as &[Option<Decimal>]
     )
     .fetch_one(&mut **tx)
     .await
@@ -2164,8 +2332,8 @@ async fn write_payloads(
 }
 
 /// S4: the usage events, budget alerts and contract-overage events (a row already pending under
-/// its dedup key is skipped), and the contract pauses of the overrunning deployments (an existing
-/// pause stays; R8), in one statement.
+/// its dedup key is skipped), and the contract pauses of the deployments a `Billable` operation
+/// overran (an existing pause stays; R8, user ruling 261), in one statement.
 async fn write_outbox(
     tx: &mut Transaction<'static, Postgres>,
     applied: &[Applied],

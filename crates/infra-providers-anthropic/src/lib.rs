@@ -15,6 +15,7 @@ mod files;
 mod listing;
 mod messages;
 mod skills;
+pub mod text;
 
 pub use skills::{SkillsAdapter, SkillsDeps};
 
@@ -82,7 +83,15 @@ const OAUTH_TOKEN_PREFIX: &str = "sk-ant-oat";
 const BEARER_PREFIX: &str = "Bearer ";
 const V1_SUFFIX: &str = "/v1";
 /// Statuses the adapter's contract declares as not billed before the commit point (§7.3.8
-/// matrix, [A8]).
+/// matrix, [A8]; user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a
+/// rejection before execution). Source read 2026-12-12: https://platform.claude.com/docs/en/api/errors
+/// "400 - invalid_request_error : There’s an issue with the format or content of your request.";
+/// "401 - authentication_error : There’s an issue with your credential"; "402 - billing_error :
+/// There’s an issue with your billing or payment information."; "403 - permission_error : Your API
+/// key does not have permission to use the specified resource."; "404 - not_found_error : The
+/// requested resource was not found."; "409 - conflict_error : The request conflicts with the
+/// current state of a resource."; "413 - request_too_large : Request exceeds the maximum allowed
+/// number of bytes."; "429 - rate_limit_error : Your organization has hit a rate limit".
 const PROVEN_ZERO: [u16; 8] = [400, 401, 402, 403, 404, 409, 413, 429];
 /// Substrings of a 400 body that say the input does not fit the model's context.
 const CONTEXT_WINDOW_MARKERS: [&str; 2] = ["prompt is too long", "exceed context limit"];
@@ -411,7 +420,7 @@ impl Provider for AnthropicAdapter {
     /// Messages takes the nested keys Anthropic documents beyond `messages::Request` and no
     /// top-level one; chat takes the parameters of its matrix and the `cache_control` markers the
     /// conversion reads (tools) or leaves out (messages and their parts) (user ruling 122).
-    fn accepted_extra(&self, protocol: Protocol, d: &DeploymentView<'_>) -> BTreeSet<String> {
+    fn accepted_extra(&self, protocol: Protocol, _: &DeploymentView<'_>) -> BTreeSet<String> {
         let names: &[&str] = match protocol {
             Protocol::Messages => MESSAGES_NESTED_EXTRA,
             Protocol::Chat => &CHAT_NESTED_EXTRA,
@@ -631,6 +640,17 @@ impl CostBoundProvider for AnthropicAdapter {
     /// §7.3.8: input is the counted tokens with the safety margin, else the context window;
     /// output is the cap the call sends (thinking is inside it), at the catalog price; server
     /// tools, MCP connectors, containers and fast mode cannot be bounded.
+    ///
+    /// Evidence re-read 2026-12-11.
+    /// https://platform.claude.com/docs/en/build-with-claude/extended-thinking: "Thinking tokens
+    /// count toward the `max_tokens` limit for the turn" and "`max_tokens` remains the hard ceiling
+    /// on total output." https://platform.claude.com/docs/en/api/messages/create `max_tokens`: "The
+    /// maximum number of tokens to generate before stopping. Note that our models may stop _before_
+    /// reaching this maximum. The limit applies to each call to the requested model. A request that
+    /// uses server tools can call the model more than once, so `usage.output_tokens` can exceed
+    /// `max_tokens`." (why server tools are unbounded).
+    /// https://platform.claude.com/docs/en/build-with-claude/token-counting: "Token counting is
+    /// **free to use**".
     fn bound(
         &self,
         d: &DeploymentView<'_>,
@@ -707,9 +727,11 @@ impl CountTokensProvider for AnthropicAdapter {
     }
 }
 
-/// Messages and the skills endpoints.
+/// Messages and the skills endpoints, and the legacy text completions of `anthropic_text`
+/// ([用户裁定 2026-12-08：ruling 223]).
 pub fn all(deps: AnthropicDeps, skills: SkillsDeps) -> Vec<ProviderPorts> {
     vec![
+        text::AnthropicTextAdapter::new(deps.clone()).ports(),
         AnthropicAdapter::new(deps)
             .ports()
             .join(SkillsAdapter::new(skills).ports()),

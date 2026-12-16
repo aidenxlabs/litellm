@@ -11,6 +11,7 @@ use litellm_ports::passthrough::{
 };
 use litellm_ports::session::{DialRequest, SocketDialer};
 
+use crate::client::EgressRules;
 use crate::error::HttpError;
 use crate::policy::UrlPolicy;
 use crate::resolver::NameResolver;
@@ -26,15 +27,10 @@ impl HttpPassthroughSocket {
         resolver: Arc<dyn NameResolver>,
         global_policy: UrlPolicy,
         connect_timeout: Duration,
-        proxy_required: bool,
+        rules: EgressRules,
     ) -> Result<HttpPassthroughSocket, HttpError> {
         Ok(HttpPassthroughSocket {
-            dialer: HttpSocketDialer::new(
-                resolver,
-                global_policy,
-                connect_timeout,
-                proxy_required,
-            )?,
+            dialer: HttpSocketDialer::new(resolver, global_policy, connect_timeout, rules)?,
         })
     }
 }

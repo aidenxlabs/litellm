@@ -22,6 +22,7 @@ use futures_util::future::BoxFuture;
 use litellm_domain::ids::{DeploymentId, OrgId, TeamId};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::managed::placement::binding_allows;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::state::managed_resource::BindingState;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{Created, DeleteOutcome, ProviderResourceRef, UpstreamError};
@@ -128,11 +129,17 @@ pub trait ResourceEndpoint: Send + Sync {
         req: &'a Self::Update,
     ) -> BoxFuture<'a, Result<Self::View, UpstreamError>>;
 
+    /// The default is the refusal of an operation the kind does not have, never sent: a kind
+    /// that is only read (a view of another kind's row) has no delete of its own.
     fn delete_on<'a>(
         &'a self,
-        target: &'a BindingTarget<'a>,
-        provider: &'a ProviderResourceRef,
-    ) -> BoxFuture<'a, Result<DeleteOutcome, UpstreamError>>;
+        _target: &'a BindingTarget<'a>,
+        _provider: &'a ProviderResourceRef,
+    ) -> BoxFuture<'a, Result<DeleteOutcome, UpstreamError>> {
+        Box::pin(std::future::ready(Err(files::gateway_fault(
+            UpstreamErrorClass::BadRequest,
+        ))))
+    }
 }
 
 /// The deletion of a binding with the kind left out, what the compensation holds per kind.

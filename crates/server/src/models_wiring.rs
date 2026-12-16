@@ -26,6 +26,7 @@ use litellm_infra_postgres::pools::PgPools;
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
+use litellm_ports::admin::ProviderDirectory;
 use litellm_ports::provider::ProviderRegistry;
 
 use crate::config::BootstrapConfig;
@@ -86,18 +87,34 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
         Arc::new(http.clone()),
         cfg.http.private_networks(),
     ));
-    let models = Arc::new(
-        ModelsAdmin::new(
-            PgModelAdminRepo::new(pools),
-            tenancy(),
-            gate.clone(),
-            UlidGen,
-            Arc::clone(&directory) as _,
-            prices,
-            Arc::new(ReachabilityProbe::new(outbound)),
-        )
-        .with_info(Arc::new(catalog_info(snapshot.clone()))),
-    );
+    let mut models_admin = ModelsAdmin::new(
+        PgModelAdminRepo::new(pools),
+        tenancy(),
+        gate.clone(),
+        UlidGen,
+        Arc::clone(&directory) as _,
+        prices,
+        Arc::new(ReachabilityProbe::new(outbound)),
+    )
+    .with_info(Arc::new(catalog_info(snapshot.clone())));
+    if let Some(rule) = &cfg.admin.required_capacity {
+        // A provider entry that names no adapter would never match: refuse it like a typo.
+        if let Some(unknown) = rule
+            .providers
+            .keys()
+            .find(|provider| directory.canonical(provider).as_deref() != Some(provider.as_str()))
+        {
+            return Err(fail(
+                "admin.required_capacity",
+                Exit::Config,
+                "required_capacity_invalid",
+            )(format!(
+                "providers.{unknown} is not the id of a provider adapter"
+            )));
+        }
+        models_admin = models_admin.with_required_capacity(rule.clone());
+    }
+    let models = Arc::new(models_admin);
     let credential_routes = Arc::new(CredentialsAdmin::new(
         PgModelAdminRepo::new(pools),
         Arc::clone(credentials),

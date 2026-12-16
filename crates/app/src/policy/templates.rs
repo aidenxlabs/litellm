@@ -22,18 +22,20 @@ use litellm_domain::guardrails::verdict::Verdict;
 use litellm_domain::ids::{GuardrailId, OrgId};
 use litellm_domain::integrations::IntegrationScope;
 use litellm_domain::platform::policy::templates::{
-    DEFAULT_ASSIST_MODEL, ENRICH_TEMPERATURE, Enrichment, MAX_COMPETITOR_NAMES, NO_MATCH_EXPLANATION,
-    SUGGEST_TEMPERATURE, SUGGEST_TOOL_NAME, Suggestion, TESTABLE_GUARDRAIL, Template, TestAction,
-    builtin, clean_name, discovery_prompt, enrich_definitions, find, guardrail_type,
-    overall_action, parse_names, parse_variations, read_suggestion, refinement_prompt,
-    suggest_system_prompt, suggest_tool_parameters, suggest_user_prompt, variations_prompt,
+    DEFAULT_ASSIST_MODEL, ENRICH_TEMPERATURE, Enrichment, MAX_COMPETITOR_NAMES,
+    NO_MATCH_EXPLANATION, SUGGEST_TEMPERATURE, SUGGEST_TOOL_NAME, Suggestion, TESTABLE_GUARDRAIL,
+    Template, TestAction, builtin, clean_name, discovery_prompt, enrich_definitions, find,
+    guardrail_type, overall_action, parse_names, parse_variations, read_suggestion,
+    refinement_prompt, suggest_system_prompt, suggest_tool_parameters, suggest_user_prompt,
+    variations_prompt,
 };
 use litellm_ports::guardrail::{PiiVault, ResolvedGuardrail};
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
 use litellm_ports::tenancy::Actor;
 use litellm_protocol::chat;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use url::Url;
@@ -159,11 +161,24 @@ pub enum EnrichEvent {
     Failed(TemplateError),
 }
 
-fn announce(events: Option<&UnboundedSender<EnrichEvent>>, event: EnrichEvent) {
-    if let Some(events) = events
-        && events.send(event).is_err()
-    {
-        tracing::debug!("the stream of an enrichment has no reader any more");
+/// How many events of a streamed enrichment may wait for a slow reader. An event that finds the
+/// backlog full is refused (dropped and logged), never buffered without bound (ruling 145).
+pub const ENRICH_BACKLOG: usize = 16;
+
+fn announce(events: Option<&Sender<EnrichEvent>>, event: EnrichEvent) {
+    let Some(events) = events else {
+        return;
+    };
+    match events.try_send(event) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => tracing::warn!(
+            event = "enrich_stream_backlog_full",
+            backlog = ENRICH_BACKLOG,
+            "the reader of an enrichment stream fell behind; an event was refused"
+        ),
+        Err(TrySendError::Closed(_)) => {
+            tracing::debug!("the stream of an enrichment has no reader any more");
+        }
     }
 }
 
@@ -479,7 +494,7 @@ impl<M: AssistModel, T: DefinitionTester> PolicyTemplates<M, T> {
         &self,
         actor: &Actor,
         request: EnrichRequest,
-        events: UnboundedSender<EnrichEvent>,
+        events: Sender<EnrichEvent>,
     ) {
         let last = match self.enrich_reporting(actor, request, Some(&events)).await {
             Ok(enriched) => EnrichEvent::Done(enriched),
@@ -517,7 +532,7 @@ impl<M: AssistModel, T: DefinitionTester> PolicyTemplates<M, T> {
         &self,
         actor: &Actor,
         request: EnrichRequest,
-        events: Option<&UnboundedSender<EnrichEvent>>,
+        events: Option<&Sender<EnrichEvent>>,
     ) -> Result<Enriched, TemplateError> {
         let template = self.check_enrich(actor, &request)?;
         let enrichment = template
@@ -698,7 +713,7 @@ pub trait PolicyTemplateFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         request: EnrichRequest,
-        events: UnboundedSender<EnrichEvent>,
+        events: Sender<EnrichEvent>,
     ) -> impl std::future::Future<Output = ()> + Send;
 
     fn suggest(
@@ -744,7 +759,7 @@ where
         &self,
         actor: &Actor,
         request: EnrichRequest,
-        events: UnboundedSender<EnrichEvent>,
+        events: Sender<EnrichEvent>,
     ) {
         PolicyTemplates::enrich_streamed(self, actor, request, events).await;
     }
@@ -892,6 +907,10 @@ impl<A: ApiAuthentication + 'static> AssistModel for SubCallAssist<A> {
 
 const CONTENT_FILTER_DRIVER: &str = "litellm_content_filter";
 
+/// The keys of a definition's `litellm_params` the test reads itself (the guardrail type and the
+/// mode); the content filter is configured by the rest.
+const DEFINITION_KEYS: [&str; 2] = ["guardrail", "mode"];
+
 /// The production [`DefinitionTester`]: the definition's `litellm_params` configure a content
 /// filter instance that the request path's runner runs over the text. It calls no model, bills
 /// nothing and stores nothing.
@@ -909,11 +928,17 @@ impl ContentFilterTester {
     }
 
     fn instance(&self, params: &Value) -> Result<GuardrailInstance, &'static str> {
+        let mut config = params.clone();
+        if let Value::Object(map) = &mut config {
+            for key in DEFINITION_KEYS {
+                map.remove(key);
+            }
+        }
         Ok(GuardrailInstance {
             cfg: ResolvedGuardrail {
                 id: GuardrailId::new(Ulid::nil()),
                 driver: CONTENT_FILTER_DRIVER.to_owned(),
-                config: params.clone(),
+                config,
                 secrets: Default::default(),
             },
             scope: IntegrationScope::Global,

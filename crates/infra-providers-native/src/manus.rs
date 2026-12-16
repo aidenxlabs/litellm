@@ -22,6 +22,9 @@
 //! `Content-Type: application/json` as Manus requires. Listing is the gateway's own (visible
 //! scope), never the account's list. An upload field the reference does not send (an expiry or
 //! anything beyond `purpose`) is refused; `purpose` stays the gateway's and is not sent.
+//! Content is relayed as it arrives, never held whole, and ends with a failure at the chunk that
+//! takes it past [`MAX_RESPONSE_BYTES`] ([协调方按推荐裁定 2026-12-08：ruling 224]). An upload
+//! stays read whole up to [`MAX_UPLOAD_BYTES`]: the presigned `PUT` needs its `Content-Length`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -620,15 +623,13 @@ impl ManusAdapter {
         let id = file_ref(file)?;
         keyed(c)?;
         let url = Self::file_url(d, id, true)?;
-        let body = self
-            .rest
-            .exchange(
+        self.rest
+            .open_capped(
                 &Attempt::bare(d, c),
                 files_request(Method::GET, url, Bytes::new()),
                 MAX_RESPONSE_BYTES,
             )
-            .await?;
-        Ok(stream::once(std::future::ready(Ok(body))).boxed())
+            .await
     }
 }
 

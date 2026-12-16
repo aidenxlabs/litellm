@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::authz::{Role, RoleGrant, RoleScope};
-use litellm_domain::ids::{OrgId, ResponseId, ServiceAccountId, TeamId, UserId};
+use litellm_domain::ids::{IdError, OrgId, ResponseId, ServiceAccountId, TeamId, UserId};
 use litellm_domain::responses::{Access, ItemHash, Owner, Viewer, can_access, effective_state};
 use litellm_domain::state::response::ResponseState;
 use ulid::Ulid;
@@ -324,6 +324,20 @@ fn item_hash_is_content_addressed_and_roundtrips_as_hex() {
 
 #[test]
 fn legacy_provider_ids_are_not_response_ids() {
-    assert!(ResponseId::from_str("resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b").is_err());
-    assert!(ResponseId::from_str("chatcmpl-abc").is_err());
+    assert_eq!(
+        ResponseId::from_str("resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b"),
+        Err(IdError::InvalidUlid)
+    );
+    assert_eq!(
+        ResponseId::from_str("chatcmpl-abc"),
+        Err(IdError::MissingPrefix { expected: "resp_" })
+    );
+}
+
+#[test]
+fn an_item_hash_debugs_as_its_hex() {
+    assert_eq!(
+        format!("{:?}", ItemHash::of(b"")),
+        "ItemHash(e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)"
+    );
 }

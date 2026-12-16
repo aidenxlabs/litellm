@@ -420,7 +420,10 @@ async fn bridge(
     }
     drop(from_session);
     let read = if reader.is_finished() {
-        reader.await.ok()
+        reader
+            .await
+            .inspect_err(|error| tracing::error!(event = "socket_reader_failed", %error))
+            .ok()
     } else {
         reader.abort();
         None

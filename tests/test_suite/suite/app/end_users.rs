@@ -182,6 +182,7 @@ fn audit(e: &Env) -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::User,
         actor_id: e.tenant.user.to_string(),
+        jwt_subject: None,
     }
 }
 

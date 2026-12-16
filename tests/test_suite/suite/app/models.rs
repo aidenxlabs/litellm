@@ -3,6 +3,7 @@
 //! the discovery job stored, read through the real authenticator.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use litellm_app::SystemClock;
@@ -10,15 +11,20 @@ use litellm_app::auth::{Credentials, Principal, RequestContext};
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::inference::models::{Model, Models};
+use litellm_app::router::health::{Failure, Outcome};
 use litellm_domain::admission::models::{Discover, ModelGroupKind, WildcardPolicy};
 use litellm_domain::cost::meter::{InputUnit, Meter, OutputUnit, TokenKind};
 use litellm_domain::cost::price::{Price, When};
 use litellm_domain::ids::{DeploymentId, InstanceId};
+use litellm_domain::router::UpstreamErrorClass;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::models::PgDiscoveryRepo;
+use litellm_ports::health::HealthKey;
 use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::models::DiscoveryRepo;
 use litellm_test_suite::tenant::GroupPolicy;
 use rust_decimal::Decimal;
+use serde_json::json;
 use ulid::Ulid;
 
 use crate::app::admission::e2e::Setup;
@@ -115,6 +121,49 @@ async fn lists_only_accessible_groups() {
         assert!(
             list.data.iter().all(|model| model.x_litellm.mode.is_some()),
             "a private group's facts come from its own organization's deployments too"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A.3.14 `use_team_public_model_name`: the caller's team aliases are listed under their own
+/// names beside the groups (both stay requestable), with the facts of the group each names, as
+/// `get` answers the alias; an alias to a group the key may not use, or to no group, is not.
+#[tokio::test]
+async fn team_model_aliases_are_listed_beside_the_groups_they_name() {
+    bounded(async {
+        let mut rig = access_world("models_team_aliases").await;
+        let p = principal(&rig).await;
+        sqlx::query!(
+            "UPDATE teams SET model_aliases = $2 WHERE id = $1",
+            to_uuid(p.team.ulid()),
+            json!({"fast": "visible", "hidden": "narrowed", "stale": "no-such-model"})
+        )
+        .execute(rig.pg())
+        .await
+        .unwrap();
+        rig.bump_org(rig.org()).await;
+        rig.publish().await;
+        let p = principal(&rig).await;
+        let service = models(&rig);
+
+        let list = service.list(&p, false).await.unwrap();
+        assert_eq!(ids(&list.data), names(&["visible", "mine", "fast"]));
+        let alias = list.data.iter().find(|model| model.id == "fast").unwrap();
+        let group = list
+            .data
+            .iter()
+            .find(|model| model.id == "visible")
+            .unwrap();
+        assert_eq!(
+            alias.x_litellm, group.x_litellm,
+            "the alias carries its group's facts"
+        );
+        assert_eq!(
+            service.get(&p, "fast", false).await.unwrap().x_litellm,
+            alias.x_litellm,
+            "the listing and the lookup of the alias agree"
         );
         rig.close().await;
     })
@@ -263,7 +312,10 @@ async fn x_litellm_fields_from_catalog() {
         let p = principal(&rig).await;
         let service = models(&rig);
         let snapshot = rig.services().snapshot.load();
-        let entry = snapshot.catalog.as_deref().unwrap().entry(LISTED).unwrap();
+        // The row the deployment is priced from: its provider's own (ruling 228).
+        let entry =
+            litellm_app::catalog::lookup(snapshot.catalog.as_deref().unwrap(), STUB, LISTED)
+                .unwrap();
         let per_mtok = |meter: Meter| {
             entry
                 .lowered
@@ -375,6 +427,82 @@ async fn a_smart_router_group_is_listed_by_its_own_name() {
         let list = models(&rig).list(&p, false).await.unwrap();
 
         assert_eq!(ids(&list.data), names(&["auto"]));
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn healthy_only_listing_hides_a_model_whose_every_deployment_is_cooling_down() {
+    bounded(async {
+        let mut rig = Rig::open(
+            "models_healthy_only",
+            Setup {
+                key_models: vec!["steady".to_owned(), "cooling".to_owned(), "half".to_owned()],
+                ..Setup::default()
+            },
+        )
+        .await;
+        let steady = rig
+            .group("steady", ModelGroupKind::Exact, GroupPolicy::default())
+            .await;
+        let cooling = rig
+            .group("cooling", ModelGroupKind::Exact, GroupPolicy::default())
+            .await;
+        let half = rig
+            .group("half", ModelGroupKind::Exact, GroupPolicy::default())
+            .await;
+        rig.deployment(steady, STUB, closed_base(), LISTED).await;
+        let cold = rig.deployment(cooling, STUB, closed_base(), LISTED).await;
+        let half_cold = rig.deployment(half, STUB, closed_base(), LISTED).await;
+        rig.deployment(half, STUB, closed_base(), LISTED).await;
+        rig.publish().await;
+        let p = principal(&rig).await;
+        let health = rig.health_view();
+        let overloaded = Failure {
+            status: 500,
+            class: UpstreamErrorClass::Overloaded,
+            single: false,
+            lone: false,
+            allowed_fails: None,
+            cooldown_ms: NonZeroU64::new(600_000).unwrap(),
+        };
+        for deployment in [cold, half_cold] {
+            let key = HealthKey {
+                deployment,
+                captured: None,
+                org: Some(p.org),
+            };
+            for _ in 0..6 {
+                health.record(
+                    &key,
+                    Outcome::Failure {
+                        failure: overloaded,
+                        probe: false,
+                    },
+                );
+            }
+        }
+        health.flush().await;
+
+        let filtered = models(&rig).with_healthy_only(Arc::clone(&health));
+        let list = filtered.list(&p, false).await.unwrap();
+        assert_eq!(
+            ids(&list.data),
+            names(&["steady", "half"]),
+            "a group with one healthy deployment left stays listed"
+        );
+        assert!(matches!(
+            filtered.get(&p, "cooling", false).await,
+            Err(AppError::ModelNotFound)
+        ));
+        assert_eq!(filtered.get(&p, "half", false).await.unwrap().id, "half");
+        let unfiltered = models(&rig).list(&p, false).await.unwrap();
+        assert_eq!(
+            ids(&unfiltered.data),
+            names(&["steady", "cooling", "half"]),
+            "without the setting no model is hidden"
+        );
         rig.close().await;
     })
     .await;

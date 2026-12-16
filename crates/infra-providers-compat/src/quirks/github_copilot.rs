@@ -3,7 +3,8 @@
 //! started the turn (`X-Initiator`: `agent` once an assistant or tool turn is in the conversation)
 //! and whether it carries images (`Copilot-Vision-Request`); system turns are sent as assistant
 //! turns, as the reference does by default; and a Claude model's Anthropic-shaped answer without
-//! `choices` gets the one choice its content and `stop_reason` stand for.
+//! `choices` gets the one choice its content and `stop_reason` stand for. Every protocol, the
+//! embeddings and the Anthropic messages proxy included, names the client the reference names.
 
 use http::{HeaderName, HeaderValue};
 use litellm_ports::provider::{FrozenBody, Protocol, ProtocolSet};
@@ -34,6 +35,8 @@ impl CompatQuirks for GithubCopilot {
         ProtocolSet::EMPTY
             .with(Protocol::Chat)
             .with(Protocol::Responses)
+            .with(Protocol::Messages)
+            .with(Protocol::Embeddings)
     }
 
     fn rewrite_request(
@@ -42,6 +45,10 @@ impl CompatQuirks for GithubCopilot {
         req: &mut UpstreamRequest,
     ) -> Result<QuirkReport, QuirkError> {
         let mut report = QuirkReport::default();
+        req.headers.insert(
+            http::header::USER_AGENT,
+            HeaderValue::from_static(USER_AGENT),
+        );
         let (agent, vision) = match &mut req.body {
             FrozenBody::Chat(body) => {
                 let mut vision = false;
@@ -74,10 +81,6 @@ impl CompatQuirks for GithubCopilot {
         let initiator = if agent { "agent" } else { "user" };
         req.headers
             .insert(INITIATOR, HeaderValue::from_static(initiator));
-        req.headers.insert(
-            http::header::USER_AGENT,
-            HeaderValue::from_static(USER_AGENT),
-        );
         if vision {
             req.headers.insert(VISION, HeaderValue::from_static("true"));
         }

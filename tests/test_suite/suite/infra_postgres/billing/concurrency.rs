@@ -48,8 +48,8 @@ fn tally(results: &[Result<litellm_ports::billing::Admitted, AdmitError>]) -> (u
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn last_budget_race_never_overcommits() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_last_budget_race", POOL).await;
         let batches: Vec<AdmissionBatch> = (0..64)
@@ -65,8 +65,8 @@ async fn last_budget_race_never_overcommits() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cross_period_last_budget_race() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_cross_period_race", POOL).await;
         let team = || vec![l.budget(ScopeKind::Team, monthly("0.50"))];
@@ -120,8 +120,8 @@ async fn cross_period_last_budget_race() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn first_admissions_of_a_new_period_never_deadlock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_first_admissions", POOL).await;
         let scopes = || {
@@ -143,8 +143,8 @@ async fn first_admissions_of_a_new_period_never_deadlock() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn settle_and_admit_interleave_without_deadlock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_settle_admit_interleave", POOL).await;
         let scopes = || {
@@ -158,7 +158,7 @@ async fn settle_and_admit_interleave_without_deadlock() {
         let mut settlements = Vec::new();
         for _ in 0..32 {
             let op = l.repo.admit(l.batch(scopes(), "0.05")).await.unwrap().ops[0].clone();
-            let lease = l.repo.dispatch(&[op.id], owner).await.unwrap().lease;
+            let lease = l.repo.dispatch(&[op.id], owner, &[]).await.unwrap().lease;
             settlements.push(SettlementBatch {
                 effects: Vec::new(),
                 release: Vec::new(),
@@ -198,8 +198,8 @@ async fn settle_and_admit_interleave_without_deadlock() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn identical_concurrent_batches_never_deadlock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_identical_batches", POOL).await;
         for _ in 0..8 {
@@ -233,15 +233,15 @@ async fn identical_concurrent_batches_never_deadlock() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn concurrent_dispatch_reports_the_committed_state() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_concurrent_dispatch", POOL).await;
         for _ in 0..8 {
             let ops = [l.repo.admit(l.batch(Vec::new(), "0.05")).await.unwrap().ops[0].id];
             let (x, y) = tokio::join!(
-                l.repo.dispatch(&ops, InstanceId::new(Ulid::new())),
-                l.repo.dispatch(&ops, InstanceId::new(Ulid::new()))
+                l.repo.dispatch(&ops, InstanceId::new(Ulid::new()), &[]),
+                l.repo.dispatch(&ops, InstanceId::new(Ulid::new()), &[])
             );
             let (won, lost): (Vec<_>, Vec<_>) = [x, y].into_iter().partition(Result::is_ok);
             assert_eq!(won.len(), 1);
@@ -259,8 +259,8 @@ async fn concurrent_dispatch_reports_the_committed_state() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn long_input_fallback_and_unknown_cost_cannot_bypass_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("billing_fallback_cannot_bypass", POOL).await;
         let team = || vec![l.budget(ScopeKind::Team, monthly("1.00"))];
@@ -269,7 +269,7 @@ async fn long_input_fallback_and_unknown_cost_cannot_bypass_budget() {
         let a = l.repo.admit(first).await.unwrap().ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[a], InstanceId::new(Ulid::new()))
+            .dispatch(&[a], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -453,8 +453,8 @@ async fn limit_write_locks_owner_and_resource_accounts_in_id_order() {
 /// admissions on that group; no transaction is aborted as a deadlock (40P01) within a bounded
 /// number of rounds.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn limit_writes_and_admissions_never_deadlock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     const ROUNDS: u64 = 30;
     bounded(async {
         let mut l = Ledger::open("billing_limit_write_vs_admission", POOL).await;

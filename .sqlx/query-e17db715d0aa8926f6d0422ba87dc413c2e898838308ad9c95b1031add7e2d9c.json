@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO spend_events (event_at, event_id, operation_id, request_id, attempt_index,\n                                       part_index, slot, role, attached_role, origin, org_id, team_id,\n                                       resource_kind, resource_id, charge_policy, status,\n                                       catalog_version_id, overrides_revision, cost, price_missing,\n                                       detail, cost_breakdown)\n             SELECT event_at, event_id, id, request_id, attempt_index, part_index, slot, role,\n                    attached_role, origin, org_id, team_id, resource_kind, resource_id,\n                    charge_policy, 'settled', catalog_version_id, overrides_revision, 0, false,\n                    '{}', '{}'\n               FROM billing_operations WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e17db715d0aa8926f6d0422ba87dc413c2e898838308ad9c95b1031add7e2d9c"
+}

@@ -5,74 +5,93 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use jiff::{SignedDuration, Timestamp};
 use litellm_api_http::auth::credentials_for;
 use litellm_api_http::client_ip::{TrustedProxies, request_context};
 use litellm_app::UlidGen;
 use litellm_app::admin::keys::OwnerRef;
+use litellm_app::admin::tenancy::audit_entry;
 use litellm_app::auth::{
     ApiCredentials, AuthConfig, AuthError, CredentialMode, Credentials, Principal, RequestContext,
     Selected, Selection,
 };
+use litellm_app::config::{ReloadConfig, Reloader};
 use litellm_app::identity::api_auth::{
     ApiAuthentication, ApiAuthenticator, BearerAuthentication, ExternalAuthentication, GrantedMcp,
-    IdentityAuth, NoBearerAuth, NoExternalAuth,
+    IdentityAuth, McpAuthenticated, NoBearerAuth, NoExternalAuth, ProviderSecrets,
 };
 use litellm_app::identity::bearer::TokenAuth;
-use litellm_app::identity::directory::IdentityDirectory;
+use litellm_app::identity::directory::{IdentityDirectory, LoadedProvider};
 use litellm_app::identity::login::{LoginOrchestrator, NoSsoWebhook};
-use litellm_app::identity::sessions::Sessions;
+use litellm_app::identity::sessions::{LogoutHook, SessionAdminFlows, SessionError, Sessions};
 use litellm_app::license::{Gate, GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::oauth::authorize::TeamChoice;
 use litellm_app::oauth::exchange::{
     AssertionRefusal, AssertionVerifier, IdentityAssertions, PrincipalDirectory,
 };
+use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::authz::{
-    Action, AdminResource, AuthMethod, Caller, Decision, DenyReason, KeyScope, Role, RoleGrant,
-    RoleScope, Target, authorize,
+    Action, AdminResource, AuthMethod, Caller, Decision, DenyReason, JwtSubject, KeyScope, Role,
+    RoleGrant, RoleScope, Subject, Target, authorize,
 };
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::identity::AuthSettings;
 use litellm_domain::identity::jwt::JwtRejection;
 use litellm_domain::identity::login::JIT_PLACEHOLDER_DOMAIN;
 use litellm_domain::identity::mapping::{MappingMatch, MappingTarget, RoleSync};
 use litellm_domain::identity::provider::{JwtConfig, ProviderKind, ProviderScope, validate_config};
 use litellm_domain::ids::{
-    ApiKeyId, EventId, IdentityProviderId, JwtKeyMappingId, LicenseId, McpServerId, OAuthGrantId,
-    OrgId, RoleMappingId, ServiceAccountId, TeamId, UserId,
+    ApiKeyId, CredentialId, EventId, IdentityProviderId, JwtKeyMappingId, LicenseId, McpServerId,
+    OAuthGrantId, OrgId, RoleMappingId, ServiceAccountId, TeamId, UserId,
 };
 use litellm_domain::license::feature::FeatureId;
+use litellm_domain::secret_ref::SecretRef;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::{
     HttpIntrospector, HttpWebhookClient, IntrospectionSettings, JwtSettings, JwtVerifier,
 };
 use litellm_infra_license::Ed25519Verifier;
+use litellm_infra_postgres::catalog::PgCatalogStore;
+use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::identity::PgIdentityRepo;
 use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
+use litellm_infra_postgres::kek::PgKekStore;
 use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
+use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_infra_redis::{KeySpace, RedisLimiter, RedisSessionStore};
+use litellm_infra_secrets::KeyRing;
 use litellm_license_signer::sign_license;
 use litellm_ports::clock::Clock;
+use litellm_ports::config::ConfigScope;
 use litellm_ports::identity::{
-    DirectoryRows, IdentityRepo, IdpError, JwksSource, JwtKeyMappingRow, MappingRow, NewProvider,
-    OidcCredentials, ProviderDraft, ProviderMode, ProviderRow, TokenIntrospector, UnverifiedJwt,
-    VerifiedJwt,
+    ClientCertificate, DirectoryRows, IdentityAlerts, IdentityRepo, IdentityRepoError, IdpError,
+    JwksSource, JwtKeyMappingRow, MappingRow, NewProvider, OidcCredentials, ProviderDraft,
+    ProviderMode, ProviderRow, SamlCredentials, TokenIntrospector, UnverifiedJwt, VerifiedJwt,
+    WebhookCredentials,
 };
+use litellm_ports::secrets::{KekId, KekStore, SecretError, SecretResolver};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, NewServiceAccount};
 use litellm_test_suite::license_keys::TestKeys;
+use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::spans::SpanCapture;
 use litellm_test_suite::webhook_peer::{Reply, WebhookPeer};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use url::Url;
 
+use super::faults::{FlakyLogin, LoginSwitches};
 use crate::app::auth::{CountingRepo, Running, random_key, start};
 use crate::app::keys::{Fx, TestClock, body, fixture, request};
 use crate::app::oauth::support::Teams;
@@ -80,8 +99,9 @@ use crate::infra_identity::webhook::{
     Redirected, SECRET, StaticSecrets, loopback_policy, provider_row,
 };
 use crate::infra_redis::limiter::connect;
-use crate::support::bounded;
 use crate::support::fake_idp::{FakeClient, FakeIdp, Fault, Mint};
+use crate::support::saml_idp::ec_key;
+use crate::support::{bounded, capture_logs, logged_times};
 
 const PROXY: [u8; 4] = [10, 0, 0, 2];
 const WEBHOOK_URL: &str = "https://webhook.example.test/auth";
@@ -386,6 +406,7 @@ async fn add_provider(
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     };
     repo.create_provider(&audit, &new, None).await.unwrap();
     id
@@ -412,6 +433,7 @@ async fn webhook_selects_existing_entities_only() {
                         name: "bot".to_owned(),
                         role: Role::Member,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -531,6 +553,7 @@ async fn an_owner_seat_is_a_keyless_inference_principal_of_an_owner_who_can_stil
                         name: "bot".to_owned(),
                         role: Role::Member,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1356,11 +1379,18 @@ const INTRO_CLIENT: &str = "gw-introspect";
 const INTRO_SECRET: &str = "introspect-secret-for-tests";
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 
-#[derive(Clone)]
-struct StaticClientSecret;
+/// The introspection client secret, which a case can withhold the way a secret store that lost it
+/// would.
+#[derive(Clone, Default)]
+struct StaticClientSecret {
+    withheld: Arc<AtomicBool>,
+}
 
 impl OidcCredentials for StaticClientSecret {
     async fn client_secret(&self, _p: &ProviderRow) -> Result<Option<SecretValue>, IdpError> {
+        if self.withheld.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         Ok(Some(SecretValue::new(INTRO_SECRET)))
     }
 }
@@ -1399,7 +1429,7 @@ impl JwksSource for RedirectedJwks {
 }
 
 type Orch = LoginOrchestrator<
-    PgLoginRepo,
+    FlakyLogin<PgLoginRepo>,
     RedisSessionStore,
     TestClock,
     PgIdentityRepo,
@@ -1430,6 +1460,10 @@ struct JwtRig {
     service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
     evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
     assertions: Assertions,
+    /// Withholds the introspection client secret while set.
+    client_secret_withheld: Arc<AtomicBool>,
+    /// Breaks the login store's calls one by one.
+    logins: Arc<LoginSwitches>,
     _redis: TestRedis,
 }
 
@@ -1438,6 +1472,7 @@ fn mapping_audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -1471,8 +1506,12 @@ impl JwtRig {
         );
         let gate = Gate::new(handle.clone(), license_repo, UlidGen, counters);
         let session_redis = TestRedis::new(&format!("{case}_sessions")).unwrap();
+        let logins = Arc::new(LoginSwitches::default());
         let sessions = Sessions::new(
-            Arc::new(PgLoginRepo::new(&fx.h.pools)),
+            Arc::new(FlakyLogin::new(
+                PgLoginRepo::new(&fx.h.pools),
+                Arc::clone(&logins),
+            )),
             RedisSessionStore::new(
                 connect(&session_redis).await,
                 KeySpace::new(session_redis.prefix()),
@@ -1520,12 +1559,13 @@ impl JwtRig {
             }]),
             Arc::new(gate.clone()),
         );
+        let client_secret = StaticClientSecret::default();
         let tokens = TokenAuth::new(
             directory.clone(),
             jwks,
             introspector,
             orchestrator,
-            StaticClientSecret,
+            client_secret.clone(),
             gate,
             fx.clock.clone(),
         );
@@ -1541,6 +1581,8 @@ impl JwtRig {
             service,
             evaluator,
             assertions,
+            client_secret_withheld: client_secret.withheld,
+            logins,
             _redis: session_redis,
         }
     }
@@ -2067,6 +2109,161 @@ async fn jwt_key_mapping_uses_mapped_key_limits() {
     .await;
 }
 
+/// Ruling 170 (§8.21.8): the key a JWT mapping selects is the principal, and the JWT subject is
+/// who acts through it: on the principal, on the administrative actor, on the request span and in
+/// the audit row and outbox event of a write it makes. The key presented itself names nobody.
+#[tokio::test]
+async fn a_mapped_key_carries_the_jwt_subject_to_the_actor_the_span_and_the_audit_row() {
+    bounded(async {
+        let rig = JwtRig::new("api_auth_jwt_actor").await;
+        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
+        let provider = rig
+            .jwt_provider(None, json!({}), json!({}), Role::Member)
+            .await;
+        let issued = rig.fx.issue("mapped_actor").await;
+        let mapping = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            provider_id: provider,
+            claim_name: "client_id".to_owned(),
+            claim_value: "svc-a".to_owned(),
+            key_id: issued.key,
+            created_by: "test".to_owned(),
+            version: 1,
+        };
+        rig.repo
+            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
+            .await
+            .unwrap();
+        let expected = JwtSubject {
+            provider,
+            subject: "alice".to_owned(),
+        };
+
+        let token = rig.jwt(json!({"client_id": "svc-a"}));
+        let p = rig.inference(&token).await.unwrap();
+        assert_eq!(p.key, Some(issued.key));
+        assert_eq!(p.subject.caller.jwt_subject(), Some(&expected));
+        let actor = rig.admin(&token).await.unwrap();
+        assert_eq!(actor.subject.caller.jwt_subject(), Some(&expected));
+        assert_eq!(
+            actor.audit_id,
+            issued.key.to_string(),
+            "the key stays the audited actor id"
+        );
+        let direct = rig
+            .api
+            .authenticate_inference(
+                Some(&bearer(issued.secret.expose())),
+                &ctx([203, 0, 113, 9]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(direct.subject.caller.jwt_subject(), None);
+
+        let spans = SpanCapture::install();
+        let span = tracing::info_span!(
+            "request",
+            jwt_subject = tracing::field::Empty,
+            jwt_provider = tracing::field::Empty,
+        );
+        p.record_jwt_subject(&span);
+        drop(span);
+        let recorded = spans.closed("request");
+        assert_eq!(recorded[0]["jwt_subject"], "alice");
+        assert_eq!(recorded[0]["jwt_provider"], provider.to_string());
+
+        let audit = audit_entry(&actor, EventId::new(Ulid::new()));
+        assert_eq!(audit.jwt_subject.as_ref(), Some(&expected));
+        let written = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            claim_value: "svc-b".to_owned(),
+            ..mapping
+        };
+        rig.repo
+            .create_jwt_key_mapping(&audit, &written, None)
+            .await
+            .unwrap();
+        let details = sqlx::query_scalar!(
+            "SELECT details FROM audit_log WHERE id = $1",
+            to_uuid(audit.id.ulid())
+        )
+        .fetch_one(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        let attributed = json!({"provider": provider.to_string(), "subject": "alice"});
+        assert_eq!(details["jwt_subject"], attributed);
+        assert_eq!(details["key_id"], json!(issued.key.to_string()));
+        let event = sqlx::query!(
+            "SELECT kind, org_id, team_id, metadata FROM event_outbox WHERE event_id = $1",
+            to_uuid(audit.id.ulid())
+        )
+        .fetch_one(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(event.metadata["jwt_subject"], attributed);
+        rig.stop().await;
+    })
+    .await;
+}
+
+/// Ruling 171 (§8.21.8): a provider that names a UserInfo endpoint adds its claims to a verified
+/// token, so a mapping can match a claim only the endpoint answers; an endpoint that cannot answer
+/// is 503 (fail closed) and an answer for another subject is 401.
+#[tokio::test]
+async fn userinfo_claims_select_the_mapped_key_and_an_unanswered_userinfo_is_503() {
+    bounded(async {
+        let rig = JwtRig::new("api_auth_jwt_userinfo").await;
+        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
+        let userinfo = json!({"userinfo": rig.idp.userinfo_url().to_string()});
+        let provider = rig
+            .jwt_provider(None, json!({}), userinfo, Role::Member)
+            .await;
+        let issued = rig.fx.issue("userinfo_mapped").await;
+        let mapping = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            provider_id: provider,
+            claim_name: "client_id".to_owned(),
+            claim_value: "svc-a".to_owned(),
+            key_id: issued.key,
+            created_by: "test".to_owned(),
+            version: 1,
+        };
+        rig.repo
+            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
+            .await
+            .unwrap();
+
+        let token = rig.jwt(json!({"jti": "answered"}));
+        rig.idp
+            .set_userinfo(&token, json!({"sub": "alice", "client_id": "svc-a"}));
+        let p = rig.inference(&token).await.unwrap();
+        assert_eq!(
+            p.key,
+            Some(issued.key),
+            "the endpoint's claim selects the key"
+        );
+
+        let foreign = rig.jwt(json!({"jti": "foreign"}));
+        rig.idp
+            .set_userinfo(&foreign, json!({"sub": "mallory", "client_id": "svc-a"}));
+        assert_eq!(
+            rig.inference(&foreign).await.map(|_| ()),
+            Err(AuthError::Unauthenticated)
+        );
+
+        let outage = rig.jwt(json!({"jti": "outage"}));
+        rig.idp
+            .set_userinfo(&outage, json!({"sub": "alice", "client_id": "svc-a"}));
+        rig.idp.set_userinfo_fault(Some(Fault::Status(500)));
+        assert_eq!(
+            rig.inference(&outage).await.map(|_| ()),
+            Err(AuthError::Unavailable)
+        );
+        rig.stop().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn exchange_assertions_are_judged_like_bearer_tokens_and_a_mapping_selects_the_key() {
     bounded(async {
@@ -2104,6 +2301,7 @@ async fn exchange_assertions_are_judged_like_bearer_tokens_and_a_mapping_selects
         // An ID-JAG names an audience of the gateway's: a token for another one is refused, a
         // subject token of a token exchange leaves the audience to the provider.
         let elsewhere = ["https://other.example.test".to_owned()];
+        let (logs, guard) = capture_logs();
         assert_eq!(
             rig.assertions
                 .verify(&token(json!({})), Some(&elsewhere), now)
@@ -2111,6 +2309,22 @@ async fn exchange_assertions_are_judged_like_bearer_tokens_and_a_mapping_selects
                 .unwrap_err(),
             AssertionRefusal::Invalid
         );
+        assert_eq!(
+            rig.assertions
+                .verify(&SecretValue::new("not-a-jwt"), Some(&audiences), now)
+                .await
+                .unwrap_err(),
+            AssertionRefusal::Invalid
+        );
+        drop(guard);
+        let text = logs.text();
+        let rejected: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("oauth_assertion_rejected"))
+            .collect();
+        assert_eq!(rejected.len(), 2, "{text}");
+        assert!(rejected[0].contains("issuer_or_audience"), "{text}");
+        assert!(rejected[1].contains("not_a_jwt"), "{text}");
         assert!(
             rig.assertions
                 .verify(&token(json!({})), None, now)
@@ -2371,6 +2585,123 @@ async fn unlicensed_jwt_key_mapping_blocks_only_the_mapping() {
             .await
             .unwrap();
         assert_eq!(plain.key, None);
+        rig.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
+    use crate::app::oauth::admission::{admission, gateway};
+    use crate::app::oauth::support::{BASE, rig as oauth_rig};
+    use litellm_app::mcp::session::admit_behind_throttle;
+    use litellm_app::oauth::grants::NewGrant;
+    use litellm_app::oauth::registration::ClientRecord;
+    use litellm_domain::ids::OAuthClientId;
+    use litellm_domain::mcp::session::RouteScope;
+    use litellm_domain::oauth::grant::GrantKind;
+    use litellm_domain::oauth::scope::{OAuthScope, audience_for};
+
+    bounded(async {
+        // No license is installed: `jwt_auth` is not licensed (L-1).
+        let rig = JwtRig::new("api_auth_unlicensed_gateway_token").await;
+        let provider = rig
+            .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
+            .await;
+        rig.link(provider, rig.fx.owner, "alice").await;
+        let (mcp_key, mcp_secret) = scoped_key(&rig.fx, "mcp", &[KeyScope::Mcp]).await;
+        let here = mcp_ctx();
+        let route = RouteScope::Aggregate;
+        let oauth = oauth_rig();
+        let gate = admission(&oauth);
+
+        // The external IdP's JWT is refused for want of the license, on the MCP route as on
+        // inference, and the refusal does no verification work.
+        let provider_jwt = SecretValue::new(rig.jwt(json!({"team": rig.fx.team.to_string()})));
+        let undecided =
+            admit_behind_throttle(&rig.api, &gate, &gateway(&provider_jwt), &here, &route)
+                .await
+                .unwrap();
+        assert!(
+            undecided.granted.is_none(),
+            "a provider JWT is not the gateway's own token"
+        );
+        assert_eq!(
+            rig.api
+                .authenticate_mcp(&gateway_only(&provider_jwt), &here)
+                .await
+                .map(|_| ()),
+            Err(AuthError::LicenseRequired {
+                feature: FeatureId::JwtAuth
+            })
+        );
+        assert_eq!(
+            rig.inference(provider_jwt.expose()).await.map(|_| ()),
+            Err(AuthError::LicenseRequired {
+                feature: FeatureId::JwtAuth
+            })
+        );
+        assert_eq!(rig.idp.jwks_hits(), 0, "an unlicensed method does no work");
+
+        // The gateway's self-issued access token is no external IdP's JWT: it is judged without
+        // any license and admits the grant's user.
+        let client = ClientRecord {
+            wire_id: "client-1".to_owned(),
+            id: OAuthClientId::new(Ulid::new()),
+            redirect_uris: Vec::new(),
+            name: None,
+        };
+        let issued = oauth
+            .grants
+            .issue(NewGrant {
+                user: rig.fx.owner,
+                client: &client,
+                team: rig.fx.team,
+                key: None,
+                kind: GrantKind::Mcp,
+                scopes: BTreeSet::from([OAuthScope::Mcp]),
+                audience: audience_for(&route, &Url::parse(BASE).unwrap()).unwrap(),
+            })
+            .await
+            .unwrap();
+        let admitted = admit_behind_throttle(
+            &rig.api,
+            &gate,
+            &gateway(&issued.access_token),
+            &here,
+            &route,
+        )
+        .await
+        .unwrap();
+        let granted = admitted
+            .granted
+            .expect("the gateway's own token is judged without a license");
+        let via_token = rig
+            .api
+            .authenticate_granted_mcp(granted, &here)
+            .await
+            .unwrap()
+            .principal;
+        assert_eq!(
+            via_token.via,
+            AuthMethod::GatewayOAuth {
+                grant: issued.grant
+            }
+        );
+        assert_eq!(
+            (via_token.user, via_token.team),
+            (Some(rig.fx.owner), rig.fx.team)
+        );
+
+        // Virtual keys keep working.
+        let by_key = rig
+            .api
+            .authenticate_mcp(&gateway_only(&mcp_secret), &here)
+            .await
+            .unwrap();
+        assert_eq!(by_key.principal.key, Some(mcp_key));
+        assert_eq!(by_key.principal.via, AuthMethod::VirtualKey);
+        assert_eq!(rig.idp.jwks_hits(), 0);
         rig.stop().await;
     })
     .await;
@@ -3518,7 +3849,16 @@ async fn a_grant_for_a_key_carries_the_keys_standing_and_ends_with_the_key() {
             .await
             .unwrap();
         let via_grant = api
-            .authenticate_granted_mcp(granted(Selected::Key(key), grant), &here)
+            .authenticate_granted_mcp(
+                granted(
+                    Selected::Key {
+                        key,
+                        jwt_subject: None,
+                    },
+                    grant,
+                ),
+                &here,
+            )
             .await
             .unwrap();
         let (a, b) = (&own.principal, &via_grant.principal);
@@ -3535,9 +3875,18 @@ async fn a_grant_for_a_key_carries_the_keys_standing_and_ends_with_the_key() {
 
         // A key that holds no `mcp` scope cannot be reached through a grant either.
         assert_eq!(
-            api.authenticate_granted_mcp(granted(Selected::Key(inference_key), grant), &here)
-                .await
-                .map(|_| ()),
+            api.authenticate_granted_mcp(
+                granted(
+                    Selected::Key {
+                        key: inference_key,
+                        jwt_subject: None,
+                    },
+                    grant,
+                ),
+                &here,
+            )
+            .await
+            .map(|_| ()),
             Err(AuthError::Forbidden)
         );
 
@@ -3550,9 +3899,18 @@ async fn a_grant_for_a_key_carries_the_keys_standing_and_ends_with_the_key() {
         .await
         .unwrap();
         assert_eq!(
-            api.authenticate_granted_mcp(granted(Selected::Key(key), grant), &here)
-                .await
-                .map(|_| ()),
+            api.authenticate_granted_mcp(
+                granted(
+                    Selected::Key {
+                        key,
+                        jwt_subject: None,
+                    },
+                    grant,
+                ),
+                &here,
+            )
+            .await
+            .map(|_| ()),
             Err(AuthError::Unauthenticated)
         );
         run.stop().await;
@@ -3872,7 +4230,10 @@ impl BearerAuthentication for SystemBearer {
     async fn select(&self, _: &Credentials) -> Result<Selection, AuthError> {
         Ok(Selection::inference(
             AuthMethod::System,
-            Selected::Key(self.key),
+            Selected::Key {
+                key: self.key,
+                jwt_subject: None,
+            },
         ))
     }
 }
@@ -4089,6 +4450,921 @@ async fn a_bridge_envelope_made_for_a_team_serves_that_team_until_the_membership
             Err(AuthError::Unauthenticated)
         );
         run.stop().await;
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a dependency that fails, or an answer at a boundary, leaves behind: the trait's own answers
+// for an implementation without grants or a throttle, the webhook asked after a refused key,
+// failing secret stores, alert queues and login stores, and the directory over unusual rows.
+
+/// An `ApiAuthentication` with only the methods the trait requires: the MCP grant path and the
+/// failure throttle are the trait's own answers.
+struct InferenceOnly;
+
+impl ApiAuthentication for InferenceOnly {
+    async fn authenticate_inference(
+        &self,
+        _creds: Option<&Credentials>,
+        _ctx: &RequestContext,
+    ) -> Result<Arc<Principal>, AuthError> {
+        Err(AuthError::Unauthenticated)
+    }
+
+    async fn authenticate_admin(
+        &self,
+        _creds: Option<&Credentials>,
+        _ctx: &RequestContext,
+    ) -> Result<Actor, AuthError> {
+        Err(AuthError::Unauthenticated)
+    }
+
+    async fn authenticate_mcp(
+        &self,
+        _creds: &ApiCredentials,
+        _ctx: &RequestContext,
+    ) -> Result<McpAuthenticated, AuthError> {
+        Err(AuthError::Unauthenticated)
+    }
+}
+
+#[tokio::test]
+async fn an_authenticator_serving_no_grants_refuses_them_and_without_a_throttle_never_throttles() {
+    let api = InferenceOnly;
+    let here = mcp_ctx();
+    let user = Selected::User {
+        user: UserId::new(Ulid::new()),
+        team: None,
+        email: None,
+    };
+    assert_eq!(
+        api.authenticate_granted_mcp(granted(user, OAuthGrantId::new(Ulid::new())), &here)
+            .await
+            .map(|_| ()),
+        Err(AuthError::Unauthenticated)
+    );
+    for _ in 0..=AuthConfig::default().fail_threshold {
+        api.count_ip_failure(here.client_ip, "test_refusal").await;
+    }
+    assert_eq!(api.check_ip_refused(here.client_ip).await, Ok(()));
+}
+
+#[tokio::test]
+async fn fallback_after_keys_asks_the_webhook_for_a_key_shaped_credential_the_keys_refuse() {
+    bounded(async {
+        let fx = fixture("api_auth_wh_key_fallback").await;
+        let (owner, team) = (fx.owner, fx.team);
+        let unknown = random_key();
+        let rig = Rig::new(
+            fx,
+            "api_auth_wh_key_fallback",
+            json!({"mode": "fallback_after_keys"}),
+            vec![(unknown.expose(), Reply::Signed(allow_user(owner, team, 30)))],
+        )
+        .await;
+        let provider = rig.webhook;
+
+        let by_hook = rig.inference(unknown.expose()).await.unwrap();
+        assert_eq!((by_hook.key, by_hook.user), (None, Some(owner)));
+        assert_eq!(by_hook.via, AuthMethod::Webhook { provider });
+        let admin = rig.admin(unknown.expose()).await.unwrap();
+        assert!(matches!(
+            admin.subject.caller,
+            Caller::External { user: Some(user), .. } if user == owner
+        ));
+        assert_eq!(rig.peer_calls(), 1, "the allow answers both surfaces");
+
+        let elsewhere = ctx([203, 0, 113, 77]);
+        let refused = random_key();
+        assert_eq!(
+            rig.inference_in(refused.expose(), &elsewhere)
+                .await
+                .map(|_| ()),
+            Err(AuthError::Unauthenticated)
+        );
+        assert_eq!(
+            rig.api
+                .authenticate_admin(Some(&bearer(refused.expose())), &elsewhere)
+                .await
+                .map(|_| ()),
+            Err(AuthError::Unauthenticated),
+            "a key the keys refuse and the webhook denies is refused on the admin surface too"
+        );
+        rig.stop().await;
+    })
+    .await;
+}
+
+/// A webhook signing secret the secret store cannot hand out.
+struct WithheldSigningSecret;
+
+impl WebhookCredentials for WithheldSigningSecret {
+    async fn hmac_key(&self, _p: &ProviderRow) -> Result<SecretValue, IdpError> {
+        Err(IdpError::Unavailable)
+    }
+
+    async fn client_certificate(
+        &self,
+        _p: &ProviderRow,
+    ) -> Result<Option<ClientCertificate>, IdpError> {
+        Ok(None)
+    }
+}
+
+/// An alert queue that refuses every alert, counting the ones it was offered.
+#[derive(Clone, Default)]
+struct RefusingAlerts(Arc<AtomicU32>);
+
+impl IdentityAlerts for RefusingAlerts {
+    async fn auth_webhook_circuit_opened(
+        &self,
+        _event: EventId,
+        _provider: IdentityProviderId,
+        _failures: u32,
+    ) -> Result<(), IdentityRepoError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(IdentityRepoError::Persistence(
+            "alert queue down".to_owned(),
+        ))
+    }
+}
+
+/// The fixture's directory with one enabled custom auth webhook.
+async fn webhook_directory(fx: &Fx) -> IdentityDirectory<PgIdentityRepo> {
+    let repo = PgIdentityRepo::new(&fx.h.pools);
+    add_provider(
+        &repo,
+        ProviderKind::CustomAuthWebhook,
+        webhook_config(&json!({})),
+    )
+    .await;
+    IdentityDirectory::load(repo).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_unavailable_webhook_signing_secret_opens_the_circuit_and_a_refused_alert_is_logged() {
+    bounded(async {
+        let fx = fixture("api_auth_wh_no_secret").await;
+        let directory = webhook_directory(&fx).await;
+        let client = HttpWebhookClient::with_policy(
+            &HttpClients::new(HttpConfig::default()).unwrap(),
+            loopback_policy(),
+            WithheldSigningSecret,
+        );
+        let alerts = RefusingAlerts::default();
+        let external =
+            IdentityAuth::new(directory, client, alerts.clone(), fx.clock.clone(), UlidGen);
+        let here = ctx([203, 0, 113, 9]);
+        let (logs, _guard) = capture_logs();
+
+        for n in 1..=5 {
+            assert_eq!(
+                external
+                    .webhook(&bearer("cred-any"), &here)
+                    .await
+                    .map(|_| ()),
+                Err(AuthError::Unavailable),
+                "failure {n}"
+            );
+        }
+        assert_eq!(
+            alerts.0.load(Ordering::SeqCst),
+            1,
+            "the fifth consecutive failure opens the circuit and raises one alert"
+        );
+        assert!(
+            logs.text()
+                .contains("the auth webhook circuit alert could not be queued"),
+            "{}",
+            logs.text()
+        );
+        assert_eq!(
+            external
+                .webhook(&bearer("cred-any"), &here)
+                .await
+                .map(|_| ()),
+            Err(AuthError::Unavailable),
+            "the open circuit answers without asking"
+        );
+        assert_eq!(alerts.0.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_webhook_verdict_whose_cache_entry_would_end_after_the_last_timestamp_is_not_cached() {
+    bounded(async {
+        let fx = fixture("api_auth_wh_last_instant").await;
+        let directory = webhook_directory(&fx).await;
+        let peer = WebhookPeer::start(SECRET, |_| Reply::Signed(deny()))
+            .await
+            .unwrap();
+        let client = || {
+            Redirected::new(
+                HttpWebhookClient::with_policy(
+                    &HttpClients::new(HttpConfig::default()).unwrap(),
+                    loopback_policy(),
+                    StaticSecrets(SECRET),
+                ),
+                peer.url(),
+            )
+        };
+        let repo = PgIdentityRepo::new(&fx.h.pools);
+        let here = ctx([203, 0, 113, 9]);
+
+        let today = IdentityAuth::new(
+            directory.clone(),
+            client(),
+            repo.clone(),
+            fx.clock.clone(),
+            UlidGen,
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                today
+                    .webhook(&bearer("cred-denied"), &here)
+                    .await
+                    .map(|_| ()),
+                Err(AuthError::Unauthenticated)
+            );
+        }
+        assert_eq!(peer.calls().len(), 1, "a denial is cached for ten seconds");
+
+        let last = TestClock::new();
+        let gap = Timestamp::MAX
+            .duration_since(last.now())
+            .checked_sub(SignedDuration::from_secs(5))
+            .unwrap();
+        last.advance(gap);
+        let at_the_end = IdentityAuth::new(directory, client(), repo, last, UlidGen);
+        for _ in 0..2 {
+            assert_eq!(
+                at_the_end
+                    .webhook(&bearer("cred-denied"), &here)
+                    .await
+                    .map(|_| ()),
+                Err(AuthError::Unauthenticated)
+            );
+        }
+        assert_eq!(
+            peer.calls().len(),
+            3,
+            "ten seconds past the last timestamp cannot be kept, so each denial is asked again"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_directory_lists_active_jwt_providers_per_owner_and_the_last_singleton_by_id_wins() {
+    bounded(async {
+        let fx = fixture("api_auth_dir_owners").await;
+        let repo = PgIdentityRepo::new(&fx.h.pools);
+        let jwt = |owner: Option<OrgId>, issuer: &str| {
+            let mut row = provider_row(ProviderKind::Jwt);
+            row.owner_org = owner;
+            row.config = json!({
+                "issuer": issuer, "audience": "gateway", "jwks_uri": format!("{issuer}/jwks"),
+            });
+            row
+        };
+        let hook = || {
+            let mut row = provider_row(ProviderKind::CustomAuthWebhook);
+            row.config = webhook_config(&json!({}));
+            row
+        };
+        let platform = jwt(None, "https://platform.example.test");
+        let own = jwt(Some(fx.org), "https://acme.example.test");
+        let mut shadow = jwt(None, "https://shadow.example.test");
+        shadow.mode = ProviderMode::Shadow;
+        let (first_hook, second_hook) = (hook(), hook());
+        let winner = first_hook.id.max(second_hook.id);
+        let rows = DirectoryRows {
+            providers: vec![
+                platform.clone(),
+                own.clone(),
+                shadow,
+                first_hook,
+                second_hook,
+            ],
+            mappings: Vec::new(),
+            settings: AuthSettings::default(),
+            orgs: Vec::new(),
+        };
+        let (logs, _guard) = capture_logs();
+        let directory = IdentityDirectory::from_rows(repo, rows);
+        let ids = |providers: Vec<Arc<LoadedProvider>>| {
+            providers.iter().map(|p| p.row.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids(directory.jwt_providers_of(None)), vec![platform.id]);
+        assert_eq!(ids(directory.jwt_providers_of(Some(fx.org))), vec![own.id]);
+        assert!(
+            directory
+                .jwt_providers_of(Some(OrgId::new(Ulid::new())))
+                .is_empty()
+        );
+        assert_eq!(directory.webhook().map(|p| p.row.id), Some(winner));
+        assert!(
+            logs.text()
+                .contains("more than one enabled platform provider of a single-instance kind"),
+            "{}",
+            logs.text()
+        );
+    })
+    .await;
+}
+
+/// A second set of pools on the fixture's database: closing them fails the one collaborator built
+/// over them while the fixture's own pools stay open.
+async fn detached_pools(fx: &Fx, case: &str) -> PgPools {
+    PgPools::connect(&PoolsConfig {
+        url: SecretValue::new(fx.h.db.url()),
+        read_replica_url: None,
+        sizes: test_pool_sizes(),
+        acquire_timeout: Duration::from_secs(5),
+        analytics_statement_timeout: Duration::from_secs(30),
+        admission_statement_timeout: Duration::from_secs(30),
+        application_name: format!("litellm-test-{case}"),
+        close_timeout: Duration::from_secs(30),
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_directory_whose_rebuild_fails_keeps_the_previous_directory_in_force() {
+    bounded(async {
+        let case = "api_auth_dir_reload_down";
+        let fx = fixture(case).await;
+        let run = start(&fx, case, AuthConfig::default()).await;
+        add_provider(
+            &PgIdentityRepo::new(&fx.h.pools),
+            ProviderKind::CustomAuthWebhook,
+            webhook_config(&json!({})),
+        )
+        .await;
+        let pools = detached_pools(&fx, case).await;
+        let directory = IdentityDirectory::load(PgIdentityRepo::new(&pools))
+            .await
+            .unwrap();
+        assert!(directory.webhook().is_some());
+        pools.close().await.unwrap();
+
+        let (logs, _guard) = capture_logs();
+        let stop = CancellationToken::new();
+        let follower = {
+            let directory = directory.clone();
+            let snapshot = run.handle.clone();
+            let stop = stop.clone();
+            tokio::spawn(async move { directory.run(snapshot, stop).await })
+        };
+        logged_times(&logs, "identity directory reload failed", 1).await;
+        assert_eq!(directory.generation(), 0, "no rebuild was installed");
+        assert!(
+            directory.webhook().is_some(),
+            "the previous directory stays in force"
+        );
+        stop.cancel();
+        follower.await.unwrap();
+        run.stop().await;
+    })
+    .await;
+}
+
+/// The users a logout hook was told about.
+#[derive(Default)]
+struct LoggedOut(Mutex<Vec<UserId>>);
+
+impl LogoutHook for LoggedOut {
+    fn logged_out(&self, user: UserId) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(user);
+        })
+    }
+}
+
+fn session_actor(grants: Vec<RoleGrant>) -> Actor {
+    let user = UserId::new(Ulid::new());
+    Actor {
+        subject: Subject {
+            caller: Caller::Session { user },
+            grants,
+        },
+        audit_id: user.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn session_administration_is_unavailable_without_the_role_store_and_a_revocation_outlives_a_lost_audit_row()
+ {
+    bounded(async {
+        let case = "api_auth_sessions_degraded";
+        let fx = fixture(case).await;
+        let pools = detached_pools(&fx, case).await;
+        let repo = PgIdentityRepo::new(&fx.h.pools);
+        let jwt = add_provider(
+            &repo,
+            ProviderKind::Jwt,
+            json!({
+                "issuer": "https://jwt.example.test", "audience": "gateway",
+                "jwks_uri": "https://jwt.example.test/jwks",
+            }),
+        )
+        .await;
+        let directory = IdentityDirectory::load(repo).await.unwrap();
+        let redis = TestRedis::new(case).unwrap();
+        let hook = Arc::new(LoggedOut::default());
+        let sessions = Sessions::new(
+            Arc::new(PgLoginRepo::new(&pools)),
+            RedisSessionStore::new(connect(&redis).await, KeySpace::new(redis.prefix())),
+            directory,
+            fx.clock.clone(),
+            Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&pools)),
+        )
+        .with_logout_hook(hook.clone());
+        let here = ctx([203, 0, 113, 9]);
+        let owner = fx.owner;
+        let email = "dev@example.test".to_owned();
+
+        let signed_in = sessions
+            .issue_asserting(owner, Some(jwt), Some(email.clone()), &here)
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions.verified_email(&signed_in.session_id).await,
+            Some(email.clone())
+        );
+        assert_eq!(
+            sessions
+                .verified_email(&SecretValue::new("not-a-session-id"))
+                .await,
+            None
+        );
+        assert_eq!(
+            sessions.logout(&signed_in.session_id).await,
+            Ok(None),
+            "a provider that is not OIDC has no end-session endpoint"
+        );
+        assert_eq!(
+            *hook
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![owner]
+        );
+
+        sessions.issue(owner, None, &here).await.unwrap();
+        let lasting = sessions
+            .issue_asserting(owner, Some(jwt), Some(email.clone()), &here)
+            .await
+            .unwrap();
+        let platform = session_actor(vec![RoleGrant {
+            role: Role::PlatformAdmin,
+            scope: RoleScope::Platform,
+        }]);
+        let live = sessions.list(&platform, owner).await.unwrap();
+        assert_eq!(live.len(), 2);
+        let plain = live.iter().find(|s| s.provider_id.is_none()).unwrap().id();
+        let misplaced = session_actor(vec![RoleGrant {
+            role: Role::OrgAdmin,
+            scope: RoleScope::Team(fx.team),
+        }]);
+        assert_eq!(
+            sessions.list(&misplaced, owner).await.map(|_| ()),
+            Err(SessionError::Forbidden),
+            "an organization-admin role outside an organization scope administers nobody"
+        );
+        assert_eq!(
+            SessionAdminFlows::revoke(&sessions, &platform, &"z".repeat(64)).await,
+            Err(SessionError::NotFound)
+        );
+
+        pools.close().await.unwrap();
+        let org_admin = session_actor(vec![RoleGrant {
+            role: Role::OrgAdmin,
+            scope: RoleScope::Org(fx.org),
+        }]);
+        assert_eq!(
+            sessions.list(&org_admin, owner).await.map(|_| ()),
+            Err(SessionError::Unavailable),
+            "the owner's roles cannot be read, so nothing is listed"
+        );
+        let (logs, _guard) = capture_logs();
+        assert_eq!(
+            SessionAdminFlows::revoke(&sessions, &platform, &plain).await,
+            Ok(())
+        );
+        assert!(
+            logs.text().contains("session_revoke_audit_failed"),
+            "{}",
+            logs.text()
+        );
+        assert_eq!(
+            sqlx::query_scalar!(
+                r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = $1"#,
+                "session.revoke"
+            )
+            .fetch_one(&fx.h.pool)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sessions.list(&platform, owner).await.unwrap().len(),
+            1,
+            "the session ended although its audit row was lost"
+        );
+
+        assert_eq!(
+            sessions.verified_email(&lasting.session_id).await,
+            Some(email)
+        );
+        fx.clock.advance(SignedDuration::from_hours(24 * 400));
+        assert_eq!(
+            sessions.verified_email(&lasting.session_id).await,
+            None,
+            "an expired session vouches for no address"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn token_authentication_is_unavailable_while_its_login_store_or_client_secret_is() {
+    bounded(async {
+        let rig = JwtRig::new("api_auth_token_dependencies").await;
+        rig.grant(&["jwt_auth", "oauth2_introspection"], json!({}))
+            .await;
+        let provider = rig
+            .jwt_provider(None, json!({}), json!({}), Role::Member)
+            .await;
+        rig.introspection_provider().await;
+        rig.link(provider, rig.fx.owner, "alice").await;
+        let (owner, team) = (rig.fx.owner, rig.fx.team);
+
+        let token = rig.jwt(json!({}));
+        LoginSwitches::set(&rig.logins.login_facts, true);
+        assert_eq!(
+            rig.inference(&token).await.map(|_| ()),
+            Err(AuthError::Unavailable),
+            "the user of the token cannot be resolved"
+        );
+        LoginSwitches::set(&rig.logins.login_facts, false);
+        assert_eq!(
+            rig.inference(&token).await.map(|p| p.user),
+            Ok(Some(owner)),
+            "an outage is never cached"
+        );
+
+        rig.introspect_active("tok-no-team", json!({"tid": null}));
+        rig.client_secret_withheld.store(true, Ordering::SeqCst);
+        assert_eq!(
+            rig.inference("tok-no-team").await.map(|_| ()),
+            Err(AuthError::Unavailable)
+        );
+        assert!(
+            rig.idp.introspect_calls().is_empty(),
+            "nothing is sent without the client secret"
+        );
+        rig.client_secret_withheld.store(false, Ordering::SeqCst);
+        let p = rig.inference("tok-no-team").await.unwrap();
+        assert_eq!(
+            (p.user, p.team),
+            (Some(owner), team),
+            "without a team field the user's only team applies"
+        );
+        rig.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_mapping_to_a_deleted_key_is_refused_and_an_unreadable_mapping_table_is_unavailable() {
+    bounded(async {
+        let rig = JwtRig::new("api_auth_jwt_map_deleted").await;
+        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
+        let provider = rig
+            .jwt_provider(None, json!({}), json!({}), Role::Member)
+            .await;
+        rig.link(provider, rig.fx.owner, "alice").await;
+        let issued = rig.fx.issue("mapped").await;
+        let mapping = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            provider_id: provider,
+            claim_name: "client_id".to_owned(),
+            claim_value: "svc-a".to_owned(),
+            key_id: issued.key,
+            created_by: "test".to_owned(),
+            version: 1,
+        };
+        rig.repo
+            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.inference(&rig.jwt(json!({"client_id": "svc-a"})))
+                .await
+                .map(|p| p.key),
+            Ok(Some(issued.key))
+        );
+
+        sqlx::query!(
+            "UPDATE api_keys SET deleted_at = now() WHERE id = $1",
+            to_uuid(issued.key.ulid())
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rig.inference(&rig.jwt(json!({"client_id": "svc-a", "jti": "after-delete"})))
+                .await
+                .map(|_| ()),
+            Err(AuthError::Unauthenticated),
+            "the mapping names a key that is gone, and the subject's own user is not tried"
+        );
+        assert_eq!(
+            rig.inference(&rig.jwt(json!({"jti": "unmapped"})))
+                .await
+                .map(|p| p.user),
+            Ok(Some(rig.fx.owner)),
+            "a token no mapping matches still selects the linked user"
+        );
+
+        rig.fx.h.pools.close().await.unwrap();
+        assert_eq!(
+            rig.inference(&rig.jwt(json!({"client_id": "svc-a", "jti": "store-down"})))
+                .await
+                .map(|_| ()),
+            Err(AuthError::Unavailable),
+            "the mappings cannot be read"
+        );
+        rig.stop().await;
+    })
+    .await;
+}
+
+/// The secret store behind `secret://env/` references: the values it holds by name.
+struct ReferencedSecrets(BTreeMap<String, String>);
+
+impl SecretResolver for ReferencedSecrets {
+    async fn resolve(&self, r: &SecretRef) -> Result<SecretValue, SecretError> {
+        match r {
+            SecretRef::Env { var } => self
+                .0
+                .get(var)
+                .map(|value| SecretValue::new(value.clone()))
+                .ok_or(SecretError::NotFound),
+            _ => Err(SecretError::NotFound),
+        }
+    }
+}
+
+fn fresh_key_ring() -> KeyRing {
+    use base64::Engine;
+    use rand::RngCore;
+    let mut material = zeroize::Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut *material);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(*material);
+    KeyRing::from_material(KekId("kek-1".to_owned()), SecretValue::new(encoded)).unwrap()
+}
+
+fn credential_service(pools: &PgPools) -> Arc<CredentialService<PgCredentialRepo, KeyRing>> {
+    Arc::new(CredentialService::new(
+        PgCredentialRepo::new(pools),
+        fresh_key_ring(),
+        Arc::new(PlaintextCache::new(Duration::from_secs(300), 1_000)),
+    ))
+}
+
+#[tokio::test]
+async fn provider_secrets_open_an_organizations_credentials_and_refuse_what_cannot_be_opened() {
+    bounded(async {
+        let case = "api_auth_provider_secrets";
+        let db = TestDb::fresh(case).unwrap();
+        let pool = db.pool().await.unwrap();
+        let pools = PgPools::connect(&PoolsConfig {
+            url: SecretValue::new(db.url()),
+            read_replica_url: None,
+            sizes: test_pool_sizes(),
+            acquire_timeout: Duration::from_secs(5),
+            analytics_statement_timeout: Duration::from_secs(30),
+            admission_statement_timeout: Duration::from_secs(30),
+            application_name: format!("litellm-test-{case}"),
+            close_timeout: Duration::from_secs(30),
+        })
+        .await
+        .unwrap();
+        let kek = KekId("kek-1".to_owned());
+        PgKekStore::new(&pools).initialize(&kek).await.unwrap();
+        let service = credential_service(&pools);
+        let org_id = Ulid::new();
+        sqlx::query!(
+            "INSERT INTO organizations (id, name) VALUES ($1, $2)",
+            to_uuid(org_id),
+            "acme"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let org = OrgId::new(org_id);
+        let create = |scope: ConfigScope, name: &'static str, kind: CredentialKind, json: Value| {
+            let service = Arc::clone(&service);
+            let kek = kek.clone();
+            async move {
+                service
+                    .create(
+                        scope,
+                        None,
+                        name,
+                        kind,
+                        json.to_string().as_bytes(),
+                        Vec::new(),
+                        &kek,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let org_secret = create(
+            ConfigScope::Org(org),
+            "org-hook",
+            CredentialKind::IdentitySecret,
+            json!({"secret": "org-signing-secret"}),
+        )
+        .await;
+        let referenced = create(
+            ConfigScope::Global,
+            "referenced-hook",
+            CredentialKind::IdentitySecret,
+            json!({"secret": "secret://env/HOOK_SIGNING_SECRET"}),
+        )
+        .await;
+        let lost = create(
+            ConfigScope::Global,
+            "lost-hook",
+            CredentialKind::IdentitySecret,
+            json!({"secret": "secret://env/NOT_IN_THE_STORE"}),
+        )
+        .await;
+        let elliptic = create(
+            ConfigScope::Global,
+            "sp-ec",
+            CredentialKind::SamlSpKeypair,
+            json!({
+                "private_key_pem": "secret://env/SP_EC_KEY",
+                "certificate_chain_pem": ec_key().cert_pem,
+            }),
+        )
+        .await;
+        let (mut reloader, handle) = Reloader::new(
+            PgSnapshotSource::new(
+                &pools,
+                SecretValue::new(db.url()),
+                format!("litellm-test-provider-secrets-{}", Ulid::new()),
+            ),
+            PgCatalogStore::new(&pools, Arc::new(UlidGen)),
+            litellm_app::SystemClock,
+            ReloadConfig {
+                check_interval: Duration::from_secs(3600),
+                deadline: Duration::from_secs(120),
+            },
+        );
+        reloader.start().await.unwrap();
+        let store = ReferencedSecrets(BTreeMap::from([
+            (
+                "HOOK_SIGNING_SECRET".to_owned(),
+                "referenced-signing-secret".to_owned(),
+            ),
+            ("SP_EC_KEY".to_owned(), ec_key().key_pem.clone()),
+        ]));
+        let secrets = ProviderSecrets::new(Arc::clone(&service), store, handle.clone());
+        let row = |owner: Option<OrgId>, kind: ProviderKind, credential: CredentialId| {
+            let mut row = provider_row(kind);
+            row.owner_org = owner;
+            row.credential_id = Some(credential);
+            row
+        };
+        let hook = ProviderKind::CustomAuthWebhook;
+
+        assert_eq!(
+            secrets
+                .hmac_key(&row(Some(org), hook, org_secret))
+                .await
+                .unwrap()
+                .expose(),
+            "org-signing-secret",
+            "an organization's provider opens its organization's credential"
+        );
+        assert_eq!(
+            secrets
+                .hmac_key(&row(Some(OrgId::new(Ulid::new())), hook, org_secret))
+                .await,
+            Err(IdpError::Unavailable),
+            "an organization the snapshot does not hold has no credentials"
+        );
+        assert_eq!(
+            secrets
+                .hmac_key(&row(None, hook, referenced))
+                .await
+                .unwrap()
+                .expose(),
+            "referenced-signing-secret"
+        );
+        assert_eq!(
+            secrets.hmac_key(&row(None, hook, lost)).await,
+            Err(IdpError::Unavailable),
+            "a reference the secret store cannot resolve"
+        );
+        assert_eq!(
+            secrets
+                .sp_keys(&row(None, ProviderKind::Saml, elliptic))
+                .await,
+            Err(IdpError::Unavailable),
+            "a referenced key that resolves to EC is refused at load: requests are signed with RSA"
+        );
+        let other_ring = ProviderSecrets::new(
+            credential_service(&pools),
+            ReferencedSecrets(BTreeMap::new()),
+            handle,
+        );
+        assert_eq!(
+            other_ring.hmac_key(&row(Some(org), hook, org_secret)).await,
+            Err(IdpError::Unavailable),
+            "a credential sealed under another key ring cannot be opened"
+        );
+        pool.close().await;
+        pools.close().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_mapped_key_whose_owner_roles_cannot_be_read_is_unavailable() {
+    bounded(async {
+        let rig = JwtRig::new("api_auth_jwt_map_roles_lost").await;
+        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
+        let provider = rig
+            .jwt_provider(None, json!({}), json!({}), Role::Member)
+            .await;
+        rig.link(provider, rig.fx.owner, "alice").await;
+        let issued = rig.fx.issue("mapped").await;
+        let mapping = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            provider_id: provider,
+            claim_name: "client_id".to_owned(),
+            claim_value: "svc-a".to_owned(),
+            key_id: issued.key,
+            created_by: "test".to_owned(),
+            version: 1,
+        };
+        rig.repo
+            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
+            .await
+            .unwrap();
+
+        // The mappings are listed, then the connection that reads the key owner's memberships
+        // waits on a lock and is ended under it, as when the database drops it mid-lookup.
+        let mut blocker = rig.fx.h.pool.begin().await.unwrap();
+        sqlx::query!("LOCK TABLE memberships IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let (logs, _guard) = capture_logs();
+        let token = rig.jwt(json!({"client_id": "svc-a"}));
+        let answer = {
+            let inference = rig.inference(&token);
+            tokio::pin!(inference);
+            loop {
+                tokio::select! {
+                    answer = &mut inference => break answer,
+                    () = tokio::time::sleep(Duration::from_millis(20)) => {
+                        sqlx::query_scalar!(
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                             WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                               AND query LIKE 'SELECT role, org_id, team_id, project_id FROM memberships%'",
+                        )
+                        .fetch_all(&rig.fx.h.pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+        };
+        blocker.rollback().await.unwrap();
+
+        assert_eq!(answer.map(|_| ()), Err(AuthError::Unavailable));
+        assert!(
+            logs.text()
+                .contains("identity lookup for token authentication failed"),
+            "{}",
+            logs.text()
+        );
+        rig.stop().await;
     })
     .await;
 }

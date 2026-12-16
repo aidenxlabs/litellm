@@ -32,6 +32,16 @@ pub enum LicenseState {
 }
 
 impl LicenseState {
+    pub const ALL: [LicenseState; 7] = [
+        Self::Community,
+        Self::Pending,
+        Self::Valid,
+        Self::Expiring,
+        Self::Grace,
+        Self::OverLimitGrace,
+        Self::Lapsed,
+    ];
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Community => "community",

@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::cloud_a::loopback;
-use super::saas_s1::{at, base, body, instance, keyed, message, run, run_with, with_extra};
+use super::saas_s1::{
+    at, base, body, instance, keyed, message, refused_at, run, run_with, with_extra,
+};
 
 const TOKEN: &str = "test-only-agent-token";
 
@@ -185,22 +187,22 @@ async fn a_moderation_answer_that_does_not_match_the_input_never_allows() {
 async fn moderation_needs_its_own_key_and_a_usable_config() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let driver = OpenAiModerationDriver::new();
-    assert!(
+    assert_eq!(
         driver
             .validate(&instance(moderation_config(&vendor, &json!({})), None))
-            .await
-            .is_err()
+            .await,
+        refused_at("secrets.api_key")
     );
-    for extra in [
-        json!({ "model": "" }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "surprise": 1 }),
+    for (extra, path) in [
+        (json!({ "model": "" }), "model"),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
+        assert_eq!(
             driver
                 .validate(&keyed(moderation_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -208,8 +210,9 @@ async fn moderation_needs_its_own_key_and_a_usable_config() {
     for key in ["api_base", "allow_insecure_http"] {
         no_base.as_object_mut().unwrap().remove(key);
     }
-    assert!(
-        driver.validate(&keyed(no_base)).await.is_err(),
+    assert_eq!(
+        driver.validate(&keyed(no_base)).await,
+        refused_at("api_base"),
         "an instance whose driver has no manifest default has no host of its own"
     );
 }
@@ -598,37 +601,46 @@ async fn conduct_session_header_is_stable_per_conversation_and_named_by_the_requ
 async fn conduct_needs_its_agent_token_and_a_usable_config() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let driver = ConductDriver::new();
-    assert!(
+    assert_eq!(
         driver
             .validate(&instance(conduct_config(&vendor, &json!({})), None))
-            .await
-            .is_err()
+            .await,
+        refused_at("secrets.agent_token")
     );
     let mut wrong = instance(conduct_config(&vendor, &json!({})), None);
     wrong
         .secrets
         .insert("api_key".to_owned(), SecretValue::new("x"));
-    assert!(driver.validate(&wrong).await.is_err());
+    assert_eq!(
+        driver.validate(&wrong).await,
+        refused_at("secrets.agent_token")
+    );
     let mut extra = conduct_instance(conduct_config(&vendor, &json!({})));
     extra
         .secrets
         .insert("api_key".to_owned(), SecretValue::new("x"));
-    assert!(driver.validate(&extra).await.is_err());
+    assert_eq!(
+        driver.validate(&extra).await,
+        refused_at("secrets.agent_token")
+    );
     let mut empty = instance(conduct_config(&vendor, &json!({})), None);
     empty
         .secrets
         .insert("agent_token".to_owned(), SecretValue::new(""));
-    assert!(driver.validate(&empty).await.is_err());
-    for extra in [
-        json!({ "workspace_id": "" }),
-        json!({ "workspace_id": "bad\nvalue" }),
-        json!({ "surprise": 1 }),
+    assert_eq!(
+        driver.validate(&empty).await,
+        refused_at("secrets.agent_token")
+    );
+    for (extra, path) in [
+        (json!({ "workspace_id": "" }), "workspace_id"),
+        (json!({ "workspace_id": "bad\nvalue" }), "workspace_id"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
+        assert_eq!(
             driver
                 .validate(&conduct_instance(conduct_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -671,8 +683,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );

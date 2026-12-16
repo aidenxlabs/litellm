@@ -6,10 +6,119 @@
 //! caller cannot leave out. Whether a tag may be named at all is decided at admission
 //! (`admission::tags::check_request_tags`); this module only filters.
 
-use regex::Regex;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The tag of the deployments that serve requests no other tag matched.
 pub const DEFAULT_TAG: &str = "default";
+
+/// The most `tag_regex` patterns one deployment may hold, and the longest one, in bytes.
+pub const MAX_TAG_REGEX: usize = 32;
+pub const MAX_TAG_REGEX_BYTES: usize = 1024;
+/// The compiled size and lazy DFA limit of a `tag_regex` pattern (the 1 MiB rule of design l.4877
+/// for patterns an administrator writes).
+const TAG_REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// One `tag_regex` pattern compiled under the size limits: the one compile of [`TagPatterns`].
+pub fn tag_pattern(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(TAG_REGEX_SIZE_LIMIT)
+        .dfa_size_limit(TAG_REGEX_SIZE_LIMIT)
+        .build()
+}
+
+/// The `tag_regex` patterns of one deployment, compiled once under the size limits of
+/// [`tag_pattern`]. Loading the configuration snapshot checks every deployment
+/// (`DeploymentParams::validate`, which refuses a list past [`MAX_TAG_REGEX`] or
+/// [`MAX_TAG_REGEX_BYTES`] before anything is compiled), and that check is the compile; clones
+/// share it, so routing never compiles a pattern per request.
+#[derive(Clone, Default)]
+pub struct TagPatterns(Arc<PatternSet>);
+
+#[derive(Default)]
+struct PatternSet {
+    source: Vec<String>,
+    /// One entry per source pattern; `None` for one that does not compile under the limits.
+    compiled: OnceLock<Vec<Option<Regex>>>,
+}
+
+impl TagPatterns {
+    pub fn new(source: Vec<String>) -> TagPatterns {
+        TagPatterns(Arc::new(PatternSet {
+            source,
+            compiled: OnceLock::new(),
+        }))
+    }
+
+    /// The patterns as the administrator wrote them.
+    pub fn source(&self) -> &[String] {
+        &self.0.source
+    }
+
+    /// The patterns compiled under the size limits, in source order. The first call compiles them
+    /// and every later call (and every clone) returns the same compiled patterns.
+    pub fn compiled(&self) -> &[Option<Regex>] {
+        self.0.compiled.get_or_init(|| {
+            self.0
+                .source
+                .iter()
+                .map(|pattern| tag_pattern(pattern).ok())
+                .collect()
+        })
+    }
+
+    /// The first pattern that does not compile under the size limits.
+    pub fn first_invalid(&self) -> Option<&str> {
+        self.source()
+            .iter()
+            .zip(self.compiled())
+            .find(|(_, compiled)| compiled.is_none())
+            .map(|(pattern, _)| pattern.as_str())
+    }
+
+    /// Whether any pattern matches `subject`.
+    fn is_match(&self, subject: &str) -> bool {
+        self.compiled()
+            .iter()
+            .flatten()
+            .any(|pattern| pattern.is_match(subject))
+    }
+}
+
+impl From<Vec<String>> for TagPatterns {
+    fn from(source: Vec<String>) -> TagPatterns {
+        TagPatterns::new(source)
+    }
+}
+
+impl PartialEq for TagPatterns {
+    fn eq(&self, other: &TagPatterns) -> bool {
+        self.source() == other.source()
+    }
+}
+
+impl Eq for TagPatterns {}
+
+impl fmt::Debug for TagPatterns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TagPatterns").field(&self.source()).finish()
+    }
+}
+
+impl Serialize for TagPatterns {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.source().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TagPatterns {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<TagPatterns, D::Error> {
+        Vec::<String>::deserialize(deserializer).map(TagPatterns::new)
+    }
+}
 
 /// What tag routing needs to know about one deployment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -18,7 +127,7 @@ pub struct TagFacts {
     /// The deployment switches tag filtering on for its whole group.
     pub enable_tag_filtering: bool,
     /// Patterns matched against `"User-Agent: <ua>"` when no tag matched.
-    pub tag_regex: Vec<String>,
+    pub tag_regex: TagPatterns,
     /// A request that matches nothing may reach the group's deployments anyway.
     pub allow_fail_open: bool,
 }
@@ -130,12 +239,9 @@ fn regex_match(facts: &TagFacts, user_agent: Option<&str>, strict: bool) -> bool
     if strict && !facts.tags.is_empty() {
         return false;
     }
-    let subject = format!("User-Agent: {user_agent}");
     facts
         .tag_regex
-        .iter()
-        .filter_map(|pattern| Regex::new(pattern).ok())
-        .any(|pattern| pattern.is_match(&subject))
+        .is_match(&format!("User-Agent: {user_agent}"))
 }
 
 /// The indices of `cands` the request may use, in order.

@@ -1,5 +1,7 @@
 //! Managed resources and their provider bindings in PostgreSQL (design §8.18.7).
 
+use std::collections::BTreeSet;
+
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
@@ -7,12 +9,15 @@ use litellm_domain::ids::{
     ApiKeyId, DeploymentId, ModelGroupId, OrgId, ServiceAccountId, TeamId, UserId,
 };
 use litellm_domain::jobs::bounds::{BatchEndpoint, GroupBound};
-use litellm_domain::managed::ManagedId;
+use litellm_domain::managed::ownership::VectorStoreGrants;
+use litellm_domain::managed::{ManagedId, vector_store_id};
 use litellm_domain::responses::Owner;
 use litellm_domain::state::managed_resource::{BindingState, MinBindings, ResourceState};
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::resources::{
     BindingRow, Finish, LostCopyEnd, LostCopyRow, MetadataPatch, NewBinding, NewLostCopy,
-    NewResource, ResourceRepo, ResourceRow, ResourceStoreError,
+    NewResource, ResourceRepo, ResourceRow, ResourceStoreError, VectorStoreGrantError,
+    VectorStoreGrantReader,
 };
 use litellm_ports::responses::SealedBytes;
 use serde_json::Value;
@@ -22,6 +27,7 @@ use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::pools::PgPools;
+use crate::tenancy::write_audit_entry;
 
 const STATES: [ResourceState; 5] = [
     ResourceState::Creating,
@@ -283,6 +289,56 @@ pub(crate) async fn retire_team_resources(
     .execute(conn)
     .await?;
     Ok(u64::try_from(moved.len()).unwrap_or(u64::MAX))
+}
+
+/// The state move of [`ResourceRepo::transition`] on the caller's transaction: false (and
+/// nothing written) when the row is not at `from` and `version`.
+async fn move_state(
+    conn: &mut sqlx::PgConnection,
+    id: &ManagedId,
+    from: ResourceState,
+    to: ResourceState,
+    version: u64,
+) -> Result<bool, ResourceStoreError> {
+    let version = i64::try_from(version).map_err(|_| corrupt("version"))?;
+    let moved = sqlx::query!(
+        "UPDATE managed_resources
+            SET state = $3, version = version + 1,
+                deleted_at = CASE WHEN $3::text IN ('deleting', 'deleted')
+                                  THEN COALESCE(deleted_at, now()) ELSE deleted_at END
+          WHERE id = $1 AND state = $2 AND version = $4",
+        id.as_str(),
+        from.name(),
+        to.name(),
+        version
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if moved != 1 {
+        return Ok(false);
+    }
+    if to == ResourceState::Deleting {
+        sqlx::query!(
+            "UPDATE managed_resource_bindings
+                SET state = CASE WHEN state = 'active' THEN 'deleting' ELSE 'deleted' END,
+                    attempts = 0, updated_at = now()
+              WHERE resource_id = $1 AND state IN ('active', 'creating', 'failed')",
+            id.as_str()
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+        sqlx::query!(
+            "DELETE FROM batch_input_lines WHERE file_id = $1",
+            id.as_str()
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    }
+    Ok(true)
 }
 
 impl ResourceRepo for PgResourceRepo {
@@ -580,46 +636,34 @@ impl ResourceRepo for PgResourceRepo {
         version: u64,
     ) -> BoxFuture<'a, Result<bool, ResourceStoreError>> {
         Box::pin(async move {
-            let version = i64::try_from(version).map_err(|_| corrupt("version"))?;
             let mut tx = self.pool.begin().await.map_err(db)?;
-            let moved = sqlx::query!(
-                "UPDATE managed_resources
-                    SET state = $3, version = version + 1,
-                        deleted_at = CASE WHEN $3::text IN ('deleting', 'deleted')
-                                          THEN COALESCE(deleted_at, now()) ELSE deleted_at END
-                  WHERE id = $1 AND state = $2 AND version = $4",
-                id.as_str(),
-                from.name(),
-                to.name(),
-                version
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?
-            .rows_affected();
-            if moved != 1 {
+            if !move_state(&mut tx, id, from, to, version).await? {
                 tx.rollback().await.map_err(db)?;
                 return Ok(false);
             }
-            if to == ResourceState::Deleting {
-                sqlx::query!(
-                    "UPDATE managed_resource_bindings
-                        SET state = CASE WHEN state = 'active' THEN 'deleting' ELSE 'deleted' END,
-                            attempts = 0, updated_at = now()
-                      WHERE resource_id = $1 AND state IN ('active', 'creating', 'failed')",
-                    id.as_str()
-                )
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-                sqlx::query!(
-                    "DELETE FROM batch_input_lines WHERE file_id = $1",
-                    id.as_str()
-                )
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(true)
+        })
+    }
+
+    fn transition_audited<'a>(
+        &'a self,
+        id: &'a ManagedId,
+        from: ResourceState,
+        to: ResourceState,
+        version: u64,
+        team: TeamId,
+        audit: &'a AuditEntry,
+    ) -> BoxFuture<'a, Result<bool, ResourceStoreError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            if !move_state(&mut tx, id, from, to, version).await? {
+                tx.rollback().await.map_err(db)?;
+                return Ok(false);
             }
+            write_audit_entry(&mut tx, audit, Some(team))
+                .await
+                .map_err(db)?;
             tx.commit().await.map_err(db)?;
             Ok(true)
         })
@@ -1163,6 +1207,82 @@ impl ResourceRepo for PgResourceRepo {
             tx.commit().await.map_err(db)?;
             Ok(true)
         })
+    }
+}
+
+/// The vector store grants of keys, teams and users (`allowed_vector_stores`) and the
+/// organization's `vector_store_deny_by_default`, read at request time so a change takes effect on
+/// the next request (design §8.18.7.4, ruling 157). A grant that cannot be read is an error, which
+/// the caller turns into a refusal.
+#[derive(Clone)]
+pub struct PgVectorStoreGrants {
+    pool: PgPool,
+}
+
+impl PgVectorStoreGrants {
+    pub fn new(pools: &PgPools) -> PgVectorStoreGrants {
+        PgVectorStoreGrants {
+            pool: pools.admin().clone(),
+        }
+    }
+
+    async fn read(
+        &self,
+        key: Option<ApiKeyId>,
+        team: TeamId,
+        user: Option<UserId>,
+    ) -> Result<VectorStoreGrants, VectorStoreGrantError> {
+        let row = sqlx::query!(
+            r#"SELECT t.allowed_vector_stores AS team_list, o.vector_store_deny_by_default,
+                      k.id AS "key_row?", k.allowed_vector_stores AS "key_list?",
+                      u.id AS "user_row?", u.allowed_vector_stores AS "user_list?"
+                 FROM teams t
+                 JOIN organizations o ON o.id = t.org_id
+                 LEFT JOIN api_keys k ON k.id = $2 AND k.team_id = t.id
+                 LEFT JOIN users u ON u.id = $3 AND u.deleted_at IS NULL
+                WHERE t.id = $1 AND t.deleted_at IS NULL"#,
+            to_uuid(team.ulid()),
+            key.map(|key| to_uuid(key.ulid())),
+            user.map(|user| to_uuid(user.ulid()))
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| VectorStoreGrantError::Db(error.to_string()))?
+        .ok_or(VectorStoreGrantError::Unknown)?;
+        if (key.is_some() && row.key_row.is_none()) || (user.is_some() && row.user_row.is_none()) {
+            return Err(VectorStoreGrantError::Unknown);
+        }
+        Ok(VectorStoreGrants {
+            key: grant_list(row.key_list)?,
+            team: grant_list(row.team_list)?,
+            user: grant_list(row.user_list)?,
+            default_deny: row.vector_store_deny_by_default,
+        })
+    }
+}
+
+/// A stored `allowed_vector_stores` column as the set it grants; a NULL column restricts nothing.
+fn grant_list(
+    list: Option<Vec<String>>,
+) -> Result<Option<BTreeSet<ManagedId>>, VectorStoreGrantError> {
+    list.map(|ids| {
+        ids.iter()
+            .map(|raw| {
+                vector_store_id(raw).ok_or_else(|| VectorStoreGrantError::Corrupt(raw.clone()))
+            })
+            .collect()
+    })
+    .transpose()
+}
+
+impl VectorStoreGrantReader for PgVectorStoreGrants {
+    fn facts(
+        &self,
+        key: Option<ApiKeyId>,
+        team: TeamId,
+        user: Option<UserId>,
+    ) -> BoxFuture<'_, Result<VectorStoreGrants, VectorStoreGrantError>> {
+        Box::pin(self.read(key, team, user))
     }
 }
 

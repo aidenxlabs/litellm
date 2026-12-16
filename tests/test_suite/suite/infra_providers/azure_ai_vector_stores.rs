@@ -39,6 +39,7 @@ fn adapter() -> AzureAiAdapter {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     })
     .unwrap()
 }

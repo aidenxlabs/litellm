@@ -6,72 +6,146 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "policy_name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "policy_name"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "is_global",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "is_global"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "team_patterns",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "team_patterns"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "key_patterns",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "key_patterns"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "model_patterns",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "model_patterns"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "tags",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "tags"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "priority",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "priority"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "is_default",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "is_default"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "scope_orgs",
-        "type_info": "UuidArray"
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "scope_orgs"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "policy_attachments",
+            "name": "version"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "created_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 13,
         "name": "updated_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

@@ -1,4 +1,5 @@
-# Recraft image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/recraft/image_generation/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://external.api.recraft.ai, POST /v1/images/generations, Bearer auth and the OpenAI image body (prompt, model, n, size, response_format, style). The reference reads data[] of the answer and reports no usage, so images are metered by count. The style field and image edit (recraft/image_edit) are not declared.
+# Recraft image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/recraft/image_generation/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://external.api.recraft.ai, POST /v1/images/generations, Bearer auth and the OpenAI image body (prompt, model, n, size, response_format, style). The reference reads data[] of the answer and reports no usage, so images are metered by count. The style field of a generation is not declared. Image edit [协调方按推荐裁定 2026-12-07：ruling 142] follows litellm/llms/recraft/image_edit/transformation.py (read 2026-12-07, not recorded): a multipart POST /v1/images/imageToImage of model, prompt, strength (0.2 unless the request names one from 0 to 1), n, response_format (url or b64_json) and style, with the one image as the image part; the answer is the OpenAI data[] and is metered by count with one input image. The reference takes the first of several images; here a second image, a mask and every other field are refused before sending. The catalog prices recraftv3 and recraftv2 per output image and states no input image rate, so an edit is refused at admission unless the deployment's price override names one.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: none beyond the reference (images only). Conclusion: no public evidence (2026-12-11). Images are metered by count; there is no output token cap. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "recraft"
 display_name = "Recraft"
@@ -11,6 +12,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 image_generations = "/v1/images/generations"
+image_edits = "/v1/images/imageToImage"
 
 [auth]
 kind = "header"
@@ -40,6 +42,10 @@ file_input = "unbounded"
 
 [services.images_generate]
 units = "count"
+
+[services.images_edit]
+units = "count"
+native = "recraft_image_edit"
 
 [capabilities]
 tools = false

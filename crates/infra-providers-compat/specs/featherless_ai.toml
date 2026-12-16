@@ -1,6 +1,7 @@
 # Featherless AI (plan P5 Task 28, batch C5). Evidence: https://featherless.ai/docs/completions (checked 2026-11-14, doc, not recorded).
 # The documented chat parameters are declared, tools are not documented there and are not declared. The reference tool_choice, n and logit_bias are not on the page and are refused until recorded.
 # Text completion (/v1/completions) is documented as no longer officially supported: not declared, a text completion request is bridged to chat.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://featherless.ai/docs/completions. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the page says max_tokens is the "Maximum number of tokens generated per output sequence" and is lowered to fit the context; no stop statement and nothing on reasoning tokens. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "featherless_ai"
 display_name = "Featherless AI"

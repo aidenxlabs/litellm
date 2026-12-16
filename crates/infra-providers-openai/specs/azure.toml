@@ -3,6 +3,24 @@
 # Z2 = https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter, checked
 # 2026-11-02). The base URL is the resource endpoint, set on every deployment. The deployment URL
 # and `api-version` are composed by the adapter.
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): Z1 max_completion_tokens:
+# "An upper bound for the number of tokens that can be generated for a completion, including visible
+# output tokens and reasoning tokens." (finish_reason is only an enum there);
+# https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning: "To cap the total the model
+# generates, set max_output_tokens with the Responses API or max_completion_tokens with the Chat
+# Completions API. Both limits cover reasoning tokens, visible output tokens, and formatting tokens." and
+# "If generation reaches the context window limit or the token cap you set, the response comes back
+# incomplete: { "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" } }".
+# Chat and Responses caps are enforced with reasoning in them; no Azure text covers the /completions
+# cap, so text_completion stays unenforced (矩阵未核实). proven_zero [400]: Z2 (now
+# https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter)
+# "Prompts that are classified at a filtered category and severity level return an HTTP 400 error."
+# says nothing about billing; the value follows the design §7.3.8 "rejected before execution 4xx" rule
+# (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12:
+# https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter 400 "Prompts that are
+# classified at a filtered category and severity level return an HTTP 400 error." (the families adapter adds 401,
+# 403, 404 and 429 from Azure's Responses and quota pages, see infra-providers-openai/src/families.rs).
 schema_version = 1
 id = "azure"
 display_name = "Azure OpenAI"
@@ -126,12 +144,12 @@ class = "ContentPolicy"
 [settlement]
 proven_zero = [400]
 
-# Z1: max_completion_tokens is enforced and includes reasoning tokens. The Azure text for the
-# responses and completions caps was not read, so they count as not enforced (matrix).
+# Z1 and the Azure reasoning page: max_completion_tokens and max_output_tokens are enforced and
+# include reasoning tokens. No Azure text covers the completions cap, so it counts as not enforced.
 [cost_bound]
 input = "tokenizer:o200k_base"
 output_cap_enforced = true
-output_cap_unenforced = ["responses", "text_completion"]
+output_cap_unenforced = ["text_completion"]
 default_output_cap = "catalog"
 image_input = "per_image_tokens:24600"
 tool_schema_overhead = "context_window"

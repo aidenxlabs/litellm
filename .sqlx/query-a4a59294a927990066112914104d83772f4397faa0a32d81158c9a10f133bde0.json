@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "spec_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "catalog_provider_specs",
+            "name": "spec_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "spec_hash",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "catalog_provider_specs",
+            "name": "spec_hash"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "content",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "catalog_provider_specs",
+            "name": "content"
+          }
+        }
       }
     ],
     "parameters": {

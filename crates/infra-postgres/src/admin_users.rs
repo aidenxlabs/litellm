@@ -23,12 +23,30 @@ use crate::ids::{from_uuid, to_uuid};
 use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::tenancy::{
-    Audited, apply_key_cascade, bump_org, clear_owner_disabled, commit, guard_last_platform_admin,
-    insert_user, live_user_orgs, locked_key, org_id, persistence, record, role, stored_policy,
-    team_id, write_audit_details, write_error,
+    Audited, apply_key_cascade, bump_org, clear_owner_disabled, commit, create_slot, finish_slot,
+    guard_last_platform_admin, insert_user, live_user_orgs, locked_key, org_id, persistence,
+    record, role, stored_policy, team_id, write_audit_details, write_error,
 };
 use litellm_domain::state::api_key::KeyCascade;
+use litellm_ports::idempotency::IdempotencyKey;
 use uuid::Uuid;
+
+/// The ids a bulk create made, as its idempotency record names them: comma-separated, in item
+/// order.
+struct BulkIds(Vec<UserId>);
+
+impl std::str::FromStr for BulkIds {
+    type Err = litellm_domain::ids::IdError;
+
+    fn from_str(stored: &str) -> Result<BulkIds, Self::Err> {
+        stored
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(str::parse)
+            .collect::<Result<Vec<UserId>, _>>()
+            .map(BulkIds)
+    }
+}
 
 /// Users through the admin pool.
 #[derive(Debug, Clone)]
@@ -50,6 +68,7 @@ fn user_row(
     status: String,
     platform_role: Option<String>,
     display_name: Option<String>,
+    allowed_vector_stores: Option<Vec<String>>,
     version: i64,
 ) -> Result<UserRow, TenancyError> {
     Ok(UserRow {
@@ -58,6 +77,7 @@ fn user_row(
         status,
         platform_role: platform_role.as_deref().map(role).transpose()?,
         display_name,
+        allowed_vector_stores,
         version: nonneg(version)?,
     })
 }
@@ -128,11 +148,18 @@ async fn update_in_tx(
     let name = patch.display_name.clone().flatten();
     let role_set = patch.platform_role.is_some();
     let new_role = patch.platform_role.flatten().map(|r| r.name());
+    let stores_set = patch.allowed_vector_stores.is_some();
+    let stores: Option<Vec<String>> = patch
+        .allowed_vector_stores
+        .as_ref()
+        .and_then(|list| list.as_ref())
+        .map(|list| list.iter().map(ToString::to_string).collect());
     let updated = sqlx::query_scalar!(
         r#"UPDATE users
               SET email = COALESCE($3, email),
                   display_name = CASE WHEN $4 THEN $5 ELSE display_name END,
                   platform_role = CASE WHEN $6 THEN $7 ELSE platform_role END,
+                  allowed_vector_stores = CASE WHEN $8 THEN $9::text[] ELSE allowed_vector_stores END,
                   version = version + 1, updated_at = now()
             WHERE id = $1 AND version = $2
         RETURNING version AS "version!""#,
@@ -142,7 +169,9 @@ async fn update_in_tx(
         name_set,
         name,
         role_set,
-        new_role
+        new_role,
+        stores_set,
+        stores.as_deref()
     )
     .fetch_one(&mut *conn)
     .await
@@ -169,7 +198,7 @@ impl UserAdminRepo for PgUserAdminRepo {
             return Err(TenancyError::NotFound);
         };
         let r = sqlx::query!(
-            "SELECT u.id, u.email, u.status, u.platform_role, u.display_name, u.version
+            "SELECT u.id, u.email, u.status, u.platform_role, u.display_name, u.allowed_vector_stores, u.version
                FROM users u
               WHERE u.id = $1 AND u.deleted_at IS NULL
                 AND ($2 OR u.home_org_id = ANY($3)
@@ -189,6 +218,7 @@ impl UserAdminRepo for PgUserAdminRepo {
             r.status,
             r.platform_role,
             r.display_name,
+            r.allowed_vector_stores,
             r.version,
         )
     }
@@ -204,7 +234,7 @@ impl UserAdminRepo for PgUserAdminRepo {
             return Ok(Vec::new());
         };
         let rows = sqlx::query!(
-            r#"SELECT u.id, u.email, u.status, u.platform_role, u.display_name, u.version
+            r#"SELECT u.id, u.email, u.status, u.platform_role, u.display_name, u.allowed_vector_stores, u.version
                  FROM users u
                 WHERE u.deleted_at IS NULL
                   AND ($1 OR u.home_org_id = ANY($2)
@@ -239,6 +269,7 @@ impl UserAdminRepo for PgUserAdminRepo {
                     r.status,
                     r.platform_role,
                     r.display_name,
+                    r.allowed_vector_stores,
                     r.version,
                 )
             })
@@ -374,20 +405,34 @@ impl UserAdminRepo for PgUserAdminRepo {
         Ok(true)
     }
 
-    async fn create_users_bulk(&self, items: &[BulkNewUser]) -> Result<(), BulkFailure> {
-        let mut tx = self.pool.begin().await.map_err(|e| BulkFailure {
-            index: 0,
-            error: persistence(e),
-        })?;
+    async fn create_users_bulk(
+        &self,
+        items: &[BulkNewUser],
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Vec<UserId>, BulkFailure> {
+        let whole = |error| BulkFailure { index: 0, error };
+        let mut tx = self.pool.begin().await.map_err(|e| whole(persistence(e)))?;
+        // The record of a bulk create names its ids in item order, comma-separated.
+        if let Some(first) = create_slot::<BulkIds>(&mut tx, idem).await.map_err(whole)? {
+            return Ok(first.0);
+        }
         for (index, item) in items.iter().enumerate() {
             insert_user(&mut tx, &item.audit, &item.user, item.id, &item.limit)
                 .await
                 .map_err(|error| BulkFailure { index, error })?;
         }
+        let ids: Vec<UserId> = items.iter().map(|item| item.id).collect();
+        let joined = ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        finish_slot(&mut tx, idem, &joined).await.map_err(whole)?;
         commit(tx).await.map_err(|error| BulkFailure {
             index: items.len().saturating_sub(1),
             error,
-        })
+        })?;
+        Ok(ids)
     }
 
     async fn update_users_bulk(&self, items: &[BulkUserUpdate]) -> Result<Vec<u64>, BulkFailure> {
@@ -964,9 +1009,13 @@ impl EndUserAdminRepo for PgEndUserAdminRepo {
         id: EndUserId,
         org: OrgId,
         external_id: &str,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<EndUserId, TenancyError> {
         let raw_org = to_uuid(org.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         // Lock order of admission (D15): the organization, then its quota row.
         let cap = sqlx::query_scalar!(
             "SELECT end_user_cap FROM organizations WHERE id = $1 AND deleted_at IS NULL
@@ -1020,7 +1069,9 @@ impl EndUserAdminRepo for PgEndUserAdminRepo {
         notify_end_user(&mut tx, org, id)
             .await
             .map_err(persistence)?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn delete_end_user(&self, audit: &AuditEntry, id: EndUserId) -> Result<(), TenancyError> {

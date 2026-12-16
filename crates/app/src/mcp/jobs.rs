@@ -10,18 +10,23 @@ use std::time::Duration;
 
 use futures_util::future::{BoxFuture, join_all};
 use jiff::{SignedDuration, Timestamp};
+use litellm_domain::alerting::AlertType;
 use litellm_domain::ids::McpServerId;
 use litellm_domain::mcp::auth::UpstreamAuth;
 use litellm_domain::mcp::server::{ApprovalStatus, UpstreamTransport};
+use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::config::McpServerRow;
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::mcp_server_ops::{
-    HealthErrorClass, HealthStatus, McpJobStore, McpJobStoreError,
+    HealthErrorClass, HealthStatus, McpJobStore, McpJobStoreError, ServerOpsRepo,
 };
 use litellm_ports::media::DocumentFetcher;
+use moka::future::Cache;
+use serde_json::json;
 use url::Url;
 
+use super::call::UpstreamFaults;
 use super::openapi_specs::{download_document, judge_document};
 use super::server_ops::{ProbeTarget, ServerProbe, takes_user_credential};
 use crate::jobs::{Job, RunFailure, Schedule};
@@ -70,17 +75,138 @@ struct HealthOutcome {
     class: Option<HealthErrorClass>,
 }
 
+/// A fault a tool call reported for one server is not written again for this long.
+pub const FAULT_QUIET: Duration = Duration::from_secs(60);
+const FAULT_CAPACITY: u64 = 10_000;
+
+/// The ops alert of a server whose own credential its upstream refused (design §8.10.19, ruling
+/// 209): for the platform only, one per server a day (the type's window keeps repeats out).
+pub fn credential_rejected_alert(row: &McpServerRow) -> OpsAlert {
+    let alert_type = AlertType::McpServerCredentialRejected;
+    OpsAlert {
+        alert_type,
+        level: alert_type.default_level(),
+        org: None,
+        summary: format!(
+            "the upstream of mcp server {} refuses its credential",
+            row.id
+        ),
+        detail: json!({
+            "server_id": row.id.to_string(),
+            "owner_org": row.def.owner_org.map(|org| org.to_string()),
+        }),
+    }
+}
+
+/// The ops alert of a stdio server whose sandbox runner cannot be reached (design §8.10.19,
+/// ruling 209): for the platform only, one a day whichever server met it first.
+pub fn runner_unavailable_alert(row: &McpServerRow) -> OpsAlert {
+    let alert_type = AlertType::SandboxRunnerUnavailable;
+    OpsAlert {
+        alert_type,
+        level: alert_type.default_level(),
+        org: None,
+        summary: "the stdio sandbox runner cannot be reached".to_owned(),
+        detail: json!({ "server_id": row.id.to_string() }),
+    }
+}
+
+async fn emit_fault(ops: &dyn OpsAlertWriter, alert: &OpsAlert) {
+    if let Err(error) = ops.emit(alert).await {
+        tracing::warn!(%error, alert_type = alert.alert_type.name(), "mcp_fault_alert_not_written");
+    }
+}
+
+/// The upstream faults of tool calls (design §8.10.19, ruling 209): the server's health is stored
+/// `unhealthy` with the fault's class and the platform gets the fault's ops alert. The same fault
+/// of the same server reported again within [`FAULT_QUIET`] writes nothing more.
+pub struct HealthFaults<R> {
+    repo: R,
+    ops: Arc<dyn OpsAlertWriter>,
+    /// Recorded as `checked_by_instance`.
+    instance: String,
+    reported: Cache<(McpServerId, AlertType), ()>,
+}
+
+impl<R: ServerOpsRepo> HealthFaults<R> {
+    pub fn new(repo: R, ops: Arc<dyn OpsAlertWriter>, instance: String) -> HealthFaults<R> {
+        HealthFaults {
+            repo,
+            ops,
+            instance,
+            reported: Cache::builder()
+                .time_to_live(FAULT_QUIET)
+                .max_capacity(FAULT_CAPACITY)
+                .build(),
+        }
+    }
+
+    async fn report(&self, row: &McpServerRow, class: HealthErrorClass, alert: OpsAlert) {
+        let key = (row.id, alert.alert_type);
+        if self.reported.get(&key).await.is_some() {
+            return;
+        }
+        self.reported.insert(key, ()).await;
+        if let Err(error) = self
+            .repo
+            .record_health(row.id, HealthStatus::Unhealthy, Some(class), &self.instance)
+            .await
+        {
+            tracing::warn!(server = %row.id, %error, "mcp_fault_health_not_recorded");
+        }
+        emit_fault(self.ops.as_ref(), &alert).await;
+    }
+}
+
+impl<R: ServerOpsRepo> UpstreamFaults for HealthFaults<R> {
+    fn credential_rejected<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()> {
+        Box::pin(self.report(
+            row,
+            HealthErrorClass::AuthRequired,
+            credential_rejected_alert(row),
+        ))
+    }
+
+    fn runner_unavailable<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()> {
+        Box::pin(self.report(
+            row,
+            HealthErrorClass::Unreachable,
+            runner_unavailable_alert(row),
+        ))
+    }
+}
+
 /// Probes every active server, [`HEALTH_BATCH`] at a time, and stores the class of each result.
 /// A server that depends on a user's credential or variables has no user to probe as and reads
 /// `unknown`; a stdio server is only asked whether the sandbox runner answers (nothing is
-/// started); a spec-backed server has no upstream to ask and reads `unknown`.
+/// started); a spec-backed server has no upstream to ask and reads `unknown`. A server whose own
+/// credential its upstream refuses, and a sandbox runner that does not answer, raise their ops
+/// alert (design §8.10.19, ruling 209).
 pub struct McpHealthCheck<S> {
     pub servers: Arc<dyn McpServerSource>,
     pub probe: Arc<dyn ServerProbe>,
     pub store: S,
+    pub ops: Arc<dyn OpsAlertWriter>,
     /// Recorded as `checked_by_instance`.
     pub instance: String,
     pub period: Duration,
+}
+
+/// The ops alert a health outcome raises: a refused credential of a server that probes with one of
+/// its own, a sandbox runner that does not answer.
+fn fault_alert(row: &McpServerRow, outcome: HealthOutcome) -> Option<OpsAlert> {
+    match (row.def.transport, outcome.class) {
+        (
+            UpstreamTransport::Http | UpstreamTransport::Sse,
+            Some(HealthErrorClass::AuthRequired),
+        ) if !matches!(row.def.auth, UpstreamAuth::None) && !takes_user_credential(row) => {
+            Some(credential_rejected_alert(row))
+        }
+        (UpstreamTransport::Stdio, Some(HealthErrorClass::Unreachable)) => {
+            Some(runner_unavailable_alert(row))
+        }
+        _ => None,
+    }
 }
 
 impl<S: McpJobStore> McpHealthCheck<S> {
@@ -138,6 +264,7 @@ impl<S: McpJobStore> Job for McpHealthCheck<S> {
 
     async fn run_once(&self, lease: &LeaderLease) -> Result<(), JobError> {
         let rows = active(self.servers.as_ref());
+        let mut runner_alerted = false;
         for batch in rows.chunks(HEALTH_BATCH) {
             let outcomes = join_all(batch.iter().map(|row| self.check(row))).await;
             for (row, outcome) in batch.iter().zip(outcomes) {
@@ -147,6 +274,17 @@ impl<S: McpJobStore> Job for McpHealthCheck<S> {
                     .map_err(|error| {
                         RunFailure::from(error).into_job_error("mcp_health_check_failed")
                     })?;
+                let Some(alert) = fault_alert(row, outcome) else {
+                    continue;
+                };
+                // The runner is one for every stdio server: one alert a pass is enough.
+                if alert.alert_type == AlertType::SandboxRunnerUnavailable {
+                    if runner_alerted {
+                        continue;
+                    }
+                    runner_alerted = true;
+                }
+                emit_fault(self.ops.as_ref(), &alert).await;
             }
         }
         tracing::info!(event = "mcp_health_checked", servers = rows.len());

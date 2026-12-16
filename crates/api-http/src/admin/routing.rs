@@ -292,6 +292,10 @@ pub struct CachePolicyBody {
     /// Place the default breakpoints (system prompt, last message) when no points are set.
     #[serde(default)]
     pub auto_cache_control: bool,
+    /// Move the system and developer messages before the others on chat requests sent to an
+    /// `openai` or `azure` deployment, keeping their order.
+    #[serde(default)]
+    pub system_messages_first: bool,
 }
 
 /// The semantic cache layer of a model group: the similarity a question must reach, in

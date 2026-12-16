@@ -3,8 +3,10 @@
 //! the snapshot rows and the rules share one type.
 
 pub mod end_user;
+pub mod enforced_params;
 pub mod headers;
 pub mod models;
 pub mod priority;
 pub mod scopes;
+pub mod tag_mapping;
 pub mod tags;

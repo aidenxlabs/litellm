@@ -8,8 +8,8 @@ use litellm_domain::limits::ScopeKind;
 use litellm_domain::money::Money;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::billing::{
-    AdmissionBatch, AdmitError, ArmedTurn, BillingError, BillingRepo, BudgetScope, Lease,
-    PeriodAnchor, SettlementBatch,
+    AdmissionBatch, AdmitError, ArmedTurn, BillingError, BillingRepo, BudgetScope, ExpireOutcome,
+    Lease, PeriodAnchor, SettlementBatch,
 };
 use litellm_test_suite::spans::SpanCapture;
 use ulid::Ulid;
@@ -223,6 +223,47 @@ async fn settle_and_arm_rolls_back_admission_when_settlement_fails() {
             operations,
             "turn 1 does not exist"
         );
+        l.close().await;
+    })
+    .await;
+}
+
+/// Ruling 211: a turn boundary settling under a lease recovery took over is refused, and the
+/// refusal stamps the operation, so a manual resolution waits one more lease TTL for that worker.
+#[tokio::test]
+async fn a_turn_settled_under_a_taken_over_lease_is_refused_and_stamps_the_stale_write() {
+    bounded(async {
+        let l = Ledger::open("billing_settle_and_arm_taken_over", 2).await;
+        let request = session();
+        let first = arm(&l, turn(&l, request, 0, "0.40", "10.00")).await;
+        let op0 = first.admitted.ops[0].id;
+        let lease = first.dispatched.lease;
+        l.expire_lease_now(op0).await;
+        assert_eq!(
+            l.repo.expire(op0, lease.generation, owner()).await.unwrap(),
+            ExpireOutcome::Uncertain
+        );
+        assert_eq!(l.stale_write_at(op0).await, None, "no stale write yet");
+        let operations = l.count(Table::Operations).await;
+        let refused = l
+            .repo
+            .settle_and_arm(
+                settle_turn(&l, op0, lease, "0.25"),
+                turn(&l, request, 1, "0.40", "10.00"),
+                owner(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            AdmitError::Billing(BillingError::StaleGeneration {
+                presented: lease.generation,
+                current: lease.generation + 1,
+            })
+        );
+        assert!(l.stale_write_at(op0).await.is_some(), "the holder was seen");
+        assert_eq!(l.state(op0).await, "uncertain");
+        assert_eq!(l.count(Table::Operations).await, operations);
         l.close().await;
     })
     .await;

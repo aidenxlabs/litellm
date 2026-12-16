@@ -503,6 +503,31 @@ fn a_refusal_before_the_plugin_stage_keeps_its_body_by_the_policy_of_the_team() 
 }
 
 #[test]
+fn a_policy_with_store_client_ip_off_keeps_no_address_and_the_default_keeps_it() {
+    for (store_client_ip, expected) in [(true, Some(IpAddr::from([10, 1, 1, 1]))), (false, None)] {
+        let sink = Arc::new(Recorder::default());
+        let hook = hook_with_policy(
+            sink.clone(),
+            litellm_domain::request_log::RetentionPolicy {
+                store_client_ip,
+                ..Default::default()
+            },
+        );
+        let ctx = begin(&hook);
+        ctx.set_principal(&principal());
+        assert!(ctx.finish(end(200, Some(id()), false)));
+        let unauthenticated = begin(&hook);
+        unauthenticated.finish(end(401, Some(id()), false));
+        let records = sink.0.lock().expect("records");
+        assert_eq!(records.len(), 2);
+        for (record, _) in records.iter() {
+            assert_eq!(record.client_ip, expected, "{:?}", record.outcome);
+            assert_eq!(record.user_agent.as_deref(), Some("curl/8.0"));
+        }
+    }
+}
+
+#[test]
 fn errors_only_keeps_no_body_of_a_success() {
     let sink = Arc::new(Recorder::default());
     let hook = hook_with_policy(

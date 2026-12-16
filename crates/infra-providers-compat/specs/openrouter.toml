@@ -1,5 +1,8 @@
 # OpenRouter (plan P5 Task 32, batch D3). Evidence: https://openrouter.ai/docs/api-reference/overview, https://openrouter.ai/docs/features/provider-routing and https://openrouter.ai/docs/features/prompt-caching (checked 2026-11-15, doc, not recorded) for the base https://openrouter.ai/api/v1, POST /chat/completions, Authorization: Bearer, the usage counts, the final streamed chunk that carries usage together with a content-free choice, and the provider routing object.
-# The usage cost, cost_details and is_byok fields are the upstream's own quote and are never read, the amount settled is always priced from the counts by the gateway's catalog (OD-15). The provider routing object is forwarded as one object parameter, the fallback model list (models, route) is not declared because it could answer from a model the price bound did not cover. A cache_control marker is accepted by the upstream as sent, no rewrite. Whether max_tokens is enforced and the Responses route are not covered by what was read, so the cap is not treated as enforced and Responses is not declared. The routed upstream differs per request, so nothing settles at zero on a status.
+# The usage cost, cost_details and is_byok fields are the upstream's own quote and are never read, the amount settled is always priced from the counts by the gateway's catalog (OD-15). The provider routing object is forwarded as one object parameter, the fallback model list (models, route) is not declared because it could answer from a model the price bound did not cover. A cache_control marker is accepted by the upstream as sent, no rewrite. The Responses route is not covered by what was read; the chat cap is enforced per the cost-bound matrix lines (checked 2026-12-11). The routed upstream differs per request, so nothing settles at zero on a status.
+# Responses and the model list [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10383-10384 picks OpenRouterResponsesAPIConfig, openrouter/responses/transformation.py:133-142 posts the OpenAI Responses body to {base}/responses with the Bearer key, its usage.cost quote is never read (OD-15, ruling 23), the tokens are priced from the catalog; utils.py:10521-10524 registers OpenRouterModelInfo, openrouter/common_utils.py:14-17, 37-38 and 75-92 list GET {base}/models/user with the Bearer key, read data[].id and leave out the batch-only ids ending in :batch. Anthropic messages are not a provider route of the reference: utils.py:10073-10168 has no OpenRouter branch and openai_like/providers.json has no openrouter entry, so /v1/messages reaches OpenRouter through the gateway's chat bridge.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): R1 = https://openrouter.ai/docs/api-reference/parameters.md (served at /docs/api_reference/parameters.md), max_tokens: "This sets the upper limit for the number of tokens the model can generate in response. It won't produce more than this limit. The maximum value is the context length minus the prompt length. For reasoning models, this limit covers reasoning tokens and visible output together on most providers."
+# R2 = https://openrouter.ai/docs/use-cases/reasoning-tokens.md (served at /docs/guides/best-practices/reasoning-tokens.md): "a request with `max_tokens: 300` that returns `completion_tokens: 302` and `reasoning_tokens: 301` produced a single visible token." The chat cap is enforced [R1]; reasoning counts only "on most providers" and can exceed the cap [R2], so reasoning_in_cap stays false. No Responses API page states that max_output_tokens is enforced, so responses is in output_cap_unenforced. Other cells stay conservative (no evidence).
 schema_version = 1
 id = "openrouter"
 display_name = "OpenRouter"
@@ -12,6 +15,9 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+models = "/models/user"
+embeddings = "/embeddings"
 decisions = "/alpha/decisions"
 image_generations = "/chat/completions"
 image_edits = "/chat/completions"
@@ -25,6 +31,14 @@ format = "Bearer {key}"
 stream = true
 stream_usage = "stream_options"
 
+[protocols.responses]
+stream = true
+
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/openrouter/embedding/transformation.py): POST {base}/embeddings with the Bearer key, OpenAI shaped. dimensions, encoding_format and user are passed, any other field is refused before sending; the reference's HTTP-Referer and X-Title attribution headers are not sent, as for chat. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+dimensions = true
+encoding_formats = ["float", "base64"]
+
 [params.chat]
 output_cap = "max_tokens"
 supported = [
@@ -34,6 +48,17 @@ renames = { max_completion_tokens = "max_tokens" }
 
 [params.chat.extra.provider]
 type = "object"
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
+
+[params.embeddings]
+supported = ["dimensions", "encoding_format", "user"]
 
 [usage]
 source = "upstream"
@@ -47,7 +72,8 @@ proven_zero = []
 
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
+output_cap_unenforced = ["responses"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
@@ -57,6 +83,10 @@ file_input = "unbounded"
 
 [capabilities]
 tools = true
+
+[model_listing]
+kind = "openai_models"
+exclude_id_suffixes = [":batch"]
 
 # Decisions (plan P9 Task 15b, design §8.23.3) on the SystemOne wire at POST {server root}/alpha/decisions (a base ending in /v1 is read as the server root). Evidence: reference litellm/llms/openrouter/decisions/transformation.py. The reference settles on the `cost` the upstream reports in usage when there is one; here, as for chat (OD-15), that quote is never read and the amount is priced from the counts by the catalog. Images are not taken.
 [services.decisions]

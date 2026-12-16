@@ -262,6 +262,7 @@ impl Target {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }

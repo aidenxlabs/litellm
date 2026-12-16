@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE id <> $2) AS \"others!\",\n                  COALESCE(bool_or(id = $2), false) AS \"mine!\"\n             FROM billing_operations\n            WHERE org_id = $1\n              AND (state = 'async_pending'\n                   OR (holds_async_slot AND state IN ('reserved', 'dispatched')))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "others!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "mine!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b778d8c79dc00de62fc473b8154264f087ecfa32fe660ba7dac3380f648eb393"
+}

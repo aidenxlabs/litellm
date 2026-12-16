@@ -276,8 +276,8 @@ impl<S: OrgRowSealer> UpstreamCredentialStore for PgUpstreamCredentials<S> {
         kind: UserCredentialKind,
     ) -> Result<Option<StoredUserCredential>, UserCredentialError> {
         let row = sqlx::query!(
-            r#"SELECT org_id, ciphertext, dek_wrapped, scopes, issuer, subject, binding_proof, version,
-                      (extract(epoch from expires_at) * 1000000)::bigint AS expires_us
+            r#"SELECT id, org_id, ciphertext, dek_wrapped, scopes, issuer, subject, binding_proof,
+                      version, (extract(epoch from expires_at) * 1000000)::bigint AS expires_us
                  FROM mcp_user_credentials
                 WHERE user_id = $1 AND server_id = $2 AND kind = $3"#,
             to_uuid(user.ulid()),
@@ -318,6 +318,7 @@ impl<S: OrgRowSealer> UpstreamCredentialStore for PgUpstreamCredentials<S> {
             subject: row.subject,
             binding_proof: row.binding_proof,
             version,
+            row_id: from_uuid(row.id),
         }))
     }
 
@@ -392,17 +393,61 @@ impl<S: OrgRowSealer> UpstreamCredentialStore for PgUpstreamCredentials<S> {
         Ok(true)
     }
 
+    async fn delete_if_unchanged(
+        &self,
+        seen: &StoredUserCredential,
+        audit: &AuditEntry,
+    ) -> Result<bool, UserCredentialError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let deleted = sqlx::query!(
+            "DELETE FROM mcp_user_credentials WHERE id = $1 AND version = $2 RETURNING org_id",
+            to_uuid(seen.row_id),
+            i64::try_from(seen.version).map_err(|_| db("credential version overflow"))?
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(row) = deleted else {
+            return Ok(false);
+        };
+        record_credential(
+            &mut tx,
+            audit,
+            CredentialWrite {
+                action: "mcp_user_credential_delete",
+                target_kind: "mcp_user_credential",
+                org: OrgId::new(from_uuid(row.org_id)),
+                user: seen.user,
+                server: seen.server,
+                kind: seen.kind.name(),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+
     async fn list_for_server(
         &self,
         server: McpServerId,
+        user: Option<UserId>,
+        after: Option<(UserId, UserCredentialKind)>,
+        limit: u32,
     ) -> Result<Vec<UserCredentialMeta>, UserCredentialError> {
         let rows = sqlx::query!(
             r#"SELECT user_id, org_id, kind, scopes, version,
                       (extract(epoch from expires_at) * 1000000)::bigint AS expires_us,
                       (extract(epoch from updated_at) * 1000000)::bigint AS "updated_us!"
-                 FROM mcp_user_credentials WHERE server_id = $1
-                ORDER BY user_id, kind"#,
-            to_uuid(server.ulid())
+                 FROM mcp_user_credentials
+                WHERE server_id = $1 AND ($2::uuid IS NULL OR user_id = $2)
+                  AND ($3::uuid IS NULL OR (user_id, kind) > ($3, $4::text))
+                ORDER BY user_id, kind
+                LIMIT $5"#,
+            to_uuid(server.ulid()),
+            user.map(|user| to_uuid(user.ulid())),
+            after.map(|(user, _)| to_uuid(user.ulid())),
+            after.map(|(_, kind)| kind.name()),
+            i64::from(limit)
         )
         .fetch_all(&self.pool)
         .await

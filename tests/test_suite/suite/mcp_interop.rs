@@ -37,6 +37,7 @@ use litellm_test_suite::mcp_client::{
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream, ServedRouter};
 use litellm_test_suite::runner_harness::{RigOptions, RunnerRig};
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -1263,7 +1264,12 @@ async fn security_regression_cancel_and_disconnect() {
         .await;
         dropped.abort();
         // The window in which a disconnect would have cancelled the call.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        wait::holds_for(
+            "the non-streaming call staying uncancelled after its client left",
+            Duration::from_millis(500),
+            || std::future::ready(served.flows.cancelled.load(Ordering::SeqCst) == cancelled),
+        )
+        .await;
         assert_eq!(
             served.flows.cancelled.load(Ordering::SeqCst),
             cancelled,

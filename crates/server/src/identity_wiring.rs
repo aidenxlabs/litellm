@@ -178,6 +178,8 @@ pub(crate) struct IdentityParts<'a> {
     pub(crate) instance: InstanceId,
     /// Told whenever a login session ends by logout, so the grants of that user end with it.
     pub(crate) logout_hook: Arc<dyn litellm_app::identity::sessions::LogoutHook>,
+    /// The provider aliases catalog rows are read under (the price estimate, ruling 228).
+    pub(crate) aliases: &'a litellm_app::providers::aliases::AliasTable,
 }
 
 /// Everything the identity side contributes to the running gateway.
@@ -201,6 +203,27 @@ pub(crate) struct Identity {
     resolver: Arc<Orchestrator>,
 }
 
+/// A store read of the public UI config failed with `cause`: logged once (ruling 146 C1), and
+/// the config answers its error (reaudit S10).
+fn ui_config_unavailable(cause: &dyn std::fmt::Display) {
+    litellm_ports::cause::report(
+        "ui_config",
+        litellm_ports::cause::Severity::Transient,
+        cause,
+    );
+}
+
+/// A stored UI setting, or `None` with an ERROR line when it does not decode: an unreadable
+/// value shows the defaults but is never silent (reaudit S10).
+fn stored_setting<T: serde::de::DeserializeOwned>(
+    key: &'static str,
+    value: serde_json::Value,
+) -> Option<T> {
+    serde_json::from_value(value)
+        .inspect_err(|_| tracing::error!(setting = key, "a stored setting is unreadable"))
+        .ok()
+}
+
 fn secrets(parts: &IdentityParts<'_>) -> Secrets {
     ProviderSecrets::new(
         Arc::clone(parts.credentials),
@@ -213,6 +236,9 @@ fn webhooks(parts: &IdentityParts<'_>, policy: &UrlPolicy) -> Webhooks {
     HttpWebhookClient::with_policy(parts.http, policy.clone(), secrets(parts))
 }
 
+/// `server.public_base_url`, or without one `http://127.0.0.1:<port>/` of the bound HTTP
+/// listener (`server.listen` holds the bound address once startup has bound it, so port 0 is
+/// never used).
 pub(crate) fn public_base_url(cfg: &BootstrapConfig) -> Result<Url, StartupError> {
     match cfg.server.public_base_url() {
         Some(url) => Ok(url.clone()),
@@ -276,7 +302,8 @@ pub(crate) async fn build(
             SystemClock,
             Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(parts.pools)),
         )
-        .with_logout_hook(Arc::clone(&parts.logout_hook)),
+        .with_logout_hook(Arc::clone(&parts.logout_hook))
+        .with_ip_failures(Arc::<PgAuthenticator>::clone(parts.authenticator)),
     );
     let orchestrator = |sessions: &Arc<PgSessions>| {
         LoginOrchestrator::new(
@@ -499,18 +526,23 @@ pub(crate) async fn build(
             cfg.keys.rotation_policy(),
             gate.clone(),
         )
+        .with_name_pattern(cfg.keys.name_pattern.clone())
+        .with_max_duration(cfg.keys.max_duration)
         .with_cli_login_ttl(cfg.keys.cli_login_ttl)
         .map_err(fail(LICENSE_EVALUATION, Exit::Config, "config_invalid"))?,
     );
-    let key_views = Arc::new(KeyViews::new(
-        PgKeyAdminRepo::new(parts.pools),
-        PgIdempotencyRepo::new(parts.pools),
-        PgKeyRepo::new(parts.pools),
-        PgTenancyRepo::new(parts.pools),
-        SystemClock,
-        UlidGen,
-        gate.clone(),
-    ));
+    let key_views = Arc::new(
+        KeyViews::new(
+            PgKeyAdminRepo::new(parts.pools),
+            PgIdempotencyRepo::new(parts.pools),
+            PgKeyRepo::new(parts.pools),
+            PgTenancyRepo::new(parts.pools),
+            SystemClock,
+            UlidGen,
+            gate.clone(),
+        )
+        .with_name_pattern(cfg.keys.name_pattern.clone()),
+    );
     let key_view_routes = admin::keys::views_router(admin_auth.clone(), key_views, edge.clone());
     let playground_routes =
         admin::me::playground_router(admin_auth.clone(), Arc::clone(&playground), edge.clone())
@@ -618,6 +650,7 @@ pub(crate) async fn build(
             PgInstanceRegistry::new(parts.pools),
             SystemClock,
             cfg.heartbeat.ttl,
+            cfg.billing.billing_config().lease_ttl,
         )),
     ));
     let billing_ops_routes =
@@ -669,27 +702,30 @@ pub(crate) async fn build(
                 let ui = settings
                     .get("ui-settings", None, None)
                     .await
-                    .map_err(|_| ())?
-                    .and_then(|row| serde_json::from_value::<UiSettings>(row.value).ok());
+                    .map_err(|e| ui_config_unavailable(&e))?
+                    .and_then(|row| stored_setting::<UiSettings>("ui-settings", row.value));
                 let hub = settings
                     .get("hub", None, None)
                     .await
-                    .map_err(|_| ())?
-                    .and_then(|row| serde_json::from_value::<HubSettings>(row.value).ok());
-                let initialized =
-                    auth.bootstrap_state().await.map_err(|_| ())? == BootstrapState::Initialized;
+                    .map_err(|e| ui_config_unavailable(&e))?
+                    .and_then(|row| stored_setting::<HubSettings>("hub", row.value));
+                let initialized = auth
+                    .bootstrap_state()
+                    .await
+                    .map_err(|e| ui_config_unavailable(&e))?
+                    == BootstrapState::Initialized;
                 Ok(UiConfigView {
                     theme: ui.as_ref().and_then(|u| u.theme.clone()),
                     banner: ui.as_ref().and_then(|u| u.banner.clone()),
                     has_logo: settings
                         .asset(AssetKind::Logo)
                         .await
-                        .map_err(|_| ())?
+                        .map_err(|e| ui_config_unavailable(&e))?
                         .is_some(),
                     has_favicon: settings
                         .asset(AssetKind::Favicon)
                         .await
-                        .map_err(|_| ())?
+                        .map_err(|e| ui_config_unavailable(&e))?
                         .is_some(),
                     default_language: ui.map_or_else(|| "en".to_owned(), |u| u.default_language),
                     providers: sso
@@ -882,8 +918,14 @@ impl Identity {
     }
 
     /// Starts what follows the configuration: the identity directory and the license evaluation
-    /// follow its invalidations, and the onboarding keys follow the KEK rotation state.
-    pub(crate) fn follow(&self, snapshot: &SnapshotHandle, tasks: Tasks<'_>) {
+    /// follow its invalidations, and the onboarding keys follow the KEK rotation state. The
+    /// license evaluations are reported to `loops` (§8.9).
+    pub(crate) fn follow(
+        &self,
+        snapshot: &SnapshotHandle,
+        loops: Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+        tasks: Tasks<'_>,
+    ) {
         let Tasks { stop, set } = tasks;
         let directory = self.directory.clone();
         let directory_snapshot = snapshot.clone();
@@ -892,7 +934,11 @@ impl Identity {
         let evaluator = Arc::clone(&self.evaluator);
         let evaluator_snapshot = snapshot.clone();
         let evaluator_stop = stop.clone();
-        set.spawn(async move { evaluator.run(evaluator_snapshot, evaluator_stop).await });
+        set.spawn(async move {
+            evaluator
+                .run(evaluator_snapshot, loops, evaluator_stop)
+                .await
+        });
         let subkeys = Arc::clone(&self.subkeys);
         let kek = self.kek.clone();
         let kek_snapshot = snapshot.clone();

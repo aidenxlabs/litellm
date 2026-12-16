@@ -1,6 +1,6 @@
 //! Identifier and timestamp conversions between domain types and PostgreSQL column values.
 //!
-//! sqlx 0.8.6 has no jiff support, so `timestamptz` crosses the wire as epoch microseconds
+//! sqlx 0.9.1 has no jiff support, so `timestamptz` crosses the wire as epoch microseconds
 //! (`bigint`): written as `timestamptz 'epoch' + $n::bigint * interval '1 microsecond'`, read as
 //! `(extract(epoch from col) * 1000000)::bigint`. These two functions are the only place the
 //! conversion happens.

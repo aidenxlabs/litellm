@@ -34,7 +34,7 @@ pub(crate) async fn dispatched(l: &Ledger, count: usize) -> (Vec<OperationId>, L
     }
     let lease = l
         .repo
-        .dispatch(&ops, litellm_domain::ids::InstanceId::new(Ulid::new()))
+        .dispatch(&ops, litellm_domain::ids::InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;

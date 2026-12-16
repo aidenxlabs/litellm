@@ -90,8 +90,16 @@ fn money_error_display() {
 
 #[test]
 fn negative_json_is_rejected_on_deserialize() {
-    assert!(serde_json::from_str::<Quantity>("\"-1\"").is_err());
-    assert!(serde_json::from_str::<UnitPrice>("\"-0.1\"").is_err());
+    let negative = MoneyError::Negative.to_string();
+    for err in [
+        serde_json::from_str::<Quantity>("\"-1\"").unwrap_err(),
+        serde_json::from_str::<UnitPrice>("\"-0.1\"").unwrap_err(),
+    ] {
+        assert!(
+            err.is_data() && err.to_string().starts_with(&negative),
+            "{err}"
+        );
+    }
 }
 
 #[test]

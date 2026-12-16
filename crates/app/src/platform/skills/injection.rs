@@ -163,7 +163,7 @@ where
                 .inspector
                 .list_files(body(), limits())
                 .await
-                .map_err(|_| SkillError::Unavailable)?;
+                .map_err(|e| SkillError::from_cause(&e))?;
             let markdown = |suffix: &str| paths.iter().find(|p| p.ends_with(suffix)).cloned();
             let doc = markdown("SKILL.md")
                 .or_else(|| markdown("README.md"))
@@ -184,7 +184,7 @@ where
                     .inspector
                     .read_entry(body(), path, limits())
                     .await
-                    .map_err(|_| SkillError::Unavailable)?;
+                    .map_err(|e| SkillError::from_cause(&e))?;
                 files.push(CodeExecFile {
                     path: mount,
                     content_b64: STANDARD.encode(&data),
@@ -297,7 +297,7 @@ impl<R: CodeExecRunner> SkillsInjectionPlugin<R> {
         let (bundles, native) = self
             .resolve(&ctx.principal, &listed)
             .await
-            .map_err(|_| litellm_ports::plugin::PluginError::Unavailable)?;
+            .map_err(|e| litellm_ports::plugin::PluginError::from_cause(&e))?;
         let Some(map) = ctx.request.as_object_mut() else {
             return Ok(PluginOutcome::CONTINUE);
         };
@@ -356,7 +356,7 @@ impl<R: CodeExecRunner> SkillsInjectionPlugin<R> {
                 .skills
                 .load(&ctx.principal, id)
                 .await
-                .map_err(|_| litellm_ports::plugin::PluginError::Unavailable)?;
+                .map_err(|e| litellm_ports::plugin::PluginError::from_cause(&e))?;
             if let Some(bundle) = loaded {
                 files.extend(bundle.files.into_iter().map(|file| CodeExecFile {
                     path: format!("{MOUNT_ROOT}/{id}/{}", file.path),

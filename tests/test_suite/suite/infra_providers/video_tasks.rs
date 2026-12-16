@@ -122,6 +122,48 @@ async fn dashscope_task_is_created_at_the_host_root_with_the_async_header_and_th
     );
 }
 
+/// The DashScope brands ([协调方按推荐裁定 2026-12-07：ruling 189]) create and poll their tasks
+/// with the DashScope video native on the root of the brand deployment's host, priced per second.
+#[tokio::test]
+async fn the_dashscope_brands_create_and_poll_video_tasks_at_their_host_root_like_dashscope() {
+    for id in ["qwen_ai_platform", "qwencloud"] {
+        let rig = ServiceRig::new(id, "/compatible-mode/v1", "wan3.0-video").await;
+        rig.server.queue(Reply::json(
+            200,
+            &json!({"output": {"task_id": "t-1", "task_status": "PENDING"}}),
+        ));
+        let started = rig.submit(json!({"seconds": "5"})).await.unwrap();
+        assert_eq!(started.expose(), "t-1", "{id}");
+        let succeeded = json!({
+            "output": {"task_id": "t-1", "task_status": "SUCCEEDED", "video_url": "https://oss.example/a.mp4"},
+            "usage": {"duration": 5, "SR": 720, "ratio": "16:9"}
+        });
+        let (status, reached) = ended(rig.poll("t-1", &succeeded).await);
+        assert_eq!(reached, Some(JobTerminal::Completed), "{id}");
+        assert_eq!(status.seconds.as_deref(), Some("5"), "{id}");
+        let sent = rig.server.requests();
+        assert_eq!(
+            (sent[0].method.as_str(), sent[0].path.as_str()),
+            (
+                "POST",
+                "/api/v1/services/aigc/video-generation/video-synthesis"
+            ),
+            "{id}"
+        );
+        assert_eq!(sent[0].header("x-dashscope-async"), Some("enable"), "{id}");
+        assert_eq!(
+            (sent[1].method.as_str(), sent[1].path.as_str()),
+            ("GET", "/api/v1/tasks/t-1"),
+            "{id}"
+        );
+        assert_eq!(
+            sent[1].header("authorization"),
+            Some(format!("Bearer {SECRET}").as_str()),
+            "{id}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn dashscope_refuses_what_its_wire_cannot_carry_before_sending() {
     let rig = ServiceRig::dashscope().await;
@@ -716,4 +758,61 @@ async fn edenai_video_is_the_openai_videos_api_below_the_v3_base_and_ignores_the
         vec![("720p".to_owned(), Decimal::from(8))]
     );
     assert_eq!(rig.server.requests()[1].path, "/v3/videos/e-1");
+}
+
+/// An organization's deployment of each video task service of the D batch (plan P5 Task 33c) on a
+/// loopback address: the create goes through the deployment's transport, whose URL policy admits
+/// public addresses only for a tenant target, so it is refused before a connection and the server
+/// behind the base never sees a request (design §8.14, ruling 147).
+#[tokio::test]
+async fn the_d_batch_video_services_of_an_organizations_deployment_never_reach_a_private_address() {
+    let cases = [
+        (
+            "dashscope",
+            "/compatible-mode/v1",
+            "wan3.0-video",
+            json!({"seconds": "5"}),
+        ),
+        (
+            "qwen_ai_platform",
+            "/compatible-mode/v1",
+            "wan3.0-video",
+            json!({"seconds": "5"}),
+        ),
+        (
+            "qwencloud",
+            "/compatible-mode/v1",
+            "wan3.0-video",
+            json!({"seconds": "5"}),
+        ),
+        (
+            "minimax",
+            "/v1",
+            "MiniMax-H3",
+            json!({"seconds": "6", "size": "1024x576"}),
+        ),
+        (
+            "volcengine",
+            "/api/v3",
+            "doubao-seedance-2-0-260128",
+            json!({"seconds": "5", "size": "1280x720"}),
+        ),
+        (
+            "hosted_vllm",
+            "",
+            "Wan-AI/Wan2.2-T2V",
+            json!({"seconds": "4", "size": "832x480"}),
+        ),
+        ("edenai", "/v3", "google/veo-3", json!({"seconds": "8"})),
+    ];
+    for (id, base, model, extra) in cases {
+        let rig = ServiceRig::owned_by_an_organization(id, base, model).await;
+        let error = rig.submit(extra).await.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::Connection, false),
+            "{id}"
+        );
+        assert!(rig.server.requests().is_empty(), "{id}");
+    }
 }

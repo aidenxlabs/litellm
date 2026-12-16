@@ -247,7 +247,7 @@ where
                     timeout: self.timeout,
                 })
                 .await
-                .map_err(|_| SmartError::NoDefaultTarget)?;
+                .map_err(|e| SmartError::from_cause(&e))?;
             let default = cx
                 .profile
                 .default_target

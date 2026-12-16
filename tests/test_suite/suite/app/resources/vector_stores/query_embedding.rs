@@ -95,7 +95,12 @@ async fn seam_world(case: &str, declared: Option<&str>) -> Seam {
         .await;
     v.w.rig.publish().await;
     v.w.rig
-        .publish_price_override("gpt-4o", "input_cost_per_query", json!(0.01))
+        .publish_price_override(
+            STUB_RESPONSES,
+            "gpt-4o",
+            "input_cost_per_query",
+            json!(0.01),
+        )
         .await;
     let owner = v.w.owner().await;
     let store =
@@ -222,6 +227,35 @@ async fn an_unpriced_embedding_model_is_refused_before_admission_and_nothing_is_
             ),
             "{refused:?}"
         );
+        assert!(team_ops(&s.v, s.owner.team).await.is_empty());
+        assert_eq!(s.v.w.rig.stub_embed.calls.load(Ordering::SeqCst), 0);
+        assert!(locked(&s.v.stub.vector_searches).is_empty());
+        s.v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_search_whose_query_the_provider_may_rewrite_or_that_is_not_text_is_not_boundable() {
+    bounded(async {
+        let s = seam_world("vs_seam_unboundable", Some(EMBEDDER)).await;
+        let mut rewritten = search_req(json!("7"));
+        rewritten.rewrite_query = Some(true);
+        for (name, request) in [
+            ("rewrite_query", rewritten),
+            ("non-text query", search_req(json!(["7", 7]))),
+        ] {
+            let refused = s.resources.search(&s.owner, &s.store.id, request).await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(AppError::Admission(AdmissionFailure::Unboundable(failure)))
+                        if failure.reason == "query_not_boundable"
+                            && failure.unit == "search_queries"
+                ),
+                "{name}: {refused:?}"
+            );
+        }
         assert!(team_ops(&s.v, s.owner.team).await.is_empty());
         assert_eq!(s.v.w.rig.stub_embed.calls.load(Ordering::SeqCst), 0);
         assert!(locked(&s.v.stub.vector_searches).is_empty());

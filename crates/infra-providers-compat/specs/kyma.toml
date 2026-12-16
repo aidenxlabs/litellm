@@ -1,5 +1,11 @@
 # Kyma (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/kyma (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL follows the reference.
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): K1 = https://docs.kymaapi.com/api-reference/chat-completions,
+# max_tokens: "Maximum tokens to generate in the response." When the balance cannot pay for the requested amount "Kyma lowers
+# the value and says so in the x-kyma-max-tokens-clamped response header", which only lowers the bound. The row is a
+# definition, not a statement that generation stops at the cap (coordinator evidence rule, 2026-12-11: only a text saying generation stops at the cap, or a hard cap, proves enforcement),
+# and the spec renames max_completion_tokens to max_tokens with no text that reasoning tokens are bounded by it:
+# output_cap_enforced stays false (矩阵未核实). Streamed usage is not documented.
 schema_version = 1
 id = "kyma"
 display_name = "Kyma"

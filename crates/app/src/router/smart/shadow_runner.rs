@@ -152,13 +152,15 @@ enum ArmEnd {
     Done,
 }
 
-fn failure_code(error: &SubCallError) -> String {
+/// How a refused or failed call ends: a refused budget withholds the arm, a cancelled one ends
+/// it, every other failure is recorded under its code.
+fn call_end(error: SubCallError) -> CallEnd {
     match error {
-        SubCallError::BudgetDenied(_) => "budget_denied".to_owned(),
-        SubCallError::Timeout => "timeout".to_owned(),
-        SubCallError::Upstream(_) => "upstream_error".to_owned(),
-        SubCallError::Cancelled => "cancelled".to_owned(),
-        SubCallError::Internal(reason) => (*reason).to_owned(),
+        SubCallError::BudgetDenied(_) => CallEnd::Withheld,
+        SubCallError::Cancelled => CallEnd::Cancelled,
+        SubCallError::Timeout => CallEnd::Failed("timeout".to_owned()),
+        SubCallError::Upstream(_) => CallEnd::Failed("upstream_error".to_owned()),
+        SubCallError::Internal(reason) => CallEnd::Failed(reason.to_owned()),
     }
 }
 
@@ -234,16 +236,11 @@ impl<C: ReplayCalls, R: ShadowEvalRunRepo> RunCtx<C, R> {
             hard_limit: Money::new(work.leg.max_budget),
         };
         let parent = self.parent(work, origin);
-        let (response, cost) = match self
+        let (response, cost) = self
             .calls
             .complete(&parent, request, self.opts(), budget)
             .await
-        {
-            Ok(done) => done,
-            Err(SubCallError::BudgetDenied(_)) => return Err(CallEnd::Withheld),
-            Err(SubCallError::Cancelled) => return Err(CallEnd::Cancelled),
-            Err(error) => return Err(CallEnd::Failed(failure_code(&error))),
-        };
+            .map_err(call_end)?;
         let Some(cost) = cost else {
             return Err(CallEnd::Failed("cost_unreported".to_owned()));
         };

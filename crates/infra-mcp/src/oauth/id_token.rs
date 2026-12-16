@@ -22,11 +22,9 @@ impl JwksIdTokenVerifier {
     }
 
     async fn keys(&self, jwks_url: &Url) -> Result<KeySet, VerifyError> {
-        let response = self
-            .http
-            .get(Purpose::Jwks, jwks_url)
-            .await
-            .map_err(|_| VerifyError::KeyUnavailable)?;
+        let response = self.http.get(Purpose::Jwks, jwks_url).await.map_err(|e| {
+            litellm_ports::cause::transient("mcp_id_token", &e, VerifyError::KeyUnavailable)
+        })?;
         if !response.status.is_success() {
             return Err(VerifyError::KeyUnavailable);
         }

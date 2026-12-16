@@ -15,8 +15,19 @@ use crate::state::mcp_session::McpSessionState;
 
 pub const DEFAULT_PER_OWNER_SESSIONS: u32 = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A downstream `Mcp-Session-Id`. `Debug` shows only its first eight
+/// characters: the id is the handle of a live session (security re-audit C1-5).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(String);
+
+const SESSION_ID_DEBUG_CHARS: usize = 8;
+
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = self.0.get(..SESSION_ID_DEBUG_CHARS).unwrap_or(&self.0);
+        write!(f, "SessionId({prefix}…)")
+    }
+}
 
 impl SessionId {
     pub fn new(raw: impl Into<String>) -> Option<SessionId> {

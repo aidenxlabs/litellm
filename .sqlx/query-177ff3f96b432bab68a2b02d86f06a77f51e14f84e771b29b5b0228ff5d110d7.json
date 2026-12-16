@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "status",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_server_health",
+            "name": "status"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "error_class",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_server_health",
+            "name": "error_class"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "checked_by_instance",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_server_health",
+            "name": "checked_by_instance"
+          }
+        }
       }
     ],
     "parameters": {

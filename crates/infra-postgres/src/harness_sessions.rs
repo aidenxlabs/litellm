@@ -1,5 +1,6 @@
-//! Harness sessions and their callback keys in PostgreSQL (design §8.23.6). A session and its
-//! `sandbox_session` key are written in one transaction, and a session that ends revokes its key
+//! Harness sessions and their callback keys in PostgreSQL (design §8.23.6). A session, its
+//! `sandbox_session` key and the key's default tags the organization lacks (ruling 258) are
+//! written in one transaction, and a session that ends revokes its key
 //! in the transaction that ends it, so a key never outlives its session and a session never runs
 //! without a key.
 
@@ -15,16 +16,16 @@ use litellm_domain::state::api_key::ApiKeyEvent;
 use litellm_ports::keys::{IssuedSecret, KeyError, KeyWrite, NewKey};
 use litellm_ports::platform::{
     DueSession, HarnessRepoError, HarnessSessionRepo, HarnessSessionStats, NewHarnessSession,
-    ParentGrants, SessionBillingState, StoredHarnessSession,
+    ParentGrants, ParentKey, SessionBillingState, StoredHarnessSession,
 };
-use litellm_ports::tenancy::AuditEntry;
+use litellm_ports::tenancy::{AuditEntry, TenancyError};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::keys::{change_in, insert_key};
 use crate::pools::PgPools;
-use crate::tenancy::{Audited, record};
+use crate::tenancy::{Audited, ensure_tag, key_state, record};
 
 #[derive(Clone)]
 pub struct PgHarnessSessionRepo {
@@ -47,6 +48,13 @@ fn key_error(error: KeyError) -> HarnessRepoError {
     match error {
         KeyError::NotFound => HarnessRepoError::DanglingReference,
         other => HarnessRepoError::Key(other.to_string()),
+    }
+}
+
+fn tag_error(error: TenancyError) -> HarnessRepoError {
+    match error {
+        TenancyError::NotFound => HarnessRepoError::DanglingReference,
+        other => db(other),
     }
 }
 
@@ -217,6 +225,11 @@ impl HarnessSessionRepo for PgHarnessSessionRepo {
         session: &NewHarnessSession,
     ) -> Result<StoredHarnessSession, HarnessRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        for tag in &session.tags {
+            ensure_tag(&mut tx, &tag.audit, &tag.tag, tag.id)
+                .await
+                .map_err(tag_error)?;
+        }
         insert_key(&mut tx, w, key, secret)
             .await
             .map_err(key_error)?;
@@ -270,10 +283,20 @@ impl HarnessSessionRepo for PgHarnessSessionRepo {
         load(&mut conn, id, false).await
     }
 
-    async fn list_team(&self, team: TeamId) -> Result<Vec<StoredHarnessSession>, HarnessRepoError> {
+    async fn list_team(
+        &self,
+        team: TeamId,
+        after: Option<HarnessSessionId>,
+        limit: u32,
+    ) -> Result<Vec<StoredHarnessSession>, HarnessRepoError> {
         let ids = sqlx::query_scalar!(
-            "SELECT id FROM harness_sessions WHERE team_id = $1 ORDER BY created_at DESC, id DESC",
-            to_uuid(team.ulid())
+            "SELECT id FROM harness_sessions
+              WHERE team_id = $1 AND ($2::uuid IS NULL OR id > $2)
+              ORDER BY id
+              LIMIT $3",
+            to_uuid(team.ulid()),
+            after.map(|id| to_uuid(id.ulid())),
+            i64::from(limit)
         )
         .fetch_all(&self.pool)
         .await
@@ -445,6 +468,20 @@ impl HarnessSessionRepo for PgHarnessSessionRepo {
             team_harnesses,
             session_key: key.session_key,
         })
+    }
+
+    async fn parent_key(&self, parent: ApiKeyId) -> Result<Option<ParentKey>, HarnessRepoError> {
+        let Some(row) = sqlx::query!(r#"SELECT state, block_reasons, (extract(epoch from expires_at) * 1000000)::bigint AS expires_us FROM api_keys WHERE id = $1 AND deleted_at IS NULL"#, to_uuid(parent.ulid()))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ParentKey {
+            state: key_state(&row.state, &row.block_reasons).map_err(db)?,
+            expires_at: row.expires_us.map(ts_from_micros).transpose().map_err(db)?,
+        }))
     }
 
     async fn clear_billing(&self, id: HarnessSessionId) -> Result<(), HarnessRepoError> {

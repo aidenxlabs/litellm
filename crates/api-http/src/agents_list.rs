@@ -133,6 +133,7 @@ fn failure(error: &AgentError) -> Response {
         | AgentError::Duplicate
         | AgentError::VersionConflict
         | AgentError::IdempotencyMismatch
+        | AgentError::IdempotencyKeyInvalid
         | AgentError::NotGlobal
         | AgentError::DiscoverFailed => refusal(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -6,187 +6,404 @@
       {
         "ordinal": 0,
         "name": "request_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "request_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "started_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 2,
         "name": "duration_ms",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "duration_ms"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "ttft_ms",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "ttft_ms"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "surface",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "surface"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "route_family",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "route_family"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "http_status",
-        "type_info": "Int2"
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "http_status"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "outcome",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "outcome"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "error_code",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "error_code"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "error_message",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "error_message"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "upstream_status",
-        "type_info": "Int2"
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "upstream_status"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "key_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "key_id"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "key_prefix",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "key_prefix"
+          }
+        }
       },
       {
         "ordinal": 13,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 14,
         "name": "team_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "team_id"
+          }
+        }
       },
       {
         "ordinal": 15,
         "name": "project_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "project_id"
+          }
+        }
       },
       {
         "ordinal": 16,
         "name": "user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "user_id"
+          }
+        }
       },
       {
         "ordinal": 17,
         "name": "end_user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "end_user_id"
+          }
+        }
       },
       {
         "ordinal": 18,
         "name": "agent_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "agent_id"
+          }
+        }
       },
       {
         "ordinal": 19,
         "name": "session_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "session_id"
+          }
+        }
       },
       {
         "ordinal": 20,
         "name": "tags",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "tags"
+          }
+        }
       },
       {
         "ordinal": 21,
         "name": "requested_model",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "requested_model"
+          }
+        }
       },
       {
         "ordinal": 22,
         "name": "served_group_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "served_group_id"
+          }
+        }
       },
       {
         "ordinal": 23,
         "name": "deployment_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "deployment_id"
+          }
+        }
       },
       {
         "ordinal": 24,
         "name": "provider",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "provider"
+          }
+        }
       },
       {
         "ordinal": 25,
         "name": "attempts",
-        "type_info": "Int2"
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "attempts"
+          }
+        }
       },
       {
         "ordinal": 26,
         "name": "fallback_used",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "fallback_used"
+          }
+        }
       },
       {
         "ordinal": 27,
         "name": "cache_hit",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "cache_hit"
+          }
+        }
       },
       {
         "ordinal": 28,
         "name": "stream",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "stream"
+          }
+        }
       },
       {
         "ordinal": 29,
         "name": "usage_summary",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "usage_summary"
+          }
+        }
       },
       {
         "ordinal": 30,
         "name": "cost_display",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "cost_display"
+          }
+        }
       },
       {
         "ordinal": 31,
         "name": "trace_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "trace_id"
+          }
+        }
       },
       {
         "ordinal": 32,
         "name": "mcp_server_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "mcp_server_id"
+          }
+        }
       },
       {
         "ordinal": 33,
         "name": "tool_name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "tool_name"
+          }
+        }
       },
       {
         "ordinal": 34,
         "name": "guardrail_summary",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "guardrail_summary"
+          }
+        }
       },
       {
         "ordinal": 35,
         "name": "body_stored",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "body_stored"
+          }
+        }
       },
       {
         "ordinal": 36,
         "name": "sample_weight",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "sample_weight"
+          }
+        }
       }
     ],
     "parameters": {

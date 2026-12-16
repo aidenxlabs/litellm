@@ -25,8 +25,8 @@ use litellm_test_suite::faults::{Fault, FaultProxy};
 use litellm_test_suite::live;
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::tenant::{FixtureIds, GroupPolicy, ModelFixture, TenantFixture};
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
-use serial_test::serial;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -379,8 +379,8 @@ pub(crate) fn reason_of(op: &Op) -> Option<&str> {
 // ---- Through the gateway, against a fake upstream ----
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fake_chat_through_gateway_settles_authoritative() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(answer("hello", 11, 3)).await.unwrap();
     let gateway = Gateway::open(
         "e2e_ollama_chat",
@@ -432,8 +432,8 @@ async fn fake_chat_through_gateway_settles_authoritative() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn count_tokens_estimated_header() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(answer("unused", 1, 1)).await.unwrap();
     let gateway = Gateway::open(
         "e2e_ollama_count",
@@ -472,8 +472,8 @@ async fn count_tokens_estimated_header() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn hedge_loser_cancelled_and_settled_partial() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let stalled = FakeOllama::start(Behavior::Stream(vec![frame(""), Step::Hang]))
         .await
         .unwrap();
@@ -530,8 +530,8 @@ async fn hedge_loser_cancelled_and_settled_partial() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fault_proxy_cut_after_commit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(Behavior::Stream(vec![
         frame("one "),
         frame("two "),
@@ -575,8 +575,8 @@ async fn fault_proxy_cut_after_commit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn client_disconnect_mid_stream_settles_partial_evidence() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(Behavior::Stream(vec![
         frame("first "),
         Step::Pause(Duration::from_millis(100)),
@@ -612,8 +612,8 @@ async fn client_disconnect_mid_stream_settles_partial_evidence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_drains_inflight_stream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(Behavior::Stream(vec![
         frame("a "),
         Step::Pause(Duration::from_millis(800)),
@@ -672,12 +672,32 @@ async fn sigterm_drains_inflight_stream() {
     assert_eq!(gateway.held().await, 0);
 }
 
-/// The `llm_exceptions` alert rows the gateway wrote to its outbox.
+/// The `llm_exceptions` alerts the gateway sequenced into its event log. The sequencer moves each
+/// outbox row into the log, drops the ones a dedup key already claimed and deletes the outbox row,
+/// so the log is read once no such alert waits in the outbox.
 async fn llm_exception_alerts(pool: &PgPool) -> Vec<Value> {
+    let deadline = Instant::now() + SETTLE_WITHIN;
+    loop {
+        let waiting = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM event_outbox
+                WHERE kind = 'alert' AND metadata->>'alert_type' = 'llm_exceptions'"#
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{waiting} llm_exceptions alerts were never sequenced"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     sqlx::query_scalar!(
-        "SELECT metadata FROM event_outbox
+        "SELECT metadata FROM event_log
           WHERE kind = 'alert' AND metadata->>'alert_type' = 'llm_exceptions'
-          ORDER BY created_seq"
+          ORDER BY seq"
     )
     .fetch_all(pool)
     .await
@@ -689,9 +709,9 @@ async fn llm_exception_alerts(pool: &PgPool) -> Vec<Value> {
 /// never its content, and the gateway's own alert router delivers it to a routed webhook
 /// channel. An upstream client error (400) raises nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_upstream_server_error_raises_one_llm_exceptions_alert_that_reaches_its_routed_webhook()
 {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(Behavior::Status(
         500,
         json!({ "error": "model runner crashed" }).to_string(),
@@ -771,12 +791,14 @@ async fn an_upstream_server_error_raises_one_llm_exceptions_alert_that_reaches_i
         Vec::new(),
     ));
     let refused = gateway.chat("local", false, 16).await;
-    assert!(
-        (400..500).contains(&refused.status),
-        "{}",
-        refused.body
-    );
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!((400..500).contains(&refused.status), "{}", refused.body);
+    let pool = &gateway.pool;
+    wait::holds_for(
+        "no llm_exceptions alert for an upstream client error",
+        Duration::from_secs(2),
+        move || async move { llm_exception_alerts(pool).await.len() == 1 },
+    )
+    .await;
     assert_eq!(
         llm_exception_alerts(&gateway.pool).await.len(),
         1,
@@ -801,8 +823,8 @@ fn live_group(vars: &BTreeMap<String, String>, name: &'static str, upstreams: &[
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn chat_through_gateway_settles_authoritative() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars("e2e::ollama::chat_through_gateway_settles_authoritative") else {
         return;
     };
@@ -834,8 +856,8 @@ async fn chat_through_gateway_settles_authoritative() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_disconnect_partial_evidence_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars("e2e::ollama::stream_disconnect_partial_evidence_live") else {
         return;
     };
@@ -867,8 +889,8 @@ async fn stream_disconnect_partial_evidence_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn hedge_loser_cancelled_and_settled_partial_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars("e2e::ollama::hedge_loser_cancelled_and_settled_partial_live")
     else {
         return;
@@ -907,8 +929,8 @@ async fn hedge_loser_cancelled_and_settled_partial_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_drains_inflight_stream_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars("e2e::ollama::sigterm_drains_inflight_stream_live") else {
         return;
     };
@@ -957,8 +979,8 @@ async fn sigterm_drains_inflight_stream_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn fault_proxy_cut_after_commit_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars("e2e::ollama::fault_proxy_cut_after_commit_live") else {
         return;
     };
@@ -1046,8 +1068,8 @@ fn sorted(mut usages: Vec<(Option<u64>, Option<u64>)>) -> Vec<(Option<u64>, Opti
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn completions_on_every_path_settle_the_real_providers_counts_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars(&litellm_test_suite::test_id!()) else {
         return;
     };
@@ -1072,7 +1094,11 @@ async fn completions_on_every_path_settle_the_real_providers_counts_live() {
             body["usage"]["completion_tokens"].as_u64(),
         ));
     }
-    assert!(reported.iter().all(|(input, _)| input.is_some_and(|n| n > 0)));
+    assert!(
+        reported
+            .iter()
+            .all(|(input, _)| input.is_some_and(|n| n > 0))
+    );
     assert_eq!(
         gateway.settled_usages(3).await,
         sorted(reported),
@@ -1081,8 +1107,8 @@ async fn completions_on_every_path_settle_the_real_providers_counts_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn chat_on_the_alias_paths_settles_the_real_providers_counts_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars(&litellm_test_suite::test_id!()) else {
         return;
     };
@@ -1113,8 +1139,8 @@ async fn chat_on_the_alias_paths_settles_the_real_providers_counts_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn embeddings_on_every_path_settle_the_real_providers_counts_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_embed_vars(&litellm_test_suite::test_id!()) else {
         return;
     };
@@ -1159,9 +1185,9 @@ async fn embeddings_on_every_path_settle_the_real_providers_counts_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn messages_route_answers_in_the_anthropic_shape_and_settles_the_real_providers_counts_live()
 {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars(&litellm_test_suite::test_id!()) else {
         return;
     };
@@ -1191,8 +1217,8 @@ async fn messages_route_answers_in_the_anthropic_shape_and_settles_the_real_prov
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn count_tokens_over_a_real_deployment_is_estimated_and_never_billed_live() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = live_vars(&litellm_test_suite::test_id!()) else {
         return;
     };
@@ -1206,10 +1232,6 @@ async fn count_tokens_over_a_real_deployment_is_estimated_and_never_billed_live(
         .await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.header("x-litellm-token-count"), Some("estimated"));
-    assert!(
-        reply.json()["input_tokens"]
-            .as_u64()
-            .is_some_and(|n| n > 0)
-    );
+    assert!(reply.json()["input_tokens"].as_u64().is_some_and(|n| n > 0));
     assert!(gateway.ops().await.is_empty(), "a count is never billed");
 }

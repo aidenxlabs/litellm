@@ -11,7 +11,7 @@ use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_infra_http::record::{AttemptRecording, AttemptTag};
 use litellm_infra_http::{
     ClientTimeouts, Egress, HttpClients, HttpError, OutboundClient, OutboundResponse,
-    PolicyViolation, PoolKey, TlsProfile, UploadBody, UrlPolicy,
+    PolicyViolation, PoolKey, TargetScope, TlsProfile, UploadBody, UrlPolicy,
 };
 use litellm_ports::provider::{Call, DeploymentView, UpstreamError, recording_request};
 
@@ -45,6 +45,16 @@ impl<'a> PodRoute<'a> {
 pub struct PodPick {
     pub pod: IpAddr,
     pub pod_count: usize,
+}
+
+/// Who chose the address of `d`: the platform for a gateway-wide deployment's own base, a tenant for
+/// an organization's deployment or a request's own `api_base` (ruling 147, design §8.14).
+fn target_scope(global_policy: UrlPolicy, d: &DeploymentView<'_>) -> TargetScope {
+    if d.tenant_target() {
+        TargetScope::Tenant
+    } else {
+        TargetScope::Platform(global_policy)
+    }
 }
 
 /// A request body the transport sends whole, or one it streams.
@@ -117,14 +127,17 @@ impl Transport {
     /// reaches public addresses only (E-T9-1 ⑦) and connects directly, never through the outbound
     /// proxy, so the one lookup that is checked is the one connected to (E-T5-2). The pool is per
     /// deployment and refuses any origin but the deployment's own. A K8s Service endpoint is
-    /// refused on an organization's deployment (§8.14.1: global deployments only).
+    /// refused on an organization's deployment (§8.14.1: global deployments only). A request's own
+    /// `api_base` (`client_base`) is a tenant target on any deployment, a K8s one included.
     pub fn new(
         http: HttpClients,
         global_policy: UrlPolicy,
         d: &DeploymentView<'_>,
         pod_route: PodRoute<'_>,
     ) -> Result<Transport, UpstreamError> {
-        if let Endpoint::K8sService(ep) = &d.row.endpoint {
+        if let Endpoint::K8sService(ep) = &d.row.endpoint
+            && !d.client_base
+        {
             if d.row.owner_org.is_some() {
                 return Err(transport_error(&PolicyViolation::K8sNotGlobal.into()));
             }
@@ -151,15 +164,9 @@ impl Transport {
             retry_after: None,
             sent: false,
         })?;
-        let (policy, egress) = match d.row.owner_org {
-            None => (global_policy, Egress::Configured),
-            Some(_) => {
-                let egress = http
-                    .org_egress(d.base_url)
-                    .map_err(|err| transport_error(&err))?;
-                (UrlPolicy::public_only(), egress)
-            }
-        };
+        let (policy, egress) = http
+            .egress_for(&target_scope(global_policy, d), d.base_url)
+            .map_err(|err| transport_error(&err))?;
         let key = PoolKey {
             purpose: PURPOSE.to_owned(),
             origin,
@@ -195,13 +202,9 @@ impl Transport {
             retry_after: None,
             sent: false,
         })?;
-        let (policy, egress) = match d.row.owner_org {
-            None => (global_policy, Egress::Configured),
-            Some(_) => {
-                let egress = http.org_egress(url).map_err(|err| transport_error(&err))?;
-                (UrlPolicy::public_only(), egress)
-            }
-        };
+        let (policy, egress) = http
+            .egress_for(&target_scope(global_policy, d), url)
+            .map_err(|err| transport_error(&err))?;
         let key = PoolKey {
             purpose: VENDOR_PURPOSE.to_owned(),
             origin,

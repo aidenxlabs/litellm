@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::{created, no_content, ok, parsed, path_id, query_param, shape};
 
 impl From<CatalogAdminError> for AdminError {
@@ -45,6 +47,7 @@ impl From<CatalogAdminError> for AdminError {
             CatalogAdminError::Duplicate => conflict("already_exists"),
             CatalogAdminError::OutOfScope => unprocessable("out_of_scope"),
             CatalogAdminError::WidensUpperLayer => unprocessable("widens_upper_layer"),
+            CatalogAdminError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             CatalogAdminError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -262,6 +265,7 @@ async fn list_grants<Au: AdminAuthority, S: GrantFlows>(
 async fn create_grant<Au: AdminAuthority, S: GrantFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
@@ -278,7 +282,10 @@ async fn create_grant<Au: AdminAuthority, S: GrantFlows>(
         body.project_id.as_deref(),
     )?
     .ok_or_else(|| AdminError::bad_request("name the grantee"))?;
-    let row = st.service.create(&caller.actor, resource, grantee).await?;
+    let row = st
+        .service
+        .create(&caller.actor, resource, grantee, idem.0.as_deref())
+        .await?;
     Ok(created(&grant_json(&row)))
 }
 

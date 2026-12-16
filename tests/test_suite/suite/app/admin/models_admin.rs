@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use litellm_app::admin::failure::AdminFailure;
 use litellm_app::admin::models::{DeploymentPatch, GroupPatch, ProbeTarget};
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
-use litellm_domain::admission::priority::GroupAdmission;
+use litellm_domain::admission::priority::{GroupAdmission, RequiredCapacity};
 use litellm_domain::ids::ModelGroupId;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, FailedJobBilling};
 use litellm_domain::usage::detail::EndpointFamily;
@@ -1107,7 +1107,7 @@ async fn lar1_type_is_validated_stored_patched_and_cleared() {
         .unwrap();
     assert_eq!(cleared.lar1_type, None);
     // Another organization's admin cannot write it: the same authority as every deployment field.
-    assert!(
+    assert_eq!(
         rig.models
             .update_deployment(
                 &rig.admin_b,
@@ -1116,7 +1116,8 @@ async fn lar1_type_is_validated_stored_patched_and_cleared() {
                 patch(Some("local".to_owned()))
             )
             .await
-            .is_err()
+            .unwrap_err(),
+        AdminFailure::Forbidden
     );
 }
 
@@ -1207,4 +1208,132 @@ async fn video_deployment_without_failed_job_billing_is_validation_error() {
         .create_deployment(&rig.root, draft)
         .await
         .unwrap();
+}
+
+fn capacity_rule(value: serde_json::Value) -> RequiredCapacity {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Ruling 186 (old `enforce_rpm_tpm_on_model_add`): a new deployment declares what
+/// `[admin.required_capacity]` requires for its group name and provider, and a change may not clear
+/// a required field it declared.
+#[tokio::test]
+async fn a_deployment_without_the_capacity_the_rule_requires_is_refused_naming_the_field() {
+    let mut rig = Rig::new("models_required_capacity", false).await;
+    rig.models = rig.models.with_required_capacity(capacity_rule(json!({
+        "default": ["tpm"],
+        "providers": {"anthropic": []},
+        "models": {"strict-*": ["rpm", "tpm"]},
+    })));
+    let open = rig.group(&rig.root, None, "open").await;
+    let refused = rig
+        .models
+        .create_deployment(
+            &rig.root,
+            deployment_draft(open.id, "https://api.example.com"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&refused), ["tpm"]);
+    // A provider entry with nothing in it requires nothing.
+    let mut exempt = deployment_draft(open.id, "https://api.example.com");
+    exempt.provider = "anthropic".to_owned();
+    rig.models
+        .create_deployment(&rig.root, exempt)
+        .await
+        .unwrap();
+    let mut declared = deployment_draft(open.id, "https://api.example.com");
+    declared.tpm = Some(1_000);
+    let row = rig
+        .models
+        .create_deployment(&rig.root, declared)
+        .await
+        .unwrap();
+    let cleared = rig
+        .models
+        .update_deployment(
+            &rig.root,
+            row.id,
+            row.version,
+            DeploymentPatch {
+                tpm: Some(None),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&cleared), ["tpm"]);
+    // The entry of the group name wins over the default.
+    let strict = rig.group(&rig.root, None, "strict-1").await;
+    let mut only_tpm = deployment_draft(strict.id, "https://api.example.com");
+    only_tpm.tpm = Some(1_000);
+    let refused = rig
+        .models
+        .create_deployment(&rig.root, only_tpm)
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&refused), ["rpm"]);
+}
+
+#[tokio::test]
+async fn without_the_rule_a_deployment_needs_no_capacity() {
+    let rig = Rig::new("models_required_capacity_off", false).await;
+    let open = rig.group(&rig.root, None, "open").await;
+    let row = rig
+        .models
+        .create_deployment(
+            &rig.root,
+            deployment_draft(open.id, "https://api.example.com"),
+        )
+        .await
+        .unwrap();
+    assert_eq!((row.rpm, row.tpm), (None, None));
+}
+
+#[tokio::test]
+async fn renaming_a_group_into_a_stricter_entry_needs_its_deployments_to_declare_it() {
+    let mut rig = Rig::new("models_required_capacity_rename", false).await;
+    rig.models = rig.models.with_required_capacity(capacity_rule(json!({
+        "default": [],
+        "models": {"strict-*": ["rpm"]},
+    })));
+    let group = rig.group(&rig.root, None, "open").await;
+    let row = rig
+        .models
+        .create_deployment(
+            &rig.root,
+            deployment_draft(group.id, "https://api.example.com"),
+        )
+        .await
+        .unwrap();
+    let refused = rig
+        .models
+        .update_group(&rig.root, group.id, group.version, rename("strict-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&refused), ["name"]);
+    rig.models
+        .update_deployment(
+            &rig.root,
+            row.id,
+            row.version,
+            DeploymentPatch {
+                rpm: Some(Some(60)),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let version = rig
+        .models
+        .get_group(&rig.root, group.id)
+        .await
+        .unwrap()
+        .version;
+    let renamed = rig
+        .models
+        .update_group(&rig.root, group.id, version, rename("strict-1"))
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "strict-1");
 }

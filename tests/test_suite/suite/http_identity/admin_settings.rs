@@ -10,29 +10,30 @@ use super::{Req, body_bytes, body_json, header};
 pub(super) const PNG: [u8; 12] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
 
 #[tokio::test]
-async fn pricing_setting_round_trips_with_version_and_etag() {
-    let rig = AdminRig::new("settings_pricing").await;
+async fn a_setting_round_trips_with_version_and_etag() {
+    let rig = AdminRig::new("settings_round_trip").await;
     rig.bootstrap().await;
     let admin = rig.admin_browser().await;
+    let template = json!({"trace_url_template": "https://traces.example.test/{trace_id}"});
     let created = admin
-        .write(Method::PUT, "/admin/v1/settings/pricing")
-        .json(&json!({"block_requests_without_pricing": true}))
+        .write(Method::PUT, "/admin/v1/settings/observability")
+        .json(&template)
         .send(&rig.app)
         .await;
     assert_eq!(created.status(), StatusCode::OK);
     assert_eq!(header(&created, "etag").as_deref(), Some("\"1\""));
-    let read = admin.get("/admin/v1/settings/pricing").send(&rig.app).await;
+    let read = admin
+        .get("/admin/v1/settings/observability")
+        .send(&rig.app)
+        .await;
     let body = body_json(read).await;
     assert_eq!(body["version"], 1);
-    assert_eq!(
-        body["value"],
-        json!({"block_requests_without_pricing": true})
-    );
+    assert_eq!(body["value"], template);
     // A second write needs If-Match, a stale one conflicts, the right one wins.
     let put = |version: Option<&str>| {
         let mut req = admin
-            .write(Method::PUT, "/admin/v1/settings/pricing")
-            .json(&json!({"block_requests_without_pricing": false}));
+            .write(Method::PUT, "/admin/v1/settings/observability")
+            .json(&json!({"trace_url_template": null}));
         if let Some(version) = version {
             req = req.header("if-match", version);
         }
@@ -58,10 +59,6 @@ async fn each_namespace_rejects_unknown_fields_and_bad_bounds() {
     rig.bootstrap().await;
     let admin = rig.admin_browser().await;
     for (path, body) in [
-        (
-            "/admin/v1/settings/pricing",
-            json!({"block_requests_without_pricing": true, "x": 1}),
-        ),
         (
             "/admin/v1/settings/observability",
             json!({"trace_url_template": "http://t.example.test/{trace_id}"}),
@@ -125,8 +122,8 @@ async fn request_affecting_writes_bump_the_global_revision() {
     };
     let before = revision().await;
     let resp = admin
-        .write(Method::PUT, "/admin/v1/settings/pricing")
-        .json(&json!({"block_requests_without_pricing": true}))
+        .write(Method::PUT, "/admin/v1/settings/routing-defaults")
+        .json(&json!({}))
         .send(&rig.app)
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -152,7 +149,7 @@ async fn org_admin_member_and_anonymous_cannot_write_settings() {
     let plain = rig.browser_with("plain@example.test", None, false).await;
     for who in [&org_admin, &plain] {
         for path in [
-            "/admin/v1/settings/pricing",
+            "/admin/v1/settings/observability",
             "/admin/v1/hub-settings",
             "/admin/v1/ui-settings",
         ] {
@@ -164,10 +161,13 @@ async fn org_admin_member_and_anonymous_cannot_write_settings() {
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
             assert_eq!(code(&body_json(resp).await), "forbidden");
         }
-        let read = who.get("/admin/v1/settings/pricing").send(&rig.app).await;
+        let read = who
+            .get("/admin/v1/settings/observability")
+            .send(&rig.app)
+            .await;
         assert_eq!(read.status(), StatusCode::FORBIDDEN);
     }
-    let anonymous = Req::new(Method::PUT, "/admin/v1/settings/pricing")
+    let anonymous = Req::new(Method::PUT, "/admin/v1/settings/observability")
         .json(&json!({}))
         .send(&rig.app)
         .await;
@@ -509,15 +509,50 @@ async fn request_logging_org_override_can_only_tighten() {
     .await;
     assert_eq!(platform["value"]["body_mode"], "errors_only");
     // Other namespaces take no override.
-    let pricing = admin
+    let other = admin
         .write(
             Method::PUT,
-            &format!("/admin/v1/settings/pricing?org_id={org}"),
+            &format!("/admin/v1/settings/observability?org_id={org}"),
         )
-        .json(&json!({"block_requests_without_pricing": true}))
+        .json(&json!({"trace_url_template": null}))
         .send(&rig.app)
         .await;
-    assert_eq!(pricing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_org_override_cannot_store_the_client_address_the_platform_turned_off() {
+    let rig = AdminRig::new("settings_request_logging_client_ip").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let mut off = policy("errors_only", 10, 1000, 0.5);
+    off["store_client_ip"] = json!(false);
+    let platform = admin
+        .write(Method::PUT, "/admin/v1/settings/request-logging")
+        .json(&off)
+        .send(&rig.app)
+        .await;
+    assert_eq!(platform.status(), StatusCode::OK);
+    let path = format!("/admin/v1/settings/request-logging?org_id={}", rig.base.org);
+    let refused = admin
+        .write(Method::PUT, &path)
+        .json(&policy("errors_only", 10, 1000, 0.5))
+        .send(&rig.app)
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(refused).await;
+    assert_eq!(
+        body["error"]["details"]["fields"][0]["path"],
+        "store_client_ip"
+    );
+    let kept_off = admin
+        .write(Method::PUT, &path)
+        .json(&off)
+        .send(&rig.app)
+        .await;
+    assert_eq!(kept_off.status(), StatusCode::OK);
+    let read = body_json(admin.get(&path).send(&rig.app).await).await;
+    assert_eq!(read["value"]["store_client_ip"], false);
 }
 
 #[tokio::test]
@@ -619,6 +654,7 @@ async fn org_admin_overrides_only_its_own_organization_and_a_member_cannot() {
                     project: None,
                     role,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -642,4 +678,119 @@ async fn org_admin_overrides_only_its_own_organization_and_a_member_cannot() {
         .send(&rig.app)
         .await;
     assert_eq!(platform.status(), StatusCode::FORBIDDEN);
+}
+
+/// Ruling 194: the `pricing` namespace and its `block_requests_without_pricing` switch are gone.
+/// Admission refuses an unpriced unit whatever is stored (ruling 118, test
+/// `app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget`), so
+/// a write of the old switch is refused like any unknown namespace and nothing is stored.
+#[tokio::test]
+async fn the_removed_unpriced_model_switch_is_refused_and_stores_nothing() {
+    let rig = AdminRig::new("settings_pricing_removed").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    for value in [false, true] {
+        let resp = admin
+            .write(Method::PUT, "/admin/v1/settings/pricing")
+            .json(&json!({"block_requests_without_pricing": value}))
+            .send(&rig.app)
+            .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{value}");
+    }
+    let read = admin.get("/admin/v1/settings/pricing").send(&rig.app).await;
+    assert_eq!(read.status(), StatusCode::NOT_FOUND);
+    let stored: i64 =
+        sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM settings WHERE namespace = 'pricing'"#)
+            .fetch_one(&rig.base.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0);
+}
+
+/// A `request-logging` write bumps the revision of the layer it writes (the platform row the global
+/// one, an organization override that organization's), and the policy source the request path reads
+/// resolves the written layers on its next refresh (design §8.26.4).
+#[tokio::test]
+async fn request_logging_write_bumps_revision_and_the_policy_source_follows() {
+    use litellm_app::request_log::PolicyCache;
+    use litellm_domain::admin::settings::BodyMode;
+    use litellm_domain::ids::{OrgId, TeamId};
+    use litellm_infra_postgres::ids::to_uuid;
+    use litellm_infra_postgres::request_log::PgRequestLogPolicyRepo;
+    use litellm_ports::request_log::RequestLogPolicySource;
+    use ulid::Ulid;
+
+    let rig = AdminRig::new("settings_request_logging_policy_source").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let (org, team) = (rig.base.org, rig.base.team);
+    let global = || async {
+        sqlx::query_scalar!(r#"SELECT revision AS "r!" FROM config_revision WHERE org_id IS NULL"#)
+            .fetch_one(&rig.base.pool)
+            .await
+            .unwrap()
+    };
+    let of_org = || async {
+        sqlx::query_scalar!(
+            r#"SELECT revision AS "r!" FROM config_revision WHERE org_id = $1"#,
+            to_uuid(org.ulid())
+        )
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap()
+    };
+    let cache = PolicyCache::new();
+    let repo = PgRequestLogPolicyRepo::new(&rig.base.pools);
+    cache.refresh(&repo).await.unwrap();
+    assert_eq!(cache.resolve(org, team).body_mode, BodyMode::None);
+
+    let (global_before, org_before) = (global().await, of_org().await);
+    let platform = admin
+        .write(Method::PUT, "/admin/v1/settings/request-logging")
+        .json(&policy("errors_only", 10, 1000, 0.5))
+        .send(&rig.app)
+        .await;
+    assert_eq!(platform.status(), StatusCode::OK);
+    assert_eq!(global().await, global_before + 1);
+    assert_eq!(
+        of_org().await,
+        org_before,
+        "a platform row bumps the global revision only"
+    );
+    assert_eq!(
+        cache.resolve(org, team).body_mode,
+        BodyMode::None,
+        "the source changes on its refresh, not on the write"
+    );
+    cache.refresh(&repo).await.unwrap();
+    let resolved = cache.resolve(org, team);
+    assert_eq!(resolved.body_mode, BodyMode::ErrorsOnly);
+    assert_eq!(resolved.body_retention_days, 10);
+
+    let tighter = admin
+        .write(
+            Method::PUT,
+            &format!("/admin/v1/settings/request-logging?org_id={org}"),
+        )
+        .json(&policy("none", 3, 100, 0.1))
+        .send(&rig.app)
+        .await;
+    assert_eq!(tighter.status(), StatusCode::OK);
+    assert_eq!(
+        of_org().await,
+        org_before + 1,
+        "an override bumps its organization"
+    );
+    assert_eq!(global().await, global_before + 1);
+    cache.refresh(&repo).await.unwrap();
+    let resolved = cache.resolve(org, team);
+    assert_eq!(resolved.body_mode, BodyMode::None);
+    assert_eq!(resolved.body_retention_days, 3);
+    assert_eq!(resolved.max_body_bytes, 100);
+    let elsewhere = cache.resolve(OrgId::new(Ulid::new()), TeamId::new(Ulid::new()));
+    assert_eq!(
+        elsewhere.body_mode,
+        BodyMode::ErrorsOnly,
+        "another organization keeps the platform layer"
+    );
 }

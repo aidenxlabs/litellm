@@ -7,7 +7,7 @@ rows = [
   ["MOUNT", "/admin", "other_phase", "P7: the admin MCP mount; the design defines no route, semantics or authorization for it (plan P7 OD-8)"],
   ["MOUNT", "/metrics", "other_phase", "P8: the Prometheus endpoint of the main port (api-http::ops)"],
   ["MOUNT", "/metrics", "other_phase", "P1 and P8: the Prometheus endpoint of the separate metrics port (api-http::ops)"],
-  ["GET", "/health", "other_phase", "P1 and P8: the health route of the separate metrics port (api-http::ops)"],
+  ["GET", "/health", "not_applicable", "multiproc_dir belongs to the Python prometheus_client multiprocess mode; the separate metrics port serves /health/live and /health/ready instead (ruling 111)"],
   ["GET", "/openapi.json", "route", "GET /admin/v1/openapi.json"],
   ["GET", "/redoc", "route", "GET /redoc"],
   ["GET", "/", "route", "GET / (302 to /ui)"],

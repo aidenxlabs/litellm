@@ -4,10 +4,14 @@
 use http::{Method, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use litellm_api_http::admin::InvitationCreation;
+use litellm_domain::authz::Role;
+use litellm_domain::ids::{IdentityProviderId, OrgId};
+use litellm_ports::tenancy::{NewMembership, NewOrg};
 use serde_json::{Value, json};
+use ulid::Ulid;
 
-use super::admin_identity::{AdminRig, code};
-use super::{PASSWORD, body_bytes, body_json};
+use super::admin_identity::{AdminRig, Browser, code};
+use super::{PASSWORD, body_bytes, body_json, ctx};
 use crate::support::bounded;
 
 #[tokio::test]
@@ -234,6 +238,231 @@ async fn accept_without_a_verified_single_sign_on_session_is_404_invalid_token()
             .send(&rig.app)
             .await;
         assert_eq!(by_key.status(), StatusCode::FORBIDDEN);
+    })
+    .await;
+}
+
+/// The link token of the latest invitation delivered to `email`.
+fn delivered_token(rig: &AdminRig, email: &str) -> String {
+    let link = rig.delivery.link_to(email);
+    url::Url::parse(link.expose())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "invite")
+        .unwrap()
+        .1
+        .into_owned()
+}
+
+#[tokio::test]
+async fn an_account_already_in_the_team_is_refused_as_already_member() {
+    bounded(async {
+        let rig = AdminRig::new("admin_invitations_already_member").await;
+        rig.bootstrap().await;
+        let base = &rig.base;
+        let admin = rig.admin_browser().await;
+        let created = admin
+            .write(Method::POST, "/admin/v1/invitations")
+            .json(&json!({
+                "org_id": base.org.to_string(), "team_id": base.team.to_string(),
+                "email": "member@example.test", "role": "member",
+            }))
+            .send(&rig.app)
+            .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let token = delivered_token(&rig, "member@example.test");
+        let user = base
+            .user_with_password("member@example.test", PASSWORD)
+            .await;
+        base.tenancy
+            .add_membership(
+                &base.root,
+                NewMembership {
+                    user,
+                    org: base.org,
+                    team: Some(base.team),
+                    project: None,
+                    role: Role::Member,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let issued = base
+            .sessions
+            .issue_asserting(
+                user,
+                Some(IdentityProviderId::new(Ulid::new())),
+                Some("member@example.test".to_owned()),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+
+        let refused = Browser::of_session(&issued)
+            .write(Method::POST, "/admin/v1/me/invitations/accept")
+            .json(&json!({"invitation_link": token}))
+            .send(&rig.app)
+            .await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(code(&body_json(refused).await), "already_member");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_resend_the_transport_refuses_is_503_delivery_failed() {
+    bounded(async {
+        let rig = AdminRig::new("admin_invitations_delivery_failed").await;
+        rig.bootstrap().await;
+        let created = body_json(
+            rig.key(Method::POST, "/admin/v1/invitations")
+                .json(&json!({
+                    "org_id": rig.base.org.to_string(), "team_id": rig.base.team.to_string(),
+                    "email": "unlucky@example.test", "role": "member",
+                }))
+                .send(&rig.app)
+                .await,
+        )
+        .await;
+        let id = created["id"].as_str().unwrap().to_owned();
+        rig.delivery.failing(true);
+
+        let refused = rig
+            .key(Method::POST, &format!("/admin/v1/invitations/{id}/resend"))
+            .send(&rig.app)
+            .await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(code(&body_json(refused).await), "delivery_failed");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_invitation_into_an_sso_enforced_organization_without_a_provider_is_sso_unavailable() {
+    bounded(async {
+        let rig = AdminRig::new("admin_invitations_sso_unavailable").await;
+        rig.bootstrap().await;
+        rig.base.set_sso_enforced(true).await;
+
+        let refused = rig
+            .key(Method::POST, "/admin/v1/invitations")
+            .json(&json!({
+                "org_id": rig.base.org.to_string(), "team_id": rig.base.team.to_string(),
+                "email": "nobody@example.test", "role": "member",
+            }))
+            .send(&rig.app)
+            .await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(code(&body_json(refused).await), "sso_unavailable");
+        assert!(rig.delivery.is_empty(), "nothing reached the delivery port");
+    })
+    .await;
+}
+
+/// The ids of every page of `path`, following `next_cursor` with `limit` per page.
+async fn every_page(rig: &AdminRig, path: &str, limit: usize) -> Vec<Vec<String>> {
+    let mut pages = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let uri = match &cursor {
+            Some(cursor) => format!("{path}&limit={limit}&cursor={cursor}"),
+            None => format!("{path}&limit={limit}"),
+        };
+        let page = rig.key(Method::GET, &uri).send(&rig.app).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = body_json(page).await;
+        let ids: Vec<String> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(ids.len() <= limit, "a page holds at most `limit` items");
+        pages.push(ids);
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => return pages,
+        }
+    }
+}
+
+#[tokio::test]
+async fn keyset_pages_return_every_invitation_of_the_org_once_and_none_of_another_org() {
+    bounded(async {
+        let rig = AdminRig::new("admin_invitations_keyset").await;
+        rig.bootstrap().await;
+        let org = rig.base.org;
+        let other = rig
+            .base
+            .tenancy
+            .create_org(
+                &rig.base.root,
+                NewOrg {
+                    name: "invitations-other-org".into(),
+                },
+            )
+            .await
+            .unwrap();
+        // An invitation reads the organization's sign-in policy from the directory, which fails
+        // closed for an organization it has not loaded yet.
+        rig.base.directory.reload().await.unwrap();
+        let invite = |org: OrgId, n: usize| {
+            rig.key(Method::POST, "/admin/v1/invitations").json(&json!({
+                "org_id": org.to_string(), "email": format!("keyset{n}@example.test"),
+                "role": "org_admin",
+            }))
+        };
+        let mut own = Vec::new();
+        for n in 0..5 {
+            let created = invite(org, n).send(&rig.app).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            own.push(body_json(created).await["id"].as_str().unwrap().to_owned());
+        }
+        let mut foreign = Vec::new();
+        for n in 5..7 {
+            let created = invite(other, n).send(&rig.app).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            foreign.push(body_json(created).await["id"].as_str().unwrap().to_owned());
+        }
+
+        let pages = every_page(&rig, &format!("/admin/v1/invitations?org_id={org}"), 2).await;
+        assert_eq!(pages.len(), 3, "5 rows at 2 per page: {pages:?}");
+        let seen: Vec<String> = pages.into_iter().flatten().collect();
+        let mut sorted = own.clone();
+        sorted.sort();
+        assert_eq!(seen, sorted, "every row once, in id order");
+        assert!(seen.iter().all(|id| !foreign.contains(id)));
+        let theirs: Vec<String> =
+            every_page(&rig, &format!("/admin/v1/invitations?org_id={other}"), 200)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+        assert_eq!(theirs.len(), 2);
+        assert!(theirs.iter().all(|id| !own.contains(id)));
+
+        for (query, why) in [
+            (
+                "limit=201",
+                "a limit above the maximum is refused, not clamped",
+            ),
+            ("limit=0", "a zero limit is refused"),
+            (
+                "cursor=not-an-id",
+                "a cursor that is no invitation id is refused",
+            ),
+        ] {
+            let refused = rig
+                .key(
+                    Method::GET,
+                    &format!("/admin/v1/invitations?org_id={org}&{query}"),
+                )
+                .send(&rig.app)
+                .await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{why}");
+            assert_eq!(code(&body_json(refused).await), "invalid_request", "{why}");
+        }
     })
     .await;
 }

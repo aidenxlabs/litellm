@@ -12,8 +12,9 @@ use litellm_domain::router::continuity::ContinuityPolicy;
 use litellm_domain::router::health::HealthState;
 use litellm_domain::router::timeouts::RequestBudget;
 use litellm_ports::provider::Protocol;
+use litellm_test_suite::wait;
 
-use super::fixture::{FixedClock, World, ask, routing, within};
+use super::fixture::{FixedClock, World, ask, now_ms, routing, within};
 use crate::support::bounded;
 
 #[tokio::test]
@@ -187,7 +188,21 @@ async fn continuity_loser_waits_for_the_probe_to_settle() {
         w.deployment(g, "openai");
         let fx = Arc::new(w.start("router_continuity_loser").await);
         fx.cool(domain, 100).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let cooled = Arc::clone(&fx);
+        wait::until(
+            "the 100 ms cooldown to elapse",
+            Duration::from_secs(10),
+            move || {
+                let cooled = Arc::clone(&cooled);
+                async move {
+                    match cooled.state(domain).await {
+                        HealthState::CoolingDown { until_ms } => now_ms() > until_ms,
+                        _ => true,
+                    }
+                }
+            },
+        )
+        .await;
 
         let mut request = ask(g);
         request.continuity = Some(ContinuityDomain::Credential(bound));
@@ -196,7 +211,7 @@ async fn continuity_loser_waits_for_the_probe_to_settle() {
         let (first, second) = (request.clone(), request.clone());
         let winner = async move {
             let won = winner_view.route(&first).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await; // scenario sleep: the winner holds the probe unsettled while the loser routes
             let outcome = AttemptOutcome {
                 probe: true,
                 ..winner_view.outcome(g, None, 5)
@@ -207,7 +222,7 @@ async fn continuity_loser_waits_for_the_probe_to_settle() {
             (probe, id)
         };
         let loser = async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: the loser routes after the winner has claimed the probe
             loser_view.route(&second).await.unwrap()
         };
         let ((won_probe, won_id), lost) = join(winner, loser).await;

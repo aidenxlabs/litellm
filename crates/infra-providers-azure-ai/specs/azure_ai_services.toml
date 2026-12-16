@@ -5,6 +5,14 @@
 # Rerank and OCR paths come from third-party documents only (Cohere `/providers/cohere/v2/rerank`,
 # Mistral `/providers/mistral/azure/ocr`) and are registered as pending. The adapter composes the base URL
 # of every call and refuses a model outside the family each endpoint is declared for.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Source read:
+# https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/responses lists max_output_tokens as "integer or
+# null" with no description. Conclusion: no public evidence that it is enforced (2026-12-11), the Responses cells stay
+# conservative (matrix unverified). Images, rerank, OCR and decisions are metered by their declared units.
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Sources read 2026-12-12:
+# https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter 400 "Prompts that are
+# classified at a filtered category and severity level return an HTTP 400 error."; https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses?pivots=rest-api
+# lists "user_error Return code 400" among the Responses error types.
 schema_version = 1
 id = "azure_ai"
 display_name = "Azure AI Foundry (family endpoints)"

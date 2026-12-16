@@ -11,7 +11,7 @@ use litellm_domain::ids::{OrgId, TeamId, UserId};
 use litellm_ports::auth::PrincipalRepo;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::identity::PasswordHasher;
-use litellm_ports::limits::{AuthFailureScope, RateLimiter};
+use litellm_ports::limits::{AuthFailureScope, IpBucket, RateLimiter};
 use litellm_util::secret::SecretValue;
 
 pub use litellm_ports::auth::BootstrapState;
@@ -38,7 +38,8 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
         hasher: &H,
         source_ip: IpAddr,
     ) -> Result<UserId, AuthError> {
-        self.check_refused(AuthFailureScope::Ip(source_ip)).await?;
+        self.check_refused(AuthFailureScope::Ip(IpBucket::of(source_ip)))
+            .await?;
         if self.master.is_none() {
             tracing::warn!(event = "bootstrap_refused", reason = "no_master_key");
             return Err(AuthError::Forbidden);

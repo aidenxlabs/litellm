@@ -10,8 +10,9 @@ use litellm_infra_redis::{
     KeySpace, RedisClient, RedisConfig, RedisMode, RedisOriginals, RedisSandboxCache,
 };
 use litellm_ports::compression::{OriginalsError, OriginalsStore};
-use litellm_ports::sandbox::{SandboxCache, SandboxCachePolicy};
+use litellm_ports::sandbox::{SandboxCache, SandboxCacheError, SandboxCachePolicy};
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use ulid::Ulid;
 
@@ -71,7 +72,7 @@ async fn sandbox_identity_cap_is_10_and_cache_ttl_is_15_minutes() {
             .acquire("key-1", &format!("s-{session}"), id, POLICY)
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await; // scenario sleep: spaces the last-use stamps so the least recently used session is unambiguous
     }
     let fresh = Ulid::new();
     assert_eq!(
@@ -116,7 +117,21 @@ async fn an_unused_sandbox_expires_with_its_lifetime() {
     };
     let first = Ulid::new();
     cache.acquire("key-1", "s-1", first, short).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t_ref = &t;
+    wait::until(
+        "the 100 ms sandbox keys to expire",
+        Duration::from_secs(5),
+        move || async move {
+            let mut conn = t_ref.connection().await.unwrap();
+            let keys: Vec<String> = redis::cmd("KEYS")
+                .arg(format!("{}sbx:*", t_ref.prefix()))
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            keys.is_empty()
+        },
+    )
+    .await;
     let second = Ulid::new();
     assert_eq!(
         cache.acquire("key-1", "s-1", second, short).await.unwrap(),
@@ -140,7 +155,10 @@ async fn an_unreachable_redis_is_unavailable_not_a_panic() {
         RedisClient::connect_lazy(cfg),
         KeySpace::new("lgwtest:sbx_down:"),
     );
-    assert!(down.acquire("k", "s", Ulid::new(), POLICY).await.is_err());
+    assert_eq!(
+        down.acquire("k", "s", Ulid::new(), POLICY).await,
+        Err(SandboxCacheError::Unavailable)
+    );
 }
 
 fn team() -> TeamId {
@@ -169,7 +187,18 @@ async fn originals_are_stored_per_team_and_expire() {
         .put(mine, "01J0SHORT", b"x", Duration::from_millis(50))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let store_ref = &store;
+    wait::until(
+        "the 50 ms original to expire",
+        Duration::from_secs(5),
+        move || async move {
+            store_ref
+                .get(mine, "01J0SHORT")
+                .await
+                .is_ok_and(|stored| stored.is_none())
+        },
+    )
+    .await;
     assert_eq!(store.get(mine, "01J0SHORT").await.unwrap(), None);
 }
 

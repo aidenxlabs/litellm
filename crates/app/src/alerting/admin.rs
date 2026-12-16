@@ -25,7 +25,8 @@ use litellm_domain::integrations::binding::inline_secret_path;
 use litellm_domain::license::feature::FeatureId;
 use litellm_ports::alerting::{
     AlertAdminExtraRepo, AlertAdminRepo, AlertFilter, AlertRepo, ChannelKind, ChannelRow,
-    DetectorSetting, EmailEventRow, HistoryRow, RenderedAlert, StoredRoute, StoredSilence,
+    DetectorSetting, EmailEventRow, HistoryRow, RenderedAlert, SilenceRow, StoredRoute,
+    StoredSilence,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::clock::IdGen;
@@ -37,6 +38,7 @@ use ulid::Ulid;
 
 use super::email_events::channel_feature;
 use crate::admin::tenancy::audit_entry;
+use crate::admin::visible_keyset;
 use crate::license::{RuntimeDecision, RuntimeGate};
 use crate::platform::admin_reach;
 
@@ -59,6 +61,7 @@ pub enum InvalidReason {
     EmailEvent,
     Template,
     Limit,
+    WebhookCredential,
 }
 
 impl InvalidReason {
@@ -77,6 +80,7 @@ impl InvalidReason {
             InvalidReason::EmailEvent => "unknown_email_event",
             InvalidReason::Template => "invalid_template",
             InvalidReason::Limit => "invalid_limit",
+            InvalidReason::WebhookCredential => "webhook_url_credential_required",
         }
     }
 }
@@ -102,6 +106,28 @@ pub enum AlertAdminError {
 
 fn invalid(field: &'static str, reason: InvalidReason) -> AlertAdminError {
     AlertAdminError::Invalid { field, reason }
+}
+
+/// A Slack or Teams channel keeps its incoming webhook URL only in the `webhook_url` credential it
+/// references (ruling 147, security re-audit C1-1; design §8.22.3 `credential_ref`): its config
+/// is empty, so no view or audit row ever holds the URL path, and a credential is required. The
+/// credential's kind, owner and origin are checked each time the channel is opened (a test send
+/// shows a bad one at once).
+fn check_webhook_channel(
+    kind: ChannelKind,
+    config: &Value,
+    credential: Option<CredentialId>,
+) -> Result<(), AlertAdminError> {
+    if !matches!(kind, ChannelKind::Slack | ChannelKind::Teams) {
+        return Ok(());
+    }
+    if config.as_object().is_none_or(|map| !map.is_empty()) {
+        return Err(invalid("config", InvalidReason::Config));
+    }
+    if credential.is_none() {
+        return Err(invalid("credential_id", InvalidReason::WebhookCredential));
+    }
+    Ok(())
 }
 
 fn store_failure(error: RepoError) -> AlertAdminError {
@@ -173,7 +199,7 @@ fn org_target(org: Option<OrgId>) -> Target {
     }
 }
 
-fn scope_org(scope: &RouteScope) -> Option<OrgId> {
+pub(super) fn scope_org(scope: &RouteScope) -> Option<OrgId> {
     match scope {
         RouteScope::Global => None,
         RouteScope::Org(org) | RouteScope::Team { org, .. } => Some(*org),
@@ -273,6 +299,7 @@ impl AlertAdmin {
             return Err(invalid("kind", InvalidReason::SmtpNeedsPlatform));
         }
         self.check_channel_config(new.kind, &new.config, new.owner_org)?;
+        check_webhook_channel(new.kind, &new.config, new.credential)?;
         let row = ChannelRow {
             id: ChannelId::new(self.ids.ulid()),
             kind: new.kind,
@@ -433,28 +460,53 @@ impl AlertAdmin {
         Ok(stored)
     }
 
-    pub async fn silences(&self, actor: &Actor) -> Result<Vec<StoredSilence>, AlertAdminError> {
+    /// A keyset page of the silences the actor reads (ruling 144 C1): at most `limit` (default 50,
+    /// at most 200, refused outside 1 to 200) with an id above `after`, in id order, and the
+    /// cursor of the next page when one follows.
+    pub async fn silences(
+        &self,
+        actor: &Actor,
+        after: Option<Ulid>,
+        limit: Option<u32>,
+    ) -> Result<(Vec<StoredSilence>, Option<Ulid>), AlertAdminError> {
+        let limit = list_limit(limit)?;
         let Some(reach) = alerts_reach(actor) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
-        Ok(self
-            .repo
-            .stored_silences(&reach)
-            .await
-            .map_err(store_failure)?
-            .into_iter()
-            .filter(|stored| readable(actor, scope_org(&stored.silence.scope)).is_ok())
-            .collect())
+        let (repo, reach) = (&self.repo, &reach);
+        let mut rows = visible_keyset(
+            after,
+            limit + 1,
+            |row: &SilenceRow| row.id,
+            move |after, want| repo.stored_silences(reach, after, want),
+            move |rows: Vec<SilenceRow>| {
+                std::future::ready(Ok::<_, RepoError>(
+                    rows.into_iter()
+                        .filter_map(|row| row.stored)
+                        .filter(|stored| readable(actor, scope_org(&stored.silence.scope)).is_ok())
+                        .collect(),
+                ))
+            },
+        )
+        .await
+        .map_err(store_failure)?;
+        let page = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = rows.len() > page;
+        rows.truncate(page);
+        let next = if more {
+            rows.last().map(|s| s.id)
+        } else {
+            None
+        };
+        Ok((rows, next))
     }
 
     pub async fn delete_silence(&self, actor: &Actor, id: Ulid) -> Result<(), AlertAdminError> {
         let stored = self
             .repo
-            .stored_silences(&AdminReach::All)
+            .stored_silence(id)
             .await
             .map_err(store_failure)?
-            .into_iter()
-            .find(|stored| stored.id == id)
             .ok_or(AlertAdminError::NotFound)?;
         manageable(actor, scope_org(&stored.silence.scope))?;
         self.repo
@@ -468,9 +520,19 @@ const TEST_BUCKET: TokenBucket = TokenBucket {
     capacity: 3,
     refill_per_s: 1.0 / 30.0,
 };
-const HISTORY_DEFAULT: u32 = 50;
-const HISTORY_MAX: u32 = 200;
+const LIST_DEFAULT: u32 = 50;
+const LIST_MAX: u32 = 200;
 const TEMPLATE_MAX_CHARS: usize = 64;
+
+/// The `limit` of the alert history and the silence list: absent is the default, outside 1 to
+/// the maximum is refused, never clamped.
+fn list_limit(limit: Option<u32>) -> Result<u32, AlertAdminError> {
+    match limit {
+        None => Ok(LIST_DEFAULT),
+        Some(limit) if (1..=LIST_MAX).contains(&limit) => Ok(limit),
+        Some(_) => Err(invalid("limit", InvalidReason::Limit)),
+    }
+}
 const EVENTS: [&str; 4] = [
     super::email_events::USER_INVITED,
     super::email_events::KEY_CREATED,
@@ -609,6 +671,7 @@ impl AlertAdmin {
             row.active = active;
         }
         self.check_channel_config(row.kind, &row.config, row.owner_org)?;
+        check_webhook_channel(row.kind, &row.config, row.credential)?;
         self.extra
             .update_channel(&self.audit(actor), &row)
             .await
@@ -672,7 +735,10 @@ impl AlertAdmin {
         };
         let result = match self.tester.send_test(&row, &msg).await {
             Ok(()) => TestResult::Delivered,
-            Err(_) => TestResult::Failed,
+            Err(error) => {
+                tracing::warn!(event = "alert_channel_test_failed", %error);
+                TestResult::Failed
+            }
         };
         self.extra
             .audit_channel_test(&audit, &row, result.code())
@@ -690,11 +756,7 @@ impl AlertAdmin {
         limit: Option<u32>,
     ) -> Result<Vec<HistoryRow>, AlertAdminError> {
         let reach = alerts_reach(actor).ok_or(AlertAdminError::Forbidden)?;
-        let limit = match limit {
-            None => HISTORY_DEFAULT,
-            Some(limit) if (1..=HISTORY_MAX).contains(&limit) => limit,
-            Some(_) => return Err(invalid("limit", InvalidReason::Limit)),
-        };
+        let limit = list_limit(limit)?;
         self.extra
             .history(&reach, limit)
             .await

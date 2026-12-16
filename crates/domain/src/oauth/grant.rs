@@ -12,21 +12,25 @@ pub const MANUAL_CODE_TTL: Duration = Duration::from_secs(300);
 pub enum GrantKind {
     Mcp,
     Cli,
+    /// A native client's grant for the proxy API (the gateway's own base URL as the RFC 8707
+    /// resource, ruling 262): its access credential is an `oauth_session` key, never a token.
+    ProxyApi,
 }
 
-persisted_names!(GrantKind, name, { Mcp => "mcp", Cli => "cli" });
+persisted_names!(GrantKind, name, { Mcp => "mcp", Cli => "cli", ProxyApi => "proxy_api" });
 
 pub fn access_ttl(kind: GrantKind) -> Duration {
     match kind {
         GrantKind::Mcp => Duration::from_secs(3_600),
-        GrantKind::Cli => Duration::from_secs(15 * 60),
+        // A proxy API grant signs no access token; its key lives `[keys] cli_login_ttl`.
+        GrantKind::Cli | GrantKind::ProxyApi => Duration::from_secs(15 * 60),
     }
 }
 
 pub fn refresh_ttl(kind: GrantKind) -> Duration {
     match kind {
         GrantKind::Mcp => Duration::from_secs(14 * 86_400),
-        GrantKind::Cli => Duration::from_secs(30 * 86_400),
+        GrantKind::Cli | GrantKind::ProxyApi => Duration::from_secs(30 * 86_400),
     }
 }
 

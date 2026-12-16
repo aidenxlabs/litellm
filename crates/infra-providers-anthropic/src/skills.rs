@@ -31,6 +31,13 @@ const FILE_FIELDS: [&str; 2] = ["files[]", "files"];
 const UPLOAD_FIELD: &str = "files[]";
 const COLLECTION: &str = "skills";
 pub(crate) const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// Statuses of the Skills API not billed before the commit point (user ruling 260, 2026-12-12).
+/// Source read 2026-12-12: https://platform.claude.com/docs/en/api/errors "400 -
+/// invalid_request_error : There’s an issue with the format or content of your request."; "401 -
+/// authentication_error : There’s an issue with your credential"; "403 - permission_error : Your
+/// API key does not have permission to use the specified resource."; "404 - not_found_error : The
+/// requested resource was not found."; "429 - rate_limit_error : Your organization has hit a rate
+/// limit".
 const PROVEN_ZERO: [u16; 5] = [400, 401, 403, 404, 429];
 
 #[derive(Clone)]

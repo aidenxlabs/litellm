@@ -10,7 +10,9 @@ use litellm_api_http::admin::extract::AdminAuthority;
 use litellm_api_http::admin::{passthrough, plugins, provider_specs};
 use litellm_api_http::session::PublicEdge;
 use litellm_app::UlidGen;
-use litellm_app::admin::passthrough::{HttpMethod, PassthroughAdmin, TargetCheck};
+use litellm_app::admin::passthrough::{
+    EndpointBodyLimits, HttpMethod, PassthroughAdmin, TargetCheck,
+};
 use litellm_app::admin::plugins::PluginsAdmin;
 use litellm_app::admin::provider_specs::ProviderSpecsAdmin;
 use litellm_app::passthrough::{Audience, Hit, PassthroughConfigService, RouteTable};
@@ -21,7 +23,6 @@ use litellm_infra_http::UrlPolicy;
 use litellm_infra_postgres::admin_passthrough::PgPassthroughAdminRepo;
 use litellm_infra_postgres::admin_plugins::PgPluginAdminRepo;
 use litellm_infra_postgres::catalog::PgCatalogStore;
-use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::passthrough::PgPassthroughRepo;
 use litellm_infra_postgres::spec_attestations::PgSpecAttestationRepo;
@@ -44,6 +45,13 @@ fn builtin() -> Vec<PassthroughRoute> {
         .collect()
 }
 
+/// The design defaults: the 32 MiB passthrough route of the upload table and the 256 MiB ceiling.
+const BODY_LIMITS: EndpointBodyLimits = EndpointBodyLimits {
+    route_default: 32 * MIB,
+    ceiling: 256 * MIB,
+};
+const MIB: u64 = 1024 * 1024;
+
 fn public_only() -> TargetCheck {
     Arc::new(|url| UrlPolicy::public_only().check_url(url).is_ok())
 }
@@ -52,11 +60,11 @@ fn public_only() -> TargetCheck {
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
     let endpoints = Arc::new(PassthroughAdmin::new(
         PgPassthroughAdminRepo::new(&base.pools),
-        PgIdempotencyRepo::new(&base.pools),
         UlidGen,
         builtin(),
         public_only(),
         public_only(),
+        BODY_LIMITS,
     ));
     let specs = Arc::new(ProviderSpecsAdmin::new(
         CatalogActiveSpecs::new(PgCatalogStore::new(&base.pools, Arc::new(UlidGen))),
@@ -64,7 +72,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
     ));
     let instances = Arc::new(PluginsAdmin::new(
         PgPluginAdminRepo::new(&base.pools),
-        PgIdempotencyRepo::new(&base.pools),
         UlidGen,
     ));
     passthrough::router(auth.clone(), endpoints, edge.clone())
@@ -521,6 +528,47 @@ async fn endpoint_create_is_idempotent() {
     .await
     .unwrap();
     assert_eq!(count, 1);
+}
+
+/// The claim rides in the create's transaction (design §8.11, ruling 145 C2): a create whose write
+/// fails after the claim leaves no record, so the same request under the same key runs again
+/// instead of answering "in progress" for a day.
+#[tokio::test]
+async fn endpoint_create_that_fails_after_the_claim_leaves_no_claimed_key() {
+    let rig = AdminRig::new("pt_idem_rollback").await;
+    let admin = platform(&rig).await;
+    let body = endpoint(None, "/vendor/taken", UPSTREAM);
+    let (status, holder) = post(&rig, &admin, "/admin/v1/passthrough-endpoints", "h1", &body).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, refused) =
+        post(&rig, &admin, "/admin/v1/passthrough-endpoints", "h2", &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(field_path(&refused), "path");
+    let claimed =
+        sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM idempotency_keys WHERE key = 'h2'"#)
+            .fetch_one(&rig.base.pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, 0, "a rolled-back create keeps no record");
+    let uri = format!(
+        "/admin/v1/passthrough-endpoints/{}",
+        holder["id"].as_str().unwrap()
+    );
+    assert_eq!(delete(&rig, &admin, &uri).await, StatusCode::NO_CONTENT);
+    let (status, created) =
+        post(&rig, &admin, "/admin/v1/passthrough-endpoints", "h2", &body).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, replay) = post(&rig, &admin, "/admin/v1/passthrough-endpoints", "h2", &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["id"], created["id"]);
+    let live = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM passthrough_endpoints
+            WHERE path = '/vendor/taken' AND deleted_at IS NULL"#
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 1);
 }
 
 #[tokio::test]
@@ -1225,4 +1273,74 @@ async fn endpoint_without_cost_per_request_is_refused_and_an_explicit_zero_is_fr
     open["cost_per_request"] = json!("0");
     let (status, _) = post(&rig, &admin, uri, "p5", &open).await;
     assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn org_admin_cannot_raise_body_limit_above_route_default() {
+    let rig = AdminRig::new("pt_body_limit").await;
+    let admin = platform(&rig).await;
+    let oa = org_admin(&rig).await;
+    let org = rig.base.org;
+    let with_limit = |path: &str, bytes: u64| {
+        let mut body = endpoint(Some(org), path, UPSTREAM);
+        body["body_limit_bytes"] = json!(bytes);
+        body
+    };
+    let uri = "/admin/v1/passthrough-endpoints";
+
+    // At or below the route default an organization administrator sets the limit.
+    let (status, at_default) = post(&rig, &oa, uri, "b1", &with_limit("/acme/at", 32 * MIB)).await;
+    assert_eq!(status, StatusCode::CREATED, "{at_default}");
+    assert_eq!(at_default["body_limit_bytes"], 32 * MIB);
+
+    // Above it the organization administrator is refused; nothing is stored.
+    let (status, denied) = post(&rig, &oa, uri, "b2", &with_limit("/acme/up", 32 * MIB + 1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(code(&denied), "forbidden");
+    let (status, _) = post(&rig, &oa, uri, "b2", &with_limit("/acme/up", 32 * MIB + 1)).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a refused create claims no key"
+    );
+
+    // A platform administrator raises it up to the ceiling, never past it, and never to zero.
+    let (status, raised) = post(&rig, &admin, uri, "b3", &with_limit("/acme/big", 256 * MIB)).await;
+    assert_eq!(status, StatusCode::CREATED, "{raised}");
+    for (key, bytes) in [("b4", 256 * MIB + 1), ("b5", 0)] {
+        let (status, body) = post(&rig, &admin, uri, key, &with_limit("/acme/huge", bytes)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bytes}: {body}");
+        assert_eq!(field_path(&body), "body_limit_bytes", "{bytes}");
+    }
+
+    // On an endpoint a platform administrator raised, the organization administrator may change
+    // other fields, but not raise the limit further.
+    let raised_uri = format!("{uri}/{}", raised["id"].as_str().unwrap());
+    let (status, body) = patch(
+        &rig,
+        &oa,
+        &raised_uri,
+        Some("\"1\""),
+        &json!({"allow_streaming": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = patch(
+        &rig,
+        &oa,
+        &raised_uri,
+        Some("\"2\""),
+        &json!({"body_limit_bytes": 128 * MIB}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = patch(
+        &rig,
+        &oa,
+        &raised_uri,
+        Some("\"2\""),
+        &json!({"body_limit_bytes": 16 * MIB}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "lowering stays open: {body}");
 }

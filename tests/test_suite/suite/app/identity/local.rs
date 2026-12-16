@@ -25,7 +25,7 @@ use litellm_infra_postgres::identity::PgIdentityRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_redis::{KeySpace, RedisFlowStore, RedisLoginThrottle, RedisSessionStore};
-use litellm_ports::identity::{IdentityRepo, LoginRepo, PasswordHasher};
+use litellm_ports::identity::{IdentityRepo, IdpError, LoginRepo, PasswordCheck, PasswordHasher};
 use litellm_ports::sessions::{SessionHash, SessionRecord, SessionStore, SessionStoreError};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
 use litellm_test_suite::redis::TestRedis;
@@ -38,7 +38,7 @@ use super::faults::{FlakyLogin, LoginSwitches};
 use crate::app::auth::start;
 use crate::app::keys::{Fx, TestClock, fixture};
 use crate::infra_redis::limiter::connect;
-use crate::support::{LogBuf, bounded};
+use crate::support::{LogBuf, bounded, capture_logs};
 
 const PASSWORD: &str = "correct horse battery staple";
 const WRONG: &str = "wrong-password-0123456789";
@@ -82,6 +82,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -925,7 +926,7 @@ async fn hibp_rejects_breached_password() {
     bounded(async {
         let Some(_) = litellm_test_suite::live::require(
             "app::identity::local::hibp_rejects_breached_password",
-            &["LITELLM_TEST_NETWORK"],
+            &[litellm_test_suite::live::NETWORK],
         )
         .unwrap() else {
             return;
@@ -936,6 +937,7 @@ async fn hibp_rejects_breached_password() {
             s.password_policy = PasswordPolicy {
                 min_len: 8,
                 hibp: true,
+                ..PasswordPolicy::default()
             }
         })
         .await;
@@ -1405,6 +1407,501 @@ async fn a_session_subject_read_failure_is_unavailable_and_keeps_the_session() {
                 .await
                 .is_ok(),
             "the session survived the outage"
+        );
+    })
+    .await;
+}
+
+/// A breach corpus that knows `password` and cannot be reached for [`LOOKUP_DOWN`].
+struct ScriptedBreaches;
+
+const LOOKUP_DOWN: &str = "a passphrase the corpus cannot answer for";
+
+impl litellm_ports::identity::BreachedPasswords for ScriptedBreaches {
+    async fn is_breached(
+        &self,
+        pw: &SecretValue,
+    ) -> Result<bool, litellm_ports::identity::IdpError> {
+        match pw.expose() {
+            "password" => Ok(true),
+            LOOKUP_DOWN => Err(litellm_ports::identity::IdpError::Unavailable),
+            _ => Ok(false),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ThrottleSwitches {
+    check_down: AtomicBool,
+    failure_down: AtomicBool,
+    success_down: AtomicBool,
+    /// Every counted failure reports the cross-source alert.
+    slow_alert: AtomicBool,
+    failures: std::sync::atomic::AtomicU32,
+}
+
+impl ThrottleSwitches {
+    fn failures(&self) -> u32 {
+        self.failures.load(Ordering::SeqCst)
+    }
+}
+
+/// The Redis login throttle with calls that fail on demand.
+struct FlakyThrottle {
+    inner: RedisLoginThrottle,
+    switches: Arc<ThrottleSwitches>,
+}
+
+impl FlakyThrottle {
+    async fn over(rig: &Rig, switches: &Arc<ThrottleSwitches>) -> FlakyThrottle {
+        FlakyThrottle {
+            inner: RedisLoginThrottle::new(
+                connect(&rig.redis).await,
+                KeySpace::new(rig.redis.prefix()),
+            ),
+            switches: Arc::clone(switches),
+        }
+    }
+}
+
+impl litellm_ports::sessions::LoginThrottle for FlakyThrottle {
+    async fn check(
+        &self,
+        src: &litellm_domain::identity::throttle::ThrottleSource,
+        username: &str,
+    ) -> Result<litellm_ports::sessions::ThrottleState, SessionStoreError> {
+        if self.switches.check_down.load(Ordering::SeqCst) {
+            return Err(SessionStoreError::Unavailable);
+        }
+        self.inner.check(src, username).await
+    }
+
+    async fn record_failure(
+        &self,
+        src: &litellm_domain::identity::throttle::ThrottleSource,
+        username: &str,
+        p: &litellm_domain::identity::throttle::ThrottleParams,
+    ) -> Result<litellm_ports::sessions::FailureOutcome, SessionStoreError> {
+        self.switches.failures.fetch_add(1, Ordering::SeqCst);
+        if self.switches.failure_down.load(Ordering::SeqCst) {
+            return Err(SessionStoreError::Unavailable);
+        }
+        let outcome = self.inner.record_failure(src, username, p).await?;
+        Ok(litellm_ports::sessions::FailureOutcome {
+            slow_alert: outcome.slow_alert || self.switches.slow_alert.load(Ordering::SeqCst),
+            ..outcome
+        })
+    }
+
+    async fn record_success(
+        &self,
+        src: &litellm_domain::identity::throttle::ThrottleSource,
+        username: &str,
+    ) -> Result<(), SessionStoreError> {
+        if self.switches.success_down.load(Ordering::SeqCst) {
+            return Err(SessionStoreError::Unavailable);
+        }
+        self.inner.record_success(src, username).await
+    }
+}
+
+/// A local login whose login repository and throttle fail on demand, with a scripted corpus.
+async fn flaky_login(
+    rig: &Rig,
+    logins: &Arc<LoginSwitches>,
+    throttle: &Arc<ThrottleSwitches>,
+) -> LocalLogin<
+    FlakyLogin<PgLoginRepo>,
+    Argon2Hasher,
+    ScriptedBreaches,
+    FlakyThrottle,
+    RedisFlowStore,
+    RedisSessionStore,
+    TestClock,
+    PgIdentityRepo,
+    UlidGen,
+> {
+    let client = connect(&rig.redis).await;
+    let keys = || KeySpace::new(rig.redis.prefix());
+    let sessions = Sessions::new(
+        Arc::new(FlakyLogin::new(rig.logins.clone(), Arc::clone(logins))),
+        RedisSessionStore::new(client.clone(), keys()),
+        rig.directory.clone(),
+        rig.fx.clock.clone(),
+        Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(
+            &rig.fx.h.pools,
+        )),
+    );
+    LocalLogin::new(
+        Argon2Hasher::new(),
+        ScriptedBreaches,
+        FlakyThrottle::over(rig, throttle).await,
+        RedisFlowStore::new(client, keys()),
+        Arc::new(sessions),
+        UlidGen,
+    )
+}
+
+#[tokio::test]
+async fn a_login_store_or_throttle_outage_is_unavailable_and_a_lost_bookkeeping_write_is_not() {
+    bounded(async {
+        let rig = Rig::new("local_login_outages").await;
+        let user = rig.user("olga@example.test", None, PASSWORD).await;
+        let logins = Arc::new(LoginSwitches::default());
+        let throttle = Arc::new(ThrottleSwitches::default());
+        let login = flaky_login(&rig, &logins, &throttle).await;
+        let from = here();
+        let (login, from) = (&login, &from);
+        let attempt = move |password: &'static str| {
+            login.login("olga@example.test", secret(password), from, false)
+        };
+
+        LoginSwitches::set(&throttle.check_down, true);
+        assert_eq!(attempt(PASSWORD).await.err(), Some(LoginError::Unavailable));
+        LoginSwitches::set(&throttle.check_down, false);
+
+        LoginSwitches::set(&logins.local_credentials, true);
+        assert_eq!(attempt(PASSWORD).await.err(), Some(LoginError::Unavailable));
+        LoginSwitches::set(&logins.local_credentials, false);
+
+        LoginSwitches::set(&throttle.failure_down, true);
+        assert_eq!(
+            attempt(WRONG).await.err(),
+            Some(LoginError::Unavailable),
+            "a failure that cannot be counted is never answered as a wrong password"
+        );
+        LoginSwitches::set(&throttle.failure_down, false);
+
+        LoginSwitches::set(&throttle.slow_alert, true);
+        assert_eq!(
+            attempt(WRONG).await.err(),
+            Some(LoginError::InvalidCredentials)
+        );
+        LoginSwitches::set(&throttle.slow_alert, false);
+        assert_eq!(throttle.failures(), 2);
+
+        // Clearing the failure counters is bookkeeping: the login still succeeds.
+        LoginSwitches::set(&throttle.success_down, true);
+        let session = issued(attempt(PASSWORD).await);
+        assert!(rig.authenticate(&session).await.is_ok());
+        LoginSwitches::set(&throttle.success_down, false);
+
+        // A weaker hash whose upgrade cannot be stored still logs in, and stays as it was.
+        let weaker = weak_phc(PASSWORD);
+        sqlx::query!(
+            "UPDATE users SET password_hash = $2 WHERE id = $1",
+            to_uuid(user.ulid()),
+            weaker
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        LoginSwitches::set(&logins.upgrade_password_hash, true);
+        issued(attempt(PASSWORD).await);
+        assert_eq!(rig.stored_hash(user).await, Some(weaker));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_password_change_is_unavailable_on_an_outage_and_refuses_a_breached_password() {
+    bounded(async {
+        let rig = Rig::new("local_change_outages").await;
+        let user = rig.user("pavel@example.test", None, PASSWORD).await;
+        rig.settings(|s| {
+            s.password_policy = PasswordPolicy {
+                min_len: 8,
+                hibp: true,
+                ..PasswordPolicy::default()
+            }
+        })
+        .await;
+        let actor = rig
+            .post(&rig.session("pavel@example.test", PASSWORD).await)
+            .await
+            .unwrap();
+        let logins = Arc::new(LoginSwitches::default());
+        let throttle = Arc::new(ThrottleSwitches::default());
+        let login = flaky_login(&rig, &logins, &throttle).await;
+        let from = here();
+        let (login, actor, from) = (&login, &actor, &from);
+        let change = move |new: &'static str| {
+            login.change_password(actor, secret(PASSWORD), secret(new), from)
+        };
+        let unbreached = "an unbreached passphrase";
+
+        LoginSwitches::set(&logins.password_hash, true);
+        assert_eq!(
+            change(unbreached).await.err(),
+            Some(LoginError::Unavailable)
+        );
+        LoginSwitches::set(&logins.password_hash, false);
+
+        assert_eq!(change("password").await.err(), Some(LoginError::Breached));
+
+        LoginSwitches::set(&logins.set_password, true);
+        assert_eq!(
+            change(unbreached).await.err(),
+            Some(LoginError::Unavailable)
+        );
+        LoginSwitches::set(&logins.set_password, false);
+        let epoch = rig.epoch(user).await;
+
+        // A corpus that cannot answer accepts the password, and a lost counter reset is logged.
+        LoginSwitches::set(&throttle.success_down, true);
+        let reissued = change(LOOKUP_DOWN).await.unwrap();
+        assert_eq!(rig.epoch(user).await, epoch + 1);
+        assert!(rig.authenticate(&reissued).await.is_ok());
+        assert!(
+            rig.attempt("pavel@example.test", LOOKUP_DOWN, &here())
+                .await
+                .is_ok()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_throttle_that_cannot_count_still_refuses_an_address_outside_the_allowlist() {
+    bounded(async {
+        let rig = Rig::new("local_allowlist_uncounted").await;
+        rig.user("quinn@example.test", None, PASSWORD).await;
+        let logins = Arc::new(LoginSwitches::default());
+        let throttle = Arc::new(ThrottleSwitches::default());
+        let login = flaky_login(&rig, &logins, &throttle).await;
+        rig.settings(|s| s.login_ip_allowlist = Some(vec!["198.51.100.0/24".parse().unwrap()]))
+            .await;
+        LoginSwitches::set(&throttle.failure_down, true);
+        assert_eq!(
+            login
+                .login("quinn@example.test", secret(PASSWORD), &here(), false)
+                .await
+                .err(),
+            Some(LoginError::IpNotAllowed)
+        );
+        assert_eq!(throttle.failures(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_configured_failure_gate_fails_closed_and_logs_what_it_cannot_count() {
+    use litellm_app::identity::local::{Blocked, ConfiguredThrottle, FailureGate};
+    bounded(async {
+        let rig = Rig::new("local_failure_gate").await;
+        let switches = Arc::new(ThrottleSwitches::default());
+        let gate = ConfiguredThrottle::new(
+            FlakyThrottle::over(&rig, &switches).await,
+            rig.directory.clone(),
+        );
+        assert_eq!(gate.admit(&here(), "scim").await, Ok(()));
+        LoginSwitches::set(&switches.check_down, true);
+        assert_eq!(
+            gate.admit(&here(), "scim").await,
+            Err(Blocked::Unavailable),
+            "a throttle that cannot answer refuses the source"
+        );
+        LoginSwitches::set(&switches.check_down, false);
+
+        LoginSwitches::set(&switches.failure_down, true);
+        gate.count_failure(&here(), "scim").await;
+        LoginSwitches::set(&switches.failure_down, false);
+        LoginSwitches::set(&switches.slow_alert, true);
+        gate.count_failure(&here(), "scim").await;
+        assert_eq!(switches.failures(), 2);
+        assert_eq!(
+            gate.admit(&here(), "scim").await,
+            Ok(()),
+            "one counted failure does not ban the source"
+        );
+    })
+    .await;
+}
+
+/// Verifies like Argon2 but cannot produce a new hash.
+struct HashingDown(Argon2Hasher);
+
+impl PasswordHasher for HashingDown {
+    async fn hash(&self, _pw: &SecretValue) -> Result<String, IdpError> {
+        Err(IdpError::Unavailable)
+    }
+
+    async fn verify(&self, pw: &SecretValue, phc: &str) -> Result<PasswordCheck, IdpError> {
+        self.0.verify(pw, phc).await
+    }
+}
+
+/// Argon2, except that `user` is deleted while the new hash is computed, as when an
+/// administrator removes the account during a password change.
+struct UserDeletedWhileHashing {
+    inner: Argon2Hasher,
+    pool: sqlx::PgPool,
+    user: UserId,
+}
+
+impl PasswordHasher for UserDeletedWhileHashing {
+    async fn hash(&self, pw: &SecretValue) -> Result<String, IdpError> {
+        sqlx::query!(
+            "UPDATE users SET deleted_at = now() WHERE id = $1",
+            to_uuid(self.user.ulid())
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        self.inner.hash(pw).await
+    }
+
+    async fn verify(&self, pw: &SecretValue, phc: &str) -> Result<PasswordCheck, IdpError> {
+        self.inner.verify(pw, phc).await
+    }
+}
+
+impl Rig {
+    /// The rig's local login with `hasher` in place of Argon2, over the same sessions and Redis.
+    async fn login_hashing_with<H: PasswordHasher>(
+        &self,
+        hasher: H,
+    ) -> LocalLogin<
+        PgLoginRepo,
+        H,
+        HibpClient,
+        RedisLoginThrottle,
+        RedisFlowStore,
+        RedisSessionStore,
+        TestClock,
+        PgIdentityRepo,
+        UlidGen,
+    > {
+        let client = connect(&self.redis).await;
+        let keys = || KeySpace::new(self.redis.prefix());
+        LocalLogin::new(
+            hasher,
+            HibpClient::new(&self.http),
+            RedisLoginThrottle::new(client.clone(), keys()),
+            RedisFlowStore::new(client, keys()),
+            Arc::clone(&self.sessions),
+            UlidGen,
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_weaker_hash_whose_rehash_fails_still_logs_in_and_is_kept() {
+    bounded(async {
+        let rig = Rig::new("local_rehash_down").await;
+        let user = rig.user("rehash@example.test", None, PASSWORD).await;
+        let weaker = weak_phc(PASSWORD);
+        sqlx::query!(
+            "UPDATE users SET password_hash = $2 WHERE id = $1",
+            to_uuid(user.ulid()),
+            weaker
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        let login = rig
+            .login_hashing_with(HashingDown(Argon2Hasher::new()))
+            .await;
+
+        let session = issued(
+            login
+                .login("rehash@example.test", secret(PASSWORD), &here(), false)
+                .await,
+        );
+
+        assert!(rig.authenticate(&session).await.is_ok());
+        assert_eq!(rig.stored_hash(user).await, Some(weaker));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_password_change_of_an_account_deleted_meanwhile_is_refused() {
+    bounded(async {
+        let rig = Rig::new("local_change_deleted").await;
+        let user = rig.user("leaving@example.test", None, PASSWORD).await;
+        let actor = rig
+            .post(&rig.session("leaving@example.test", PASSWORD).await)
+            .await
+            .unwrap();
+        let before = rig.stored_hash(user).await;
+        let login = rig
+            .login_hashing_with(UserDeletedWhileHashing {
+                inner: Argon2Hasher::new(),
+                pool: rig.fx.h.pool.clone(),
+                user,
+            })
+            .await;
+
+        let changed = login
+            .change_password(
+                &actor,
+                secret(PASSWORD),
+                secret("another long passphrase 42"),
+                &here(),
+            )
+            .await;
+
+        assert_eq!(changed.err(), Some(LoginError::InvalidCredentials));
+        assert_eq!(
+            rig.stored_hash(user).await,
+            before,
+            "the password is unchanged"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_user_homed_in_an_organization_without_a_loaded_policy_cannot_log_in() {
+    bounded(async {
+        let rig = Rig::new("local_policy_unloaded").await;
+        let user = rig.user("newcomer@example.test", None, PASSWORD).await;
+        let late = rig.fx.h.org("created-after-load").await;
+        rig.home_org(user, late).await;
+
+        assert_eq!(
+            rig.attempt("newcomer@example.test", PASSWORD, &here())
+                .await
+                .err(),
+            Some(LoginError::Unavailable),
+            "an unknown policy fails closed"
+        );
+        rig.directory.reload().await.unwrap();
+        assert!(
+            rig.attempt("newcomer@example.test", PASSWORD, &here())
+                .await
+                .is_ok()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_banned_source_is_refused_and_logged_as_banned() {
+    bounded(async {
+        let rig = Rig::new("local_ban_logged").await;
+        rig.user("erin@example.test", None, PASSWORD).await;
+        let attacker = ctx([203, 0, 113, 60]);
+        for n in 1..=10 {
+            assert!(
+                rig.attempt(&format!("ghost{n}@example.test"), WRONG, &attacker)
+                    .await
+                    .is_err()
+            );
+        }
+
+        let (logs, _guard) = capture_logs();
+        let refused = rig.attempt("erin@example.test", PASSWORD, &attacker).await;
+
+        assert!(
+            matches!(refused, Err(LoginError::Throttled { .. })),
+            "{refused:?}"
+        );
+        let text = logs.text();
+        assert!(
+            text.contains("login_refused") && text.contains("banned"),
+            "{text}"
         );
     })
     .await;

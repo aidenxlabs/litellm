@@ -67,7 +67,15 @@ fn a_cited_test_that_does_not_exist_fails_the_matrix() {
             test: "no_such_test_anywhere",
         }]);
     });
-    assert!(missing.is_err());
+    let payload = missing.unwrap_err();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert_eq!(
+        message,
+        Some("x: `no_such_test_anywhere` is no longer defined in p9_regression/mod.rs")
+    );
     assert_cited(&[Cited {
         family: "x",
         file: "p9_regression/mod.rs",

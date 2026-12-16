@@ -40,12 +40,12 @@ use super::controls::{byok, injected_fault, unsupported_policy};
 use super::fanout::Routed;
 use super::hedge::Launch;
 use super::pipeline::{
-    CallPipeline, Frozen, Observed, charge_of, context_capacity, covers_requested_output,
-    deployment_url, plugin_error,
+    CallPipeline, Frozen, Observed, Spent, charge_of, context_capacity, covers_requested_output,
+    deployment_url, plugin_aborted, plugin_error,
 };
 use super::settle::{
-    Admitted, OwnedPricing, attach_content, completed, extra_tokens, failed_item, llm_detail,
-    media_generated, settle_with_retries, tokens_of,
+    Admitted, OwnedPricing, attach_content, completed, evidence_usage, extra_tokens, failed,
+    failed_item, llm_detail, media_generated, settle_with_retries, tokens_of,
 };
 use super::stream::{LiveAttempt, StreamSuccess, UpstreamStream};
 use super::{CallEndpoint, CallResponse, ResponseBody, Terminal};
@@ -795,7 +795,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 return Err(error);
             }
         };
-        if let Err(error) = self.dispatch_attempt(f, &mut ticket, &[key], attempt).await {
+        if let Err(error) = self
+            .dispatch_attempt(f, &mut ticket, &[key], attempt, Some(&deployment))
+            .await
+        {
             svc.admission.abandon(ticket).await;
             return Err(error.into());
         }
@@ -868,10 +871,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                     self.record_plugin_settlements(f, &mut ticket, attempt);
                     self.settle_cancelled(f, target, ticket, admitted, &deployment, fallback)
                         .await;
-                    return during.map_or_else(
-                        |rejection| Err(plugin_error(rejection)),
-                        |()| Err(AppError::PluginAborted),
-                    );
+                    return Err(during.map_or_else(
+                        |rejection| plugin_error(crate::plugins::Hook::DuringCall, rejection),
+                        |()| plugin_aborted(),
+                    ));
                 }
                 self.settle_failed(f, target, ticket, admitted, &deployment, &error, fallback)
                     .await;
@@ -904,6 +907,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             row,
             captured_model: target.captured.as_deref(),
             base_url: base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -994,6 +998,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let byok = byok(&f.controls, deployment)?;
         let mut row = deployment.clone();
         row.params.unsupported_params = unsupported_policy(&f.controls, deployment);
+        let client_base = byok.as_ref().is_some_and(|b| b.base.is_some());
         let base = byok
             .as_ref()
             .and_then(|b| b.base.clone())
@@ -1022,8 +1027,15 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let mut request = E::bind_resources(&request, &f.resources, deployment.id)?;
         self.screen_unknown(&row, &base, target, &unknown, &mut request)?;
         let model = upstream_model_of(&row, target.captured.as_deref());
+        let cache_policy = group_cache_policy(&f.snapshot, &f.principal, target.group);
+        if cache_policy.is_some_and(|policy| policy.system_messages_first)
+            && SYSTEM_FIRST_PROVIDERS.contains(&row.provider.as_str())
+            && E::instruction_messages_first(&mut request)?
+        {
+            tracing::debug!(group = ?target.group, "instruction messages moved first");
+        }
         if let Some(dialect) = breakpoint_dialect(&row, &base, &model)
-            && let Some(policy) = group_cache_policy(&f.snapshot, &f.principal, target.group)
+            && let Some(policy) = cache_policy
         {
             let added = E::inject_cache_control(&mut request, policy, dialect)?;
             if added > 0 {
@@ -1047,6 +1059,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         Ok(Prepared {
             row,
             base,
+            client_base,
             credentials,
             request,
             family,
@@ -1076,6 +1089,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             row,
             captured_model: target.captured.as_deref(),
             base_url: base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -1169,6 +1183,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             row: &prepared.row,
             captured_model: target.captured.as_deref(),
             base_url: &prepared.base,
+            client_base: prepared.client_base,
             provider_params: &prepared.row.params.provider,
             flags: f
                 .snapshot
@@ -1274,9 +1289,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             let pricing =
                 self.pricing(f, admitted.event_at, deployment, target.captured.as_deref());
             let proven_zero = self.proven_zero(deployment, target.captured.as_deref());
-            let mut item = failed_item(admitted.op, error, &proven_zero, detail, &pricing.view())?;
+            let mut item = failed_item(
+                admitted.op,
+                failed(error, &proven_zero),
+                detail,
+                &pricing.view(),
+                |evidence| evidence_usage::<E>(&f.req, evidence, f.input.uncached),
+            )?;
             item.meta = self.event_meta(f, deployment, target.group, admitted, fallback);
             item.meta.error = Some(ErrorClass::Upstream(error.class));
+            Spent::add(&f.spent, item.cost.total.amount(), &Usage::default());
             settle_with_retries(
                 &*self.svc.admission,
                 self.svc.cfg.settle_retries,
@@ -1373,6 +1395,13 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             fallback,
             items,
         } = success;
+        // A call that went out whole settles an upstream that reports no count on the gateway's
+        // count of its input; each part of a split call did so already (`call_part`, ruling 203).
+        let usage = if items.is_none() {
+            E::gateway_counted(usage, f.input.uncached)
+        } else {
+            usage
+        };
         let items = match items {
             Some(items) => Ok(items),
             None => self
@@ -1676,6 +1705,8 @@ pub(super) enum Opened<E: CallEndpoint> {
 pub(super) struct Prepared<E: CallEndpoint> {
     row: DeploymentRow,
     base: url::Url,
+    /// `base` is the request's own `api_base` (BYOK), a tenant target whatever the owner.
+    client_base: bool,
     credentials: litellm_ports::provider::ResolvedCredentials,
     pub(super) request: E::Req,
     pub(super) family: String,
@@ -1687,6 +1718,9 @@ pub(super) struct Prepared<E: CallEndpoint> {
 const ANTHROPIC_PROVIDER: &str = "anthropic";
 const OPENAI_PROVIDER: &str = "openai";
 const OPENAI_API_HOST: &str = "api.openai.com";
+/// The providers whose chat requests take a group's `system_messages_first` (the old
+/// `OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS`, `litellm/constants.py:2021`).
+const SYSTEM_FIRST_PROVIDERS: [&str; 2] = [OPENAI_PROVIDER, "azure"];
 
 /// How the deployment takes prompt-cache breakpoints, `None` when the gateway places none on its
 /// requests: Anthropic's own API; OpenAI's own API for a model that takes the breakpoint (an
@@ -1715,6 +1749,7 @@ fn family_of(row: &DeploymentRow, base: &url::Url, captured: Option<&str>) -> St
         row,
         captured_model: captured,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     })
@@ -1859,6 +1894,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                         row,
                         captured_model: target.captured.as_deref(),
                         base_url: base,
+                        client_base: false,
                         provider_params: &row.params.provider,
                         flags: None,
                     })
@@ -1874,21 +1910,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         deployment: &DeploymentRow,
         captured: Option<&str>,
     ) -> std::collections::BTreeSet<u16> {
-        let (Some(ports), Some(base)) = (
-            self.svc
-                .providers
-                .get(&ProviderId(deployment.provider.clone())),
-            deployment_url(deployment),
-        ) else {
-            return std::collections::BTreeSet::new();
-        };
-        ports.provider().proven_zero_statuses(&DeploymentView {
-            row: deployment,
-            captured_model: captured,
-            base_url: &base,
-            provider_params: &deployment.params.provider,
-            flags: None,
-        })
+        super::settle::proven_zero_of(&self.svc.providers, deployment, captured)
     }
 }
 
@@ -1960,7 +1982,30 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             error: None,
             payload: None,
             agent: f.principal.agent_attribution(),
+            savings: None,
         }
+    }
+
+    /// The saving a completed call records (design §8.24.7): only for the caller's own turn a
+    /// smart router routed; a sub-call (the classifier, an offline evaluation) never has one.
+    fn turn_savings(
+        f: &Frozen<E>,
+        usage: &Usage,
+        cost: &litellm_domain::cost::apply::CostBreakdown,
+        at: jiff::Timestamp,
+    ) -> Option<litellm_domain::smart_routing::savings_baseline::Savings> {
+        if f.internal.is_some() {
+            return None;
+        }
+        let decision = f.smart.as_ref()?.decision.as_ref()?;
+        crate::router::smart::savings::settled_savings(
+            &f.snapshot,
+            f.principal.org,
+            decision,
+            usage,
+            cost,
+            at,
+        )
     }
 
     /// The settlement item of a completed call, priced under the call's frozen snapshot.
@@ -2008,6 +2053,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let mut item = settle_item_for_end(admitted.op, completed(usage), detail, &pricing.view())
             .map_err(|_| AppError::Internal("the completed call cannot be settled"))?;
         item.meta = self.event_meta(f, deployment, served, admitted, fallback);
+        item.meta.savings = Self::turn_savings(f, usage, &item.cost, admitted.event_at);
         let own_credential = matches!(byok(&f.controls, deployment), Ok(None));
         item.free_quota = own_credential
             .then(|| {

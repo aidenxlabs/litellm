@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ::xtask::gen_integrations::{DriverEntry, GUARDRAIL_MANIFEST, parse_manifest};
@@ -422,6 +423,174 @@ async fn function_semantics_at_their_edges() {
 }
 
 #[tokio::test]
+async fn standard_operators_and_builtins_follow_the_cel_specification() {
+    let cases: [(&str, &str); 12] = [
+        ("arithmetic", "1 + 2 * 3 - 4 / 2 % 3 == 5 && -(1) == 0 - 1"),
+        (
+            "comparison",
+            "1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3 && 1 != 2 && 1u == 1",
+        ),
+        ("logic", "!false && (false || true) && (true ? 1 : 2) == 1"),
+        (
+            "membership",
+            r#""b" in ["a", "b"] && "k" in {"k": 1} && !("c" in ["a", "b"])"#,
+        ),
+        ("index", r#"[1, 2][1] == 2 && {"k": "v"}["k"] == "v""#),
+        (
+            "presence",
+            r#"has(input.mcp.server) && !has(request.metadata.tier)"#,
+        ),
+        (
+            "concatenation",
+            r#""a" + "b" == "ab" && size([1] + [2]) == 2"#,
+        ),
+        (
+            "size counts code points",
+            r#"size("héllo") == 5 && "abc".size() == 3 && size(input.texts) == 1"#,
+        ),
+        (
+            "string tests",
+            r#""hello".startsWith("he") && "hello".endsWith("lo") && "hello".contains("ell")"#,
+        ),
+        (
+            "conversions",
+            r#"int("42") == 42 && uint(1) == 1u && double(1) == 1.0 && string(1) == "1""#,
+        ),
+        (
+            "exists, all and exists_one",
+            r#"input.texts.exists(t, t == "x") && input.texts.all(t, t != "") && input.texts.exists_one(t, t == "x")"#,
+        ),
+        (
+            "map and filter",
+            r#"input.texts.map(t, t + "!") == ["x!"] && input.texts.filter(t, t == "y").size() == 0"#,
+        ),
+    ];
+    for (name, condition) in cases {
+        assert!(
+            validate(decide(condition)).await.is_ok(),
+            "{name} must pass the static check"
+        );
+        let verdict = run(decide(condition), &input(&["x"])).await;
+        assert!(
+            matches!(&verdict, Ok(Verdict::Block(_))),
+            "{name}: {verdict:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_erroring_operand_is_never_absorbed_into_a_verdict() {
+    let missing = r#"request.metadata.tier == "free""#;
+    let cases = [
+        (
+            "an allow rule whose disjunction has a decided operand",
+            json!({"rules": [
+                {"when": format!("{missing} || true"), "action": "allow"},
+                {"when": "true", "action": "block"},
+            ]}),
+            ["x", "y"],
+        ),
+        (
+            "a block rule whose conjunction has a decided operand",
+            json!({"rules": [{"when": format!("{missing} && false"), "action": "block"}]}),
+            ["x", "y"],
+        ),
+        (
+            "a negated conjunction",
+            json!({"rules": [{"when": format!("!({missing} && false)"), "action": "flag"}]}),
+            ["x", "y"],
+        ),
+        (
+            "a program that allows on a disjunction",
+            program(&format!(
+                r#"{{"action": ({missing} || true) ? "allow" : "block"}}"#
+            )),
+            ["x", "y"],
+        ),
+        (
+            "exists over an element that fails before one that holds",
+            program(r#"{"action": input.texts.exists(t, int(t) > 0) ? "allow" : "block"}"#),
+            ["abc", "5"],
+        ),
+        (
+            "all over an element that fails before one that does not hold",
+            program(r#"{"action": input.texts.all(t, int(t) > 0) ? "block" : "allow"}"#),
+            ["abc", "0"],
+        ),
+    ];
+    for (name, config, texts) in cases {
+        assert!(
+            validate(config.clone()).await.is_ok(),
+            "{name} must be saved"
+        );
+        let verdict = run(config, &input(&texts)).await;
+        assert_eq!(verdict.unwrap_err(), DriverFailure::Error, "{name}");
+    }
+    let holds = run(
+        decide("input.texts.exists(t, int(t) > 0)"),
+        &input(&["5", "abc"]),
+    )
+    .await;
+    assert_block(holds, "matched");
+}
+
+#[tokio::test]
+async fn a_stored_instance_the_current_checks_refuse_fails_closed_and_is_logged() {
+    let (logs, _guard) = capture_logs();
+    let heavy = r#"{"action": input.texts.all(a, input.texts.all(b, re.match("x+", a + b))) ? "block" : "allow"}"#;
+    let stored = cfg(9, program(heavy));
+    let verdict = check_as(
+        &CelRuleDriver::new(),
+        &stored,
+        Mode::PreCall,
+        (&input(&["x"]), &RequestFacts::default()),
+    )
+    .await;
+    assert_eq!(verdict.unwrap_err(), DriverFailure::Error);
+    let text = logs.text();
+    assert!(text.contains("cel_stored_expression_refused"), "{text}");
+    assert!(text.contains(&stored.id.to_string()), "{text}");
+}
+
+#[tokio::test]
+async fn a_type_error_or_a_non_standard_overload_fails_closed() {
+    for (name, condition) in [
+        ("string against int", r#"input.texts[0] < 1"#),
+        ("no truthiness", r#"input.texts[0] && true"#),
+        (
+            "contains is a string function",
+            r#"input.texts.contains("x")"#,
+        ),
+        ("missing key", r#"request.metadata.tier == "free""#),
+        (
+            "comprehension over null",
+            "input.mcp.arguments.all(a, true)",
+        ),
+        (
+            "a false operand beside a failing one",
+            r#"!(request.metadata.tier == "free" && false)"#,
+        ),
+        (
+            "a true operand beside a failing one",
+            r#"request.metadata.tier == "free" || true"#,
+        ),
+    ] {
+        assert!(
+            validate(decide(condition)).await.is_ok(),
+            "{name} must reach the interpreter"
+        );
+        let verdict = run(decide(condition), &input(&["x"])).await;
+        assert_eq!(verdict.unwrap_err(), DriverFailure::Error, "{name}");
+    }
+    let repeated = program(r#"{"action": "allow", "action": "block"}"#);
+    assert_eq!(
+        run(repeated, &input(&["x"])).await.unwrap_err(),
+        DriverFailure::Error,
+        "a map literal that repeats a key is an error"
+    );
+}
+
+#[tokio::test]
 async fn unsupported_schema_keywords_are_refused_when_the_rule_is_saved() {
     for schema in [
         r#"{\"pattern\":\"x\"}"#,
@@ -631,7 +800,7 @@ async fn soft_deadline_counts_and_hard_deadline_discards_result() {
     let slow_soft = pool(1, 20, 5_000);
     let value = slow_soft
         .run(|| {
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(80)); // scenario sleep: an evaluation slower than the 20 ms soft deadline
             7
         })
         .await;
@@ -650,7 +819,7 @@ async fn soft_deadline_counts_and_hard_deadline_discards_result() {
     let started = Instant::now();
     let late = hard
         .run(|| {
-            std::thread::sleep(Duration::from_millis(600));
+            std::thread::sleep(Duration::from_millis(600)); // scenario sleep: an evaluation that outlives the 60 ms hard deadline
             1
         })
         .await;
@@ -664,16 +833,19 @@ async fn soft_deadline_counts_and_hard_deadline_discards_result() {
 
     let busy = pool(1, 10, 150);
     let driver = CelRuleDriver::with_pool(Arc::clone(&busy));
+    let blocker_running = Arc::new(AtomicBool::new(false));
     let blocker = {
         let busy = Arc::clone(&busy);
+        let running = Arc::clone(&blocker_running);
         tokio::spawn(async move {
-            busy.run_within(Duration::from_secs(5), || {
-                std::thread::sleep(Duration::from_millis(600))
+            busy.run_within(Duration::from_secs(5), move || {
+                running.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(600)); // scenario sleep: the blocker holds the only thread past the 150 ms hard deadline
             })
             .await
         })
     };
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    eventually(|| blocker_running.load(Ordering::Acquire)).await;
     let verdict = check_on(&driver, decide("true"), &input(&["x"])).await;
     assert_eq!(verdict.unwrap_err(), DriverFailure::Error);
     let stats = busy.stats();
@@ -687,7 +859,7 @@ async fn soft_deadline_counts_and_hard_deadline_discards_result() {
 async fn runaway_threads_are_replaced_and_pool_cap_triggers_unreachable_policy() {
     let wide = pool(2, 10, 50);
     let started = wide
-        .run(|| std::thread::sleep(Duration::from_millis(500)))
+        .run(|| std::thread::sleep(Duration::from_millis(500))) // scenario sleep: a runaway evaluation past the 50 ms hard deadline
         .await;
     assert_eq!(started, Err(PoolError::HardDeadline));
     let stats = wide.stats();
@@ -707,7 +879,7 @@ async fn runaway_threads_are_replaced_and_pool_cap_triggers_unreachable_policy()
     let driver = CelRuleDriver::with_pool(Arc::clone(&narrow));
     assert_eq!(
         narrow
-            .run(|| std::thread::sleep(Duration::from_millis(600)))
+            .run(|| std::thread::sleep(Duration::from_millis(600))) // scenario sleep: a runaway evaluation that fills the one-thread pool's cap
             .await,
         Err(PoolError::HardDeadline)
     );
@@ -741,15 +913,20 @@ async fn runaway_threads_are_replaced_and_pool_cap_triggers_unreachable_policy()
 #[tokio::test]
 async fn a_caller_that_gives_up_does_not_leak_a_running_thread() {
     let shared = pool(1, 10, 5_000);
+    let first_running = Arc::new(AtomicBool::new(false));
     let first = {
         let shared = Arc::clone(&shared);
+        let running = Arc::clone(&first_running);
         tokio::spawn(async move {
             shared
-                .run(|| std::thread::sleep(Duration::from_millis(300)))
+                .run(move || {
+                    running.store(true, Ordering::Release);
+                    std::thread::sleep(Duration::from_millis(300)); // scenario sleep: the evaluation is still running when its caller gives up
+                })
                 .await
         })
     };
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    eventually(|| first_running.load(Ordering::Acquire)).await;
     first.abort();
     eventually(|| shared.stats().runaway_threads == 1).await;
     eventually(|| shared.stats().runaway_threads == 0).await;

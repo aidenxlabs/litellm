@@ -4,11 +4,20 @@
 // window or the filter being checked. They cannot be compile-time-checked macros.
 #![allow(clippy::disallowed_methods)]
 
-use litellm_test_suite::pg::{TestDb, sqlstate};
-use sqlx::{Executor, PgPool};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use litellm_domain::admin::VisibleScope;
+use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+use litellm_infra_postgres::request_log::PgRequestLogQuery;
+use litellm_ports::request_log::{LogFilter, RequestLogQuery};
+use litellm_test_suite::pg::{TestDb, sqlstate, test_pool_sizes};
+use litellm_util::secret::SecretValue;
+use sqlx::{AssertSqlSafe, Executor, PgPool};
+use ulid::Ulid;
 
 async fn state_of(pool: &PgPool, sql: &str) -> Option<String> {
-    match pool.execute(sql).await {
+    match pool.execute(AssertSqlSafe(sql)).await {
         Ok(_) => None,
         Err(e) => Some(sqlstate(e).unwrap_or_default()),
     }
@@ -194,8 +203,22 @@ async fn sample_weight_error_message_and_user_agent_limits_hold() {
         .await
         .as_deref(),
         Some("23514"),
-        "outcome is one of the ten domain values"
+        "outcome is one of the twelve domain values"
     );
+    for outcome in ["blocked_by_guardrail", "aborted_by_plugin"] {
+        assert_eq!(
+            state_of(
+                &pool,
+                &format!(
+                    "INSERT INTO request_logs (request_id, started_at, surface, route_family, outcome) \
+                     VALUES ('r-{outcome}', now(), 'inference', 'chat', '{outcome}')"
+                )
+            )
+            .await,
+            None,
+            "a {outcome} request is recorded"
+        );
+    }
 }
 
 #[tokio::test]
@@ -257,9 +280,9 @@ async fn trace_tag_tool_and_prefix_filters_use_an_index() {
     for (predicate, label) in filters {
         let mut tx = pool.begin().await.unwrap();
         tx.execute("SET LOCAL enable_seqscan = off").await.unwrap();
-        let plan = sqlx::query_scalar::<_, String>(&format!(
+        let plan = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
             "EXPLAIN SELECT request_id FROM request_logs WHERE {predicate}"
-        ))
+        )))
         .fetch_all(&mut *tx)
         .await
         .unwrap()
@@ -315,7 +338,7 @@ async fn plan_of(pool: &PgPool, from: &str, to: &str, filter: &str) -> String {
         "EXPLAIN (COSTS OFF) SELECT request_id FROM request_logs \
           WHERE started_at >= '{from} 00:00:00+00'::timestamptz AND started_at < '{to} 00:00:00+00'::timestamptz{filter}"
     );
-    sqlx::query_scalar::<_, String>(&sql)
+    sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
         .unwrap()
@@ -375,4 +398,175 @@ async fn a_day_window_and_a_single_request_lookup_touch_only_the_partitions_of_t
         !around.contains(&format!("request_logs_p{after_name}")),
         "{around}"
     );
+}
+
+/// A database with the daily request log partitions of today and the six days after it, read
+/// through `PgRequestLogQuery` on pools whose analytics pool holds one connection.
+struct PartitionedReader {
+    _db: TestDb,
+    pool: PgPool,
+    pools: PgPools,
+    /// The UTC midnight that starts today's partition, as the database sees it.
+    midnight: i64,
+}
+
+impl PartitionedReader {
+    async fn open(case: &str) -> PartitionedReader {
+        let db = TestDb::fresh(case).unwrap();
+        let pool = db.pool().await.unwrap();
+        sqlx::query("SELECT litellm_ensure_partitions('request_logs'::regclass, 'day', 6)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let midnight = sqlx::query_scalar::<_, i64>(
+            "SELECT extract(epoch FROM date_trunc('day', now(), 'UTC'))::bigint",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let pools = PgPools::connect(&PoolsConfig {
+            url: SecretValue::new(db.url()),
+            read_replica_url: None,
+            sizes: test_pool_sizes(),
+            acquire_timeout: Duration::from_secs(5),
+            analytics_statement_timeout: Duration::from_secs(30),
+            admission_statement_timeout: Duration::from_secs(30),
+            application_name: "litellm-test-request-log-partitions".to_owned(),
+            close_timeout: Duration::from_secs(30),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            test_pool_sizes().analytics,
+            1,
+            "the reads share one backend"
+        );
+        PartitionedReader {
+            _db: db,
+            pool,
+            pools,
+            midnight,
+        }
+    }
+
+    /// `hour` o'clock UTC of the day `days` after today.
+    fn at(&self, days: i64, hour: i64) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(self.midnight + days * 86_400 + hour * 3_600).unwrap()
+    }
+
+    fn partition(&self, days: i64) -> String {
+        format!("request_logs_p{}", self.at(days, 0).strftime("%Y%m%d"))
+    }
+
+    async fn log(&self, request_id: &str, at: jiff::Timestamp) {
+        sqlx::query(
+            "INSERT INTO request_logs (request_id, started_at, surface, route_family, outcome) \
+             VALUES ($1, timestamptz 'epoch' + $2::bigint * interval '1 microsecond', 'inference', 'chat', 'success')",
+        )
+        .bind(request_id)
+        .bind(at.as_microsecond())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// Sequential plus index scans each request log partition has seen.
+    async fn scans(&self) -> BTreeMap<String, i64> {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT relname::text, (COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0))::bigint \
+               FROM pg_stat_user_tables WHERE relname ~ '^request_logs_(p[0-9]{8}|default)$'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+    }
+
+    /// The partitions the reads of `read` scanned: the reader's backend publishes its statistics
+    /// when told to, so the counts are read after the fact without waiting on a timer.
+    async fn scanned_by<F: std::future::Future<Output = ()>>(&self, read: F) -> BTreeSet<String> {
+        let before = self.scans().await;
+        read.await;
+        let mut reader = self.pools.analytics().acquire().await.unwrap();
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        drop(reader);
+        let after = self.scans().await;
+        after
+            .into_iter()
+            .filter(|(name, n)| before.get(name).copied().unwrap_or(0) < *n)
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+/// The detail of one request reads the partitions within a day of the instant its id names and
+/// no other (plan P10 Task 30, `GET /request-logs/{request_id}`): the statement the API runs is
+/// the one measured, by the scans each partition counts.
+#[tokio::test]
+async fn get_scans_only_plus_minus_one_day_partitions() {
+    let r = PartitionedReader::open("rl_get_partitions").await;
+    for day in 0..=6 {
+        r.log(&format!("req_day_{day}"), r.at(day, 12)).await;
+    }
+    let target = r.at(3, 12);
+    let id = format!(
+        "req_{}",
+        Ulid::from_parts(u64::try_from(target.as_millisecond()).unwrap(), 1)
+    );
+    r.log(&id, target).await;
+    // The same id three days earlier: a lookup that read it would have left the window.
+    r.log(&id, r.at(0, 12)).await;
+    let query = PgRequestLogQuery::new(&r.pools, Duration::from_secs(10));
+    let mut found = None;
+    let touched = r
+        .scanned_by(async {
+            found = query
+                .get(&VisibleScope::Platform, &id, target)
+                .await
+                .unwrap();
+        })
+        .await;
+    let (row, _) = found.expect("the request is found");
+    assert_eq!(row.started_at, target, "the row of the id's own day");
+    assert!(touched.contains(&r.partition(3)), "{touched:?}");
+    let window: BTreeSet<String> = [2, 3, 4].map(|d| r.partition(d)).into();
+    assert!(
+        touched.is_subset(&window),
+        "only the partitions within a day of the id are read: {touched:?}"
+    );
+    r.pools.close().await.unwrap();
+}
+
+/// A list reads the partitions of its window and no other (plan P10 Task 30, `GET /request-logs`).
+#[tokio::test]
+async fn list_scans_only_the_partitions_of_its_window() {
+    let r = PartitionedReader::open("rl_list_partitions").await;
+    for day in 0..=6 {
+        r.log(&format!("req_day_{day}"), r.at(day, 12)).await;
+    }
+    let query = PgRequestLogQuery::new(&r.pools, Duration::from_secs(10));
+    let mut rows = Vec::new();
+    let touched = r
+        .scanned_by(async {
+            rows = query
+                .list(
+                    &VisibleScope::Platform,
+                    r.at(1, 0),
+                    r.at(2, 0),
+                    &LogFilter::default(),
+                    None,
+                    10,
+                )
+                .await
+                .unwrap();
+        })
+        .await;
+    let ids: Vec<&str> = rows.iter().map(|row| row.request_id.as_str()).collect();
+    assert_eq!(ids, ["req_day_1"]);
+    assert_eq!(touched, BTreeSet::from([r.partition(1)]));
+    r.pools.close().await.unwrap();
 }

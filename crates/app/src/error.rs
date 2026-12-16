@@ -100,12 +100,25 @@ pub enum AppError {
     EdgeRateLimited {
         retry_after: Option<std::time::Duration>,
     },
+    /// A caller is over a file use limit of `[uploads]` (429; old `max_batch_file_uploads_per_day`,
+    /// `max_file_downloads_per_minute`, ruling 182); `retry_after` is when its window ends.
+    #[error("file use limit reached: {setting} is {limit} for this caller")]
+    FileUseLimited {
+        setting: &'static str,
+        limit: u64,
+        retry_after: std::time::Duration,
+    },
     /// The counter of an unauthenticated route could not be read, so the request is refused (503).
     #[error("the rate limiter is unavailable")]
     LimiterUnavailable,
     /// The instance is draining and takes no new inference work (503).
     #[error("the instance is shutting down")]
     ShuttingDown,
+    /// The `context_management` edits of a `/v1/messages` request could not be run: no summary
+    /// model, or its summary sub-call timed out, failed upstream or gave no summary (503,
+    /// design §8.18.11). The request is never sent on unedited.
+    #[error("the context_management edits could not be applied")]
+    ContextManagementUnavailable,
     /// A guardrail refused the request or the response (§8.20.6).
     #[error(transparent)]
     GuardrailBlocked(Box<GuardrailBlocked>),
@@ -131,6 +144,13 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// A task or collaborator failed with `cause`: logged once at ERROR (ruling 146 C1),
+    /// answered as [`AppError::Internal`] with the fixed `reason`.
+    pub fn from_fault(reason: &'static str, cause: &dyn std::fmt::Display) -> AppError {
+        litellm_ports::cause::report("app", litellm_ports::cause::Severity::Unexpected, cause);
+        AppError::Internal(reason)
+    }
+
     /// Whether the caller, not the gateway or an upstream, is at fault (a 4xx class). The
     /// request metrics use it; the HTTP mapping of plan Task 24 must agree.
     pub fn is_client_fault(&self) -> bool {
@@ -153,6 +173,7 @@ impl AppError {
             | AppError::PdfTooLargeForInlineExtraction { .. }
             | AppError::BodyTimeout
             | AppError::EdgeRateLimited { .. }
+            | AppError::FileUseLimited { .. }
             | AppError::GuardrailBlocked(_)
             | AppError::GuardrailPipelineBlocked(_)
             | AppError::GuardrailProtocolUnsupported(_)
@@ -171,6 +192,9 @@ impl AppError {
                 (400..500).contains(status)
             }
             AppError::Plugin(PluginRejection::RequiresReauthorization { .. }) => true,
+            AppError::Plugin(
+                PluginRejection::Failed { .. } | PluginRejection::Unfinished { .. },
+            ) => false,
             AppError::Admission(failure) => failure.to_domain().is_some(),
             AppError::Routing(error) => {
                 matches!(
@@ -197,6 +221,7 @@ impl AppError {
             | AppError::BridgeUnavailable { .. }
             | AppError::LimiterUnavailable
             | AppError::ShuttingDown
+            | AppError::ContextManagementUnavailable
             | AppError::GuardrailUnavailable { .. }
             | AppError::Internal(_) => false,
         }
@@ -258,6 +283,10 @@ impl AppError {
             AppError::Plugin(PluginRejection::RequiresReauthorization { .. }) => {
                 "a plugin changed fields that require a new authorization".to_owned()
             }
+            AppError::Plugin(PluginRejection::Failed { refusal, .. }) => refusal.message.to_owned(),
+            AppError::Plugin(PluginRejection::Unfinished { .. }) => {
+                AppError::PluginAborted.to_string()
+            }
             AppError::InvalidRequest { reason } => reason.clone(),
             AppError::LimiterUnavailable => UNAVAILABLE_MESSAGE.to_owned(),
             AppError::GuardrailBlocked(blocked) => blocked.public_reason(),
@@ -289,14 +318,11 @@ impl AppError {
             | AppError::PdfTooLargeForInlineExtraction { .. }
             | AppError::BodyTimeout
             | AppError::EdgeRateLimited { .. }
-            | AppError::ShuttingDown => self.to_string(),
+            | AppError::FileUseLimited { .. }
+            | AppError::ShuttingDown
+            | AppError::ContextManagementUnavailable => self.to_string(),
         }
     }
-}
-
-/// Plugin text is the plugin's own, so it is bounded and stripped of control characters.
-pub fn plugin_text(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// The page size or result count a caller asked for, `default` when it asked for none. A value
@@ -324,7 +350,7 @@ where
 }
 
 fn plugin_message(message: &str) -> String {
-    let message = plugin_text(message, PLUGIN_MESSAGE_MAX);
+    let message = litellm_domain::state::plugin::plugin_text(message, PLUGIN_MESSAGE_MAX);
     if message.trim().is_empty() {
         PLUGIN_FALLBACK_MESSAGE.to_owned()
     } else {

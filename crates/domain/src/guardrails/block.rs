@@ -3,7 +3,6 @@
 use super::Mode;
 use super::verdict::{BlockPresentation, Blocked, Detection, DetectionLabel};
 use crate::ids::GuardrailId;
-use crate::state::request::RequestEvent;
 
 const MAX_PUBLIC_REASON_CHARS: usize = 512;
 const FALLBACK_REASON: &str = "the request was blocked by a guardrail";
@@ -49,21 +48,6 @@ impl GuardrailBlocked {
             FALLBACK_REASON.to_owned()
         } else {
             reason
-        }
-    }
-
-    /// Before dispatch the request is blocked by the guardrail; once the call has been
-    /// dispatched the stop is a plugin abort (§8.20.6).
-    pub fn request_event(&self) -> RequestEvent {
-        match self.guardrail.mode {
-            Mode::PreCall | Mode::PreMcpCall | Mode::RealtimeInputTranscription => {
-                RequestEvent::GuardrailBlock
-            }
-            Mode::PostCall
-            | Mode::DuringCall
-            | Mode::LoggingOnly
-            | Mode::DuringMcpCall
-            | Mode::PostMcpCall => RequestEvent::PluginAbort,
         }
     }
 }

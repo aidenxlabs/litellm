@@ -19,7 +19,7 @@ use litellm_domain::money::Money;
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::McpServerRow;
 use litellm_ports::config::{ServerFeatures, ServerSettings};
-use litellm_ports::idempotency::{IdempotencyKey, principal_id};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey, principal_id};
 pub use litellm_ports::mcp::{LinkedClientChange, LinkedClientWrite, ServerCredentialRefs};
 use litellm_ports::mcp::{McpServerRepo, ServerRepoError, SigningKeyRepo, SigningKeyState};
 use litellm_ports::platform::AdminReach;
@@ -27,6 +27,7 @@ use litellm_ports::tenancy::Actor;
 use rust_decimal::Decimal;
 
 use super::server_credentials::{SecretFailure, ServerSecrets, signing_jwk};
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 pub use crate::agents::service::{CredentialEdit, IdempotencyRequest};
 use crate::platform::{acting_user, admin_reach, allowed};
@@ -51,6 +52,10 @@ pub enum ServerAdminError {
     NotReviewable,
     #[error("a stdio server cannot be submitted")]
     StdioSubmission,
+    /// The submission leaves out fields the platform requires (`[mcp]
+    /// submission_required_fields`), named in configuration order.
+    #[error("the submission is missing required fields: {0:?}")]
+    MissingRequiredFields(Vec<&'static str>),
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
     #[error("a stdio server is not probed")]
@@ -90,8 +95,25 @@ pub enum ServerAdminError {
     SigningKeyTaken,
     #[error("the upstream check failed: {0}")]
     ProbeFailed(&'static str),
+    /// The client credential met a KEK rotation (503 `kek_rotating`, ruling 233): nothing was
+    /// written and the write can be retried.
+    #[error("a key rotation is in progress")]
+    KekRotating,
     #[error("the service is unavailable")]
     Unavailable,
+}
+
+impl ServerAdminError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`ServerAdminError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> ServerAdminError {
+        litellm_ports::cause::report(
+            "mcp_server_admin",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        ServerAdminError::Unavailable
+    }
 }
 
 impl From<ServerRepoError> for ServerAdminError {
@@ -105,6 +127,7 @@ impl From<ServerRepoError> for ServerAdminError {
             ServerRepoError::NextKeyExists => ServerAdminError::NextKeyExists,
             ServerRepoError::NoNextKey => ServerAdminError::NoNextKey,
             ServerRepoError::SigningKeyTaken => ServerAdminError::SigningKeyTaken,
+            ServerRepoError::StaleKek => ServerAdminError::KekRotating,
 
             ServerRepoError::InvalidSettings => {
                 ServerAdminError::InvalidSettings("sampling_default_model_group")
@@ -286,9 +309,77 @@ pub trait ServerFlows: Send + Sync + 'static {
     ) -> impl Future<Output = Result<McpServerRow, ServerAdminError>> + Send;
 }
 
+/// A field of a server submission the platform may require (`[mcp] submission_required_fields`,
+/// legacy `general_settings.mcp_required_fields`). The set is closed: only fields a submission
+/// may leave out are listed (`name`, `transport` and `auth` are always required), and a name
+/// outside it refuses the configuration file instead of blocking every submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmissionField {
+    Alias,
+    ShortPrefix,
+    Url,
+    /// An `auth` other than `none`.
+    Auth,
+    StaticHeaders,
+    ForwardHeaders,
+    CredentialId,
+    VariablesCredentialId,
+    OauthClient,
+}
+
+impl SubmissionField {
+    pub fn name(self) -> &'static str {
+        match self {
+            SubmissionField::Alias => "alias",
+            SubmissionField::ShortPrefix => "short_prefix",
+            SubmissionField::Url => "url",
+            SubmissionField::Auth => "auth",
+            SubmissionField::StaticHeaders => "static_headers",
+            SubmissionField::ForwardHeaders => "forward_headers",
+            SubmissionField::CredentialId => "credential_id",
+            SubmissionField::VariablesCredentialId => "variables_credential_id",
+            SubmissionField::OauthClient => "oauth_client",
+        }
+    }
+
+    /// Whether the submission states the field: an empty text or list is absent, and so is an
+    /// `auth` of `none`, as in the legacy check.
+    fn present(self, def: &McpServerDef, credentials: &ServerCredentialRefs) -> bool {
+        let text = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        match self {
+            SubmissionField::Alias => text(&def.alias),
+            SubmissionField::ShortPrefix => text(&def.short_prefix),
+            SubmissionField::Url => def.url.is_some(),
+            SubmissionField::Auth => !matches!(def.auth, UpstreamAuth::None),
+            SubmissionField::StaticHeaders => !def.static_headers.is_empty(),
+            SubmissionField::ForwardHeaders => !def.forward_headers.is_empty(),
+            SubmissionField::CredentialId => credentials.credential.is_some(),
+            SubmissionField::VariablesCredentialId => credentials.variables.is_some(),
+            SubmissionField::OauthClient => {
+                matches!(credentials.client, LinkedClientChange::Replace(_))
+            }
+        }
+    }
+}
+
+/// The fields of `required` a submission leaves out, in configuration order.
+pub fn missing_submission_fields(
+    required: &[SubmissionField],
+    def: &McpServerDef,
+    credentials: &ServerCredentialRefs,
+) -> Vec<&'static str> {
+    required
+        .iter()
+        .filter(|field| !field.present(def, credentials))
+        .map(|field| field.name())
+        .collect()
+}
+
 pub struct ServerService<R, G> {
     repo: R,
     ids: G,
+    required_fields: Vec<SubmissionField>,
 }
 
 impl<R: McpServerRepo, G: IdGen> ServerService<R, G> {
@@ -330,7 +421,18 @@ impl<R: McpServerRepo, G: IdGen> ServerService<R, G> {
     }
 
     pub fn new(repo: R, ids: G) -> ServerService<R, G> {
-        ServerService { repo, ids }
+        ServerService {
+            repo,
+            ids,
+            required_fields: Vec::new(),
+        }
+    }
+
+    /// Requires every submission to state `fields` (`[mcp] submission_required_fields`); a create
+    /// by an administrator is not affected, as in the legacy workflow.
+    pub fn with_required_fields(mut self, fields: Vec<SubmissionField>) -> ServerService<R, G> {
+        self.required_fields = fields;
+        self
     }
 
     /// The facts of a credential `actor` puts on a server. A credential that does not exist, that
@@ -550,6 +652,10 @@ impl<R: McpServerRepo + 'static, G: IdGen + 'static> ServerFlows for ServerServi
         if def.transport == litellm_domain::mcp::server::UpstreamTransport::Stdio {
             return Err(ServerAdminError::StdioSubmission);
         }
+        let missing = missing_submission_fields(&self.required_fields, &def, &credentials);
+        if !missing.is_empty() {
+            return Err(ServerAdminError::MissingRequiredFields(missing));
+        }
         def.approval_status = ApprovalStatus::PendingReview;
         let default_price = stated_default_price(default_price)?;
         let facts = self.usable_refs(actor, &credentials).await?;
@@ -756,6 +862,7 @@ pub trait SigningKeyFlows: Send + Sync + 'static {
         actor: &Actor,
         server: McpServerId,
         credential: CredentialId,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<Vec<SigningKeyView>, ServerAdminError>> + Send;
 
     fn promote_next_key(
@@ -831,7 +938,14 @@ impl<R: McpServerRepo + SigningKeyRepo, Sec: ServerSecrets, G: IdGen> SigningKey
     }
 
     async fn kid_of(&self, row: &McpServerRow, credential: CredentialId) -> Option<String> {
-        let opened = self.secrets.open_credential(row, credential).await.ok()?;
+        let opened = self
+            .secrets
+            .open_credential(row, credential)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(server = %row.id, %error, "mcp_signing_credential_unavailable");
+            })
+            .ok()?;
         signing_jwk(&opened).map(|(kid, _)| kid)
     }
 
@@ -885,26 +999,43 @@ where
         actor: &Actor,
         server: McpServerId,
         credential: CredentialId,
+        idem_key: Option<&str>,
     ) -> Result<Vec<SigningKeyView>, ServerAdminError> {
         let (row, by) = self.writable(actor, server).await?;
         let kid = self.usable_kid(&row, credential).await?;
         // A key of this server again is refused as taken (the store refuses one of another
         // server). The upstream picks the verification key by `kid`: a key the server publishes
-        // or published under the same `kid` would make the two indistinguishable.
+        // or published under the same `kid` would make the two indistinguishable. A retry under
+        // its `Idempotency-Key` finds its own key here and is answered by the store (§8.11).
         let existing = self.views(&row).await?;
-        if existing.iter().any(|view| view.credential == credential) {
+        if idem_key.is_none() && existing.iter().any(|view| view.credential == credential) {
             return Err(ServerAdminError::SigningKeyTaken);
         }
         if existing
             .iter()
-            .any(|view| view.kid.as_deref() == Some(&kid))
+            .any(|view| view.credential != credential && view.kid.as_deref() == Some(&kid))
         {
             return Err(ServerAdminError::SigningKeyUnusable("kid_in_use"));
         }
+        let idem = create_key(
+            actor,
+            "mcp-signing-keys-create",
+            idem_key,
+            &serde_json::json!({
+                "server_id": server.to_string(),
+                "credential_id": credential.to_string(),
+            }),
+        )
+        .map_err(|_| ServerAdminError::InvalidSettings("Idempotency-Key"))?;
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        self.repo
-            .add_next_signing_key(&audit, server, credential, by)
-            .await?;
+        match self
+            .repo
+            .add_next_signing_key(&audit, server, credential, by, idem.as_ref())
+            .await?
+        {
+            Guarded::New(_) | Guarded::Replay(_) => {}
+            Guarded::Mismatch => return Err(ServerAdminError::IdempotencyMismatch),
+        }
         tracing::info!(%server, %credential, %kid, "mcp_jwt_signer_next_key_added");
         self.views(&row).await
     }

@@ -207,31 +207,36 @@ pub fn eligible<M>(models: &[M], tier_of: impl Fn(&M) -> u8, min: Option<i64>) -
         .collect()
 }
 
-fn integer_of(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|f| f.is_finite())
-                .map(|f| f.trunc() as i64)
-        }),
-        Value::String(text) => text.trim().parse().ok(),
-        Value::Bool(flag) => Some(i64::from(*flag)),
-        _ => None,
-    }
+/// A floor on the quality tier that is not an integer (ruling 208): the request is refused 400
+/// `invalid_request` naming the field, never read as "no floor".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidFloor {
+    #[error("the header x-litellm-min-quality-tier must be an integer")]
+    Header,
+    #[error("metadata.min_quality_tier must be an integer")]
+    Metadata,
 }
 
 /// The caller's floor on the quality tier: the header `x-litellm-min-quality-tier` when present,
-/// otherwise the metadata key `min_quality_tier`. A value that is not an integer means no floor,
-/// and a bad header does not fall through to the metadata.
-pub fn min_quality_tier(header: Option<&str>, metadata: Option<&Value>) -> Option<i64> {
+/// otherwise the metadata key `min_quality_tier`; no floor when neither is set (a JSON `null` is
+/// not set). The header must parse as an integer and the metadata value must be a JSON integer
+/// (a bool, a float or a string is refused, ruling 208); a bad header does not fall through to
+/// the metadata.
+pub fn min_quality_tier(
+    header: Option<&str>,
+    metadata: Option<&Value>,
+) -> Result<Option<i64>, InvalidFloor> {
     if let Some(header) = header {
-        return header.trim().parse().ok();
+        return header
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| InvalidFloor::Header);
     }
-    metadata
-        .and_then(|metadata| metadata.get("min_quality_tier"))
-        .filter(|raw| !raw.is_null())
-        .and_then(integer_of)
+    match metadata.and_then(|metadata| metadata.get("min_quality_tier")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => raw.as_i64().map(Some).ok_or(InvalidFloor::Metadata),
+    }
 }
 
 /// The costs a ranking uses when some candidates are unpriced: an unpriced candidate takes the

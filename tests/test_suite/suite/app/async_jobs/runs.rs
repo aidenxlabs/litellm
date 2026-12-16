@@ -722,7 +722,11 @@ async fn assistants_run_without_max_completion_tokens_is_refused_under_hard_budg
             .await
             .unwrap_err();
         assert!(
-            matches!(error, AppError::Admission(AdmissionFailure::Unboundable(_))),
+            matches!(
+                &error,
+                AppError::Admission(AdmissionFailure::Unboundable(failure))
+                    if failure.reason == "max_completion_tokens_missing"
+            ),
             "{error:?}"
         );
         assert!(locked(&r.stub.run_submits).is_empty(), "nothing was sent");
@@ -759,6 +763,77 @@ async fn assistants_run_without_max_completion_tokens_is_refused_under_hard_budg
             .await
             .expect("a soft budget admits an unbounded run");
         lenient.w.close().await;
+    })
+    .await;
+}
+
+/// The reason of a refusal that is an unboundable admission, or `None` for any other result.
+fn unbounded_reason<T>(result: &Result<T, AppError>) -> Option<&'static str> {
+    match result {
+        Err(AppError::Admission(AdmissionFailure::Unboundable(failure))) => Some(failure.reason),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_model_priced_only_by_an_override_has_no_token_limits_and_its_jobs_are_unbounded() {
+    bounded(async {
+        let mut r = runs_world("runs_no_caps", hard("100"), None).await;
+        let unlisted = "unlisted-run-model";
+        sqlx::query!(
+            "UPDATE deployments SET upstream_model = $2 WHERE id = $1",
+            to_uuid(r.w.deployment.ulid()),
+            unlisted
+        )
+        .execute(&r.w.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        r.w.rig.publish().await;
+        r.w.rig
+            .publish_price_content(json!({ "model_price_overrides": { unlisted: {
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002,
+            } } }))
+            .await;
+        let owner = r.w.owner().await;
+
+        let (thread, assistant) = r.thread_and_assistant(&owner).await;
+        let created = r
+            .assistants
+            .create(
+                &owner,
+                rid(),
+                thread.as_str(),
+                run_body(&assistant, Some(RUN_COMPLETION_CAP)),
+            )
+            .await;
+        assert_eq!(
+            unbounded_reason(&created),
+            Some("context_capacity_missing"),
+            "{created:?}"
+        );
+
+        let interaction = r
+            .interactions
+            .create(&owner, rid(), background(json!({})))
+            .await;
+        assert_eq!(
+            unbounded_reason(&interaction),
+            Some("max_output_tokens_missing"),
+            "{interaction:?}"
+        );
+
+        let eval = r.eval(&owner).await;
+        let eval_run = r.eval_run(&owner, &eval, inline_source(2)).await;
+        assert_eq!(
+            unbounded_reason(&eval_run),
+            Some("max_output_tokens_missing"),
+            "{eval_run:?}"
+        );
+        assert!(locked(&r.stub.run_submits).is_empty(), "nothing was sent");
+        assert!(locked(&r.stub.submits).is_empty());
+        assert!(locked(&r.stub.eval_submits).is_empty());
+        r.w.close().await;
     })
     .await;
 }
@@ -1020,12 +1095,17 @@ async fn a_run_nobody_goes_on_with_is_cancelled_and_charged_its_stop_bound_once(
         );
         assert_eq!(r.w.settled_amount(parked.operation).await, Some(bound));
         assert_eq!(r.spend_events(parked.operation).await, 1);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 1);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 1);
+        assert_eq!(
+            r.audit_count("async_job_abandoned_charged", &id).await,
+            0,
+            "the audit action is the design's name, not the alert event"
+        );
         assert_eq!(r.alert_count("async_job_abandoned_charged", &id).await, 1);
 
         r.drive(&id).await;
         assert_eq!(r.spend_events(parked.operation).await, 1);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 1);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 1);
         r.w.close().await;
     })
     .await;
@@ -1092,7 +1172,7 @@ async fn a_run_the_provider_ended_before_the_wait_does_is_settled_on_its_usage_n
             Some("authoritative")
         );
         assert_eq!(r.stub.cancels.load(Ordering::SeqCst), 0);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 0);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 0);
         r.w.close().await;
     })
     .await;
@@ -1418,7 +1498,11 @@ async fn interactions_background_agent_uses_declared_max_cost_bound() {
             .await
             .unwrap_err();
         assert!(
-            matches!(error, AppError::Admission(AdmissionFailure::Unboundable(_))),
+            matches!(
+                &error,
+                AppError::Admission(AdmissionFailure::Unboundable(failure))
+                    if failure.reason == "agent_max_cost_undeclared"
+            ),
             "{error:?}"
         );
         assert!(locked(&undeclared.stub.submits).is_empty());
@@ -1816,7 +1900,7 @@ async fn a_run_cancelled_while_waiting_that_reports_no_usage_is_charged_its_stop
             Some("partial_evidence")
         );
         assert_eq!(r.spend_events(parked.operation).await, 1);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 1);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 1);
         assert_eq!(r.alert_count("async_job_abandoned_charged", &id).await, 1);
         r.w.close().await;
     })
@@ -1837,7 +1921,7 @@ async fn a_run_the_provider_expired_while_waiting_without_usage_is_charged_its_s
         r.w.pass().await;
         assert_eq!(r.row(&id).await.state, AsyncJobState::Finished);
         assert_eq!(r.w.settled_amount(parked.operation).await, Some(bound));
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 1);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 1);
         r.w.close().await;
     })
     .await;
@@ -1870,7 +1954,7 @@ async fn a_run_cancelled_before_it_waited_and_ended_without_usage_stays_unsettle
         assert_ne!(r.row(&made.id).await.state, AsyncJobState::Finished);
         assert_eq!(r.w.settled_amount(first.operation).await, None);
         assert_eq!(
-            r.audit_count("async_job_abandoned_charged", &made.id).await,
+            r.audit_count("async_job.abandoned_charge", &made.id).await,
             0
         );
         r.w.close().await;
@@ -1902,7 +1986,7 @@ async fn charging_an_abandoned_run_again_after_a_crash_charges_and_reports_nothi
         r.w.pass().await;
         assert_eq!(r.row(&id).await.state, AsyncJobState::Finished);
         assert_eq!(r.spend_events(parked.operation).await, 1);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 1);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 1);
         assert_eq!(r.alert_count("async_job_abandoned_charged", &id).await, 1);
         r.w.close().await;
     })
@@ -1940,7 +2024,7 @@ async fn a_continued_run_that_ends_without_usage_is_not_charged_the_stale_stop_b
         r.drive(&id).await;
         assert_ne!(r.row(&id).await.state, AsyncJobState::Finished);
         assert_eq!(r.w.settled_amount(parked.operation).await, None);
-        assert_eq!(r.audit_count("async_job_abandoned_charged", &id).await, 0);
+        assert_eq!(r.audit_count("async_job.abandoned_charge", &id).await, 0);
         r.w.close().await;
     })
     .await;
@@ -2666,3 +2750,5 @@ async fn a_finished_run_whose_recorded_price_version_cannot_be_loaded_settles_no
     })
     .await;
 }
+
+mod runs_edges;

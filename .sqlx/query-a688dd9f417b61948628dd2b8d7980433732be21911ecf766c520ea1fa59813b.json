@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE autorouter_baseline_observations o SET publication = d.publication\n             FROM unnest($1::uuid[], $2::text[]) AS d(request_id, publication)\n             WHERE o.request_id = d.request_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a688dd9f417b61948628dd2b8d7980433732be21911ecf766c520ea1fa59813b"
+}

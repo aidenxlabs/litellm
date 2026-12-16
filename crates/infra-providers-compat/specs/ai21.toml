@@ -1,4 +1,8 @@
 # AI21 (plan P5 Task 24, batch C1). Evidence C1 = https://docs.ai21.com/reference/jamba-1-6-api-ref (checked 2026-11-13, doc, not recorded): Bearer key, `max_tokens` up to 4096, `n` of 1 to 16 and 1 when streaming, `stream` false with tools, no documented error codes, no `stream_options`; `seed` and `tool_choice` follow the reference (pre-rewrite gateway).
+# Cost-bound matrix (ruling 252, checked 2026-12-11), C1 re-read (https://docs.ai21.com/reference/jamba-1-6-api-ref.md):
+# max_tokens "The maximum number of tokens the model can generate in its response. For Jamba models, the maximum allowed
+# value is 4096 tokens." This defines the parameter and its ceiling; it does not say generation stops at the cap (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning),
+# so the earlier conclusion stands: not enforced (matrix unverified). No error status or streamed usage is documented.
 schema_version = 1
 id = "ai21"
 aliases = ["ai21_chat"]

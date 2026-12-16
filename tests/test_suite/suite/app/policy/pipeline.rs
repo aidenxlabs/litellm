@@ -293,6 +293,7 @@ fn chain_of(plugin: &Arc<PipelinePlugin>) -> PluginChain {
 
 fn context(text: &str) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::from_parts(1, 1)),
             team_id: Some(TeamId::new(Ulid::from_parts(1, 2))),
@@ -873,6 +874,7 @@ async fn tool_arguments_and_nested_content_reach_pipeline_steps() {
             &[("pii", &blocker)],
         );
         let mut ctx = CallContextView {
+            providers: Vec::new(),
             request: request.clone(),
             ..context("")
         };
@@ -911,6 +913,7 @@ async fn pipeline_inspects_the_same_positions_as_a_standalone_guardrail() {
             &[("pii", &in_pipeline)],
         );
         let mut a = CallContextView {
+            providers: Vec::new(),
             request: request.clone(),
             ..context("")
         };

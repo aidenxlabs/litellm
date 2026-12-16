@@ -53,6 +53,7 @@ use url::Url;
 
 mod agentcore;
 mod decider;
+mod embeddings;
 mod listing;
 mod nova_sonic;
 mod p5_aws_services;
@@ -461,6 +462,7 @@ impl Target {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }
@@ -1215,6 +1217,22 @@ async fn http_failures_are_classified_with_their_error_type() {
 #[tokio::test]
 async fn proven_zero_statuses_are_the_documented_unbilled_ones() {
     let target = Target::new("http://127.0.0.1:1", NOVA, &[]);
+    let statuses = target.adapter.proven_zero_statuses(&target.view());
+    assert_eq!(
+        statuses.into_iter().collect::<Vec<_>>(),
+        [400, 403, 404, 429]
+    );
+}
+
+/// A Responses deployment settles by `specs/bedrock_responses.toml` (user ruling 260): its page
+/// documents 400 and 404 only, so the InvokeModel 403 and 429 do not apply to it.
+#[tokio::test]
+async fn a_responses_deployment_takes_the_proven_zero_statuses_of_its_spec() {
+    let mut target = Target::new("http://127.0.0.1:1", "openai.gpt-5.6-sol", &[]);
+    target.row.protocol = Some("responses".to_owned());
+    let statuses = target.adapter.proven_zero_statuses(&target.view());
+    assert_eq!(statuses.into_iter().collect::<Vec<_>>(), [400, 404]);
+    target.row.protocol = None;
     let statuses = target.adapter.proven_zero_statuses(&target.view());
     assert_eq!(
         statuses.into_iter().collect::<Vec<_>>(),

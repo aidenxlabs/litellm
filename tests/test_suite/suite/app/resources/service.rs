@@ -682,11 +682,21 @@ async fn a_lost_write_is_never_reported_as_made() {
                 &"f".to_owned(),
             )
             .await;
-        assert!(created.is_err(), "activation with the facts: {created:?}");
+        let concurrent = "a resource changed state concurrently";
+        assert!(
+            matches!(&created, Err(AppError::Internal(m)) if *m == concurrent),
+            "activation with the facts: {created:?}"
+        );
         let plain = w.create(&owner, MinBindings::All, "p").await;
-        assert!(plain.is_err(), "activation without facts: {plain:?}");
+        assert!(
+            matches!(&plain, Err(AppError::Internal(m)) if *m == concurrent),
+            "activation without facts: {plain:?}"
+        );
         let hidden = w.svc.delete(live.record.id.as_str(), &owner).await;
-        assert!(hidden.is_err(), "delete: {hidden:?}");
+        assert!(
+            matches!(hidden, Err(AppError::NotFound)),
+            "a lost delete move is not found: {hidden:?}"
+        );
         let patch = MetadataPatch {
             metadata: Some(json!({"k": 1})),
             expires_at: None,
@@ -695,7 +705,10 @@ async fn a_lost_write_is_never_reported_as_made() {
             .svc
             .update(&*w.kind, live.record.id.as_str(), &owner, patch, None)
             .await;
-        assert!(patched.is_err(), "update: {patched:?}");
+        assert!(
+            matches!(patched, Err(AppError::NotFound)),
+            "a lost metadata patch is not found: {patched:?}"
+        );
         let admin = litellm_domain::authz::Subject {
             caller: litellm_domain::authz::Caller::Session {
                 user: litellm_domain::ids::UserId::new(ulid::Ulid::new()),
@@ -706,11 +719,14 @@ async fn a_lost_write_is_never_reported_as_made() {
             }],
         };
         let abandoned = w.svc.abandon(&admin, orphan.record.id.as_str()).await;
-        assert!(abandoned.is_err(), "abandon: {abandoned:?}");
+        assert!(
+            matches!(&abandoned, Err(AppError::Internal(m)) if *m == concurrent),
+            "abandon: {abandoned:?}"
+        );
 
         let pass = w.svc.reconcile_pass().await;
         assert!(
-            pass.is_err(),
+            matches!(&pass, Err(AppError::Internal(m)) if *m == concurrent),
             "the all-gone move of a pass is not a success: {pass:?}"
         );
         w.close().await;

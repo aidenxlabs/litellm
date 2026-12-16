@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use litellm_test_suite::workspace_root;
-use serial_test::serial;
 
 use crate::server::{Fixture, STARTUP};
 
@@ -109,8 +108,8 @@ fn exposed_names(exposition: &str) -> BTreeSet<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_baseline_metric_is_exposed_by_a_running_server() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rules = rules();
     let fx = Fixture::new("release_baseline_exposed");
     let server = fx.spawn("release_baseline_exposed", &fx.config(), &[]);

@@ -11,11 +11,13 @@ use litellm_domain::authz::{Action, AdminResource};
 use litellm_domain::ids::{EventId, GrantId, OrgId};
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::Grantee;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp_catalog::{CatalogRepoError, GrantAdminRepo};
 pub use litellm_ports::mcp_catalog::{GrantResource, GrantRow};
 use litellm_ports::tenancy::Actor;
 
 use super::servers::admin_list_reach;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::platform::{acting_user, allowed};
 
@@ -47,8 +49,31 @@ pub enum CatalogAdminError {
     OutOfScope,
     #[error("a layer may only narrow what the layer above it allows")]
     WidensUpperLayer,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
+}
+
+/// The record of a create of this family under the caller's optional `Idempotency-Key`
+/// (design §8.11): `op` names the route, `body` holds the fields the create writes. A key the
+/// header rule refuses is `Invalid`.
+pub(crate) fn catalog_key(
+    actor: &Actor,
+    op: &str,
+    idem_key: Option<&str>,
+    body: &serde_json::Value,
+) -> Result<Option<IdempotencyKey>, CatalogAdminError> {
+    create_key(actor, op, idem_key, body).map_err(|_| CatalogAdminError::Invalid)
+}
+
+/// What a guarded create of this family answers: the new or the replayed row, or the mismatch.
+pub(crate) fn guarded<T>(written: Guarded<T>) -> Result<T, CatalogAdminError> {
+    match written {
+        Guarded::New(row) | Guarded::Replay(row) => Ok(row),
+        Guarded::Mismatch => Err(CatalogAdminError::IdempotencyMismatch),
+    }
 }
 
 impl From<CatalogRepoError> for CatalogAdminError {
@@ -70,6 +95,24 @@ impl From<CatalogRepoError> for CatalogAdminError {
     }
 }
 
+/// The granted resource as digested into a create's idempotency record.
+fn resource_field(resource: GrantResource) -> [String; 2] {
+    match resource {
+        GrantResource::Server(id) => ["mcp_server".to_owned(), id.to_string()],
+        GrantResource::Toolset(id) => ["mcp_toolset".to_owned(), id.to_string()],
+        GrantResource::AccessGroup(id) => ["access_group".to_owned(), id.to_string()],
+    }
+}
+
+/// The grantee as digested into a create's idempotency record.
+fn grantee_field(grantee: Grantee) -> [String; 2] {
+    match grantee {
+        Grantee::Org(id) => ["org".to_owned(), id.to_string()],
+        Grantee::Team(id) => ["team".to_owned(), id.to_string()],
+        Grantee::Project(id) => ["project".to_owned(), id.to_string()],
+    }
+}
+
 pub trait GrantFlows: Send + Sync + 'static {
     /// The grants of the caller's visible scope, narrowed by the granted resource and/or the
     /// grantee's organization when they are named.
@@ -85,6 +128,7 @@ pub trait GrantFlows: Send + Sync + 'static {
         actor: &Actor,
         resource: GrantResource,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantRow, CatalogAdminError>> + Send;
 
     fn delete(
@@ -137,6 +181,7 @@ impl<R: GrantAdminRepo + 'static, G: IdGen + 'static> GrantFlows for GrantServic
         actor: &Actor,
         resource: GrantResource,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> Result<GrantRow, CatalogAdminError> {
         let owner = self
             .repo
@@ -155,18 +200,36 @@ impl<R: GrantAdminRepo + 'static, G: IdGen + 'static> GrantFlows for GrantServic
             return Err(CatalogAdminError::OutOfScope);
         }
         let created_by = acting_user(actor).ok_or(CatalogAdminError::Forbidden)?;
+        let idem = catalog_key(
+            actor,
+            "mcp-grants-create",
+            idem_key,
+            &serde_json::json!({
+                "resource": resource_field(resource),
+                "grantee": grantee_field(grantee),
+            }),
+        )?;
         let id = GrantId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        self.repo
-            .create(&audit, id, resource, grantee, created_by)
-            .await?;
-        Ok(GrantRow {
-            id,
-            resource,
-            grantee,
-            grantee_org,
-            resource_owner: owner,
-        })
+        match self
+            .repo
+            .create(&audit, id, resource, grantee, created_by, idem.as_ref())
+            .await?
+        {
+            Guarded::New(id) => Ok(GrantRow {
+                id,
+                resource,
+                grantee,
+                grantee_org,
+                resource_owner: owner,
+            }),
+            Guarded::Replay(first) => self
+                .repo
+                .get(first)
+                .await?
+                .ok_or(CatalogAdminError::NotFound),
+            Guarded::Mismatch => Err(CatalogAdminError::IdempotencyMismatch),
+        }
     }
 
     async fn delete(&self, actor: &Actor, id: GrantId) -> Result<(), CatalogAdminError> {

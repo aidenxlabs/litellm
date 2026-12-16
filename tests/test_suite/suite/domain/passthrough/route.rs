@@ -144,3 +144,9 @@ fn hot_update_removes_routes_not_in_registry() {
         Resolution::Builtin
     );
 }
+
+#[test]
+fn a_path_that_only_shares_a_prefix_with_the_route_has_no_suffix() {
+    let wide = configured("/svc", &[], true);
+    assert_eq!(suffix_of(&wide, "/svcx"), Err(RouteError::Suffix));
+}

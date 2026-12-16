@@ -19,6 +19,7 @@ use litellm_ports::health::{
     ProbeResult,
 };
 use litellm_ports::telemetry::{GaugeSample, ScrapeSource, ServiceMetrics};
+use litellm_test_suite::wait;
 
 use crate::app::router::fixture::{FlakyStore, Fx, World};
 
@@ -111,7 +112,15 @@ async fn gauge_follows_the_redis_breaker_not_a_cached_write() {
     cool(t.fx.store.as_ref(), d, 400).await;
     assert_eq!(state(t.source.collect().await), Some(2.0));
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    let HealthState::CoolingDown { until_ms } = t.fx.store.snapshot(&[key(d)]).await.unwrap()[0]
+    else {
+        panic!("expected a cooldown after the rate-limited report");
+    };
+    wait::until("the cooldown to end", Duration::from_secs(10), || {
+        let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
+        std::future::ready(now_ms > until_ms)
+    })
+    .await;
     assert!(t.fx.store.try_probe(&key(d), PROBE_TTL).await.unwrap());
     assert_eq!(
         t.fx.store.snapshot(&[key(d)]).await.unwrap()[0],

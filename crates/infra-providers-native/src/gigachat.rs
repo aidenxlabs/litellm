@@ -11,9 +11,19 @@
 //! verified against: they are added to the platform roots and apply to this deployment's origin
 //! only. An organization's deployment that names `ca_pem` is refused, and verification is never
 //! switched off, where the reference does. NOT implemented: streaming, tools and functions,
-//! `response_format`, `stop` (the reference drops it), images and files, embeddings. An answer that
+//! `response_format`, `stop` (the reference drops it), images and files. Embeddings
+//! [协调方按推荐裁定 2026-12-07：ruling 153] are `POST {base}/embeddings` (`embed`). An answer that
 //! carries a function call, anything but one text choice or a finish reason other than `stop` and
 //! `length` is a failure. The output cap is not treated as enforced.
+//!
+//! Cost bound evidence (design §7.3.8 and the P5 cost bound discipline, read 2026-12-11): the
+//! vendor OpenAPI file https://developers.sber.ru/docs/files/openapi/gigachat/api.yml describes
+//! `max_tokens` as "Максимальное количество токенов, которые будут использованы для создания
+//! ответов." It does not say whether reasoning tokens count toward it or what applies when the
+//! field is absent, and the REST API page
+//! (https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/post-chat) does not mention the
+//! field. The cap therefore stays not enforced (matrix unverified) until the coordinator rules on
+//! the matrix row.
 
 use std::sync::Arc;
 
@@ -29,8 +39,9 @@ use serde_json::{Map, Value, json};
 
 use crate::prompt::text_of;
 use crate::rest::{
-    Attempt, Backend, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter, Request, Rest, RestDeps,
-    header_credentials, json_of, malformed, model_url, refused, unexpressible,
+    Attempt, Backend, EmbedJob, Embedded, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter,
+    Request, Rest, RestDeps, header_credentials, json_of, malformed, model_url, openai_vectors,
+    refused, unexpressible,
 };
 
 pub const PROVIDER_ID: &str = "gigachat";
@@ -229,6 +240,51 @@ impl Backend for GigaChat {
             let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
             let reply: Reply = serde_json::from_value(json_of(&bytes)?).map_err(|_| malformed())?;
             generation(reply)
+        })
+    }
+
+    fn serves_embeddings(&self) -> bool {
+        true
+    }
+
+    /// `POST {base}/embeddings` of `{model, input}` (reference `gigachat/embedding/
+    /// transformation.py`), with the same token and trust roots as chat. The reference takes no
+    /// optional parameter. The input tokens are the sum of each item's `usage.prompt_tokens`;
+    /// an item without them settles the call on the gateway's estimate.
+    fn embed<'a>(
+        &'a self,
+        rest: &'a Rest,
+        attempt: &'a Attempt<'a>,
+        job: EmbedJob<'a>,
+    ) -> BoxFuture<'a, Result<Embedded, UpstreamError>> {
+        Box::pin(async move {
+            let count = job.texts.len();
+            let body = json!({"model": job.model, "input": job.texts});
+            let request = Request {
+                method: Method::POST,
+                url: model_url(attempt.deployment.base_url, &["embeddings"])?,
+                content_type: Some(JSON),
+                headers: Vec::new(),
+                body: serde_json::to_vec(&body)
+                    .map_err(|_| refused(UpstreamErrorClass::Server))?
+                    .into(),
+            };
+            let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
+            let reply = json_of(&bytes)?;
+            let data = reply
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(malformed)?;
+            let vectors = openai_vectors(data, count)?;
+            let prompt_tokens = data.iter().try_fold(0u64, |sum, item| {
+                item.pointer("/usage/prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .and_then(|tokens| sum.checked_add(tokens))
+            });
+            Ok(Embedded {
+                vectors,
+                prompt_tokens,
+            })
         })
     }
 }

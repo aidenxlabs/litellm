@@ -7,24 +7,24 @@ use std::sync::OnceLock;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use getrandom::SysRng;
 use litellm_infra_cloud_auth::oci::OciAuth;
 use litellm_ports::provider::OciSigner;
 use litellm_util::secret::SecretValue;
-use rand::rngs::OsRng;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1v15::{Signature, VerifyingKey};
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+use rsa::sha2::{Digest, Sha256};
 use rsa::signature::Verifier;
-use sha2::{Digest, Sha256};
 
 const TENANCY: &str = "ocid1.tenancy.oc1..tenant";
 const USER: &str = "ocid1.user.oc1..user";
 const FINGERPRINT: &str = "20:3b:97:13:55:1c:5b:0d:d3:37:d8:50:4e:c5:3a:34";
 const DATE: &str = "Thu, 05 Jan 2014 21:31:40 GMT";
 
-fn key() -> &'static RsaPrivateKey {
-    static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| RsaPrivateKey::new(&mut OsRng, 2048).unwrap())
+fn key() -> &'static PrivateKey {
+    static KEY: OnceLock<PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::new(&mut SysRng, 2048).unwrap())
 }
 
 fn pem() -> SecretValue {
@@ -215,4 +215,88 @@ fn two_signatures_over_the_same_request_both_verify() {
     auth().sign(&mut second).unwrap();
     assert!(verifies(&first));
     assert!(verifies(&second));
+}
+
+#[test]
+fn an_http_request_is_signed_with_its_host_and_only_a_non_default_port() {
+    for (uri, host) in [
+        (
+            "http://inference.acme.test/20231130/models",
+            "inference.acme.test",
+        ),
+        (
+            "http://inference.acme.test:80/20231130/models",
+            "inference.acme.test",
+        ),
+        (
+            "http://inference.acme.test:8080/20231130/models",
+            "inference.acme.test:8080",
+        ),
+    ] {
+        let mut get = request("GET", uri, "");
+        auth().sign(&mut get).unwrap();
+        assert_eq!(header(&get, "host"), host, "{uri}");
+        assert!(verifies(&get), "{uri}");
+    }
+}
+
+#[test]
+fn a_request_without_a_date_is_signed_with_the_current_time() {
+    let mut get = http::Request::builder()
+        .method("GET")
+        .uri("https://inference.acme.test/20231130/models")
+        .body(Bytes::new())
+        .unwrap();
+    let before = jiff::Timestamp::now().as_second();
+
+    auth().sign(&mut get).unwrap();
+
+    let date = header(&get, "date");
+    let signed_at = jiff::civil::DateTime::strptime("%a, %d %b %Y %H:%M:%S GMT", date)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+        .as_second();
+    assert!(
+        (before - 1..=jiff::Timestamp::now().as_second()).contains(&signed_at),
+        "{date}"
+    );
+    assert!(parsed(&get).headers.contains(&"date".to_owned()));
+    assert!(verifies(&get));
+}
+
+#[test]
+fn a_header_value_that_is_not_text_is_refused_not_signed() {
+    let mut post = request("POST", "https://inference.acme.test/20231130/chat", "{}");
+    post.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_bytes(b"application/json; x=\xff").unwrap(),
+    );
+
+    let error = auth().sign(&mut post).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("a header value cannot be signed"),
+        "{error}"
+    );
+    assert!(post.headers().get(http::header::AUTHORIZATION).is_none());
+}
+
+#[test]
+fn an_oci_key_keeps_one_identity_and_any_changed_part_gets_its_own() {
+    let identities = litellm_infra_cloud_auth::CloudIdentities::new();
+    let first = identities.oci(TENANCY, USER, FINGERPRINT, &pem()).unwrap();
+    let again = identities.oci(TENANCY, USER, FINGERPRINT, &pem()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let other = identities.oci(TENANCY, USER, "aa:bb", &pem()).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&first, &other));
+
+    let marker = "NOT-A-PEM-KEY-MATERIAL-0123";
+    let error = identities
+        .oci(TENANCY, USER, FINGERPRINT, &SecretValue::new(marker))
+        .unwrap_err();
+    assert!(!format!("{error} {error:?}").contains(marker));
 }

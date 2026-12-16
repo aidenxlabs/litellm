@@ -2,7 +2,6 @@
 //! `console/src/shell` signs in over real HTTP as seeded principals.
 
 use litellm_test_suite::console::{ensure_installed, run_vitest};
-use serial_test::serial;
 
 use super::gateway_seed::seed;
 use crate::server::Fixture;
@@ -34,8 +33,8 @@ const CASES: [&str; 22] = [
 ];
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn shell_vitest_suite_passes_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     if !ensure_installed(&litellm_test_suite::test_id!()).unwrap() {
         return;
     }

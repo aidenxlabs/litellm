@@ -527,7 +527,7 @@ impl CachePlan {
 }
 
 /// A breakpoint with the input tokens of the prefix it ends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountedBreakpoint {
     pub fingerprint: String,
     pub ttl_seconds: u32,
@@ -538,7 +538,7 @@ pub struct CountedBreakpoint {
 }
 
 /// A plan with the input tokens of the whole request and of every prefix.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountedCachePlan {
     pub total_tokens: u64,
     pub breakpoints: Vec<CountedBreakpoint>,

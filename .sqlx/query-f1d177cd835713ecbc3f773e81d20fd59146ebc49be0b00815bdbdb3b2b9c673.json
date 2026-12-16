@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM event_outbox\n                WHERE kind = 'key_lifecycle' AND metadata->>'key_id' = $1 AND metadata->>'event' = 'revoke'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f1d177cd835713ecbc3f773e81d20fd59146ebc49be0b00815bdbdb3b2b9c673"
+}

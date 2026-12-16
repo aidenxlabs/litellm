@@ -130,10 +130,9 @@ async fn cached<C: FlowStore, T: Serialize + DeserializeOwned>(
     id: &str,
     fetch: impl Future<Output = Result<T, DiscoveryError>>,
 ) -> Result<T, DiscoveryError> {
-    let hit = cache
-        .peek(FlowKind::McpCache, id)
-        .await
-        .map_err(|_| DiscoveryError::CacheUnavailable)?;
+    let hit = cache.peek(FlowKind::McpCache, id).await.map_err(|e| {
+        litellm_ports::cause::transient("mcp_oauth_discovery", &e, DiscoveryError::CacheUnavailable)
+    })?;
     if let Some(entry) = hit.and_then(|bytes| serde_json::from_slice::<Entry<T>>(&bytes).ok()) {
         return match entry {
             Entry::Found(value) => Ok(value),
@@ -155,7 +154,13 @@ async fn cached<C: FlowStore, T: Serialize + DeserializeOwned>(
     cache
         .put(FlowKind::McpCache, id, &entry, ttl)
         .await
-        .map_err(|_| DiscoveryError::CacheUnavailable)?;
+        .map_err(|e| {
+            litellm_ports::cause::transient(
+                "mcp_oauth_discovery",
+                &e,
+                DiscoveryError::CacheUnavailable,
+            )
+        })?;
     result
 }
 
@@ -215,7 +220,10 @@ async fn first_document(
             }
             Ok(_) => {}
             Err(OAuthHttpError::Blocked) => return Err(DiscoveryError::Blocked),
-            Err(_) => transient = true,
+            Err(error) => {
+                tracing::debug!(%error, "oauth metadata document could not be fetched");
+                transient = true;
+            }
         }
     }
     Err(if transient {

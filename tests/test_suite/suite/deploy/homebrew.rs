@@ -1,3 +1,4 @@
+use ::xtask::XtaskError;
 use ::xtask::release_check::{
     FORMULA_TARGETS, asset_name, fill_formula, parse_checksums, verify_formula,
 };
@@ -131,14 +132,26 @@ fn formula_sha256_matches_release_checksums_file() {
 #[test]
 fn template_placeholders_are_rejected_by_the_release_check() {
     let checksums = parse_checksums(&checksums_file(VERSION)).unwrap();
-    assert!(verify_formula(&read_text(FORMULA), VERSION, &checksums).is_err());
+    let err = verify_formula(&read_text(FORMULA), VERSION, &checksums).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Release(message) if message == "placeholder `@VERSION@` is still present"
+        ),
+        "{err:?}"
+    );
     let filled = fill_formula(&read_text(FORMULA), VERSION, &checksums).unwrap();
     for target in FORMULA_TARGETS {
         let digest = checksums[&asset_name(VERSION, target)].clone();
         let reverted = filled.replace(&digest, "@SHA256_REVERTED@");
+        let err = verify_formula(&reverted, VERSION, &checksums).unwrap_err();
         assert!(
-            verify_formula(&reverted, VERSION, &checksums).is_err(),
-            "a placeholder sha256 for {target} passed the release check"
+            matches!(
+                &err,
+                XtaskError::Release(message)
+                    if message == "placeholder `@SHA256_REVERTED@` is still present"
+            ),
+            "a placeholder sha256 for {target}: {err:?}"
         );
     }
 }

@@ -12,6 +12,7 @@ use litellm_domain::ids::{
 use litellm_domain::mcp::permission::{McpPermissionSet, TriState};
 use litellm_domain::money::Money;
 use litellm_ports::config::{ConfigScope, Grantee};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp_catalog::{
     CatalogRepoError, GrantAdminRepo, GrantResource, GrantRow, OverrideTarget, PermissionAdminRepo,
     SeenMcpTool, StoredPermissions, SubjectDirectory, SubjectInfo, SubjectRef, ToolOverrideRow,
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::mcp::{permission_set, scope_of};
 use crate::memories::reach_params;
@@ -346,7 +348,8 @@ impl GrantAdminRepo for PgMcpCatalogRepo {
         resource: GrantResource,
         grantee: Grantee,
         created_by: UserId,
-    ) -> Result<(), CatalogRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<GrantId>, CatalogRepoError> {
         let (server, toolset, group) = match resource {
             GrantResource::Server(r) => (Some(to_uuid(r.ulid())), None, None),
             GrantResource::Toolset(r) => (None, Some(to_uuid(r.ulid())), None),
@@ -358,6 +361,16 @@ impl GrantAdminRepo for PgMcpCatalogRepo {
             Grantee::Project(g) => (None, None, Some(to_uuid(g.ulid()))),
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<GrantId>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent grant id"));
+            }
+        }
         let grantee_org = match grantee {
             Grantee::Org(org) => org,
             Grantee::Team(_) | Grantee::Project(_) => {
@@ -411,7 +424,11 @@ impl GrantAdminRepo for PgMcpCatalogRepo {
             json!({"resource": format!("{resource:?}"), "grantee": format!("{grantee:?}")}),
         )
         .await?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Guarded::New(id))
     }
 
     async fn delete(&self, entry: &AuditEntry, id: GrantId) -> Result<(), CatalogRepoError> {
@@ -946,11 +963,15 @@ async fn register_seen_tools(conn: &mut PgConnection) -> Result<(), CatalogRepoE
     Ok(())
 }
 
+/// The registry rows matching `id`/`name` that `reach` covers with an id above `after`, at most
+/// `limit`, in id order (the keyset of the list, ruling 144 C1).
 async fn fetch_tools(
     conn: &mut PgConnection,
     id: Option<Uuid>,
     name: Option<&str>,
     reach: &AdminReach,
+    after: Option<ToolId>,
+    limit: u32,
 ) -> Result<Vec<ToolRow>, CatalogRepoError> {
     let (all, orgs) = reach_params(reach);
     let rows = sqlx::query!(
@@ -963,11 +984,15 @@ async fn fetch_tools(
             WHERE (s.id IS NULL OR s.deleted_at IS NULL)
               AND ($1::uuid IS NULL OR t.id = $1) AND ($2::text IS NULL OR t.name = $2)
               AND ($3 OR t.org_id = ANY($4))
-            ORDER BY t.id"#,
+              AND ($5::uuid IS NULL OR t.id > $5)
+            ORDER BY t.id
+            LIMIT $6"#,
         id,
         name,
         all,
-        &orgs
+        &orgs,
+        after.map(|tool| to_uuid(tool.ulid())),
+        i64::from(limit)
     )
     .fetch_all(conn)
     .await
@@ -1021,15 +1046,23 @@ fn target_columns(target: OverrideTarget) -> (Option<Uuid>, Option<Uuid>) {
 }
 
 impl ToolRegistryRepo for PgMcpCatalogRepo {
-    async fn mcp_tools(&self, reach: &AdminReach) -> Result<Vec<SeenMcpTool>, CatalogRepoError> {
+    async fn mcp_tools(
+        &self,
+        reach: &AdminReach,
+        after: Option<McpToolId>,
+        limit: u32,
+    ) -> Result<Vec<SeenMcpTool>, CatalogRepoError> {
         let (all, orgs) = reach_params(reach);
         let rows = sqlx::query!(
             "SELECT t.id, t.server_id, t.tool_name, s.owner_org
                FROM mcp_tools t JOIN mcp_servers s ON s.id = t.server_id AND s.deleted_at IS NULL
-              WHERE $1 OR s.owner_org = ANY($2)
-              ORDER BY t.server_id, t.tool_name",
+              WHERE ($1 OR s.owner_org = ANY($2)) AND ($3::uuid IS NULL OR t.id > $3)
+              ORDER BY t.id
+              LIMIT $4",
             all,
-            &orgs
+            &orgs,
+            after.map(|tool| to_uuid(tool.ulid())),
+            i64::from(limit)
         )
         .fetch_all(&self.pool)
         .await
@@ -1049,16 +1082,19 @@ impl ToolRegistryRepo for PgMcpCatalogRepo {
         &self,
         reach: &AdminReach,
         name: Option<&str>,
+        after: Option<ToolId>,
+        limit: u32,
     ) -> Result<Vec<ToolRow>, CatalogRepoError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         register_seen_tools(&mut conn).await?;
-        fetch_tools(&mut conn, None, name, reach).await
+        fetch_tools(&mut conn, None, name, reach, after, limit).await
     }
 
     async fn get(&self, id: ToolId) -> Result<Option<ToolRow>, CatalogRepoError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         register_seen_tools(&mut conn).await?;
-        Ok(fetch_tools(&mut conn, Some(to_uuid(id.ulid())), None, &AdminReach::All)
+        let id = Some(to_uuid(id.ulid()));
+        Ok(fetch_tools(&mut conn, id, None, &AdminReach::All, None, 1)
             .await?
             .into_iter()
             .next())
@@ -1183,9 +1219,27 @@ impl ToolRegistryRepo for PgMcpCatalogRepo {
         target: OverrideTarget,
         org: OrgId,
         policy: ToolPolicy,
-    ) -> Result<ToolOverrideRow, CatalogRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<ToolOverrideRow>, CatalogRepoError> {
         let (key, team) = target_columns(target);
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<Uuid>()
+                    .map_err(|_| db("unreadable idempotent override id"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self
+                    .get_override(tool.id, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(CatalogRepoError::NotFound);
+            }
+        }
         let row = sqlx::query!(
             "INSERT INTO tool_policy_overrides (id, tool_id, key_id, team_id, policy)
              VALUES (gen_random_uuid(), $1, $2, $3, $4)
@@ -1211,13 +1265,16 @@ impl ToolRegistryRepo for PgMcpCatalogRepo {
             json!({"name": tool.name, "policy": policy.name(), "target": format!("{target:?}")}),
         )
         .await?;
+        finish_create(&mut tx, idem, &row.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(ToolOverrideRow {
+        Ok(Guarded::New(ToolOverrideRow {
             id: row.id,
             target,
             policy,
             version: unsigned(row.version)?,
-        })
+        }))
     }
 
     async fn delete_override(

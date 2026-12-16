@@ -9,7 +9,7 @@ use http::{HeaderMap, Method};
 use jiff::Timestamp;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_infra_http::{HttpError, OutboundResponse};
-use litellm_ports::provider::UpstreamError;
+use litellm_ports::provider::{BATCH_ROW_USAGE_UNREADABLE, UpstreamError};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -49,6 +49,15 @@ pub fn sent_failure(class: UpstreamErrorClass) -> UpstreamError {
 /// The upstream answered with bytes that are not the protocol's shape.
 pub fn malformed() -> UpstreamError {
     sent_failure(UpstreamErrorClass::Server)
+}
+
+/// An answered batch row whose usage cannot be read: a malformed answer the poller can tell apart
+/// from the others (ruling 207a).
+pub fn usage_unreadable() -> UpstreamError {
+    UpstreamError {
+        provider_code: Some(BATCH_ROW_USAGE_UNREADABLE.to_owned()),
+        ..malformed()
+    }
 }
 
 /// The upstream closed the connection cleanly in the middle of a stream.

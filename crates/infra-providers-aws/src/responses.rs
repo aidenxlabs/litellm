@@ -45,6 +45,7 @@ pub(crate) fn build(deps: &BedrockDeps) -> Result<CompatAdapter, BuildError> {
         clock: std::sync::Arc::clone(&deps.clock),
         estimate_margin_permille: deps.estimate_margin_permille,
         ids: std::sync::Arc::clone(&deps.ids),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     };
     build_builtin(SPEC, &[], &compat, &NO_QUIRKS)
 }
@@ -77,6 +78,7 @@ impl ResponsesProvider for BedrockAdapter {
             let base = base_of(d.base_url)?;
             let view = DeploymentView {
                 base_url: &base,
+                client_base: false,
                 ..*d
             };
             self.responses

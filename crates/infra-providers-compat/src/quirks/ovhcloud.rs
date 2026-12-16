@@ -1,6 +1,7 @@
 //! OVHcloud AI Endpoints (reference litellm/llms/ovhcloud, checked 2026-11-16): the field that
 //! carries a model's reasoning moved from `reasoning_content` to `reasoning`, so a string
-//! `reasoning` of a message or a streamed delta is read as `reasoning_content`.
+//! `reasoning` of a message or a streamed delta is read as `reasoning_content`. Embeddings
+//! ([协调方按推荐裁定 2026-12-07：ruling 189]) pass unchanged.
 
 use litellm_ports::provider::{Protocol, ProtocolSet};
 
@@ -19,7 +20,9 @@ impl CompatQuirks for Ovhcloud {
     }
 
     fn protocols(&self) -> ProtocolSet {
-        ProtocolSet::EMPTY.with(Protocol::Chat)
+        ProtocolSet::EMPTY
+            .with(Protocol::Chat)
+            .with(Protocol::Embeddings)
     }
 
     fn rewrite_response(

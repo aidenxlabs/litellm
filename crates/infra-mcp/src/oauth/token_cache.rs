@@ -232,7 +232,10 @@ impl<F: FlowStore, S: OrgRowSealer, L: TokenLock> SharedTokens<F, S, L> {
                 return Ok(hit);
             }
             match self.lock.try_acquire(&name, self.cfg.lock_ttl).await {
-                Err(_) => return Err(CacheFault::StoreUnavailable.into()),
+                Err(error) => {
+                    tracing::warn!(%error, "token cache lock could not be taken");
+                    return Err(CacheFault::StoreUnavailable.into());
+                }
                 Ok(Some(holder)) => break holder,
                 Ok(None) if tokio::time::Instant::now() >= deadline => {
                     return Err(CacheFault::Busy.into());
@@ -283,7 +286,9 @@ impl<F: FlowStore, S: OrgRowSealer, L: TokenLock> SharedTokens<F, S, L> {
             .flows
             .peek(FlowKind::McpCache, &slot.flow)
             .await
-            .map_err(|_| CacheFault::StoreUnavailable)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_token_cache", &e, CacheFault::StoreUnavailable)
+            })?;
         let Some(sealed) = stored.as_deref().and_then(decode_frame) else {
             return Ok(None);
         };
@@ -332,12 +337,16 @@ impl<F: FlowStore, S: OrgRowSealer, L: TokenLock> SharedTokens<F, S, L> {
             .sealer
             .seal(org, &aad(org, &slot.flow), &plain)
             .await
-            .map_err(|_| CacheFault::Sealing)?;
+            .map_err(|e| {
+                litellm_ports::cause::unexpected("mcp_token_cache", &e, CacheFault::Sealing)
+            })?;
         let ttl = remaining(cached.usable_until, self.clock.now());
         self.flows
             .put(FlowKind::McpCache, &slot.flow, &encode_frame(&sealed), ttl)
             .await
-            .map_err(|_| CacheFault::StoreUnavailable)
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_token_cache", &e, CacheFault::StoreUnavailable)
+            })
     }
 }
 

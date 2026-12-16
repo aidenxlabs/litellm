@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "http_status",
-        "type_info": "Int2"
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "request_rollups",
+            "name": "http_status"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "requests!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

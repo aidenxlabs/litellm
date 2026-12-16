@@ -196,6 +196,7 @@ async fn emit(
 async fn snapshot_of(root: PathBuf) -> workspace::Snapshot {
     tokio::task::spawn_blocking(move || workspace::snapshot(&root))
         .await
+        .inspect_err(|error| tracing::error!(%error, "workspace snapshot task failed"))
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default()

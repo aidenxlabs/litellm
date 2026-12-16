@@ -120,6 +120,7 @@ impl Env {
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::System,
                     actor_id: "suite".to_owned(),
+                    jwt_subject: None,
                 },
                 McpServerId::new(Ulid::new()),
                 &def,
@@ -221,6 +222,54 @@ async fn an_org_private_name_looks_like_an_unused_one_to_a_user_of_another_org()
             resources.auth(&server("alpha_private")),
             ResourceAuth::Gateway
         );
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_passthrough_server_names_the_upstream_metadata_and_toolsets_and_the_proxy_are_served() {
+    bounded(async {
+        let e = env("oauth_resources_passthrough").await;
+        let creator = e.user().await;
+        e.server(
+            None,
+            "passthrough_platform",
+            UpstreamAuth::OauthPassthrough,
+            creator,
+        )
+        .await;
+        sqlx::query!(
+            "INSERT INTO mcp_toolsets (id, name) VALUES ($1, 'ts')",
+            to_uuid(Ulid::new())
+        )
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let resources = SnapshotResources(e.snapshot().await);
+
+        assert_eq!(
+            resources.auth(&server("passthrough_platform")),
+            ResourceAuth::Passthrough {
+                metadata: Url::parse(
+                    "https://mcp.example.org/.well-known/oauth-protected-resource/mcp"
+                )
+                .unwrap(),
+                org: None,
+            }
+        );
+        // Only a server is described; every other route and an unused name authorize here.
+        assert_eq!(
+            resources.auth(&RouteScope::Aggregate),
+            ResourceAuth::Gateway
+        );
+        assert_eq!(
+            resources.auth(&server("nobody_uses_this")),
+            ResourceAuth::Gateway
+        );
+        assert!(resources.public(&RouteScope::Proxy));
+        assert!(resources.public(&RouteScope::Toolset("ts".to_owned())));
+        assert!(!resources.public(&RouteScope::Toolset("nobody_uses_this".to_owned())));
         e.close().await;
     })
     .await;

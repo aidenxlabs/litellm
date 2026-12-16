@@ -1,4 +1,7 @@
 # Topaz Labs image variations (plan P5 follow-up to Task 38). Evidence: litellm/llms/topaz/image_variations (reference gateway, read 2026-11-28, not recorded), no vendor page was read. POST {base}/image/v1/enhance is a multipart form of the image and the text fields output_width, output_height and output_format, authorized by X-API-Key, and the answer is the image bytes themselves, not a job, so nothing is polled. The answer becomes one b64_json image. Only n of 1, response_format b64_json (the reference passes it on as an output format, which makes no sense for url or b64_json), a size of two whole sides from 1 to 32768 and an output_format of jpeg, jpg or png are carried, every other field is refused, and the model name is not sent, as in the reference. An answer that is not a JPEG or PNG, or is over 32 MiB, fails closed. Images are metered by count.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): no generative text protocol, so the output-cap cells do not apply. P1 = https://developer.topazlabs.com/getting-started/errors.md: "Requests rejected synchronously with a `4xx` are never charged." and lists 400, 401, 402, 403, 404, 409, 412, 413, 415, 422, 425 and 429, so those statuses are proven zero. P2 = https://developer.topazlabs.com/getting-started/model-pricing/image-models.md: "Image jobs are priced by **output megapixels**." (count metering unchanged here).
+# proven_zero (user ruling 260, 2026-12-12): explicit no-billing class (明文类): P1 (https://developer.topazlabs.com/getting-started/errors.md,
+# read 2026-12-11) "Requests rejected synchronously with a `4xx` are never charged." for the statuses listed above.
 schema_version = 1
 id = "topaz"
 display_name = "Topaz Labs"
@@ -26,7 +29,7 @@ unreadable = "estimated"
 retry_after_headers = ["retry-after"]
 
 [settlement]
-proven_zero = []
+proven_zero = [400, 401, 402, 403, 404, 409, 412, 413, 415, 422, 425, 429]
 
 [cost_bound]
 input = "context_window"

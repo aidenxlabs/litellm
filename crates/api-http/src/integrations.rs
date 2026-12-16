@@ -137,7 +137,7 @@ fn admin_error(error: &AdminError) -> Response {
         ),
         AdminError::IdempotencyMismatch => error_body(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "idempotency_key_mismatch",
+            "idempotency_mismatch",
             "the idempotency key was used with a different request",
             None,
         ),

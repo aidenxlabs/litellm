@@ -402,6 +402,7 @@ fn as_key(env: &Env, key: Ulid, user: UserId, team: TeamId, scopes: &[KeyScope])
         key: ApiKeyId::new(key),
         owner_user: Some(user),
         scopes: scopes.iter().copied().collect(),
+        jwt_subject: None,
     };
     principal.subject.grants = vec![RoleGrant {
         role: Role::Member,

@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use litellm_domain::admission::scopes::PrincipalFacts;
-use litellm_domain::authz::{KeyScope, RoleGrant};
+use litellm_domain::authz::{JwtSubject, KeyScope, RoleGrant};
 use litellm_domain::ids::{
     ApiKeyId, EventId, HarnessSessionId, MembershipId, ModelGroupId, OrgId, SandboxProfileId,
-    ServiceAccountId,
+    ServiceAccountId, TagId,
 };
+use litellm_domain::integrations::{DeliveryError, EventBody, EventKind, IntegrationEvent};
 use litellm_domain::responses::{Access, Owner, Viewer, owns_or_administers};
 use litellm_domain::sandbox::harness::{Harness, PrecheckError, SessionRequest, precheck};
 use litellm_domain::sandbox::profile::{EgressPolicy, EgressRule, SandboxProfile};
@@ -28,11 +29,11 @@ use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::keys::{KeyKind, KeyOrigin, KeyOwner, KeyWrite, NewKey};
 use litellm_ports::platform::{
     AgentScope, HarnessRepoError, HarnessSessionRepo, HarnessSessionStats, NewHarnessSession,
-    SandboxProfileRepo, StoredHarnessSession,
+    SandboxProfileRepo, SessionTag, StoredHarnessSession,
 };
 use litellm_ports::sandbox::{HarnessCreate, HarnessRunner, RunnerError};
 use litellm_ports::telemetry::{GaugeSample, ScrapeSource};
-use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry, NewTag};
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -43,7 +44,9 @@ use super::billing::{
     TurnSettlement,
 };
 use crate::admin::keys::render_issued;
+use crate::admin::visible_keyset;
 use crate::auth::Principal;
+use crate::integrations::InternalConsumer;
 use crate::jobs::{Job, Schedule};
 use crate::platform::principal_id;
 
@@ -147,6 +150,24 @@ fn session_lifetime(asked: Option<u32>, profile: &SandboxProfile) -> Result<u32,
     }
 }
 
+/// The session lifetime held to the parent key's expiry, so a session never outlives the key it
+/// runs under (design §8.23.6); a parent without an expiry leaves it as it is. A parent with less
+/// than a second left starts no session.
+fn within_parent(
+    lifetime_secs: u32,
+    parent_expires: Option<jiff::Timestamp>,
+    now: jiff::Timestamp,
+) -> Result<u32, SessionError> {
+    let Some(expires) = parent_expires else {
+        return Ok(lifetime_secs);
+    };
+    let left = u32::try_from(expires.duration_since(now).as_secs().max(0)).unwrap_or(u32::MAX);
+    if left == 0 {
+        return Err(SessionError::Forbidden);
+    }
+    Ok(lifetime_secs.min(left))
+}
+
 /// The longest turn of a session: the profile's turn cap, held within the session's own
 /// lifetime (a turn cannot outlive its session).
 fn session_turn_seconds(profile: &SandboxProfile, lifetime_secs: u32) -> u32 {
@@ -221,6 +242,8 @@ pub struct SessionCaller {
     pub key: Option<ApiKeyId>,
     pub service_account: Option<ServiceAccountId>,
     pub identity: String,
+    /// The JWT subject acting through the key (§8.21.8), recorded in the audit rows of its writes.
+    pub jwt_subject: Option<JwtSubject>,
     pub grants: Vec<RoleGrant>,
     pub membership: Option<MembershipId>,
     pub facts: PrincipalFacts,
@@ -236,6 +259,7 @@ impl SessionCaller {
             key: principal.key,
             service_account: principal.service_account,
             identity: principal_id(principal).unwrap_or_default(),
+            jwt_subject: principal.subject.caller.jwt_subject().cloned(),
             grants: principal.subject.grants.clone(),
             membership: principal.membership,
             facts: principal.facts.clone(),
@@ -286,6 +310,7 @@ where
             id: self.event_id(),
             actor_kind: AuditActorKind::Key,
             actor_id: principal.identity.clone(),
+            jwt_subject: principal.jwt_subject.clone(),
         }
     }
 
@@ -294,6 +319,7 @@ where
             id: self.event_id(),
             actor_kind: AuditActorKind::System,
             actor_id: REAPER_ACTOR.to_owned(),
+            jwt_subject: None,
         }
     }
 
@@ -347,8 +373,9 @@ where
 
     /// Starts a session: the request is checked against the harness matrix, the profile the
     /// caller may use, and the harnesses and models the parent key and its team allow. The
-    /// runner is asked first, so a runner that is down leaves no key behind; the key and the
-    /// session row are then written together.
+    /// runner is asked first, so a runner that is down leaves no key behind; the key, the session
+    /// row and the key's default tags the organization has not registered yet are then written
+    /// together (ruling 258), so a session whose tags cannot be written does not start.
     pub async fn create(
         &self,
         principal: &SessionCaller,
@@ -391,8 +418,19 @@ where
             );
             return Err(SessionError::Invalid(reason.to_string()));
         }
-        let lifetime_secs = session_lifetime(request.request.timeout_seconds, &profile.profile)?;
+        let parent_key = self
+            .sessions
+            .parent_key(parent)
+            .await
+            .map_err(repo_error)?
+            .filter(|key| key.state.can_authenticate())
+            .ok_or(SessionError::Forbidden)?;
         let now = self.clock.now();
+        let lifetime_secs = within_parent(
+            session_lifetime(request.request.timeout_seconds, &profile.profile)?,
+            parent_key.expires_at,
+            now,
+        )?;
         let lifetime = Duration::from_secs(u64::from(lifetime_secs));
         let expires_at = now
             .checked_add(jiff::SignedDuration::try_from(lifetime).map_err(|_| unavailable())?)
@@ -417,14 +455,7 @@ where
             max_turn_seconds: session_turn_seconds(&profile.profile, lifetime_secs),
             ..profile.profile.clone()
         };
-        let create = self.harness_create(
-            id,
-            principal,
-            &request.request,
-            &narrowed,
-            model,
-            secret,
-        );
+        let create = self.harness_create(id, principal, &request.request, &narrowed, model, secret);
         let ensured = match self.runner.create_session(&create).await {
             Ok(ensured) => ensured,
             Err(error) => {
@@ -433,6 +464,18 @@ where
             }
         };
         let tags = vec![HARNESS_TAG.to_owned(), harness.as_str().to_owned()];
+        let session_tags = tags
+            .iter()
+            .map(|name| SessionTag {
+                tag: NewTag {
+                    org: principal.org,
+                    name: name.clone(),
+                    policy: None,
+                },
+                id: TagId::new(self.ids.ulid()),
+                audit: self.audit_of(principal),
+            })
+            .collect();
         let key = NewKey {
             id: ApiKeyId::new(self.ids.ulid()),
             team: principal.team,
@@ -453,6 +496,7 @@ where
             allowed_routes: Some(vec![SESSION_ROUTES.to_owned()]),
             agent: None,
             allowed_cache_controls: None,
+            enforced_params: Vec::new(),
             kind: KeyKind::SandboxSession,
             origin: KeyOrigin::Manual,
         };
@@ -469,6 +513,7 @@ where
             expires_at,
             max_session_seconds: lifetime_secs,
             billing,
+            tags: session_tags,
         };
         let audit = self.audit_of(principal);
         let written = self
@@ -613,19 +658,30 @@ where
             .collect())
     }
 
+    /// At most `want` sessions of the caller's team it may see with an id above `after`, in id
+    /// order (a keyset page, ruling 144 C1).
     pub async fn list(
         &self,
         principal: &SessionCaller,
+        after: Option<HarnessSessionId>,
+        want: u32,
     ) -> Result<Vec<StoredHarnessSession>, SessionError> {
-        let sessions = self
-            .sessions
-            .list_team(principal.team)
-            .await
-            .map_err(repo_error)?;
-        Ok(sessions
-            .into_iter()
-            .filter(|session| self.visible(principal, session))
-            .collect())
+        let sessions = &self.sessions;
+        visible_keyset(
+            after,
+            want,
+            |session: &StoredHarnessSession| session.id,
+            move |after, want| sessions.list_team(principal.team, after, want),
+            move |rows: Vec<StoredHarnessSession>| {
+                std::future::ready(Ok::<_, HarnessRepoError>(
+                    rows.into_iter()
+                        .filter(|session| self.visible(principal, session))
+                        .collect(),
+                ))
+            },
+        )
+        .await
+        .map_err(repo_error)
     }
 
     /// Ends the session and revokes its key. Ending a session that already ended is not an error.
@@ -890,6 +946,17 @@ where
         Ok(stored)
     }
 
+    /// Ends the live sessions of `parent` when it can no longer authenticate: revoked, expired,
+    /// blocked for any reason, or deleted (`ApiKeyState::can_authenticate`). A parent that is
+    /// usable again (unblocked) keeps its sessions.
+    pub async fn end_if_parent_unusable(&self, parent: ApiKeyId) -> Result<usize, SessionError> {
+        let key = self.sessions.parent_key(parent).await.map_err(repo_error)?;
+        if key.is_some_and(|key| key.state.can_authenticate()) {
+            return Ok(0);
+        }
+        self.end_for_parent(parent).await
+    }
+
     /// Ends every live session that runs under `parent`, which was revoked or blocked.
     pub async fn end_for_parent(&self, parent: ApiKeyId) -> Result<usize, SessionError> {
         let live = self
@@ -1057,6 +1124,84 @@ where
             .await
             .map(|_| ())
             .map_err(|error| JobError::Job(format!("harness_reaper_failed: {error}")))
+    }
+}
+
+/// The internal consumer name of [`HarnessKeyRevocationConsumer`]; its cursor row is named after it.
+pub const HARNESS_KEY_REVOCATION_CONSUMER: &str = "harness_key_revocation";
+
+const KEY_LIFECYCLE_EVENTS: &[EventKind] = &[EventKind::KeyLifecycle];
+
+/// The key whose state a `key_lifecycle` event changed; an event without a readable key id is
+/// `None`. Which change ends its sessions is decided by the key's state, not by the event name.
+fn changed_key(event: &IntegrationEvent) -> Option<ApiKeyId> {
+    let EventBody::Other(metadata) = &event.body else {
+        return None;
+    };
+    if event.kind != EventKind::KeyLifecycle {
+        return None;
+    }
+    metadata
+        .get("key_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|key| key.parse().ok())
+}
+
+/// Ends the harness sessions of a parent key that can no longer authenticate (design §8.23.6, P9
+/// D-P9T21-CONSUMER): it reads the `key_lifecycle` events of the outbox through the event log,
+/// under the cursor, lease and retry rules of every internal consumer, and calls
+/// [`SessionService::end_if_parent_unusable`] for the key of each, which reads the key's current
+/// state. Ending is idempotent, so a batch redelivered after a failure ends nothing twice; a
+/// failure (the state read included) leaves the batch to be retried.
+pub struct HarnessKeyRevocationConsumer<S, P, R, G, C, K, L> {
+    service: Arc<SessionService<S, P, R, G, C, K, L>>,
+}
+
+impl<S, P, R, G, C, K, L> HarnessKeyRevocationConsumer<S, P, R, G, C, K, L> {
+    pub fn new(
+        service: Arc<SessionService<S, P, R, G, C, K, L>>,
+    ) -> HarnessKeyRevocationConsumer<S, P, R, G, C, K, L> {
+        HarnessKeyRevocationConsumer { service }
+    }
+}
+
+impl<S, P, R, G, C, K, L> InternalConsumer for HarnessKeyRevocationConsumer<S, P, R, G, C, K, L>
+where
+    S: HarnessSessionRepo + 'static,
+    P: SandboxProfileRepo + 'static,
+    R: HarnessRunner + 'static,
+    G: IdGen + 'static,
+    C: Clock + 'static,
+    K: SecretRng + 'static,
+    L: SessionBilling + 'static,
+{
+    fn name(&self) -> &'static str {
+        HARNESS_KEY_REVOCATION_CONSUMER
+    }
+
+    fn consumes(&self) -> &'static [EventKind] {
+        KEY_LIFECYCLE_EVENTS
+    }
+
+    fn handle<'a>(
+        &'a self,
+        batch: &'a [IntegrationEvent],
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(async move {
+            for parent in batch.iter().filter_map(changed_key) {
+                match self.service.end_if_parent_unusable(parent).await {
+                    Ok(0) => {}
+                    Ok(ended) => {
+                        tracing::info!(event = "harness_sessions_ended_with_parent", key = %parent, ended);
+                    }
+                    Err(error) => {
+                        tracing::warn!(event = "harness_parent_end_failed", key = %parent, %error);
+                        return Err(DeliveryError::Retryable { retry_after: None });
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 }
 

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -193,7 +194,9 @@ impl AgentDbRow {
                 let plain = sealer
                     .open(TeamId::new(from_uuid(team)), &secrets_aad(id), sealed)
                     .await
-                    .map_err(|_| AgentRepoError::Secrets)?;
+                    .map_err(|e| {
+                        litellm_ports::cause::unexpected("agent_repo", &e, AgentRepoError::Secrets)
+                    })?;
                 serde_json::from_slice(&plain).map_err(|_| AgentRepoError::Secrets)?
             }
             _ => Secrets::default(),
@@ -795,9 +798,19 @@ impl<S: AgentSealer> AgentRepo for PgAgentRepo<S> {
         agent: AgentId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> Result<(), AgentRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<GrantId, AgentRepoError> {
         let (org, team, project) = grantee_columns(grantee);
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Err(AgentRepoError::IdempotencyMismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<GrantId>()
+                    .map_err(|_| db("unreadable idempotent grant id"));
+            }
+        }
         let live = lock_live_grantee(&mut tx, grantee).await.map_err(db)?;
         let owner = live_owner(&mut tx, agent).await?;
         if !live {
@@ -834,7 +847,11 @@ impl<S: AgentSealer> AgentRepo for PgAgentRepo<S> {
             &json!({"grant": id.to_string()}),
         )
         .await?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(id)
     }
 
     async fn revoke_grant(
@@ -958,7 +975,9 @@ impl PgAgentGrants {
                 .collect()
         };
         let team_row = sqlx::query!(
-            "SELECT allowed_agents FROM teams WHERE id = $1 AND deleted_at IS NULL",
+            "SELECT t.allowed_agents, o.agent_access_default_deny
+               FROM teams t JOIN organizations o ON o.id = t.org_id
+              WHERE t.id = $1 AND t.deleted_at IS NULL",
             to_uuid(team.ulid())
         )
         .fetch_optional(&self.pool)
@@ -986,6 +1005,7 @@ impl PgAgentGrants {
             key: key_list,
             team: team_row.allowed_agents.map(ids),
             actor,
+            default_deny: team_row.agent_access_default_deny,
         })
     }
 }

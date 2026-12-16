@@ -20,6 +20,7 @@ pub mod budgets;
 pub mod cache;
 pub mod cache_admin;
 pub mod catalog;
+pub mod cause;
 pub mod clock;
 pub mod compression;
 pub mod config;

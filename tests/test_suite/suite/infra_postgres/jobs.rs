@@ -106,8 +106,8 @@ async fn acquire_eventually(lock: &PgJobLock) -> LeaderLease {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lock_connections_have_per_instance_application_names() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_app_names").await;
         let (id_a, lock_a) = h.lock().await;
@@ -125,8 +125,8 @@ async fn lock_connections_have_per_instance_application_names() {
 }
 
 #[test]
-#[serial_test::serial(pg_heavy)]
 fn job_lock_key_is_stable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let digest = Sha256::digest(b"litellm-job:heartbeat_cleanup");
     let mut prefix = [0u8; 8];
     prefix.copy_from_slice(&digest[..8]);
@@ -138,8 +138,8 @@ fn job_lock_key_is_stable() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn only_one_instance_wins_the_lock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_one_winner").await;
         let (id_a, lock_a) = h.lock().await;
@@ -156,8 +156,8 @@ async fn only_one_instance_wins_the_lock() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn each_election_increments_leader_epoch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_epoch_increments").await;
         let (_, lock_a) = h.lock().await;
@@ -192,8 +192,8 @@ async fn each_election_increments_leader_epoch() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn old_leader_transaction_is_rejected_after_takeover() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_takeover").await;
         let (_, lock_a) = h.lock().await;
@@ -246,8 +246,8 @@ async fn old_leader_transaction_is_rejected_after_takeover() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn epoch_bump_waits_for_in_flight_fenced_tx() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_bump_waits").await;
         let (_, lock_a) = h.lock().await;
@@ -287,8 +287,8 @@ async fn epoch_bump_waits_for_in_flight_fenced_tx() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn election_gives_up_after_lock_timeout() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let h = harness("jobs_election_timeout").await;
         let (_, lock_a) = h.lock().await;

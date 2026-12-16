@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM telemetry_reports\n             WHERE created_at < timestamptz 'epoch' + $1::bigint * interval '1 microsecond'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f44ca48c5d6ac7760ae2a2223f39a25f76cf51333407e63134cd9cd5f6dca826"
+}

@@ -17,6 +17,7 @@ use litellm_infra_guardrails_saas::javelin::JavelinDriver;
 use litellm_infra_guardrails_saas::llm_shield_proxy::LlmShieldProxyDriver;
 use litellm_infra_guardrails_saas::pangea::PangeaDriver;
 use litellm_ports::guardrail::{GuardrailDriver, PiiVault, ResolvedGuardrail};
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
 use serde_json::{Value, json};
 
@@ -50,6 +51,13 @@ fn config_for(vendor: &FakeGuardrailVendor, extra: &Value) -> Value {
 
 fn cfg(vendor: &FakeGuardrailVendor) -> ResolvedGuardrail {
     keyed(config_for(vendor, &json!({})))
+}
+
+/// The refusal a driver's validation gives for the field at `path`.
+fn invalid_at(path: &str) -> Result<(), ConfigError> {
+    Err(ConfigError::InvalidField {
+        path: path.to_owned(),
+    })
 }
 
 fn word(verdict: &Verdict) -> &'static str {
@@ -147,7 +155,7 @@ async fn an_answer_that_cannot_be_read_never_allows() {
             )
             .await;
             assert!(
-                result.is_err(),
+                matches!(result, Err(DriverFailure::Error)),
                 "{name} let {behavior:?} through: {result:?}"
             );
         }
@@ -196,7 +204,11 @@ async fn an_instance_without_its_key_or_its_host_is_refused_at_validation() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     for name in ["javelin", "aim", "cato_networks"] {
         let keyless = instance(config_for(&vendor, &json!({})), None);
-        assert!(driver_for(name).validate(&keyless).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&keyless).await,
+            invalid_at("secrets.api_key"),
+            "{name}"
+        );
         assert!(
             driver_for(name).validate(&cfg(&vendor)).await.is_ok(),
             "{name}"
@@ -209,8 +221,9 @@ async fn an_instance_without_its_key_or_its_host_is_refused_at_validation() {
     );
     for name in ["javelin", "llm_shield_proxy"] {
         let hostless = keyed(json!({ "allow_insecure_http": true }));
-        assert!(
-            driver_for(name).validate(&hostless).await.is_err(),
+        assert_eq!(
+            driver_for(name).validate(&hostless).await,
+            invalid_at("api_base"),
             "{name} has no default host"
         );
     }
@@ -221,7 +234,11 @@ async fn an_unknown_configuration_key_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     for name in NAMES {
         let cfg = keyed(config_for(&vendor, &json!({ "surprise": true })));
-        assert!(driver_for(name).validate(&cfg).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&cfg).await,
+            invalid_at("surprise"),
+            "{name}"
+        );
     }
 }
 
@@ -233,7 +250,11 @@ async fn a_plain_http_endpoint_needs_the_instance_to_allow_it() {
             &vendor,
             &json!({ "allow_insecure_http": false }),
         ));
-        assert!(driver_for(name).validate(&cfg).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&cfg).await,
+            invalid_at("api_base"),
+            "{name}"
+        );
     }
 }
 
@@ -581,14 +602,18 @@ async fn javelin_refuses_a_name_that_would_change_the_path() {
             let mut extra = json!({});
             extra[key] = json!(bad);
             let cfg = javelin_cfg(&vendor, &extra);
-            assert!(
-                JavelinDriver::new().validate(&cfg).await.is_err(),
+            assert_eq!(
+                JavelinDriver::new().validate(&cfg).await,
+                invalid_at(key),
                 "{key}={bad}"
             );
         }
     }
     let cfg = javelin_cfg(&vendor, &json!({ "application": "" }));
-    assert!(JavelinDriver::new().validate(&cfg).await.is_err());
+    assert_eq!(
+        JavelinDriver::new().validate(&cfg).await,
+        invalid_at("application")
+    );
 }
 
 #[tokio::test]
@@ -993,27 +1018,30 @@ async fn only_pangea_has_recipes_and_only_crowdstrike_needs_its_host() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let recipe = aidr_cfg(&vendor, &json!({ "pangea_input_recipe": "r" }));
     assert!(driver_for("pangea").validate(&recipe).await.is_ok());
-    assert!(
-        driver_for("crowdstrike_aidr")
-            .validate(&recipe)
-            .await
-            .is_err()
+    assert_eq!(
+        driver_for("crowdstrike_aidr").validate(&recipe).await,
+        invalid_at("pangea_input_recipe")
     );
     let empty = aidr_cfg(&vendor, &json!({ "pangea_output_recipe": "" }));
-    assert!(driver_for("pangea").validate(&empty).await.is_err());
+    assert_eq!(
+        driver_for("pangea").validate(&empty).await,
+        invalid_at("pangea_output_recipe")
+    );
     let hostless = keyed(json!({}));
     assert!(
         driver_for("pangea").validate(&hostless).await.is_ok(),
         "pangea has a default host"
     );
-    assert!(
-        driver_for("crowdstrike_aidr")
-            .validate(&hostless)
-            .await
-            .is_err()
+    assert_eq!(
+        driver_for("crowdstrike_aidr").validate(&hostless).await,
+        invalid_at("api_base")
     );
     for name in ["pangea", "crowdstrike_aidr"] {
         let keyless = instance(config_for(&vendor, &json!({})), None);
-        assert!(driver_for(name).validate(&keyless).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&keyless).await,
+            invalid_at("secrets.api_key"),
+            "{name}"
+        );
     }
 }

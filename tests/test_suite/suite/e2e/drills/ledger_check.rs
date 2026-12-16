@@ -7,7 +7,6 @@ use litellm_domain::limits::ScopeKind;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::billing::BillingRepo;
 use litellm_test_suite::drill_probe::{LedgerFinding, ledger_check, parse_request_ids};
-use serial_test::serial;
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -27,7 +26,7 @@ async fn settled(l: &Ledger) -> (OperationId, Uuid) {
     let (op, request) = admit(l).await;
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -57,8 +56,8 @@ fn request_ids_are_parsed_from_the_response_header_form() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_consistent_ledger_has_no_findings() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_clean", 2).await;
     let (_, done) = settled(&l).await;
     // A reserved operation holds its reservation: the account total matches the held rows.
@@ -68,8 +67,8 @@ async fn a_consistent_ledger_has_no_findings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_an_acked_request_without_a_ledger_row() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_missing", 2).await;
     let lost = to_uuid(Ulid::new());
     assert_eq!(
@@ -80,8 +79,8 @@ async fn ledger_check_flags_an_acked_request_without_a_ledger_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_an_acked_request_whose_operation_never_settled() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_open", 2).await;
     let (_, request) = admit(&l).await;
     assert_eq!(
@@ -95,8 +94,8 @@ async fn ledger_check_flags_an_acked_request_whose_operation_never_settled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_a_double_settlement() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_double", 2).await;
     let (op, request) = settled(&l).await;
     sqlx::query!(
@@ -126,8 +125,8 @@ async fn ledger_check_flags_a_double_settlement() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_reservation_totals_that_disagree_with_the_held_rows() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_reserved", 2).await;
     let (op, _) = admit(&l).await;
     let account = sqlx::query_scalar!(
@@ -157,8 +156,8 @@ async fn ledger_check_flags_reservation_totals_that_disagree_with_the_held_rows(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_a_reservation_held_for_a_settled_operation() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_held", 2).await;
     let (op, _) = settled(&l).await;
     sqlx::query!(
@@ -180,8 +179,8 @@ async fn ledger_check_flags_a_reservation_held_for_a_settled_operation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ledger_check_flags_only_the_uncertain_operations_the_drill_did_not_expect() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let l = Ledger::open("drill_ledger_uncertain", 2).await;
     let (op, request) = admit(&l).await;
     sqlx::query!(

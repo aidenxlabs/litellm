@@ -374,7 +374,9 @@
       "requires": [
         "projects:read"
       ],
-      "gated": [],
+      "gated": [
+        "projects"
+      ],
       "functions": [
         "crud",
         "project_keys",
@@ -414,13 +416,16 @@
       "requires": [
         "teams:read"
       ],
-      "gated": [],
+      "gated": [
+        "key_duration_policy"
+      ],
       "functions": [
         "crud",
         "members_incl_bulk",
         "member_permissions_read_only",
         "member_budget_adjustment",
         "models_and_aliases",
+        "member_key_lifetime",
         "team_callbacks",
         "default_team_settings",
         "joinable_teams",
@@ -633,7 +638,6 @@
       "gated": [],
       "functions": [
         "margin_and_discount",
-        "block_unpriced_models_switch",
         "cost_estimator",
         "price_overrides",
         "catalog_versions_activate_rollback"
@@ -641,7 +645,6 @@
       "api": [
         "/admin/v1/cost-adjustments",
         "/admin/v1/cost-adjustments/{id}",
-        "/admin/v1/settings/pricing",
         "/admin/v1/pricing/estimate",
         "/admin/v1/price-overrides",
         "/admin/v1/price-overrides/{key}",

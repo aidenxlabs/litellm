@@ -58,3 +58,26 @@ fn assert_zod<T: zeroize::ZeroizeOnDrop>() {}
 fn secret_value_zeroizes_on_drop() {
     assert_zod::<SecretValue>();
 }
+
+#[test]
+fn equal_secrets_hash_alike_so_a_set_keeps_one_of_them() {
+    let set: std::collections::HashSet<SecretValue> = [
+        SecretValue::new("token-a"),
+        SecretValue::new("token-a"),
+        SecretValue::new("token-b"),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(set.len(), 2);
+    assert!(set.contains(&SecretValue::new("token-a")));
+    assert!(!set.contains(&SecretValue::new("token-c")));
+}
+
+#[test]
+fn a_cloned_secret_is_equal_and_still_redacted() {
+    let original = SecretValue::new("sk-clone-0123");
+    let copy = original.clone();
+    drop(original);
+    assert_eq!(copy.expose(), "sk-clone-0123");
+    assert!(!format!("{copy:?}").contains("sk-clone"));
+}

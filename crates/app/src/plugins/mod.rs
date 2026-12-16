@@ -18,6 +18,9 @@ use std::time::Duration;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
+use litellm_domain::state::plugin::{
+    FaultRefusal, FaultVerdict, PluginFault, REJECT_STATUSES, fold,
+};
 use litellm_ports::plugin::{
     CallContextView, ChunkView, Plugin, PluginAction, PluginOutcome, PluginResult,
     PluginSettlement, PrincipalSummary, RejectDetail, ResponseView,
@@ -38,12 +41,9 @@ pub fn principal_summary(principal: &crate::auth::Principal) -> PrincipalSummary
     }
 }
 
-/// How a plugin's own failure or timeout is folded into a verdict (§6.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailureMode {
-    FailOpen,
-    FailClosed,
-}
+/// How a plugin's own failure or timeout is folded into a verdict (§6.6); the rule is
+/// `litellm_domain::state::plugin::fold`.
+pub use litellm_domain::state::plugin::FailureMode;
 
 /// Whether a `during_call` verdict may hold up the response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +93,19 @@ pub enum PluginRejection {
     },
     #[error("plugin `{plugin_id}` changed fields that require a new authorization")]
     RequiresReauthorization { plugin_id: String },
+    /// The chain's own refusal of the call for a fail-closed plugin's failure
+    /// (`domain::state::plugin::fold`). Its status and code are the gateway's registered ones,
+    /// never a plugin verdict, so they reach the client as they are; a plugin that rejects with
+    /// one of these codes is shown as `plugin_rejected`.
+    #[error("plugin `{plugin_id}` failed and the call was refused")]
+    Failed {
+        plugin_id: String,
+        refusal: FaultRefusal,
+    },
+    /// The blocking `during_call` checks stopped without a verdict: the call ends as
+    /// `plugin_aborted`.
+    #[error("the check of plugin `{plugin_id}` did not complete")]
+    Unfinished { plugin_id: String },
 }
 
 impl fmt::Debug for PluginRejection {
@@ -111,6 +124,16 @@ impl fmt::Debug for PluginRejection {
                 .finish_non_exhaustive(),
             PluginRejection::RequiresReauthorization { plugin_id } => f
                 .debug_struct("RequiresReauthorization")
+                .field("plugin_id", plugin_id)
+                .finish(),
+            PluginRejection::Failed { plugin_id, refusal } => f
+                .debug_struct("Failed")
+                .field("plugin_id", plugin_id)
+                .field("status", &refusal.status)
+                .field("code", &refusal.code)
+                .finish_non_exhaustive(),
+            PluginRejection::Unfinished { plugin_id } => f
+                .debug_struct("Unfinished")
                 .field("plugin_id", plugin_id)
                 .finish(),
         }
@@ -158,8 +181,8 @@ impl PluginBinding {
 
     /// Runs one hook call under the binding's timeout, catching panics. `Ok(true)` means the
     /// plugin completed and its changes may be applied, `Ok(false)` means a fail-open failure
-    /// to skip it. A panic, a timeout, a `PluginError` and a `Reject` status outside 400..=599
-    /// all count as the plugin's failure and follow its `failure_mode`.
+    /// to skip it. A panic, a timeout, a `PluginError` and a `Reject` status outside
+    /// [`REJECT_STATUSES`] all count as the plugin's failure and fold by its `failure_mode`.
     async fn settle<F>(
         &self,
         hook: Hook,
@@ -170,7 +193,7 @@ impl PluginBinding {
         F: Future<Output = PluginResult>,
     {
         let guarded = AssertUnwindSafe(async { call().await }).catch_unwind();
-        let failure = match tokio::time::timeout(self.timeout, guarded).await {
+        let fault = match tokio::time::timeout(self.timeout, guarded).await {
             Ok(Ok(Ok(PluginOutcome { action, settlement }))) => {
                 if let Some(settlement) = settlement {
                     log.put(self.plugin.id(), hook, settlement);
@@ -182,7 +205,7 @@ impl PluginBinding {
                         code,
                         message,
                         detail,
-                    } if (400..=599).contains(&status) => {
+                    } if REJECT_STATUSES.contains(&status) => {
                         return Err(PluginRejection::Rejected {
                             plugin_id: self.plugin.id().to_owned(),
                             status,
@@ -191,62 +214,27 @@ impl PluginBinding {
                             detail,
                         });
                     }
-                    PluginAction::Reject { .. } => Failure::InvalidStatus,
+                    PluginAction::Reject { .. } => PluginFault::InvalidStatus,
                 }
             }
-            Ok(Ok(Err(_))) => Failure::Error,
-            Ok(Err(_)) => Failure::Panic,
-            Err(_) => Failure::Timeout,
+            Ok(Ok(Err(_))) => PluginFault::Error,
+            Ok(Err(_)) => PluginFault::Panic,
+            Err(_) => PluginFault::Timeout,
         };
-        match self.failure_mode {
-            FailureMode::FailOpen => {
+        match fold(fault, self.failure_mode) {
+            FaultVerdict::Continue => {
                 tracing::warn!(
                     plugin = self.plugin.id(),
                     hook = hook.name(),
-                    cause = failure.cause(),
+                    cause = fault.name(),
                     "plugin failed, continuing (fail_open)"
                 );
                 Ok(false)
             }
-            FailureMode::FailClosed => Err(failure.rejection(self.plugin.id())),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Failure {
-    Error,
-    Panic,
-    Timeout,
-    InvalidStatus,
-}
-
-impl Failure {
-    fn cause(self) -> &'static str {
-        match self {
-            Failure::Error => "error",
-            Failure::Panic => "panic",
-            Failure::Timeout => "timeout",
-            Failure::InvalidStatus => "invalid_status",
-        }
-    }
-
-    fn rejection(self, plugin_id: &str) -> PluginRejection {
-        let (status, code, message) = match self {
-            Failure::Error | Failure::Panic => (503, "plugin_unavailable", "plugin unavailable"),
-            Failure::Timeout => (504, "plugin_timeout", "plugin did not respond in time"),
-            Failure::InvalidStatus => (
-                500,
-                "plugin_invalid_status",
-                "plugin returned an invalid verdict",
-            ),
-        };
-        PluginRejection::Rejected {
-            plugin_id: plugin_id.to_owned(),
-            status,
-            code: code.to_owned(),
-            message: message.to_owned(),
-            detail: None,
+            FaultVerdict::Reject(refusal) => Err(PluginRejection::Failed {
+                plugin_id: self.plugin.id().to_owned(),
+                refusal,
+            }),
         }
     }
 }
@@ -546,13 +534,12 @@ async fn wait_run(
     match result.wait_for(Option::is_some).await {
         Ok(settled) => (*settled).clone().unwrap_or(Ok(())),
         Err(_) if blocking_plugins.is_empty() => Ok(()),
-        Err(_) => Err(PluginRejection::Rejected {
-            plugin_id: blocking_plugins.join(","),
-            status: 500,
-            code: "plugin_aborted".to_owned(),
-            message: "plugin check did not complete".to_owned(),
-            detail: None,
-        }),
+        Err(error) => {
+            tracing::warn!(%error, "blocking plugins ended without a result");
+            Err(PluginRejection::Unfinished {
+                plugin_id: blocking_plugins.join(","),
+            })
+        }
     }
 }
 

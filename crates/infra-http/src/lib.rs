@@ -25,8 +25,9 @@ pub mod ws;
 
 pub use agent_outbound::HttpAgentOutbound;
 pub use client::{
-    ClientIdentity, ClientTimeouts, ConnectionReuse, Egress, HttpClients, HttpConfig,
-    OrgHostnameTargets, OutboundClient, OutboundResponse, PoolKey, TlsProfile, TrustRoots,
+    ClientIdentity, ClientTimeouts, ConnectionReuse, Egress, EgressRules, HttpClients, HttpConfig,
+    OrgHostnameTargets, OutboundClient, OutboundResponse, PoolKey, TargetScope, TlsProfile,
+    TrustRoots,
 };
 pub use documents::HttpDocumentFetcher;
 pub use error::{HttpError, PolicyViolation};

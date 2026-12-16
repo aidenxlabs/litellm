@@ -24,7 +24,6 @@ pub struct LimitContext {
     pub point: LimitPoint,
     /// The effective license's limits; `None` is community, which has no limits.
     pub limits: Option<Limits>,
-    pub auto_router_entitled: bool,
     /// Fresh ids for the `license.limit_exceeded` audit row and its outbox alert.
     pub audit_id: EventId,
     pub alert_id: EventId,
@@ -203,6 +202,12 @@ impl LicenseAlert {
         }
     }
 }
+
+/// The audit action of a license that became the effective one (§8.17.12).
+pub const LICENSE_ACTIVATED: &str = "license.activated";
+
+/// The audit action of a license a newer effective license replaced (§8.17.6, §8.17.12).
+pub const LICENSE_SUPERSEDED: &str = "license.superseded";
 
 /// One run of the state recorder: the evaluation to persist and the alert it owes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,8 +393,10 @@ pub trait LicenseRepo: Send + Sync {
     ) -> impl Future<Output = Result<Timestamp, LicenseRepoError>> + Send;
 
     /// Fenced. Only when the recorded state is still `rec.from`: a transition to `rec.to` writes
-    /// the state row and audits `license.state_changed`, and `rec.daily_alert` is written once
-    /// per UTC day of `rec.t_eval`. Otherwise nothing is written (`Stale`).
+    /// the state row and audits `license.state_changed`; a change of `rec.effective` writes the
+    /// row and audits `license.activated` for the new effective license and, when it replaced
+    /// one, `license.superseded` for the old; `rec.daily_alert` is written once per UTC day of
+    /// `rec.t_eval`. Otherwise nothing is written (`Stale`).
     fn record_state(
         &self,
         lease: &LeaderLease,

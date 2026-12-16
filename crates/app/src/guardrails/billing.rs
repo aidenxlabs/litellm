@@ -11,23 +11,27 @@ use jiff::Timestamp;
 use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy};
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{
-    BilledUnits, BoundInputs, BoundUnit, PRICE_MISSING, Unboundable, UpperBound, price_upper_bound,
-    require_prices, unit_upper_bound,
+    BilledUnits, BoundInputs, BoundUnit, OVERFLOW, PRICE_MISSING, Unboundable, UpperBound,
+    price_upper_bound, require_prices, unit_upper_bound,
 };
 use litellm_domain::cost::meter::Meter;
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::guardrails::Mode;
+use litellm_domain::guardrails::stream::{StreamChecks, StreamPolicy};
 use litellm_domain::money::{Money, Quantity};
 use litellm_domain::resource::{ResourceRef, TargetRef};
 use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
 use litellm_domain::usage::{GuardrailUnitName, ServiceUnit, Usage};
 use litellm_ports::guardrail::{Metering, UnitBasis, UnitRule};
 use litellm_ports::plugin::{PluginSettlement, VendorCall};
+use litellm_ports::provider::Protocol;
+use serde_json::Value;
 
 use crate::plugins::{Hook, SettlementLog};
 
-use super::binder::MeteredGuardrail;
+use super::binder::{MeteredGuardrail, StreamCheck};
 use super::plugin::plugin_id;
+use super::stream::MAX_LANES;
 use crate::admission::AdmissionFailure;
 use crate::config::Snapshot;
 use crate::error::AppError;
@@ -39,6 +43,11 @@ use crate::inference::{
 const UNPRICED: Unboundable = Unboundable {
     unit: "guardrail",
     reason: PRICE_MISSING,
+};
+
+const OVERFLOWED: Unboundable = Unboundable {
+    unit: "guardrail",
+    reason: OVERFLOW,
 };
 
 pub struct GuardrailAttached {
@@ -58,15 +67,58 @@ impl GuardrailAttached {
         &self,
         call: &AttachedCall<'_>,
         metering: &Metering,
-        chars: u64,
-        images: u64,
+        sizes: &[CheckSize],
     ) -> Result<UpperBound, Unboundable> {
-        priced_bound(
-            call.snapshot,
-            (call.price, call.priced_at),
-            metering,
-            (chars, images),
-        )
+        priced_bound(call.snapshot, (call.price, call.priced_at), metering, sizes)
+    }
+
+    /// What the checks of the response read at most. Without a stream it is one check of the
+    /// whole answer, every choice of it. On a stream it is the most checks its policy runs (design
+    /// §8.18.8, ruling 262): a check of one lane reads at most that lane's text, and an
+    /// `end_of_stream_only` window never passes the stream buffer (its `on_oversize` cuts, clears
+    /// or refuses it first); a check of held tool calls or of a repeated aggregate event reads at
+    /// most the whole output.
+    fn response_size(
+        &self,
+        call: &AttachedCall<'_>,
+        guard: &MeteredGuardrail<'_>,
+    ) -> Vec<CheckSize> {
+        let lane_chars = call.max_output.saturating_mul(self.output_chars_per_token);
+        let Some(stream) = guard.stream else {
+            return vec![CheckSize {
+                chars: guard
+                    .plugin
+                    .capped_chars(lane_chars.saturating_mul(call.choices)),
+                images: 0,
+                checks: 1,
+            }];
+        };
+        let buffer_chars = u64::try_from(stream.buffer_chars).unwrap_or(u64::MAX);
+        let shape = stream_shape(&stream, call);
+        let checks = stream.policy.max_checks(&StreamChecks {
+            window_overflows: lane_chars > buffer_chars,
+            ..shape
+        });
+        let lane_check_chars = match stream.policy {
+            StreamPolicy::EndOfStreamOnly => lane_chars.min(buffer_chars),
+            _ => lane_chars,
+        };
+        vec![
+            CheckSize {
+                chars: guard.plugin.capped_chars(lane_check_chars),
+                images: 0,
+                checks: checks.lane,
+            },
+            CheckSize {
+                chars: guard.plugin.capped_chars(
+                    shape
+                        .output_tokens
+                        .saturating_mul(self.output_chars_per_token),
+                ),
+                images: 0,
+                checks: checks.output,
+            },
+        ]
     }
 
     fn draft(
@@ -75,17 +127,19 @@ impl GuardrailAttached {
         guard: &MeteredGuardrail<'_>,
         mode: Mode,
     ) -> Result<AttachedDraft, AppError> {
-        let (chars, images) = match mode {
-            Mode::PostCall => (
-                guard
-                    .plugin
-                    .capped_chars(call.max_output.saturating_mul(self.output_chars_per_token)),
-                0,
-            ),
-            _ => guard.plugin.inspected_size(call.request),
+        let sizes = match mode {
+            Mode::PostCall => self.response_size(call, guard),
+            _ => {
+                let (chars, images) = guard.plugin.inspected_size(call.request);
+                vec![CheckSize {
+                    chars,
+                    images,
+                    checks: 1,
+                }]
+            }
         };
         let bound = self
-            .usage_bound(call, guard.metering, chars, images)
+            .usage_bound(call, guard.metering, &sizes)
             .map_err(|reason| AppError::Admission(AdmissionFailure::Unboundable(reason)))?;
         let (role, phase) = match mode {
             Mode::DuringCall => (AttachedRole::GuardrailDuring, Phase::During),
@@ -106,13 +160,64 @@ impl GuardrailAttached {
     }
 }
 
-/// The most a check of `chars` characters and `images` images can cost under the catalog
-/// (`at` is when it is priced), or why that cannot be bounded.
+/// What the checks of one guardrail operation read at most: `checks` checks of at most `chars`
+/// characters and `images` images each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CheckSize {
+    pub chars: u64,
+    pub images: u64,
+    pub checks: u64,
+}
+
+/// Whether the stream of `protocol` carries one lane per choice (`n`, a text completion's
+/// prompts, `candidateCount`), each of which finishes on its own; on the others the lanes are
+/// content blocks or output items and the whole response finishes at once.
+fn lanes_are_choices(protocol: Protocol) -> bool {
+    matches!(
+        protocol,
+        Protocol::Chat | Protocol::TextCompletion | Protocol::GenerateContent
+    )
+}
+
+/// Whether the request offers the model tools it can call in its answer.
+fn offers_tools(request: &Value) -> bool {
+    ["tools", "functions"].iter().any(|key| {
+        request
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|tools| !tools.is_empty())
+    })
+}
+
+/// The shape of the stream of `call`, its output cap holding for each of its choices, as it
+/// bounds the checks of a stream (design §8.18.8, ruling 262). A stream carries text on at most
+/// [`MAX_LANES`] lanes. `window_overflows` is the caller's to set.
+fn stream_shape(stream: &StreamCheck, call: &AttachedCall<'_>) -> StreamChecks {
+    let most_lanes = u64::try_from(MAX_LANES).unwrap_or(u64::MAX);
+    let max_output = call.max_output;
+    let (output_tokens, lanes, finishes) = if lanes_are_choices(stream.protocol) {
+        let lanes = call.choices.clamp(1, most_lanes);
+        (max_output.saturating_mul(lanes), lanes, lanes)
+    } else {
+        (max_output, max_output.min(most_lanes), 1)
+    };
+    StreamChecks {
+        output_tokens,
+        lanes,
+        finishes,
+        window_overflows: false,
+        offers_tools: offers_tools(call.request),
+        repeats_output: stream.protocol == Protocol::Responses,
+    }
+}
+
+/// The most the checks of `sizes` together can cost under the catalog (`at` is when they are
+/// priced), or why that cannot be bounded.
 pub(super) fn priced_bound(
     snapshot: &Snapshot,
     (price, at): (PriceVersion, Timestamp),
     metering: &Metering,
-    (chars, images): (u64, u64),
+    sizes: &[CheckSize],
 ) -> Result<UpperBound, Unboundable> {
     if metering.units.is_empty() {
         return Ok(UpperBound {
@@ -140,7 +245,7 @@ pub(super) fn priced_bound(
         service: metering
             .units
             .iter()
-            .map(|rule| Ok((service_unit(&rule.unit), rule_bound(rule, chars, images)?)))
+            .map(|rule| Ok((service_unit(&rule.unit), rule_bound(rule, sizes)?)))
             .collect::<Result<_, Unboundable>>()?,
         ..Usage::default()
     };
@@ -160,19 +265,27 @@ fn service_unit(unit: &GuardrailUnitName) -> ServiceUnit {
     ServiceUnit::GuardrailUnits { unit: unit.clone() }
 }
 
-fn rule_bound(rule: &UnitRule, chars: u64, images: u64) -> Result<Quantity, Unboundable> {
-    match rule.basis {
-        UnitBasis::Chars { per_unit } => unit_upper_bound(
-            BoundUnit::GuardrailUnits,
-            &BoundInputs {
-                guardrail_chars: Some(chars),
-                guardrail_unit_chars: Some(per_unit.get()),
-                guardrail_checks: Some(1),
-                ..BoundInputs::default()
-            },
-        ),
-        UnitBasis::Images => Ok(Quantity::from_u64(images)),
-    }
+/// The units of `rule` the checks of `sizes` come to at most, summed over the sizes.
+fn rule_bound(rule: &UnitRule, sizes: &[CheckSize]) -> Result<Quantity, Unboundable> {
+    sizes.iter().try_fold(Quantity::from_u64(0), |total, size| {
+        let units = match rule.basis {
+            UnitBasis::Chars { per_unit } => unit_upper_bound(
+                BoundUnit::GuardrailUnits,
+                &BoundInputs {
+                    guardrail_chars: Some(size.chars),
+                    guardrail_unit_chars: Some(per_unit.get()),
+                    guardrail_checks: Some(size.checks),
+                    ..BoundInputs::default()
+                },
+            )?,
+            UnitBasis::Images => Quantity::from_u64(size.images.saturating_mul(size.checks)),
+        };
+        total
+            .value()
+            .checked_add(units.value())
+            .and_then(|sum| Quantity::new(sum).ok())
+            .ok_or(OVERFLOWED)
+    })
 }
 
 fn reported(facts: &PluginSettlement) -> Usage {

@@ -9,6 +9,7 @@
 //! inline `data:` or https only. Embeddings take at most 96 texts per call (`max_batch`). Every
 //! request goes through `Transport` (§8.14).
 
+mod parse;
 mod rerank;
 
 use std::collections::BTreeSet;
@@ -114,7 +115,14 @@ const FORWARDED: [&str; 22] = [
 /// Statuses that reject a request before it runs (the v2 reference's 4xx list less 498, a
 /// guardrail verdict that may follow generation). 498 is a `BadRequest` like any other 4xx, the
 /// class the Python reference gives it (`exception_mapping_utils.py`: 400 and 498 raise
-/// `BadRequestError`).
+/// `BadRequestError`). User ruling 260 (2026-12-12): each one is a rejection before execution on
+/// Cohere's pages, read 2026-12-12: https://docs.cohere.com/reference/errors.md "400 responses are
+/// sent when the body of the request is not valid."; "401 responses are sent when the API key is
+/// missing, invalid or has expired."; "404 responses are sent when the requested resource is not
+/// found."; "429 responses are sent when the rate limit has been exceeded."; and
+/// https://docs.cohere.com/reference/chat.md "403 Forbidden Error This error indicates that the
+/// operation attempted to be performed is not allowed."; "422 Unprocessable Entity Error This error
+/// is returned when the request is not well formed."
 const PROVEN_ZERO: [u16; 6] = [400, 401, 403, 404, 422, 429];
 
 /// What every adapter of one gateway shares.
@@ -149,8 +157,8 @@ impl CohereAdapter {
         CohereAdapter { deps, sender }
     }
 
-    /// Chat and embeddings are native. Messages and Responses calls reach it through the
-    /// pipeline's bridges.
+    /// Chat and embeddings are native, with rerank and Cohere Parse OCR (`parse`, ruling 189).
+    /// Messages and Responses calls reach it through the pipeline's bridges.
     pub fn ports(self) -> ProviderPorts {
         let adapter = Arc::new(self);
         ProviderPorts {
@@ -165,6 +173,7 @@ impl CohereAdapter {
                 rerank: Some(
                     Arc::clone(&adapter) as Arc<dyn litellm_ports::provider::RerankProvider>
                 ),
+                ocr: Some(Arc::clone(&adapter) as Arc<dyn litellm_ports::provider::OcrProvider>),
                 ..litellm_ports::provider::FamilyPorts::default()
             },
             bound: adapter,
@@ -1395,6 +1404,15 @@ impl Provider for CohereAdapter {
         ProviderId(PROVIDER_ID.to_owned())
     }
 
+    /// An OCR call takes the one option Cohere Parse reads (user ruling 122); the other protocols
+    /// take the names of the parameter matrix.
+    fn accepted_extra(&self, protocol: Protocol, d: &DeploymentView<'_>) -> BTreeSet<String> {
+        if protocol == Protocol::Ocr {
+            return BTreeSet::from([parse::PARAM_OUTPUT_FORMAT.to_owned()]);
+        }
+        self.capabilities(d).params.supported
+    }
+
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
         let native = ProtocolSet::EMPTY
             .with(Protocol::Chat)
@@ -1515,6 +1533,12 @@ impl CostBoundProvider for CohereAdapter {
     /// §7.3.8: input is the catalog context window, output `max_tokens` (plus the thinking
     /// budget when the call sends one) at the catalog price; images, RAG search units and
     /// reasoning without a budget cannot be bounded.
+    ///
+    /// Evidence re-read 2026-12-11, https://docs.cohere.com/reference/chat: `max_tokens` "The
+    /// maximum number of output tokens the model will generate in the response. If not set,
+    /// `max_tokens` defaults to the model’s maximum output token limit."; `thinking.token_budget`
+    /// "The model will stop thinking if it reaches the thinking token budget and will proceed with
+    /// the response."
     fn bound(
         &self,
         d: &DeploymentView<'_>,
@@ -1522,7 +1546,12 @@ impl CostBoundProvider for CohereAdapter {
         price: &PriceVersion,
     ) -> Result<UpperBound, Unboundable> {
         if let FrozenBody::Media(body) = &req.body {
-            return self.rerank_bound(d, body, price, req.priced_at);
+            return match body {
+                litellm_ports::media::MediaBody::Ocr(_) => {
+                    self.ocr_bound(d, body, price, req.priced_at)
+                }
+                _ => self.rerank_bound(d, body, price, req.priced_at),
+            };
         }
         let model = upstream_model_of(d.row, d.captured_model);
         let entry = self

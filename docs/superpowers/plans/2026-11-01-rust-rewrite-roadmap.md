@@ -52,7 +52,7 @@
 | P8 | 集成、guardrail、告警与可观测性映射 | outbox 排序器与目的地投递、全部 callback 集成、64 个 guardrail 驱动、27 种告警、OTel/Prometheus 映射 | §8.9（映射）、§8.19、§8.20、§8.22、§8.11.6/§8.11.9、A.3.1/A.3.2/A.3.8 | P4（附属 operation）、P6（门控） |
 | P9 | 平台功能与智能路由 | prompt、策略引擎、skills、memory、harness、A2A、RAG、search、压缩、workflows 等与五种智能路由 | §8.23、§8.24、§8.5（语义/对象缓存）、A.2 平台域、A.3.9 | P7（sandbox-runner）、P8（guardrail/策略挂载） |
 | P10 | 管理 API、控制台与请求日志 | `/admin/v1` 全部资源、新控制台全部页面、请求与错误日志 | §8.11、§8.23.18、§8.25、§8.26、A.2 管理域、A.3.11 | P2–P9 的用例层 |
-| P11 | CLI、客户端与部署交付物 | `litellm-client`、`litellm` CLI、VS Code 扩展、Terraform provider、distroless 镜像、Helm/compose/terraform/homebrew | §2.2、§8.27、A.4、A.4.1 | P10 |
+| P11 | CLI、客户端与部署交付物 | `litellm-client`、`litellm` CLI、VS Code 扩展、Terraform provider、网关 `ubuntu:26.04` 镜像与 CLI distroless 镜像（[用户裁定 2026-12-06] 网关镜像改为 `ubuntu:26.04`，见设计 §8.27.4）、Helm/compose/terraform/homebrew | §2.2、§8.27、A.4、A.4.1 | P10 |
 | P12 | 对等验收、性能与上线门禁 | 附录 A 100% 验收、严格发布模式、压测、离线回放、灾备与回滚演练、切换 runbook | §1、§2.1、§10、§11（严格模式）、§13、§13.1、附录 A | P0–P11 全部 |
 
 阶段顺序相对任务说明中的建议做了一处调整：**身份与授权（P6）放在 MCP（P7）之前**。依据：§8.10.12 网关授权服务器的 `/authorize` 需要已登录用户（§8.21.10 本地账户/SSO 会话），且部分 MCP 能力受 §8.17 FeatureId 门控；反过来身份域不依赖 MCP。

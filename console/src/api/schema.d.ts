@@ -2480,7 +2480,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** jwt-key-mappings: get jwt mapping */
+        get: operations["get_admin_v1_jwt_key_mappings_id"];
         put?: never;
         post?: never;
         /** jwt-key-mappings: delete jwt mapping */
@@ -4031,6 +4032,40 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/oauth-clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** oauth-clients: list oauth grants */
+        get: operations["get_admin_v1_oauth_clients"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/oauth-clients/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** oauth-clients: revoke oauth grant */
+        delete: operations["delete_admin_v1_oauth_clients_grant_id"];
         options?: never;
         head?: never;
         patch?: never;
@@ -7095,6 +7130,10 @@ export interface components {
             enabled?: boolean;
             execution_mode?: string | null;
             guardrails?: string[];
+            /**
+             * Format: password
+             * @description The kill switch; its header, query and body values are masked on read.
+             */
             kill_switch?: Record<string, never> | null;
             limit_policy?: Record<string, never> | null;
             name: string;
@@ -7342,8 +7381,9 @@ export interface components {
             scope: components["schemas"]["AlertScopeView"];
             starts_at: string;
         };
-        AlertSilenceViewData: {
+        AlertSilenceViewDataPage: {
             data: components["schemas"]["AlertSilenceView"][];
+            next_cursor: string | null;
         };
         ApproveBody: {
             /** Format: date-time */
@@ -7458,6 +7498,7 @@ export interface components {
         };
         BootstrapBody: {
             email: string;
+            /** Format: password */
             password: string;
         };
         /** @description The first platform administrator that the call created. */
@@ -7518,6 +7559,11 @@ export interface components {
             cache_control_injection_points?: Record<string, never>[];
             enabled: boolean;
             semantic?: components["schemas"]["SemanticPolicyBody"] | null;
+            /**
+             * @description Move the system and developer messages before the others on chat requests sent to an
+             *     `openai` or `azure` deployment, keeping their order.
+             */
+            system_messages_first?: boolean;
             /** Format: int32 */
             ttl_s: number;
         };
@@ -7617,6 +7663,7 @@ export interface components {
             key_id: string;
             replaced_key_ids: string[];
             scopes: string[];
+            /** Format: password */
             secret: string;
         };
         /**
@@ -7734,6 +7781,11 @@ export interface components {
             allowed_search_tools?: string[];
             allowed_tags?: string[];
             default_tags?: string[];
+            /**
+             * @description The body parameters every inference request through the key must carry, on top of its
+             *     team's: `name` or `name.field`. A non-empty list needs the `enforced_params` license.
+             */
+            enforced_params?: string[];
             /** Format: date-time */
             expires_at?: string | null;
             limit_policy?: Record<string, never> | null;
@@ -7768,12 +7820,18 @@ export interface components {
             name: string;
             /** @description Absent: a platform credential. */
             owner_org_id?: string | null;
-            /** @description The JSON document of the kind; accepted here and never returned. */
+            /**
+             * Format: password
+             * @description The JSON document of the kind; accepted here and never returned.
+             */
             payload: Record<string, never>;
         };
         CredentialPatchBody: {
             name?: string | null;
-            /** @description Replaces the payload; write-only. */
+            /**
+             * Format: password
+             * @description Replaces the payload; write-only.
+             */
             payload?: Record<string, never> | null;
         };
         CredentialUsageReply: {
@@ -7871,6 +7929,7 @@ export interface components {
             weight?: number | null;
         };
         DeploymentDraftBody: {
+            /** Format: password */
             credential_secret?: string | null;
             endpoint: Record<string, never>;
             /** @description Absent: a global definition. */
@@ -8111,6 +8170,7 @@ export interface components {
             processed: number;
         };
         FallbackChainsBody: {
+            budget?: string[];
             content_policy?: string[];
             context_window?: string[];
             general?: string[];
@@ -8126,6 +8186,8 @@ export interface components {
          *     as `ETag`.
          */
         FallbacksReply: {
+            /** @description The budget chain: tried when a budget on this group refuses the first admission. */
+            budget: string[];
             content_policy: string[];
             context_window: string[];
             general: string[];
@@ -8596,6 +8658,7 @@ export interface components {
         /** @description A key issued by this call; `secret` is shown here and never again. */
         IssuedSecret: {
             key_id: string;
+            /** Format: password */
             secret: string;
         };
         /** @description The last runs of a background job. */
@@ -8712,8 +8775,15 @@ export interface components {
             allowed_agents?: string[] | null;
             allowed_models: string[];
             allowed_tags: string[];
+            /** @description The vector stores the key may address; null is unrestricted. */
+            allowed_vector_stores?: string[] | null;
             default_tags: string[];
             deleted: boolean;
+            /**
+             * @description The body parameters every inference request through the key must carry, on top of its
+             *     team's.
+             */
+            enforced_params: string[];
             expires_at?: string | null;
             id: string;
             name?: string | null;
@@ -9078,6 +9148,7 @@ export interface components {
         };
         /** @description The body that stores a user's own key for a BYOK server; write-only. */
         McpKeyBody: {
+            /** Format: password */
             key: string;
         };
         /** @description The linked client a server body names. */
@@ -9203,7 +9274,7 @@ export interface components {
              * @description The server's default per-call price as a decimal string, so no precision is lost (Python
              *     `mcp_server_cost_info.default_cost_per_query`): its `*` price row, the price of every tool
              *     without its own row. A create, submission, import or draft save must state it (`"0"` for a
-             *     free server, user ruling 2026-12-06, ruling 108); an update that leaves it out keeps the
+             *     free server, coordinator ruling 108); an update that leaves it out keeps the
              *     price there is.
              */
             default_cost_per_query?: string | null;
@@ -9268,8 +9339,8 @@ export interface components {
             openapi_spec_id?: string | null;
             owner_org?: string | null;
             /**
-             * @description True for a server stored before every server had to state a default price (user ruling
-             *     2026-12-06, ruling 108): a call of a tool without its own price row is refused with
+             * @description True for a server stored before every server had to state a default price (coordinator
+             *     ruling 108): a call of a tool without its own price row is refused with
              *     `price_missing` until an update or a `*` tool price states one.
              */
             price_unstated: boolean;
@@ -9412,9 +9483,6 @@ export interface components {
             items: components["schemas"]["McpToolsetView"][];
             next_cursor: string | null;
         };
-        McpUserCredentialList: {
-            items: components["schemas"]["McpUserCredentialView"][];
-        };
         /** @description The credential of one user for a server, as an administrator sees it. */
         McpUserCredentialView: {
             expires_at?: string | null;
@@ -9423,6 +9491,10 @@ export interface components {
             scopes: string[];
             updated_at: string;
             user_id: string;
+        };
+        McpUserCredentialViewPage: {
+            items: components["schemas"]["McpUserCredentialView"][];
+            next_cursor: string | null;
         };
         McpVariableStateList: {
             items: components["schemas"]["McpVariableStateView"][];
@@ -9657,6 +9729,21 @@ export interface components {
             output_cost_per_token?: number | null;
             supports: Record<string, never>;
         };
+        /**
+         * @description One grant family: which client a user authorized, of which kind (`mcp` or `cli`), for which
+         *     scopes, and whether it is revoked.
+         */
+        OauthGrantView: {
+            client_id: string;
+            created_at: string;
+            id: string;
+            kind: string;
+            revoked: boolean;
+            scopes: string[];
+        };
+        OauthGrantsReply: {
+            items: components["schemas"]["OauthGrantView"][];
+        };
         /** @description An entry of the built-in catalog of OpenAPI specs. */
         OpenapiCatalogEntryView: {
             category: string;
@@ -9692,6 +9779,7 @@ export interface components {
             revoked_pending: number;
         };
         OrgPatchBody: {
+            agent_access_default_deny?: boolean | null;
             allowed_models?: string[] | null;
             blocked_end_users?: string[] | null;
             end_user_auto_create?: boolean | null;
@@ -9699,6 +9787,7 @@ export interface components {
             end_user_cap?: number | null;
             end_user_default_policy?: Record<string, never> | null;
             name?: string | null;
+            vector_store_deny_by_default?: boolean | null;
         };
         /** @description An organization's override, the settings that result from it and the override's version. */
         OrgSemanticReply: {
@@ -9709,6 +9798,8 @@ export interface components {
         };
         /** @description An organization as listed and shown; the single read also carries its version as `ETag`. */
         OrgView: {
+            /** @description A caller whose key and team leave agents unrestricted reaches none (ruling 152). */
+            agent_access_default_deny: boolean;
             allowed_models: string[];
             blocked_end_users: string[];
             end_user_auto_create: boolean;
@@ -9716,6 +9807,11 @@ export interface components {
             end_user_cap: number;
             id: string;
             name: string;
+            /**
+             * @description A caller whose key, team and user leave vector stores unrestricted reaches none (ruling
+             *     157).
+             */
+            vector_store_deny_by_default: boolean;
             /** Format: int64 */
             version: number;
         };
@@ -9762,7 +9858,9 @@ export interface components {
             usage_parser?: Record<string, never> | null;
         };
         PasswordBody: {
+            /** Format: password */
             current_password: string;
+            /** Format: password */
             new_password: string;
         };
         /** @description The session that replaces the one the password change ended; its cookies ride on the response. */
@@ -9785,9 +9883,19 @@ export interface components {
             allowed_prompts?: string[] | null;
             allowed_search_tools?: string[] | null;
             allowed_tags?: string[] | null;
+            /**
+             * @description Absent: unchanged; null: no restriction; a list of vector store ids: the stores the key may
+             *     address.
+             */
+            allowed_vector_stores?: string[] | null;
             default_tags?: string[] | null;
             denied_passthrough_routes?: string[] | null;
             disable_global_guardrails?: boolean | null;
+            /**
+             * @description Absent: unchanged; a list (empty requires none): the body parameters the key requires. A
+             *     non-empty list needs the `enforced_params` license.
+             */
+            enforced_params?: string[] | null;
             name?: string | null;
             policies?: string[] | null;
         };
@@ -9820,6 +9928,7 @@ export interface components {
         PlaygroundKeyReply: {
             expires_at: string;
             key_id: string;
+            /** Format: password */
             secret: string;
         };
         PluginConsentBody: {
@@ -10686,8 +10795,6 @@ export interface components {
             pids?: number | null;
             price_per_second: string;
             price_per_session: string;
-            /** @description The profile was written before prices were required and bills 0 until it is repriced. */
-            price_unstated: boolean;
             updated_at: string;
             /** Format: int64 */
             version: number;
@@ -10772,6 +10879,7 @@ export interface components {
             expires_at: string;
             id: string;
             prefix: string;
+            /** Format: password */
             token: string;
         };
         /** @description A SCIM token as listed: its prefix, never the secret. */
@@ -11500,11 +11608,17 @@ export interface components {
             allowed_prompts: string[];
             allowed_search_tools: string[];
             allowed_tags: string[];
+            /** @description The vector stores the team's callers may address; null is unrestricted. */
+            allowed_vector_stores?: string[] | null;
             blocked: boolean;
             default_tags: string[];
             deleted: boolean;
             disable_global_guardrails: boolean;
+            /** @description A request must carry an end user through one of the sources (ruling 152). */
+            end_user_required: boolean;
             end_user_sources: string[];
+            /** @description Body parameters every inference request must carry (ruling 152). */
+            enforced_params: string[];
             id: string;
             joinable: boolean;
             model_aliases: Record<string, never>;
@@ -11536,10 +11650,17 @@ export interface components {
             allowed_prompts?: string[] | null;
             allowed_search_tools?: string[] | null;
             allowed_tags?: string[] | null;
+            /**
+             * @description Absent: unchanged; null: no restriction; a list of vector store ids: the stores the team's
+             *     callers may address.
+             */
+            allowed_vector_stores?: string[] | null;
             blocked?: boolean | null;
             default_tags?: string[] | null;
             disable_global_guardrails?: boolean | null;
+            end_user_required?: boolean | null;
             end_user_sources?: string[] | null;
+            enforced_params?: string[] | null;
             joinable?: boolean | null;
             model_aliases?: {
                 [key: string]: string;
@@ -11757,6 +11878,11 @@ export interface components {
             memberships_moved: number;
         };
         UserPatchBody: {
+            /**
+             * @description Absent: unchanged; null: no restriction; a list of vector store ids: the stores the user's
+             *     calls may address (platform administrators only).
+             */
+            allowed_vector_stores?: string[] | null;
             display_name?: string | null;
             email?: string | null;
             platform_role?: string | null;
@@ -11767,6 +11893,8 @@ export interface components {
         };
         /** @description A user as listed and shown; the single read also carries its version as `ETag`. */
         UserView: {
+            /** @description The vector stores the user's calls may address; null is unrestricted. */
+            allowed_vector_stores?: string[] | null;
             display_name?: string | null;
             email: string;
             id: string;
@@ -11939,7 +12067,10 @@ export interface operations {
     post_admin_v1_access_groups: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12368,7 +12499,10 @@ export interface operations {
     post_admin_v1_agents_id_grants: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -13032,7 +13166,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AlertSilenceViewData"];
+                    "application/json": components["schemas"]["AlertSilenceViewDataPage"];
                 };
             };
             /** @description Error */
@@ -15264,7 +15398,10 @@ export interface operations {
     cost_adjustments_create: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers the first adjustment */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15291,6 +15428,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description idempotency_mismatch or validation_failed */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -16209,7 +16347,10 @@ export interface operations {
     post_admin_v1_end_users: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -16520,7 +16661,10 @@ export interface operations {
     post_admin_v1_grants: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -17511,7 +17655,10 @@ export interface operations {
     post_admin_v1_identity_providers_id_scim_group_links: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -18597,6 +18744,37 @@ export interface operations {
             };
         };
     };
+    get_admin_v1_jwt_key_mappings_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JwtKeyMappingView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     delete_admin_v1_jwt_key_mappings_id: {
         parameters: {
             query?: never;
@@ -19386,7 +19564,10 @@ export interface operations {
     post_admin_v1_limit_policy_templates: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -19670,7 +19851,10 @@ export interface operations {
     post_admin_v1_mcp_grants: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -19761,7 +19945,10 @@ export interface operations {
     post_admin_v1_mcp_openapi_specs: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -20128,7 +20315,10 @@ export interface operations {
     post_admin_v1_mcp_server_drafts_id_oauth_register: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -20539,7 +20729,10 @@ export interface operations {
     post_admin_v1_mcp_servers_id_oauth_client_register: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -20665,7 +20858,10 @@ export interface operations {
     post_admin_v1_mcp_servers_id_signing_keys: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -20776,7 +20972,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["McpUserCredentialList"];
+                    "application/json": components["schemas"]["McpUserCredentialViewPage"];
                 };
             };
             /** @description Error */
@@ -21152,7 +21348,10 @@ export interface operations {
     post_admin_v1_mcp_stdio_specs: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -21394,7 +21593,10 @@ export interface operations {
     post_admin_v1_mcp_toolsets: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -21552,7 +21754,10 @@ export interface operations {
     cli_login_key: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -21572,6 +21777,24 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description secret_already_issued, with the key id */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description idempotency_mismatch */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21950,7 +22173,10 @@ export interface operations {
     playground_key: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers secret_already_issued with the first key */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -21970,6 +22196,24 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description secret_already_issued, with the key id */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description idempotency_mismatch */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22829,6 +23073,64 @@ export interface operations {
             };
         };
     };
+    get_admin_v1_oauth_clients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OauthGrantsReply"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_admin_v1_oauth_clients_grant_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_admin_v1_openapi_json: {
         parameters: {
             query?: never;
@@ -22890,7 +23192,10 @@ export interface operations {
     post_admin_v1_org_email_domains: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -23450,7 +23755,10 @@ export interface operations {
     post_admin_v1_organizations_id_members: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -24708,7 +25016,10 @@ export interface operations {
     post_admin_v1_policy_attachments: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -25107,7 +25418,10 @@ export interface operations {
     price_overrides_create: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers the first revision */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -25134,6 +25448,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description idempotency_mismatch or validation_failed */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -25945,7 +26260,10 @@ export interface operations {
     post_admin_v1_provider_budgets: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -26103,7 +26421,10 @@ export interface operations {
     provider_specs_attest: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers as the first and writes nothing */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 id: string;
             };
@@ -26148,6 +26469,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description idempotency_mismatch or validation_failed */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -27002,7 +27324,10 @@ export interface operations {
     post_admin_v1_sandbox_profiles: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -27164,7 +27489,10 @@ export interface operations {
     post_admin_v1_sandbox_profiles_id_grants: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -27258,7 +27586,10 @@ export interface operations {
     post_admin_v1_sandbox_tools: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -27418,7 +27749,10 @@ export interface operations {
     post_admin_v1_search_tools: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -27638,7 +27972,10 @@ export interface operations {
     post_admin_v1_search_tools_id_grants: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -27763,7 +28100,10 @@ export interface operations {
     post_admin_v1_service_accounts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -27997,7 +28337,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description pricing, routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub */
+                /** @description routing-defaults, request-logging, websearch-interception, observability, release-check, ui-settings, hub */
                 namespace: string;
             };
             cookie?: never;
@@ -28117,7 +28457,10 @@ export interface operations {
     shadow_evals_start: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of the same request answers the first job */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -28152,6 +28495,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description idempotency_mismatch or validation_failed */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -29138,7 +29482,10 @@ export interface operations {
     post_admin_v1_tags: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -29503,6 +29850,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     put_admin_v1_teams_id_limit_policy: {
@@ -29675,7 +30030,10 @@ export interface operations {
     post_admin_v1_teams_id_members: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -30205,7 +30563,10 @@ export interface operations {
     post_admin_v1_tools_id_overrides: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -30850,7 +31211,10 @@ export interface operations {
     post_admin_v1_users: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -30883,7 +31247,10 @@ export interface operations {
     post_admin_v1_users_bulk_create: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -31330,7 +31697,10 @@ export interface operations {
     vector_stores_ingest: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 255 bytes; a retry of a finished ingest answers its reply without ingesting or billing again */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 id: string;
             };
@@ -31368,7 +31738,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description idempotency_in_progress, or a state conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description idempotency_mismatch */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

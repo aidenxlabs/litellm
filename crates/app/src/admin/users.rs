@@ -19,8 +19,9 @@ use litellm_ports::tenancy::{
     TenancyError, TenancyRepo, UserAdminRepo, UserFilter, UserPatch, UserRow,
 };
 
+use super::idempotent::create_key;
 use super::tenancy::{
-    Tenancy, check_new_user, check_platform_role, hide_missing, permit, require_name,
+    Tenancy, check_new_user, check_platform_role, hide_missing, key_refused, permit, require_name,
 };
 
 /// The longest display name the `users` table takes.
@@ -89,12 +90,29 @@ where
                 check_platform_role(actor, role)?;
             }
         }
+        // A user spans organizations, so its vector store grant is a platform setting (ruling 157).
+        if let Some(stores) = &patch.allowed_vector_stores {
+            permit(actor, AdminResource::Users, &Target::default())?;
+            if stores.as_ref().is_some_and(|list| {
+                list.len() > litellm_domain::platform::limits::MAX_ALLOWED_VECTOR_STORES
+            }) {
+                return Err(TenancyError::Validation(
+                    "`allowed_vector_stores` holds too many vector stores".to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 
-    /// Creates a user (platform administrators only; a platform role must fit the ceiling).
-    pub async fn create_user(&self, actor: &Actor, user: NewUser) -> Result<UserId, TenancyError> {
-        self.tenancy.create_user(actor, user).await
+    /// Creates a user (platform administrators only; a platform role must fit the ceiling), under
+    /// the caller's optional `Idempotency-Key`.
+    pub async fn create_user(
+        &self,
+        actor: &Actor,
+        user: NewUser,
+        idem_key: Option<&str>,
+    ) -> Result<UserId, TenancyError> {
+        self.tenancy.create_user(actor, user, idem_key).await
     }
 
     /// Disables a user by the cascade matrix (its keys are blocked, its sessions end).
@@ -106,18 +124,27 @@ where
         self.tenancy.disable_user(actor, id).await
     }
 
-    /// Creates a ServiceAccount in a team, with a role no higher than the creator's.
+    /// Creates a ServiceAccount in a team, with a role no higher than the creator's, under the
+    /// caller's optional `Idempotency-Key`.
     pub async fn create_service_account(
         &self,
         actor: &Actor,
         account: NewServiceAccount,
+        idem_key: Option<&str>,
     ) -> Result<ServiceAccountId, TenancyError> {
-        self.tenancy.create_service_account(actor, account).await
+        self.tenancy
+            .create_service_account(actor, account, idem_key)
+            .await
     }
 
-    /// Creates a tag in an organization.
-    pub async fn create_tag(&self, actor: &Actor, tag: NewTag) -> Result<TagId, TenancyError> {
-        self.tenancy.create_tag(actor, tag).await
+    /// Creates a tag in an organization, under the caller's optional `Idempotency-Key`.
+    pub async fn create_tag(
+        &self,
+        actor: &Actor,
+        tag: NewTag,
+        idem_key: Option<&str>,
+    ) -> Result<TagId, TenancyError> {
+        self.tenancy.create_tag(actor, tag, idem_key).await
     }
 
     /// Changes a user at `expected_version`.
@@ -186,8 +213,28 @@ where
         &self,
         actor: &Actor,
         items: Vec<NewUser>,
+        idem_key: Option<&str>,
     ) -> Result<Vec<UserId>, BulkFailure> {
         self.check_bulk_size(items.len())?;
+        let digested: Vec<serde_json::Value> = items
+            .iter()
+            .map(|user| {
+                serde_json::json!({
+                    "email": user.email,
+                    "platform_role": user.platform_role.map(|role| role.name()),
+                })
+            })
+            .collect();
+        let idem = create_key(
+            actor,
+            "users-bulk-create",
+            idem_key,
+            &serde_json::json!({"items": digested}),
+        )
+        .map_err(|failure| BulkFailure {
+            index: 0,
+            error: key_refused(failure),
+        })?;
         let default_role = self
             .tenancy
             .default_platform_role()
@@ -204,8 +251,7 @@ where
                 limit: self.tenancy.limit_context(LimitPoint::AdminCreateUser),
             });
         }
-        self.users.create_users_bulk(&batch).await?;
-        Ok(batch.iter().map(|item| item.id).collect())
+        self.users.create_users_bulk(&batch, idem.as_ref()).await
     }
 
     /// Updates the users in one transaction; the new versions come back in item order.
@@ -412,16 +458,16 @@ flows! {
     UserFlows for UserAdmin<R, U, S, G>,
     impl [R: TenancyRepo + 'static, U: UserAdminRepo + 'static, S: ServiceAccountTagRepo + 'static, G: IdGen + 'static]
     where [] {
-        fn create_user(&self, actor: &Actor, user: NewUser) -> Result<UserId, TenancyError>;
+        fn create_user(&self, actor: &Actor, user: NewUser, idem_key: Option<&str>) -> Result<UserId, TenancyError>;
         fn block_user(&self, actor: &Actor, id: UserId) -> Result<CascadeEffects, TenancyError>;
-        fn create_service_account(&self, actor: &Actor, account: NewServiceAccount) -> Result<ServiceAccountId, TenancyError>;
-        fn create_tag(&self, actor: &Actor, tag: NewTag) -> Result<TagId, TenancyError>;
+        fn create_service_account(&self, actor: &Actor, account: NewServiceAccount, idem_key: Option<&str>) -> Result<ServiceAccountId, TenancyError>;
+        fn create_tag(&self, actor: &Actor, tag: NewTag, idem_key: Option<&str>) -> Result<TagId, TenancyError>;
         fn get_user(&self, actor: &Actor, id: UserId) -> Result<UserRow, TenancyError>;
         fn list_users(&self, actor: &Actor, filter: UserFilter, after: Option<UserId>, limit: u32) -> Result<Vec<UserRow>, TenancyError>;
         fn update_user(&self, actor: &Actor, id: UserId, expected_version: u64, patch: UserPatch) -> Result<u64, TenancyError>;
         fn delete_user(&self, actor: &Actor, id: UserId) -> Result<CascadeEffects, TenancyError>;
         fn unblock_user(&self, actor: &Actor, id: UserId) -> Result<bool, TenancyError>;
-        fn bulk_create_users(&self, actor: &Actor, items: Vec<NewUser>) -> Result<Vec<UserId>, BulkFailure>;
+        fn bulk_create_users(&self, actor: &Actor, items: Vec<NewUser>, idem_key: Option<&str>) -> Result<Vec<UserId>, BulkFailure>;
         fn bulk_update_users(&self, actor: &Actor, items: Vec<(UserId, u64, UserPatch)>) -> Result<Vec<u64>, BulkFailure>;
         fn get_service_account(&self, actor: &Actor, id: ServiceAccountId) -> Result<ServiceAccountRow, TenancyError>;
         fn list_service_accounts(&self, actor: &Actor, after: Option<ServiceAccountId>, limit: u32) -> Result<Vec<ServiceAccountRow>, TenancyError>;

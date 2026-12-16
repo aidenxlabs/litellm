@@ -189,3 +189,18 @@ fn place_table_splits_header_and_body_by_provider() {
         );
     }
 }
+
+#[test]
+fn a_member_that_is_no_valid_name_is_unknown_and_a_null_header_only_entry_is_stripped() {
+    assert_eq!(
+        parse_issue(&json!({"anthropic": {"a-1": "a-1"}, "not a provider": {}})),
+        CatalogIssue::UnknownMember("not a provider".to_owned())
+    );
+    let raw = json!({
+        "anthropic": {"a-1": "a-1", "h-1": "h-1"},
+        "anthropic_header_only": {"h-1": null}
+    });
+    let catalog = parse(raw.to_string().as_bytes()).unwrap();
+    assert_eq!(resolve(&catalog, "anthropic", "h-1"), Placement::Strip);
+    assert_eq!(resolve(&catalog, "anthropic", "a-1"), Placement::Body);
+}

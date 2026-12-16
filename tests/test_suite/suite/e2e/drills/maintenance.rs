@@ -16,7 +16,6 @@ use litellm_test_suite::pg::TestDb;
 use litellm_test_suite::server::run;
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
 use serde_json::Value;
-use serial_test::serial;
 use sqlx::PgPool;
 use ulid::Ulid;
 use url::Url;
@@ -66,8 +65,8 @@ async fn maintenance_rows(pool: &PgPool) -> Vec<(String, String, String, Value)>
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn lifting_maintenance_writes_an_audit_row() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let fx = Fixture::new("e2e_drills_maintenance_audit");
     let pool = fx.db.pool().await.unwrap();
 
@@ -136,8 +135,8 @@ fn write_records(case: &str, lines: &[String]) -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn restore_gate_requires_maintenance_mode_and_a_platform_admin() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let fx = Fixture::new("e2e_drills_gate_refusals");
     let pool = fx.db.pool().await.unwrap();
     sqlx::query!(
@@ -187,8 +186,8 @@ async fn restore_gate_requires_maintenance_mode_and_a_platform_admin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn restore_never_resurrects_revoked_keys_or_deleted_resources() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     if !require_binary(test, &pg_tool("pg_dump"), "--version")
         || !require_binary(test, &pg_tool("pg_restore"), "--version")
@@ -355,8 +354,8 @@ async fn restore_never_resurrects_revoked_keys_or_deleted_resources() {
 /// membership and a grant are removed, each audited. A second run finds everything in force, a
 /// record for a row the database never had is `Absent`.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn restore_gate_reapplies_the_deletions_and_narrowing_of_the_other_resources() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_configured(
         "e2e_drills_gate_resources",
@@ -520,9 +519,9 @@ fn run_gate_on(gateway: &Gateway, case: &str, file: &Path) -> Output {
 /// record soft-deletes its deployments, so a later record of such a deployment is already in
 /// force; a record for a group the database never had is `Absent`; a second run changes nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn restore_gate_reapplies_the_deletions_of_model_groups_deployments_search_tools_and_agents()
 {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_configured(
         "e2e_drills_gate_catalog",

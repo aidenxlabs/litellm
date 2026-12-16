@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_routes (id, alert_type, scope_type, min_level, channel_id)\n         VALUES ($1, 'llm_exceptions', 'global', 'low', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ffc0696cb440760883ccc1c325ef9ade8c886633fe6c22f7182e239a7be894b"
+}

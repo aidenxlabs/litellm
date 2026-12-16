@@ -13,6 +13,9 @@ use crate::ids::IdError;
 const INFIX: &str = "-lgw_";
 const MAX_PREFIX: usize = 16;
 
+/// The kind prefix of a vector store's gateway id (`vs-lgw_<ULID>`).
+pub const VECTOR_STORE_PREFIX: &str = "vs";
+
 /// A managed resource id, `<kind prefix>-lgw_<ULID>`. The ULID is random and the id says nothing
 /// about any provider. Only the canonical spelling parses, so one resource has one id.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,6 +54,14 @@ impl ManagedId {
     pub fn prefix(&self) -> &str {
         self.0.split_once(INFIX).map_or("", |(prefix, _)| prefix)
     }
+}
+
+/// `raw` as the gateway id of a vector store; `None` for an id of another kind or one that does
+/// not parse.
+pub fn vector_store_id(raw: &str) -> Option<ManagedId> {
+    ManagedId::parse(raw)
+        .ok()
+        .filter(|id| id.prefix() == VECTOR_STORE_PREFIX)
 }
 
 fn valid_prefix(prefix: &str) -> bool {

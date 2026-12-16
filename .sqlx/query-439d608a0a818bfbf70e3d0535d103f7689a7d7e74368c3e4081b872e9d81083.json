@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE autorouter_baseline_comparisons\n             SET published_revision = $2, history = $3, attempted_at = NULL\n             WHERE scope = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "439d608a0a818bfbf70e3d0535d103f7689a7d7e74368c3e4081b872e9d81083"
+}

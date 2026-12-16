@@ -6,37 +6,74 @@
       {
         "ordinal": 0,
         "name": "scope_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_kind"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "scope_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "period_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "period_type"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "period_start!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": "Expression"
       },
       {
         "ordinal": 4,
         "name": "settled",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "settled"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "hard_limit!",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "hard_limit"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "adjustments",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "adjustments"
+          }
+        }
       }
     ],
     "parameters": {

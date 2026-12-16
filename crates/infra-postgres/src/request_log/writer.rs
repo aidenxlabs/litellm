@@ -11,6 +11,7 @@ use litellm_domain::request_log::{Drained, RequestLogRecord, RollupAccumulator};
 use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::blob::ChunkSealer;
 use litellm_ports::request_log::{DropReason, Queued, RecordSource, RequestLogMetrics};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use sqlx::{PgConnection, PgPool};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +60,8 @@ pub struct RequestLogWriter {
     metrics: Arc<dyn RequestLogMetrics>,
     rollups: Arc<RollupAccumulator>,
     alerts: Arc<dyn OpsAlertWriter>,
+    /// Where every rollup flush and every batch is reported as `request_log_writer` (§8.9).
+    loops: Arc<dyn LoopMetrics>,
 }
 
 /// Failure bookkeeping of the alert: when writes started failing and when the last alert went out.
@@ -75,6 +78,7 @@ impl RequestLogWriter {
         metrics: Arc<dyn RequestLogMetrics>,
         rollups: Arc<RollupAccumulator>,
         alerts: Arc<dyn OpsAlertWriter>,
+        loops: Arc<dyn LoopMetrics>,
     ) -> RequestLogWriter {
         RequestLogWriter {
             pool,
@@ -82,6 +86,7 @@ impl RequestLogWriter {
             metrics,
             rollups,
             alerts,
+            loops,
         }
     }
 
@@ -170,14 +175,20 @@ impl RequestLogWriter {
         }
     }
 
+    /// One rollup flush; one with nothing to add is a success.
     async fn flush_rollups_once(&self, cfg: &WriterConfig, health: &mut Health) {
         let drained = self.rollups.drain();
         if drained.is_empty() {
+            self.loops.pass(LoopName::RequestLogWriter, true);
             return;
         }
         match flush_rollups(&self.pool, &drained, cfg.statement_timeout).await {
-            Ok(()) => health.failing_since = None,
+            Ok(()) => {
+                health.failing_since = None;
+                self.loops.pass(LoopName::RequestLogWriter, true);
+            }
             Err(error) => {
+                self.loops.pass(LoopName::RequestLogWriter, false);
                 tracing::warn!(event = "request_log_rollup_flush_failed", %error);
                 self.rollups.restore(drained);
                 self.note_failure(cfg, health).await;
@@ -185,7 +196,8 @@ impl RequestLogWriter {
         }
     }
 
-    /// Writes `batch` with retries; a batch that keeps failing is dropped and counted.
+    /// Writes `batch` with retries; a batch that keeps failing is dropped and counted. A written
+    /// batch is a success of the loop, a dropped one a failure (a retry that then succeeds is not).
     async fn write_batch(&self, batch: Vec<Queued>, cfg: &WriterConfig, health: &mut Health) {
         if batch.is_empty() {
             return;
@@ -197,6 +209,7 @@ impl RequestLogWriter {
             match self.insert(&sealed, cfg).await {
                 Ok(()) => {
                     health.failing_since = None;
+                    self.loops.pass(LoopName::RequestLogWriter, true);
                     self.metrics.written(rows);
                     return;
                 }
@@ -204,6 +217,7 @@ impl RequestLogWriter {
                     tracing::warn!(event = "request_log_write_failed", attempt, %error);
                     self.note_failure(cfg, health).await;
                     if attempt >= cfg.retries {
+                        self.loops.pass(LoopName::RequestLogWriter, false);
                         self.metrics.dropped(DropReason::WriteFailed, rows);
                         return;
                     }

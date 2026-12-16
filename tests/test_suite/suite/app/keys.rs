@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use jiff::{SignedDuration, Timestamp};
+use litellm_app::admin::key_views::{KeyPatch, KeyViews};
 use litellm_app::admin::keys::{KeyRequest, KeyStores, Keys, OwnerRef};
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::license::{Gate, GateCounters, LicenseHandle};
@@ -15,10 +16,11 @@ use litellm_domain::authz::{Caller, KeyScope, Role, RoleScope, Subject, membersh
 use litellm_domain::ids::{
     ApiKeyId, EventId, InstanceId, MembershipId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
 };
-use litellm_domain::keys::{RotationPolicy, parse_key};
-use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy};
+use litellm_domain::keys::{KeyNamePattern, RotationPolicy, parse_key};
+use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy, RateLimits};
 use litellm_domain::money::Money;
 use litellm_domain::state::api_key::ApiKeyEvent;
+use litellm_infra_postgres::admin_keys::PgKeyAdminRepo;
 use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
@@ -157,6 +159,7 @@ pub(super) fn request(team: TeamId, owner: OwnerRef) -> KeyRequest {
         allowed_cidrs: None,
         allowed_routes: None,
         allowed_cache_controls: None,
+        enforced_params: Vec::new(),
     }
 }
 
@@ -178,6 +181,7 @@ fn key_actor(
                 key,
                 owner_user: owner,
                 scopes: scopes.iter().copied().collect(),
+                jwt_subject: None,
             },
             grants: at(role, RoleScope::Team(team)),
         },
@@ -570,6 +574,7 @@ async fn rotation_successor_keeps_owner_and_bound_role() {
                         name: "bot".to_owned(),
                         role: Role::Member,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -831,6 +836,7 @@ async fn service_account_predecessor_claims_only_itself() {
                         name: "bot".to_owned(),
                         role: Role::Member,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1222,7 +1228,7 @@ async fn issuing_racing_a_team_deletion_never_leaves_a_live_key() {
 }
 
 /// A membership at `project` (with its team) for `user`, and the matching actor.
-async fn project_member(fx: &Fx, user: UserId, project: ProjectId, role: Role) -> Actor {
+pub(super) async fn project_member(fx: &Fx, user: UserId, project: ProjectId, role: Role) -> Actor {
     let m = NewMembership {
         user,
         org: fx.org,
@@ -1230,7 +1236,10 @@ async fn project_member(fx: &Fx, user: UserId, project: ProjectId, role: Role) -
         project: Some(project),
         role,
     };
-    fx.h.tenancy.add_membership(&fx.h.root, m).await.unwrap();
+    fx.h.tenancy
+        .add_membership(&fx.h.root, m, None)
+        .await
+        .unwrap();
     session(user, at(role, RoleScope::Project(project)))
 }
 
@@ -1385,6 +1394,7 @@ async fn project_admin_service_account_owns_only_project_keys() {
                         name: "pbot".to_owned(),
                         role: Role::ProjectAdmin,
                     },
+                    None,
                 )
                 .await;
         assert_eq!(refused, Err(TenancyError::RoleAboveActor));
@@ -1432,7 +1442,7 @@ async fn project_admin_service_account_owns_only_project_keys() {
 }
 
 /// Registers `names` as tags of `org`.
-async fn register_tags(pool: &PgPool, org: OrgId, names: &[&str]) {
+pub(super) async fn register_tags(pool: &PgPool, org: OrgId, names: &[&str]) {
     for name in names {
         sqlx::query!(
             "INSERT INTO tags (id, org_id, name) VALUES ($1, $2, $3)",
@@ -1446,7 +1456,7 @@ async fn register_tags(pool: &PgPool, org: OrgId, names: &[&str]) {
     }
 }
 
-async fn allow_tags(pool: &PgPool, team: TeamId, names: &[&str]) {
+pub(super) async fn allow_tags(pool: &PgPool, team: TeamId, names: &[&str]) {
     let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
     sqlx::query!(
         "UPDATE teams SET allowed_tags = $2 WHERE id = $1",
@@ -1543,7 +1553,10 @@ async fn member_at(
         project,
         role,
     };
-    fx.h.tenancy.add_membership(&fx.h.root, m).await.unwrap()
+    fx.h.tenancy
+        .add_membership(&fx.h.root, m, None)
+        .await
+        .unwrap()
 }
 
 /// An `active` key of `owner` in the fixture team (and `project`), inserted directly: it need not
@@ -1663,6 +1676,96 @@ fn key_budget(hard: &str) -> LimitPolicy {
         }),
         ..LimitPolicy::default()
     }
+}
+
+fn key_rpm(rpm: u64) -> LimitPolicy {
+    LimitPolicy {
+        rate: Some(RateLimits {
+            rpm: Some(rpm),
+            ..RateLimits::default()
+        }),
+        ..LimitPolicy::default()
+    }
+}
+
+/// A.3.14 `upperbound_key_generate_params` and `self_serve_budget_policy` (ceiling): every write
+/// of a key's limit policy, issuing and `set_limit_policy`, refuses a limit looser than the same
+/// limit of the key's team or organization, and nothing is stored; a limit the key leaves to the
+/// levels above, a smaller one and a shorter budget period are accepted.
+#[tokio::test]
+async fn a_key_limit_policy_wider_than_its_team_or_organization_is_refused_on_every_write() {
+    bounded(async {
+        let fx = fixture("keys_limit_ceilings").await;
+        let (tenancy, root) = (&fx.h.tenancy, &fx.h.root);
+        let team_policy = LimitPolicy {
+            rate: key_rpm(100).rate,
+            ..key_budget("10.00")
+        };
+        assert_eq!(
+            tenancy
+                .set_limit_policy(root, LimitTarget::Team(fx.team), Some(team_policy), 1)
+                .await,
+            Ok(2)
+        );
+        assert_eq!(
+            tenancy
+                .set_limit_policy(root, LimitTarget::Org(fx.org), Some(key_budget("5.00")), 1)
+                .await,
+            Ok(2)
+        );
+        let with = |policy: LimitPolicy| KeyRequest {
+            limit_policy: Some(policy),
+            ..fx.user_key(fx.owner)
+        };
+        let wider = [
+            ("w1", key_budget("20.00"), "above the team's budget"),
+            ("w2", key_budget("7.00"), "above the organization's budget"),
+            ("w3", key_rpm(500), "above the team's rpm"),
+        ];
+        for (idem, policy, why) in wider {
+            let issued = fx
+                .keys
+                .create(&fx.member, with(policy), idem, &body(idem))
+                .await;
+            assert!(
+                matches!(issued, Err(KeyError::Validation(_))),
+                "{why}: {issued:?}"
+            );
+        }
+        let keys = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM api_keys"#)
+            .fetch_one(&fx.h.pool)
+            .await
+            .unwrap();
+        assert_eq!(keys, 0, "a refused key is not stored");
+
+        let daily = LimitPolicy {
+            budget: Some(Budget {
+                hard_limit: Some(Money::new(Decimal::from_str_exact("1.00").unwrap())),
+                soft_limit: None,
+                period: BudgetPeriod::Day,
+            }),
+            ..key_rpm(50)
+        };
+        fx.keys
+            .create(&fx.member, with(daily), "n1", &body("n1"))
+            .await
+            .unwrap();
+        let plain = fx.issue("n2").await.key;
+        let widened = tenancy
+            .set_limit_policy(root, LimitTarget::Key(plain), Some(key_budget("6.00")), 1)
+            .await;
+        assert!(
+            matches!(widened, Err(TenancyError::Validation(_))),
+            "{widened:?}"
+        );
+        assert_eq!(
+            tenancy
+                .set_limit_policy(root, LimitTarget::Key(plain), Some(key_budget("4.00")), 1)
+                .await,
+            Ok(2)
+        );
+    })
+    .await;
 }
 
 /// E-FR-2: limit writes through two keys of one lineage both land on the root row, serialized
@@ -1819,6 +1922,262 @@ async fn cache_control_list_is_stored_with_the_key_and_kept_by_its_successor() {
 }
 
 #[tokio::test]
+async fn a_rotated_key_keeps_its_predecessors_vector_store_list() {
+    bounded(async {
+        let fx = fixture("keys_vector_store_rotation").await;
+        let k = fx.issue("vs-1").await;
+        let listed = vec![
+            litellm_domain::managed::ManagedId::generate(
+                litellm_domain::managed::VECTOR_STORE_PREFIX,
+                ulid::Ulid::new(),
+            )
+            .unwrap()
+            .to_string(),
+        ];
+        sqlx::query!(
+            "UPDATE api_keys SET allowed_vector_stores = $2 WHERE id = $1",
+            to_uuid(k.key.ulid()),
+            &listed[..]
+        )
+        .execute(&fx.h.pool)
+        .await
+        .unwrap();
+        let next = fx
+            .keys
+            .rotate(&fx.admin, k.key, "vs-r", &json!({}))
+            .await
+            .unwrap();
+        let kept = sqlx::query_scalar!(
+            r#"SELECT allowed_vector_stores AS "stores?" FROM api_keys WHERE id = $1"#,
+            to_uuid(next.key.ulid())
+        )
+        .fetch_one(&fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            Some(listed),
+            "rotation never widens the key to every vector store"
+        );
+    })
+    .await;
+}
+
+/// Ruling 162: a successor carries every key-level access list of its predecessor; before the
+/// fix the rotation dropped `allowed_agents` and the passthrough route lists, so a rotated key
+/// could reach every agent and every passthrough route.
+#[tokio::test]
+async fn a_rotated_key_keeps_its_predecessors_agent_and_passthrough_lists() {
+    bounded(async {
+        let fx = fixture("keys_agent_rotation").await;
+        let k = fx.issue("ag-1").await;
+        let agents = vec![uuid::Uuid::new_v4()];
+        let allowed = vec!["/openai/v1/models".to_string()];
+        let denied = vec!["/openai/v1/files".to_string()];
+        sqlx::query!(
+            "UPDATE api_keys SET allowed_agents = $2, allowed_passthrough_routes = $3,
+                                 denied_passthrough_routes = $4
+              WHERE id = $1",
+            to_uuid(k.key.ulid()),
+            &agents[..],
+            &allowed[..],
+            &denied[..]
+        )
+        .execute(&fx.h.pool)
+        .await
+        .unwrap();
+        let next = fx
+            .keys
+            .rotate(&fx.admin, k.key, "ag-r", &json!({}))
+            .await
+            .unwrap();
+        let kept = sqlx::query!(
+            r#"SELECT allowed_agents AS "agents?", allowed_passthrough_routes AS "allowed?",
+                      denied_passthrough_routes AS "denied?"
+                 FROM api_keys WHERE id = $1"#,
+            to_uuid(next.key.ulid())
+        )
+        .fetch_one(&fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept.agents,
+            Some(agents),
+            "rotation never widens the key to every agent"
+        );
+        assert_eq!(kept.allowed, Some(allowed));
+        assert_eq!(kept.denied, Some(denied));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn key_enforced_params_are_validated_and_a_non_empty_list_needs_the_license_at_issue() {
+    bounded(async {
+        let fx = fixture("keys_enforced_params_issue").await;
+        let with = |params: &[&str]| KeyRequest {
+            enforced_params: params.iter().map(|p| (*p).to_owned()).collect(),
+            ..fx.user_key(fx.owner)
+        };
+        for (idem, bad) in [("ep-1", "a.b.c"), ("ep-2", ""), ("ep-3", "metadata.")] {
+            let refused = fx
+                .keys
+                .create(&fx.member, with(&[bad]), idem, &body(idem))
+                .await;
+            assert!(
+                matches!(refused, Err(KeyError::Validation(_))),
+                "{bad:?}: {refused:?}"
+            );
+        }
+        let refused = fx
+            .keys
+            .create(&fx.member, with(&["user"]), "ep-4", &body("ep-4"))
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(KeyError::LicenseRequired {
+                    feature: litellm_domain::license::feature::FeatureId::EnforcedParams
+                })
+            ),
+            "{refused:?}"
+        );
+        let stored = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM api_keys WHERE cardinality(enforced_params) > 0"#
+        )
+        .fetch_one(&fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0, "a refused key is not stored");
+        fx.keys
+            .create(&fx.member, with(&[]), "ep-5", &body("ep-5"))
+            .await
+            .expect("a key that requires nothing is core");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn key_patch_enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not() {
+    bounded(async {
+        let fx = fixture("keys_enforced_params_patch").await;
+        let k = fx.issue("ep-patch").await;
+        let views = key_views_over(
+            &fx.h.pools,
+            &fx.clock,
+            KeyNamePattern::compile("[a-z0-9-]+").unwrap(),
+        );
+        let version = views.get(&fx.member, k.key).await.unwrap().version;
+        let patch = |params: &[&str]| KeyPatch {
+            enforced_params: Some(params.iter().map(|p| (*p).to_owned()).collect()),
+            ..KeyPatch::default()
+        };
+        let malformed = views
+            .update(&fx.member, k.key, version, patch(&["a.b.c"]))
+            .await;
+        assert!(
+            matches!(malformed, Err(KeyError::Validation(_))),
+            "{malformed:?}"
+        );
+        let unlicensed = views
+            .update(&fx.member, k.key, version, patch(&["user"]))
+            .await;
+        assert!(
+            matches!(
+                unlicensed,
+                Err(KeyError::LicenseRequired {
+                    feature: litellm_domain::license::feature::FeatureId::EnforcedParams
+                })
+            ),
+            "{unlicensed:?}"
+        );
+        let row = views.get(&fx.member, k.key).await.unwrap();
+        assert!(
+            row.enforced_params.is_empty(),
+            "the refused write stored nothing"
+        );
+        assert_eq!(row.version, version, "the refused write bumped no version");
+        views
+            .update(&fx.member, k.key, version, patch(&[]))
+            .await
+            .expect("clearing the list needs no license");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rotated_key_keeps_its_predecessors_enforced_params() {
+    bounded(async {
+        let fx = fixture("keys_enforced_params_rotation").await;
+        let k = fx.issue("ep-rot").await;
+        let required = vec!["user".to_owned(), "metadata.generation_name".to_owned()];
+        sqlx::query!(
+            "UPDATE api_keys SET enforced_params = $2 WHERE id = $1",
+            to_uuid(k.key.ulid()),
+            &required[..]
+        )
+        .execute(&fx.h.pool)
+        .await
+        .unwrap();
+        let next = fx
+            .keys
+            .rotate(&fx.admin, k.key, "ep-r", &json!({}))
+            .await
+            .unwrap();
+        let kept = sqlx::query_scalar!(
+            "SELECT enforced_params FROM api_keys WHERE id = $1",
+            to_uuid(next.key.ulid())
+        )
+        .fetch_one(&fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept, required,
+            "rotation never drops the parameters the key requires"
+        );
+    })
+    .await;
+}
+
+/// With the `enforced_params` license a key is issued with its list, the management view shows it
+/// and authentication hands it to the pipeline with the key's other admission settings.
+#[tokio::test]
+async fn a_licensed_key_stores_its_enforced_params_and_its_principal_carries_them() {
+    bounded(async {
+        let rig = crate::app::identity::network::Rig::new("keys_enforced_params_licensed").await;
+        rig.grant(&["enforced_params"]).await;
+        let required = vec!["user".to_owned()];
+        let issued = rig
+            .keys()
+            .create(
+                &rig.fx.admin,
+                KeyRequest {
+                    enforced_params: required.clone(),
+                    ..request(rig.fx.team, OwnerRef::User(rig.fx.owner))
+                },
+                "ep-licensed",
+                &body("ep-licensed"),
+            )
+            .await
+            .unwrap();
+        let stored = sqlx::query_scalar!(
+            "SELECT enforced_params FROM api_keys WHERE id = $1",
+            to_uuid(issued.key.ulid())
+        )
+        .fetch_one(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, required);
+        assert_eq!(
+            rig.principal(&issued).await.key_admission.enforced_params,
+            required
+        );
+        rig.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cache_control_list_names_only_known_cache_controls() {
     bounded(async {
         let fx = fixture("keys_cache_controls_invalid").await;
@@ -1845,6 +2204,261 @@ async fn cache_control_list_names_only_known_cache_controls() {
             0,
             "nothing was recorded"
         );
+    })
+    .await;
+}
+
+pub(super) type TestKeyViews = KeyViews<
+    PgKeyAdminRepo,
+    PgKeyRepo,
+    PgTenancyRepo,
+    TestClock,
+    UlidGen,
+    PgLicenseRepo,
+    PgIdempotencyRepo,
+>;
+
+pub(super) fn key_views_over(
+    pools: &PgPools,
+    clock: &TestClock,
+    pattern: KeyNamePattern,
+) -> TestKeyViews {
+    KeyViews::new(
+        PgKeyAdminRepo::new(pools),
+        PgIdempotencyRepo::new(pools),
+        PgKeyRepo::new(pools),
+        PgTenancyRepo::new(pools),
+        clock.clone(),
+        UlidGen,
+        Gate::new(
+            LicenseHandle::new().0,
+            PgLicenseRepo::new(pools, Arc::new(UlidGen)),
+            UlidGen,
+            Arc::new(GateCounters::default()),
+        ),
+    )
+    .with_name_pattern(Some(pattern))
+}
+
+#[tokio::test]
+async fn key_name_outside_the_configured_pattern_is_refused_at_issue_and_rename() {
+    bounded(async {
+        let fx = fixture("keys_name_pattern").await;
+        // Issued before the pattern is configured: its name does not fit the pattern.
+        let older = fx.issue("np-older").await;
+        let pattern = KeyNamePattern::compile("team-[a-z]+").unwrap();
+        let keys = keys_over(&fx.h.pools, &fx.clock).with_name_pattern(Some(pattern.clone()));
+        let named = |name: &str| KeyRequest {
+            name: name.to_owned(),
+            ..fx.user_key(fx.owner)
+        };
+        let too_long = format!("team-{}", "a".repeat(251));
+        for (idem, bad) in [
+            ("np-1", "ci"),
+            ("np-2", "xteam-ci"),
+            ("np-3", too_long.as_str()),
+        ] {
+            let refused = keys.create(&fx.member, named(bad), idem, &body(bad)).await;
+            assert!(
+                matches!(refused, Err(KeyError::Validation(_))),
+                "`{bad}` does not fit the pattern: {refused:?}"
+            );
+        }
+        assert_eq!(
+            idempotency_rows(&fx.h.pool).await,
+            1,
+            "only the older key's issue was recorded"
+        );
+        let fits = keys
+            .create(&fx.member, named("team-ci"), "np-4", &body("team-ci"))
+            .await
+            .unwrap();
+
+        let views = key_views_over(&fx.h.pools, &fx.clock, pattern);
+        let version = views.get(&fx.member, fits.key).await.unwrap().version;
+        let renamed = views
+            .update(
+                &fx.member,
+                fits.key,
+                version,
+                KeyPatch {
+                    name: Some("Bad Name".to_owned()),
+                    ..KeyPatch::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(renamed, Err(KeyError::Validation(_))),
+            "{renamed:?}"
+        );
+        views
+            .update(
+                &fx.member,
+                fits.key,
+                version,
+                KeyPatch {
+                    name: Some("team-renamed".to_owned()),
+                    ..KeyPatch::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let older_version = views.get(&fx.member, older.key).await.unwrap().version;
+        views
+            .update(
+                &fx.member,
+                older.key,
+                older_version,
+                KeyPatch {
+                    name: Some("ci".to_owned()),
+                    ..KeyPatch::default()
+                },
+            )
+            .await
+            .expect("a name the edit leaves as it is is not checked again");
+    })
+    .await;
+}
+
+pub(super) async fn set_member_key_max_duration(pool: &PgPool, team: TeamId, seconds: Option<i64>) {
+    sqlx::query!(
+        "UPDATE teams SET member_key_max_duration = $2 WHERE id = $1",
+        to_uuid(team.ulid()),
+        seconds
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Ruling 262 (A.3.14 `upperbound_key_generate_params.duration`, `team_member_key_duration`):
+/// issuing, rotating and claiming a key refuses a lifetime past the shorter of `[keys]
+/// max_duration` and, for a member's key, the team's `member_key_max_duration`; no expiry is
+/// unlimited and refused too. Nothing is clamped and a refused key is not stored. A
+/// ServiceAccount's key is bound by the platform cap alone.
+#[tokio::test]
+async fn a_key_lifetime_beyond_the_platform_or_member_cap_is_refused_on_issue_rotate_and_claim() {
+    bounded(async {
+        let fx = fixture("keys_lifetime_cap").await;
+        let day = |days: i64| {
+            fx.clock
+                .now()
+                .checked_add(SignedDuration::from_hours(24 * days))
+                .unwrap()
+        };
+        // Issued before any cap: one never expires, one expires in five days.
+        let forever = fx.issue("lc-forever").await;
+        let short = fx
+            .keys
+            .create(
+                &fx.member,
+                KeyRequest {
+                    expires_at: Some(day(5)),
+                    ..fx.user_key(fx.owner)
+                },
+                "lc-short",
+                &body("lc-short"),
+            )
+            .await
+            .unwrap();
+        let (lock, lease) = fx.lease().await;
+        let pending = fx.pending(&lease, forever.key).await;
+        lock.close().await;
+        let keys = keys_over(&fx.h.pools, &fx.clock)
+            .with_max_duration(Some(Duration::from_secs(30 * 86_400)));
+        let expiring = |at: Option<Timestamp>| KeyRequest {
+            expires_at: at,
+            ..fx.user_key(fx.owner)
+        };
+        let stored = || async {
+            sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM api_keys"#)
+                .fetch_one(&fx.h.pool)
+                .await
+                .unwrap()
+        };
+        let before = stored().await;
+
+        for (idem, at, why) in [
+            ("lc-1", None, "no expiry under a platform cap"),
+            ("lc-2", Some(day(31)), "past the platform cap"),
+        ] {
+            let refused = keys
+                .create(&fx.member, expiring(at), idem, &body(idem))
+                .await;
+            assert!(
+                matches!(refused, Err(KeyError::Validation(_))),
+                "{why}: {refused:?}"
+            );
+        }
+        assert_eq!(stored().await, before, "a refused key is not stored");
+        keys.create(&fx.member, expiring(Some(day(30))), "lc-3", &body("lc-3"))
+            .await
+            .unwrap();
+
+        set_member_key_max_duration(&fx.h.pool, fx.team, Some(7 * 86_400)).await;
+        let over_team = keys
+            .create(&fx.member, expiring(Some(day(8))), "lc-4", &body("lc-4"))
+            .await;
+        assert!(
+            matches!(over_team, Err(KeyError::Validation(_))),
+            "{over_team:?}"
+        );
+        keys.create(&fx.member, expiring(Some(day(7))), "lc-5", &body("lc-5"))
+            .await
+            .unwrap();
+
+        let sa =
+            fx.h.tenancy
+                .create_service_account(
+                    &fx.admin,
+                    NewServiceAccount {
+                        team: fx.team,
+                        name: "bot".to_owned(),
+                        role: Role::Member,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        let sa_key = |at: Timestamp| KeyRequest {
+            expires_at: Some(at),
+            ..request(fx.team, OwnerRef::ServiceAccount(sa))
+        };
+        keys.create(&fx.admin, sa_key(day(8)), "lc-6", &body("lc-6"))
+            .await
+            .unwrap();
+        let sa_over = keys
+            .create(&fx.admin, sa_key(day(31)), "lc-7", &body("lc-7"))
+            .await;
+        assert!(
+            matches!(sa_over, Err(KeyError::Validation(_))),
+            "{sa_over:?}"
+        );
+
+        let rotated = keys
+            .rotate(&fx.member, forever.key, "lc-r1", &json!({}))
+            .await;
+        assert!(
+            matches!(rotated, Err(KeyError::Validation(_))),
+            "{rotated:?}"
+        );
+        assert_eq!(state_of(&fx.h.pool, forever.key).await, "active");
+        let claimed = keys.claim(&fx.admin, pending, "lc-c1", &json!({})).await;
+        assert!(
+            matches!(claimed, Err(KeyError::Validation(_))),
+            "{claimed:?}"
+        );
+        assert_eq!(state_of(&fx.h.pool, pending).await, "pending_claim");
+        keys.rotate(&fx.member, short.key, "lc-r2", &json!({}))
+            .await
+            .unwrap();
+
+        // The team cap removed, the platform cap still holds.
+        set_member_key_max_duration(&fx.h.pool, fx.team, None).await;
+        keys.create(&fx.member, expiring(Some(day(8))), "lc-8", &body("lc-8"))
+            .await
+            .unwrap();
     })
     .await;
 }

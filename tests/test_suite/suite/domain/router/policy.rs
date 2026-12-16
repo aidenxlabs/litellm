@@ -144,7 +144,7 @@ pub(crate) fn full_deployment_params() -> DeploymentParams {
         failed_job_billing: Some(FailedJobBilling::Charged),
         tag_routing: DeploymentTagRouting {
             enable_tag_filtering: true,
-            tag_regex: vec!["^claude-code".to_owned()],
+            tag_regex: vec!["^claude-code".to_owned()].into(),
             allow_fail_open: true,
         },
         budget: Some(RoutingBudget {
@@ -237,44 +237,82 @@ fn timeouts_persist_as_whole_milliseconds() {
 
 #[test]
 fn unknown_fields_fail_at_every_level() {
-    for bad in [
-        json!({"stratgy": "least_busy"}),
-        json!({"retry": {"base": 1}}),
-        json!({"timeouts": {"timeouts": {"connect": 1}}}),
-        json!({"affinity": {"mode": "key", "ttl": 3}}),
-        json!({"fastest_response": {"max_parallel": 2, "hedge_delay_ms": 0, "x": 1}}),
-        json!({"strategy": "simple-shuffle"}),
-        json!({"flags": ["no_such_flag"]}),
-        json!({"probe_interval_s": 0}),
-    ] {
+    let refused = |err: serde_json::Error, bad: &serde_json::Value, fragment: &str| {
+        let text = err.to_string();
         assert!(
-            serde_json::from_value::<RoutingPolicy>(bad.clone()).is_err(),
-            "{bad}"
+            err.is_data() && text.contains(fragment),
+            "{bad}: `{text}` does not say `{fragment}`"
         );
+    };
+    let zero_u32 = "invalid value: integer `0`, expected a nonzero u32";
+    for (bad, fragment) in [
+        (json!({"stratgy": "least_busy"}), "unknown field `stratgy`"),
+        (json!({"retry": {"base": 1}}), "unknown field `base`"),
+        (
+            json!({"timeouts": {"timeouts": {"connect": 1}}}),
+            "unknown field `connect`",
+        ),
+        (
+            json!({"affinity": {"mode": "key", "ttl": 3}}),
+            "unknown field `ttl`",
+        ),
+        (
+            json!({"fastest_response": {"max_parallel": 2, "hedge_delay_ms": 0, "x": 1}}),
+            "unknown field `x`",
+        ),
+        (
+            json!({"strategy": "simple-shuffle"}),
+            "unknown variant `simple-shuffle`",
+        ),
+        (
+            json!({"flags": ["no_such_flag"]}),
+            "unknown variant `no_such_flag`",
+        ),
+        (json!({"probe_interval_s": 0}), zero_u32),
+    ] {
+        let err = serde_json::from_value::<RoutingPolicy>(bad.clone()).unwrap_err();
+        refused(err, &bad, fragment);
     }
-    for bad in [
-        json!({"kind": "url", "base_url": "https://a.example", "deployment": "x"}),
-        json!({"base_url": "https://a.example"}),
-        json!({"kind": "k8s_service", "scheme": "http", "service_host": "a.svc", "port": 80,
-               "allowed_cidrs": ["10.0.0.0/8"], "pods": 2}),
-        json!({"kind": "k8s_service", "scheme": "http", "service_host": "a.svc", "port": 0,
-               "allowed_cidrs": ["10.0.0.0/8"]}),
+    for (bad, fragment) in [
+        (
+            json!({"kind": "url", "base_url": "https://a.example", "deployment": "x"}),
+            "unknown field `deployment`",
+        ),
+        (
+            json!({"base_url": "https://a.example"}),
+            "missing field `kind`",
+        ),
+        (
+            json!({"kind": "k8s_service", "scheme": "http", "service_host": "a.svc", "port": 80,
+                   "allowed_cidrs": ["10.0.0.0/8"], "pods": 2}),
+            "unknown field `pods`",
+        ),
+        (
+            json!({"kind": "k8s_service", "scheme": "http", "service_host": "a.svc", "port": 0,
+                   "allowed_cidrs": ["10.0.0.0/8"]}),
+            "invalid value: integer `0`, expected a nonzero u16",
+        ),
     ] {
-        assert!(
-            serde_json::from_value::<Endpoint>(bad.clone()).is_err(),
-            "{bad}"
-        );
+        let err = serde_json::from_value::<Endpoint>(bad.clone()).unwrap_err();
+        refused(err, &bad, fragment);
     }
-    for bad in [
-        json!({"forward_header": []}),
-        json!({"clientside_credentials": {"mode": "api_key", "origins": []}}),
-        json!({"prompt_template": {"roles": {"user": {"prefix": ""}}}}),
-        json!({"embeddings_max_batch": 0}),
+    for (bad, fragment) in [
+        (
+            json!({"forward_header": []}),
+            "unknown field `forward_header`",
+        ),
+        (
+            json!({"clientside_credentials": {"mode": "api_key", "origins": []}}),
+            "unknown field `origins`",
+        ),
+        (
+            json!({"prompt_template": {"roles": {"user": {"prefix": ""}}}}),
+            "unknown field `prefix`",
+        ),
+        (json!({"embeddings_max_batch": 0}), zero_u32),
     ] {
-        assert!(
-            serde_json::from_value::<DeploymentParams>(bad.clone()).is_err(),
-            "{bad}"
-        );
+        let err = serde_json::from_value::<DeploymentParams>(bad.clone()).unwrap_err();
+        refused(err, &bad, fragment);
     }
 }
 
@@ -966,7 +1004,11 @@ fn a_deployment_routing_budget_must_be_positive() {
 fn a_tag_regex_that_does_not_compile_is_refused_with_its_pattern() {
     let patterns = |list: &[&str]| DeploymentParams {
         tag_routing: DeploymentTagRouting {
-            tag_regex: list.iter().map(|p| (*p).to_owned()).collect(),
+            tag_regex: list
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect::<Vec<_>>()
+                .into(),
             ..DeploymentTagRouting::default()
         },
         ..DeploymentParams::default()
@@ -980,6 +1022,35 @@ fn a_tag_regex_that_does_not_compile_is_refused_with_its_pattern() {
 }
 
 #[test]
+fn tag_regex_past_its_count_length_or_size_limit_is_refused() {
+    let patterns = |list: Vec<String>| DeploymentParams {
+        tag_routing: DeploymentTagRouting {
+            tag_regex: list.into(),
+            ..DeploymentTagRouting::default()
+        },
+        ..DeploymentParams::default()
+    };
+    let at_limit: Vec<String> = (0..32).map(|n| format!("^ua{n}")).collect();
+    assert_eq!(patterns(at_limit).validate(), Ok(()));
+    let too_many: Vec<String> = (0..33).map(|n| format!("^ua{n}")).collect();
+    assert_eq!(
+        patterns(too_many).validate(),
+        Err(PolicyError::TagRegexTooLarge)
+    );
+    assert_eq!(
+        patterns(vec!["a".repeat(1025)]).validate(),
+        Err(PolicyError::TagRegexTooLarge)
+    );
+    // Short, but its compiled program is far past 1 MiB: refused like a pattern that does not
+    // compile.
+    let huge = r"\w{1000}\w{1000}\w{1000}".to_owned();
+    assert_eq!(
+        patterns(vec![huge.clone()]).validate(),
+        Err(PolicyError::TagRegex(huge))
+    );
+}
+
+#[test]
 fn deployment_params_check_budget_then_tag_regex_then_credentials() {
     let mut params = DeploymentParams {
         budget: Some(RoutingBudget {
@@ -987,7 +1058,7 @@ fn deployment_params_check_budget_then_tag_regex_then_credentials() {
             period: BudgetPeriod::from_str("1d").unwrap(),
         }),
         tag_routing: DeploymentTagRouting {
-            tag_regex: vec!["(".to_owned()],
+            tag_regex: vec!["(".to_owned()].into(),
             ..DeploymentTagRouting::default()
         },
         clientside_credentials: Some(ClientCredentials {
@@ -1002,7 +1073,7 @@ fn deployment_params_check_budget_then_tag_regex_then_credentials() {
         params.validate(),
         Err(PolicyError::TagRegex("(".to_owned()))
     );
-    params.tag_routing.tag_regex.clear();
+    params.tag_routing.tag_regex = Vec::<String>::new().into();
     assert_eq!(params.validate(), Err(PolicyError::NoOrigins));
 }
 
@@ -1028,5 +1099,16 @@ fn the_remaining_policy_errors_name_the_offending_setting() {
     ];
     for (error, message) in table {
         assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
+fn a_smart_router_group_has_no_upstream_model() {
+    for model in ["gpt-4o", "{capture}"] {
+        assert_eq!(
+            validate_upstream_model(ModelGroupKind::SmartRouter, model),
+            Err(PolicyError::UpstreamModel),
+            "{model}"
+        );
     }
 }

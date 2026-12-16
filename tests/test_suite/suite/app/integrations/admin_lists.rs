@@ -364,6 +364,7 @@ pub(crate) fn key(grants: Vec<RoleGrant>, scopes: &[KeyScope]) -> Actor {
                 key: ApiKeyId::new(Ulid::new()),
                 owner_user: Some(user),
                 scopes: scopes.iter().copied().collect(),
+                jwt_subject: None,
             },
             grants,
         },

@@ -596,6 +596,44 @@ mod matching {
     }
 
     #[test]
+    fn tenant_pattern_with_lookaround_is_refused() {
+        for pattern in ["foo(?=bar)", "(?<!x)y", r"(a)\1"] {
+            let error = build_error(json!({"patterns": [
+                {"pattern_type": "regex", "name": "t", "pattern": pattern, "action": "BLOCK"}]}));
+            let FilterError::Pattern { name, reason } = error else {
+                panic!("{pattern}: {error:?}");
+            };
+            assert_eq!(name, "t", "{pattern}");
+            assert!(
+                reason.contains("not a linear-time regex"),
+                "{pattern}: {reason}"
+            );
+        }
+        let long = "a".repeat(4097);
+        let FilterError::Pattern { reason, .. } = build_error(json!({"patterns": [
+            {"pattern_type": "regex", "name": "t", "pattern": long, "action": "BLOCK"}]}))
+        else {
+            panic!("a pattern past 4096 bytes compiled");
+        };
+        assert!(reason.contains("longer than 4096 bytes"), "{reason}");
+        let many: Vec<Value> = (0..257)
+            .map(|n| json!({"pattern_type": "regex", "pattern": format!("w{n}"), "action": "MASK"}))
+            .collect();
+        let FilterError::Pattern { reason, .. } = build_error(json!({"patterns": many})) else {
+            panic!("257 patterns compiled");
+        };
+        assert!(reason.contains("more than 256 patterns"), "{reason}");
+        // The built-in presets keep their lookaround; a linear tenant pattern still matches.
+        let ok = filter(json!({"patterns": [
+            {"pattern_type": "regex", "name": "order", "pattern": "ord-\\d+", "action": "MASK"}]}));
+        assert_ne!(
+            passed(&ok, "see ord-12"),
+            "see ord-12",
+            "a linear tenant pattern masks"
+        );
+    }
+
+    #[test]
     fn a_configuration_the_reference_would_skip_is_refused() {
         assert_eq!(
             build_error(json!({"patterns": [
@@ -610,7 +648,7 @@ mod matching {
         assert!(matches!(
             build_error(json!({"patterns": [
                 {"pattern_type": "regex", "pattern": "(", "action": "BLOCK"}]})),
-            FilterError::Data(_)
+            FilterError::Pattern { .. }
         ));
         assert_eq!(
             build_error(json!({"categories": [{"category": "../x", "action": "BLOCK"}]})),
@@ -1188,11 +1226,17 @@ mod competitor_intent {
             "competitor_signals",
             "other_meaning_anchors",
         ] {
-            assert!(matches!(bad(key), Some(FilterError::Data(_))), "{key}");
+            assert!(
+                matches!(bad(key), Some(FilterError::Pattern { .. })),
+                "a tenant list is refused as a tenant pattern: {key}"
+            );
         }
         let marker: CompetitorSpec =
             serde_json::from_value(json!({"explicit_competitor_marker": "("})).unwrap();
-        assert!(matches!(Checker::build(&marker), Err(FilterError::Data(_))));
+        assert!(matches!(
+            Checker::build(&marker),
+            Err(FilterError::Pattern { .. })
+        ));
         assert!(serde_json::from_value::<CompetitorSpec>(json!({"locations": ["x"]})).is_err());
         assert!(
             serde_json::from_value::<CompetitorSpec>(json!({"policy": {"other": "shrug"}}))

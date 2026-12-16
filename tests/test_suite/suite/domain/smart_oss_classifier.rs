@@ -102,3 +102,16 @@ fn an_answer_that_names_no_tier_or_is_not_a_choice_is_no_tier() {
     assert_eq!(tier_of(&json!({"answers": {}}), &config), None);
     assert_eq!(tier_of(&json!({"tier": "SIMPLE"}), &config), None);
 }
+
+#[test]
+fn the_non_reasoning_tier_is_the_first_choice_when_the_profile_enables_it() {
+    let choices = criteria(&cfg(json!({"enable_non_reasoning_tier": true})));
+    assert_eq!(
+        choices[0],
+        (
+            "NON_REASONING".to_owned(),
+            "Relaying, reformatting, or extracting stated information without judgment".to_owned()
+        )
+    );
+    assert_eq!(choices.len(), 5);
+}

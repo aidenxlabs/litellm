@@ -88,8 +88,13 @@ impl SandboxClient {
         let identity =
             ClientIdentity::from_pem(&config.identity_cert_pem, &config.identity_key_pem)
                 .map_err(|_| ClientError::Build("client identity".to_owned()))?;
-        let http = MtlsClient::new(&config.runner_ca_pem, &identity, config.timeout)
-            .map_err(|_| ClientError::Build("http client".to_owned()))?;
+        let http = MtlsClient::new(
+            &config.runner_ca_pem,
+            &identity,
+            config.timeout,
+            MAX_REPLY_BYTES,
+        )
+        .map_err(|_| ClientError::Build("http client".to_owned()))?;
         Ok(SandboxClient {
             http,
             base_url: config.base_url,
@@ -337,6 +342,14 @@ impl SandboxRunner for SandboxClient {
                 )
             }));
         Ok(infos)
+    }
+
+    /// `GET /healthz` over the pinned mTLS channel. The route takes no request token (the client
+    /// certificate is the trust anchor), so an empty bearer is sent.
+    async fn health(&self) -> Result<(), RunnerError> {
+        self.send(MtlsMethod::Get, "/healthz", &SecretValue::new(""), None)
+            .await
+            .map(drop)
     }
 
     async fn bridge_client(&self, instance: &InstanceId) -> Result<BridgeEndpoint, RunnerError> {

@@ -4,6 +4,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -18,8 +19,8 @@ use litellm_app::auth::{AuthError, RequestContext};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::local::{LocalLogin, LoginError, LoginResult};
 use litellm_app::identity::onboarding::{
-    INVITATION_TTL, InvitationCreated, InviteRequest, ONBOARDING_TOKEN_TTL, Onboarding,
-    OnboardingError,
+    AcceptExistingError, INVITATION_TTL, InvitationCreated, InviteRequest, ONBOARDING_TOKEN_TTL,
+    Onboarding, OnboardingError,
 };
 use litellm_app::identity::sessions::{IssuedSession, Sessions};
 use litellm_app::license::{GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
@@ -43,19 +44,21 @@ use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_redis::{
-    KeySpace, RedisClient, RedisFlowStore, RedisLimiter, RedisLoginThrottle, RedisSessionStore,
+    KeySpace, RedisClient, RedisConfig, RedisFlowStore, RedisLimiter, RedisLoginThrottle,
+    RedisMode, RedisSessionStore,
 };
 use litellm_infra_secrets::{KeyRing, KeyRingSubkeys};
 use litellm_license_signer::sign_license;
 use litellm_ports::clock::Clock;
 use litellm_ports::identity::{
-    ClaimError, DeliveryError, IdentityRepo, InvitationClaim, InvitationDelivery, InvitationRepo,
-    LoginRepo, NewInvitation, NewProvider, ProviderDraft, ProviderMode,
+    AcceptError, ClaimError, DeliveryError, ExistingAcceptance, IdentityRepo, IdentityRepoError,
+    InvitationClaim, InvitationDelivery, InvitationRepo, InvitationRow, LoginRepo, NewInvitation,
+    NewProvider, ProviderDraft, ProviderMode, TokenRotation,
 };
 use litellm_ports::license::LimitContext;
 use litellm_ports::secrets::{KekId, KekState, RewrapPhase, SubkeyPurpose};
 use litellm_ports::sessions::SessionHash;
-use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
+use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, TenancyRepo};
 use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::spans::set_thread_default;
@@ -66,8 +69,9 @@ use serde_json::json;
 use ulid::Ulid;
 use url::Url;
 
-use crate::app::keys::{Fx, TestClock, fixture};
+use crate::app::keys::{Fx, TestClock, fixture, own_pools};
 use crate::infra_redis::limiter::connect;
+use crate::support::saml_idp::{IDP_ENTITY, metadata_xml, rsa_key};
 use crate::support::{LogBuf, bounded};
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -122,6 +126,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -506,17 +511,29 @@ impl Rig {
     }
 
     async fn provider_of(&self, owner: Option<OrgId>, mode: ProviderMode) -> IdentityProviderId {
+        let config = json!({
+            "template": "generic", "issuer": "https://idp.example.test", "client_id": "cid",
+            "scopes": ["openid", "email"], "email_trust": "verified_claim",
+        });
+        self.provider_with(owner, ProviderKind::Oidc, config, mode)
+            .await
+    }
+
+    async fn provider_with(
+        &self,
+        owner: Option<OrgId>,
+        kind: ProviderKind,
+        config: serde_json::Value,
+        mode: ProviderMode,
+    ) -> IdentityProviderId {
         let id = IdentityProviderId::new(Ulid::new());
         let draft = ProviderDraft {
             owner_org: owner,
             name: format!("provider-{id}"),
-            kind: ProviderKind::Oidc,
+            kind,
             enabled: true,
             mode,
-            config: json!({
-                "template": "generic", "issuer": "https://idp.example.test", "client_id": "cid",
-                "scopes": ["openid", "email"], "email_trust": "verified_claim",
-            }),
+            config,
             credential_id: None,
             aux_credential_id: None,
             max_role: Role::OrgAdmin,
@@ -977,6 +994,7 @@ async fn password_policy_is_enforced_on_claim() {
             s.password_policy = PasswordPolicy {
                 min_len: 8,
                 hibp: false,
+                ..PasswordPolicy::default()
             }
         })
         .await;
@@ -1010,6 +1028,45 @@ async fn password_policy_is_enforced_on_claim() {
 }
 
 #[tokio::test]
+async fn a_required_character_class_from_platform_settings_refuses_the_claim() {
+    bounded(async {
+        let rig = Rig::new("onb_classes").await;
+        rig.settings(|s| {
+            s.password_policy = PasswordPolicy {
+                min_len: 8,
+                require_numbers: true,
+                require_special_characters: true,
+                ..PasswordPolicy::default()
+            }
+        })
+        .await;
+        let (link, invite) = rig.member_invite("classes@example.test").await;
+        let token = rig.onboarding_token(&invite).await;
+        let attempt = |password: &'static str| {
+            let token = token.clone();
+            let rig = &rig;
+            async move {
+                rig.onboarding
+                    .claim(token, SecretValue::new(password.to_owned()), &here())
+                    .await
+            }
+        };
+        assert_eq!(
+            attempt("lettersonly!").await.unwrap_err(),
+            OnboardingError::PasswordRejected(PasswordRejection::MissingNumber)
+        );
+        assert_eq!(
+            attempt("letters1234").await.unwrap_err(),
+            OnboardingError::PasswordRejected(PasswordRejection::MissingSpecialCharacter)
+        );
+        assert_eq!(rig.user_of("classes@example.test").await, None);
+        assert!(!rig.accepted(link.invitation).await);
+        assert!(attempt("letters-1234").await.is_ok());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn breached_password_is_refused_on_claim() {
     bounded(async {
         let stub = hibp_stub().await;
@@ -1022,6 +1079,7 @@ async fn breached_password_is_refused_on_claim() {
             s.password_policy = PasswordPolicy {
                 min_len: 8,
                 hibp: true,
+                ..PasswordPolicy::default()
             }
         })
         .await;
@@ -1276,13 +1334,24 @@ async fn invitation_listing_is_scoped_to_what_the_actor_may_read() {
 
         assert!(
             rig.onboarding
-                .list(&globex_admin, rig.org())
+                .list(&globex_admin, rig.org(), None, 51)
                 .await
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(rig.onboarding.list(&oa, rig.org()).await.unwrap().len(), 2);
-        let lead_view = rig.onboarding.list(&rig.fx.admin, rig.org()).await.unwrap();
+        assert_eq!(
+            rig.onboarding
+                .list(&oa, rig.org(), None, 51)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        let lead_view = rig
+            .onboarding
+            .list(&rig.fx.admin, rig.org(), None, 51)
+            .await
+            .unwrap();
         assert!(
             lead_view.len() == 1 && lead_view.iter().all(|r| r.team == Some(rig.team())),
             "a team admin sees only the invitations of the own team"
@@ -1394,7 +1463,7 @@ async fn invitation_updates_obey_the_role_ceiling_and_expiry() {
             .update(&oa, mine.invitation, later, Role::Viewer)
             .await
             .unwrap();
-        let rows = rig.onboarding.list(&oa, rig.org()).await.unwrap();
+        let rows = rig.onboarding.list(&oa, rig.org(), None, 51).await.unwrap();
         let row = rows.iter().find(|r| r.id == mine.invitation).unwrap();
         assert_eq!((row.role, row.expires_at), (Role::Viewer, later));
     })
@@ -1735,7 +1804,6 @@ fn hard_limit(users: i64) -> LimitContext {
             max_users: Some(u64::try_from(users).unwrap()),
             ..Limits::default()
         }),
-        auto_router_entitled: false,
         audit_id: EventId::new(Ulid::new()),
         alert_id: EventId::new(Ulid::new()),
     }
@@ -1813,7 +1881,7 @@ async fn invite_responses_do_not_depend_on_whether_the_address_has_an_account() 
             let delivered = rig.delivery.link_to(email);
             let token = query_of(&delivered, "invite");
             shapes.push(shape(&delivered));
-            let listed = rig.onboarding.list(&oa, rig.org()).await.unwrap();
+            let listed = rig.onboarding.list(&oa, rig.org(), None, 51).await.unwrap();
             assert!(
                 listed.iter().any(|r| r.id == link.invitation),
                 "{email} is listed"
@@ -2333,7 +2401,7 @@ async fn the_link_goes_to_the_invited_address_and_never_back_to_the_inviter() {
                 Role::Member
             )
         );
-        let listed = rig.onboarding.list(&oa, rig.org()).await.unwrap();
+        let listed = rig.onboarding.list(&oa, rig.org(), None, 51).await.unwrap();
         assert!(
             !format!("{listed:?}").contains(token.expose()),
             "the listing carries no token either"
@@ -2480,4 +2548,568 @@ impl Rig {
             .unwrap()
             .session_id
     }
+}
+
+/// An invitation store over the real one whose writes fail while a test switches them off.
+#[derive(Default)]
+struct InvitationFaults {
+    claim: AtomicBool,
+    discard: AtomicBool,
+    undo_resend: AtomicBool,
+    accept_existing: AtomicBool,
+    revoke: AtomicBool,
+    update: AtomicBool,
+}
+
+impl InvitationFaults {
+    fn set(flag: &AtomicBool, down: bool) {
+        flag.store(down, Ordering::SeqCst);
+    }
+
+    fn down(flag: &AtomicBool) -> bool {
+        flag.load(Ordering::SeqCst)
+    }
+}
+
+const OUTAGE: &str = "injected invitation store outage";
+
+fn outage() -> IdentityRepoError {
+    IdentityRepoError::Persistence(OUTAGE.to_owned())
+}
+
+struct FlakyInvitations {
+    inner: PgInvitationRepo,
+    faults: Arc<InvitationFaults>,
+}
+
+impl InvitationRepo for FlakyInvitations {
+    async fn accept_existing(
+        &self,
+        audit: &AuditEntry,
+        now: jiff::Timestamp,
+        a: &ExistingAcceptance,
+    ) -> Result<(), AcceptError> {
+        if InvitationFaults::down(&self.faults.accept_existing) {
+            return Err(AcceptError::Persistence(OUTAGE.to_owned()));
+        }
+        self.inner.accept_existing(audit, now, a).await
+    }
+
+    async fn rotate_token(
+        &self,
+        audit: &AuditEntry,
+        id: InvitationId,
+        expect: Option<&[u8; 32]>,
+        new: &[u8; 32],
+        why: TokenRotation,
+    ) -> Result<[u8; 32], IdentityRepoError> {
+        if matches!(why, TokenRotation::UndoResend)
+            && InvitationFaults::down(&self.faults.undo_resend)
+        {
+            return Err(outage());
+        }
+        self.inner.rotate_token(audit, id, expect, new, why).await
+    }
+
+    async fn create(
+        &self,
+        audit: &AuditEntry,
+        new: &NewInvitation,
+    ) -> Result<InvitationId, IdentityRepoError> {
+        self.inner.create(audit, new).await
+    }
+
+    async fn get_by_token(
+        &self,
+        token_sha256: &[u8; 32],
+    ) -> Result<Option<InvitationRow>, IdentityRepoError> {
+        self.inner.get_by_token(token_sha256).await
+    }
+
+    async fn get(&self, id: InvitationId) -> Result<Option<InvitationRow>, IdentityRepoError> {
+        self.inner.get(id).await
+    }
+
+    async fn list(
+        &self,
+        org: OrgId,
+        after: Option<InvitationId>,
+        limit: u32,
+    ) -> Result<Vec<InvitationRow>, IdentityRepoError> {
+        self.inner.list(org, after, limit).await
+    }
+
+    async fn discard(&self, audit: &AuditEntry, id: InvitationId) -> Result<(), IdentityRepoError> {
+        if InvitationFaults::down(&self.faults.discard) {
+            return Err(outage());
+        }
+        self.inner.discard(audit, id).await
+    }
+
+    async fn revoke(&self, audit: &AuditEntry, id: InvitationId) -> Result<(), IdentityRepoError> {
+        if InvitationFaults::down(&self.faults.revoke) {
+            return Err(outage());
+        }
+        self.inner.revoke(audit, id).await
+    }
+
+    async fn update(
+        &self,
+        audit: &AuditEntry,
+        id: InvitationId,
+        expires_at: jiff::Timestamp,
+        role: Role,
+    ) -> Result<(), IdentityRepoError> {
+        if InvitationFaults::down(&self.faults.update) {
+            return Err(outage());
+        }
+        self.inner.update(audit, id, expires_at, role).await
+    }
+
+    async fn claim(
+        &self,
+        audit: &AuditEntry,
+        now: jiff::Timestamp,
+        claim: &InvitationClaim,
+        phc: &str,
+        limit: &LimitContext,
+    ) -> Result<(), ClaimError> {
+        if InvitationFaults::down(&self.faults.claim) {
+            return Err(ClaimError::Persistence(OUTAGE.to_owned()));
+        }
+        self.inner.claim(audit, now, claim, phc, limit).await
+    }
+}
+
+type OnbOver<R, T> = Onboarding<
+    R,
+    T,
+    PgLoginRepo,
+    Argon2Hasher,
+    HibpClient,
+    RedisSessionStore,
+    TestClock,
+    PgIdentityRepo,
+    UlidGen,
+    KeyRingSubkeys,
+    RecordingDelivery,
+>;
+
+fn account(user: UserId) -> Actor {
+    Actor {
+        subject: litellm_domain::authz::Subject {
+            caller: litellm_domain::authz::Caller::Session { user },
+            grants: vec![],
+        },
+        audit_id: user.to_string(),
+    }
+}
+
+/// A port nothing listens on: the listener that held it is dropped before it is returned.
+async fn closed_port() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+impl Rig {
+    /// The rig's onboarding service over `invitations` and `tenancy`, sharing its sessions,
+    /// keys, delivery, license and throttle.
+    fn onboarding_over<R: InvitationRepo, T: TenancyRepo>(
+        &self,
+        invitations: R,
+        tenancy: T,
+        breached: HibpClient,
+    ) -> OnbOver<R, T> {
+        Onboarding {
+            invitations,
+            delivery: self.delivery.clone(),
+            tenancy,
+            hasher: Argon2Hasher::new(),
+            breached,
+            sessions: Arc::clone(&self.sessions),
+            subkeys: subkeys(&self.keys, &kek_state("kek-a", None, RewrapPhase::Idle)),
+            clock: self.fx.clock.clone(),
+            ids: UlidGen,
+            license: self.license.clone(),
+            invite_throttle: Arc::clone(&self.invite_throttle),
+            public_base_url: Url::parse(BASE).unwrap(),
+        }
+    }
+
+    fn flaky_onboarding(
+        &self,
+        faults: &Arc<InvitationFaults>,
+    ) -> OnbOver<FlakyInvitations, PgTenancyRepo> {
+        self.onboarding_over(
+            FlakyInvitations {
+                inner: self.repo(),
+                faults: Arc::clone(faults),
+            },
+            PgTenancyRepo::new(&self.fx.h.pools),
+            HibpClient::new(&self.http),
+        )
+    }
+
+    fn request(&self, email: &str) -> InviteRequest {
+        InviteRequest {
+            org: self.org(),
+            team: Some(self.team()),
+            email: email.to_owned(),
+            role: Role::Member,
+        }
+    }
+}
+
+#[tokio::test]
+async fn invitation_store_write_failures_are_unavailable_and_change_nothing() {
+    bounded(async {
+        let rig = Rig::new("onb_store_faults").await;
+        let faults = Arc::new(InvitationFaults::default());
+        let onb = rig.flaky_onboarding(&faults);
+
+        let (_, link) = rig.member_invite("claim-down@example.test").await;
+        let token = onb.get_token(&link).await.unwrap().token;
+        InvitationFaults::set(&faults.claim, true);
+        assert_eq!(
+            onb.claim(token.clone(), secret(PASSWORD), &here())
+                .await
+                .map(drop),
+            Err(OnboardingError::Unavailable)
+        );
+        assert_eq!(rig.user_of("claim-down@example.test").await, None);
+        InvitationFaults::set(&faults.claim, false);
+        assert!(onb.claim(token, secret(PASSWORD), &here()).await.is_ok());
+        assert!(rig.user_of("claim-down@example.test").await.is_some());
+
+        let (created, _) = rig.member_invite("revoke-down@example.test").await;
+        for flag in [&faults.revoke, &faults.update] {
+            InvitationFaults::set(flag, true);
+        }
+        assert_eq!(
+            onb.revoke(rig.root(), created.invitation).await,
+            Err(OnboardingError::Unavailable)
+        );
+        let later = rig.fx.clock.now() + SignedDuration::from_hours(48);
+        assert_eq!(
+            onb.update(rig.root(), created.invitation, later, Role::Member)
+                .await,
+            Err(OnboardingError::Unavailable)
+        );
+        for flag in [&faults.revoke, &faults.update] {
+            InvitationFaults::set(flag, false);
+        }
+        assert_eq!(
+            onb.revoke(rig.root(), created.invitation).await,
+            Ok(()),
+            "the refused revoke left the invitation pending"
+        );
+
+        let invitations = rig.count("invitations").await;
+        rig.delivery.failing(true);
+        InvitationFaults::set(&faults.discard, true);
+        assert_eq!(
+            onb.invite(rig.root(), rig.request("discard-down@example.test"))
+                .await
+                .map(drop),
+            Err(OnboardingError::Unavailable),
+            "an undelivered invitation that cannot be removed is not reported as only undelivered"
+        );
+        assert_eq!(rig.count("invitations").await, invitations + 1);
+        InvitationFaults::set(&faults.discard, false);
+        rig.delivery.failing(false);
+
+        let (resent, old_link) = rig.member_invite("resend-down@example.test").await;
+        rig.delivery.failing(true);
+        InvitationFaults::set(&faults.undo_resend, true);
+        assert_eq!(
+            onb.resend(rig.root(), resent.invitation).await.map(drop),
+            Err(OnboardingError::Unavailable)
+        );
+        rig.delivery.failing(false);
+        InvitationFaults::set(&faults.undo_resend, false);
+        assert_eq!(
+            onb.get_token(&old_link).await.map(drop),
+            Err(OnboardingError::InvalidToken),
+            "the previous link could not be put back"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accept_existing_store_failure_is_unavailable_and_accepts_nothing() {
+    bounded(async {
+        let rig = Rig::new("onb_accept_fault").await;
+        let faults = Arc::new(InvitationFaults::default());
+        let onb = rig.flaky_onboarding(&faults);
+        let email = "accept-down@example.test";
+        let (created, link) = rig.member_invite(email).await;
+        let user = rig.fx.h.user(email, None).await;
+        let session = rig.issue_session(user, Some(email)).await;
+
+        InvitationFaults::set(&faults.accept_existing, true);
+        assert_eq!(
+            onb.accept_existing(&account(user), &session, &link).await,
+            Err(AcceptExistingError::Unavailable)
+        );
+        assert!(!rig.accepted(created.invitation).await);
+        InvitationFaults::set(&faults.accept_existing, false);
+        assert_eq!(
+            onb.accept_existing(&account(user), &session, &link).await,
+            Ok(())
+        );
+        assert!(rig.accepted(created.invitation).await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accept_existing_refuses_a_malformed_link_a_departed_issuer_and_a_deleted_team() {
+    bounded(async {
+        let rig = Rig::new("onb_accept_issuer").await;
+        let email = "issuer-gone@example.test";
+        let user = rig.fx.h.user(email, None).await;
+        let session = rig.issue_session(user, Some(email)).await;
+        assert_eq!(
+            rig.onboarding
+                .accept_existing(&account(user), &session, &SecretValue::new("short"))
+                .await,
+            Err(AcceptExistingError::InvalidToken)
+        );
+
+        let issuer_email = "issuer@example.test";
+        let issuer = rig.org_admin(issuer_email, rig.org()).await;
+        let created = rig
+            .invite(&issuer, Some(rig.team()), email, Role::Member)
+            .await
+            .unwrap();
+        let link = query_of(&rig.delivery.link_to(email), "invite");
+        let issuer_id = rig.user_of(issuer_email).await.unwrap();
+        sqlx::query!(
+            "UPDATE users SET deleted_at = now() WHERE id = $1",
+            to_uuid(issuer_id.ulid())
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rig.onboarding
+                .accept_existing(&account(user), &session, &link)
+                .await,
+            Err(AcceptExistingError::InvalidToken),
+            "an issuer who is gone grants nothing"
+        );
+        assert!(!rig.accepted(created.invitation).await);
+
+        let second = "team-gone@example.test";
+        let (kept, team_link) = rig.member_invite(second).await;
+        let member = rig.fx.h.user(second, None).await;
+        let member_session = rig.issue_session(member, Some(second)).await;
+        sqlx::query!(
+            "UPDATE teams SET deleted_at = now() WHERE id = $1",
+            to_uuid(rig.team().ulid())
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rig.onboarding
+                .accept_existing(&account(member), &member_session, &team_link)
+                .await,
+            Err(AcceptExistingError::InvalidToken),
+            "a deleted team is joined by nobody"
+        );
+        assert!(!rig.accepted(kept.invitation).await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tenancy_outage_refuses_invitations_and_acceptances() {
+    bounded(async {
+        let rig = Rig::new("onb_tenancy_down").await;
+        let email = "tenancy-down@example.test";
+        let (created, link) = rig.member_invite(email).await;
+        let user = rig.fx.h.user(email, None).await;
+        let session = rig.issue_session(user, Some(email)).await;
+        let closed = own_pools(&rig.fx, 1, false).await;
+        closed.close().await.unwrap();
+        let onb = rig.onboarding_over(
+            rig.repo(),
+            PgTenancyRepo::new(&closed),
+            HibpClient::new(&rig.http),
+        );
+        let invitations = rig.count("invitations").await;
+
+        assert_eq!(
+            onb.accept_existing(&account(user), &session, &link).await,
+            Err(AcceptExistingError::Unavailable)
+        );
+        assert!(!rig.accepted(created.invitation).await);
+        assert_eq!(
+            onb.invite(rig.root(), rig.request("never@example.test"))
+                .await
+                .map(drop),
+            Err(OnboardingError::Unavailable)
+        );
+        assert_eq!(rig.count("invitations").await, invitations);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn invitation_limiter_that_cannot_answer_refuses_the_invitation() {
+    bounded(async {
+        let rig = Rig::new("onb_throttle_down").await;
+        let dead = RedisClient::connect_lazy(RedisConfig::new(RedisMode::Single {
+            url: SecretValue::new(format!("redis://127.0.0.1:{}", closed_port().await)),
+        }));
+        let onb = Onboarding {
+            invite_throttle: Arc::new(AdminThrottle::new(
+                Arc::new(RedisLimiter::new(
+                    dead,
+                    KeySpace::new("lgwtest:onb-throttle-down:"),
+                    std::time::Duration::from_secs(30),
+                )),
+                AdminThrottleConfig {
+                    read_per_min: 1_000,
+                    write_per_min: 1_000,
+                    expensive_per_min: 1_000,
+                    invitation_per_min: 1_000,
+                },
+            )) as Arc<dyn AdminRateGate>,
+            ..rig.onboarding_over(
+                rig.repo(),
+                PgTenancyRepo::new(&rig.fx.h.pools),
+                HibpClient::new(&rig.http),
+            )
+        };
+        let invitations = rig.count("invitations").await;
+
+        assert_eq!(
+            onb.invite(rig.root(), rig.request("limited@example.test"))
+                .await
+                .map(drop),
+            Err(OnboardingError::Unavailable)
+        );
+        assert_eq!(rig.count("invitations").await, invitations);
+        assert!(rig.delivery.sent().is_empty(), "nothing was sent");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn breached_password_lookup_failure_accepts_the_password() {
+    bounded(async {
+        let rig = Rig::new("onb_hibp_down").await;
+        let loopback: IpNet = "127.0.0.0/8".parse().unwrap();
+        let unreachable = HibpClient::with_endpoint(
+            &rig.http,
+            format!("http://127.0.0.1:{}/range/", closed_port().await),
+            UrlPolicy::with_allowed(vec![loopback]),
+        );
+        let onb = rig.onboarding_over(rig.repo(), PgTenancyRepo::new(&rig.fx.h.pools), unreachable);
+        rig.settings(|s| {
+            s.password_policy = PasswordPolicy {
+                min_len: 8,
+                hibp: true,
+                ..PasswordPolicy::default()
+            }
+        })
+        .await;
+        let (_, link) = rig.member_invite("hibp-down@example.test").await;
+        let token = onb.get_token(&link).await.unwrap().token;
+
+        assert!(onb.claim(token, secret(PASSWORD), &here()).await.is_ok());
+        assert!(rig.user_of("hibp-down@example.test").await.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resend_in_an_sso_organization_sends_the_sign_in_link() {
+    bounded(async {
+        let rig = Rig::new("onb_resend_sso").await;
+        let (created, _) = rig.member_invite("resend-sso@example.test").await;
+        rig.policy(true).await;
+        let provider = rig.provider(ProviderMode::Active).await;
+
+        rig.onboarding
+            .resend(rig.root(), created.invitation)
+            .await
+            .unwrap();
+
+        let url = Url::parse(rig.delivery.link_to("resend-sso@example.test").expose()).unwrap();
+        assert_eq!(url.path(), format!("/auth/v1/oidc/{provider}/login"));
+        assert_eq!(url.query(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sso_enforced_org_with_a_saml_provider_gets_a_saml_sign_in_link() {
+    bounded(async {
+        let rig = Rig::new("onb_sso_saml").await;
+        rig.policy(true).await;
+        let config = json!({
+            "idp_metadata_xml": metadata_xml(&[rsa_key()]), "idp_entity_id": IDP_ENTITY,
+            "sp_entity_id": "https://sp.example.test",
+        });
+        let provider = rig
+            .provider_with(
+                Some(rig.org()),
+                ProviderKind::Saml,
+                config,
+                ProviderMode::Active,
+            )
+            .await;
+
+        rig.invite(
+            rig.root(),
+            Some(rig.team()),
+            "saml@example.test",
+            Role::Member,
+        )
+        .await
+        .unwrap();
+
+        let url = Url::parse(rig.delivery.link_to("saml@example.test").expose()).unwrap();
+        assert_eq!(url.path(), format!("/auth/v1/saml/{provider}/login"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accept_existing_is_unavailable_while_the_invited_team_cannot_be_read() {
+    bounded(async {
+        let rig = Rig::new("onb_accept_scope_down").await;
+        let email = "scope-down@example.test";
+        let (created, link) = rig.member_invite(email).await;
+        let user = rig.fx.h.user(email, None).await;
+        let session = rig.issue_session(user, Some(email)).await;
+        // The issuer's grants come from `users` and `memberships`; the invited team is read from
+        // `teams`, which the holder keeps locked past the 300 ms lock timeout of these pools.
+        let impatient = own_pools(&rig.fx, 2, true).await;
+        let onb = rig.onboarding_over(
+            rig.repo(),
+            PgTenancyRepo::new(&impatient),
+            HibpClient::new(&rig.http),
+        );
+        let mut holder = rig.fx.h.pool.begin().await.unwrap();
+        sqlx::query!("LOCK TABLE teams IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let refused = onb.accept_existing(&account(user), &session, &link).await;
+        holder.rollback().await.unwrap();
+
+        assert_eq!(refused, Err(AcceptExistingError::Unavailable));
+        assert!(!rig.accepted(created.invitation).await);
+        assert_eq!(
+            onb.accept_existing(&account(user), &session, &link).await,
+            Ok(())
+        );
+        assert!(rig.accepted(created.invitation).await);
+    })
+    .await;
 }

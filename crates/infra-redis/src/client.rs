@@ -403,12 +403,29 @@ impl RedisClient {
             return RedisError::Timeout;
         }
         let message = category(error);
-        if error.is_io_error() || error.is_connection_dropped() {
+        if error.is_io_error() || error.is_connection_dropped() || is_failover(error) {
             self.inner.shared.connection_lost(generation, message);
             return RedisError::Down;
         }
         RedisError::Command(message.to_owned())
     }
+}
+
+/// A reply of a server that cannot serve the command during a failover or a restart: a demoted
+/// master or a replica (`READONLY`), a dataset still loading (`LOADING`), a master or a cluster
+/// that is down (`MASTERDOWN`, `CLUSTERDOWN`). For the caller Redis is unavailable, as with a
+/// lost connection (`Down`, so `fail_open` applies, §8.2 failover rule, ruling 216), and the
+/// connection is replaced so a promoted master is reached again.
+fn is_failover(error: &redis::RedisError) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::Server(
+            ServerErrorKind::ReadOnly
+                | ServerErrorKind::BusyLoading
+                | ServerErrorKind::MasterDown
+                | ServerErrorKind::ClusterDown
+        )
+    )
 }
 
 /// Fixed description of a driver error. Driver message text is never passed on: it can echo
@@ -430,6 +447,8 @@ fn category(error: &redis::RedisError) -> &'static str {
         ErrorKind::Server(ServerErrorKind::NoPerm) => "permission denied",
         ErrorKind::Server(ServerErrorKind::BusyLoading) => "server loading",
         ErrorKind::Server(ServerErrorKind::ReadOnly) => "server read-only",
+        ErrorKind::Server(ServerErrorKind::MasterDown) => "master down",
+        ErrorKind::Server(ServerErrorKind::ClusterDown) => "cluster down",
         ErrorKind::Server(ServerErrorKind::ResponseError | ServerErrorKind::ExecAbort) => {
             "server rejected command"
         }
@@ -613,7 +632,9 @@ impl BlockingReader {
         match reply {
             Ok(value) => parse_xread(&value),
             Err(error) if error.is_timeout() => Err(RedisError::Timeout),
-            Err(error) if error.is_io_error() || error.is_connection_dropped() => {
+            Err(error)
+                if error.is_io_error() || error.is_connection_dropped() || is_failover(&error) =>
+            {
                 Err(RedisError::Down)
             }
             Err(error) => Err(RedisError::Command(category(&error).to_owned())),

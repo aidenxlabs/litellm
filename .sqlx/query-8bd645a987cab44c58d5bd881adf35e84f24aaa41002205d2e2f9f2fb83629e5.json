@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, COALESCE(taken_over_from, lease_owner) AS owner,\n                  (extract(epoch from taken_over_at) * 1000000)::bigint AS \"taken_over_us\",\n                  (extract(epoch from last_stale_write_at) * 1000000)::bigint\n                    AS \"stale_write_us\"\n             FROM billing_operations WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "taken_over_us",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "stale_write_us",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8bd645a987cab44c58d5bd881adf35e84f24aaa41002205d2e2f9f2fb83629e5"
+}

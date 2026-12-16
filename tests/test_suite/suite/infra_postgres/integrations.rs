@@ -17,8 +17,8 @@ use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::integration::{
-    ClaimedCursor, CursorError, CursorRepo, DlqEntry, DlqRepo, FailureRecord, Gap, GapReason,
-    GapRepo, IntegrationRecord, IntegrationRepo, RepoError,
+    ClaimedCursor, CursorError, CursorRepo, CursorState, DlqEntry, DlqRepo, FailureRecord, Gap,
+    GapReason, GapRepo, IntegrationRecord, IntegrationRepo, RepoError,
 };
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::TenantFixture;
@@ -333,6 +333,70 @@ async fn new_integration_cursor_starts_at_current_watermark() {
         assert_eq!(h.cursor(id).await.cursor_seq, 42);
         let claimed = h.claim(1, base()).await;
         assert_eq!(claimed[0].cursor_seq, 42);
+        h.close().await;
+    })
+    .await;
+}
+
+/// [协调方按推荐裁定 2026-12-08：ruling 214] (audit G6): the unleased pause of a scheduled
+/// export leaves the state a leased pause leaves, reports only the first pause, keeps the cursor
+/// out of every claim and is undone by `resume`.
+#[tokio::test]
+async fn an_unleased_pause_marks_misconfigured_once_and_resume_undoes_it() {
+    bounded(async {
+        let h = harness("integrations_unleased_pause").await;
+        let id = h.add("export").await;
+        assert_eq!(h.repo.state(id).await.unwrap(), CursorState::Active);
+        assert!(
+            h.repo
+                .pause(id, "permanent batch failure: no_driver")
+                .await
+                .unwrap()
+        );
+        let row = h.cursor(id).await;
+        assert_eq!(row.state, "misconfigured");
+        assert_eq!(
+            row.last_error.as_deref(),
+            Some("permanent batch failure: no_driver")
+        );
+        assert_eq!(h.repo.state(id).await.unwrap(), CursorState::Misconfigured);
+        assert!(
+            !h.repo
+                .pause(id, "permanent batch failure: other")
+                .await
+                .unwrap(),
+            "a second pause is not a new one"
+        );
+        assert_eq!(
+            h.cursor(id).await.last_error.as_deref(),
+            Some("permanent batch failure: no_driver"),
+            "the first reason is kept"
+        );
+        assert!(h.claim(10, plus(base(), 3600)).await.is_empty());
+        h.repo.resume(id, base()).await.unwrap();
+        assert_eq!(h.repo.state(id).await.unwrap(), CursorState::Active);
+        assert_eq!(h.cursor(id).await.last_error, None);
+
+        let long = "x".repeat(2000);
+        assert!(h.repo.pause(id, &long).await.unwrap());
+        assert_eq!(
+            h.cursor(id)
+                .await
+                .last_error
+                .map(|error| error.chars().count()),
+            Some(512),
+            "the last error is cut to its column limit"
+        );
+
+        let ghost = IntegrationId::new(Ulid::new());
+        assert!(matches!(
+            h.repo.pause(ghost, "x").await,
+            Err(CursorError::NotFound)
+        ));
+        assert!(matches!(
+            h.repo.state(ghost).await,
+            Err(CursorError::NotFound)
+        ));
         h.close().await;
     })
     .await;
@@ -680,13 +744,16 @@ async fn integration_crud_roundtrips_every_scope() {
             name: "n0".to_owned(),
             ..record("x")
         };
-        assert_eq!(h.repo.create(&taken_global).await, Err(RepoError::Conflict));
+        assert_eq!(
+            h.repo.create(&taken_global).await,
+            Err(RepoError::NameTaken)
+        );
         let taken_org = IntegrationRecord {
             scope: IntegrationScope::Org(org),
             name: "n1".to_owned(),
             ..record("x")
         };
-        assert_eq!(h.repo.create(&taken_org).await, Err(RepoError::Conflict));
+        assert_eq!(h.repo.create(&taken_org).await, Err(RepoError::NameTaken));
 
         let first = created[0].clone();
         let stale = IntegrationRecord {
@@ -694,6 +761,18 @@ async fn integration_crud_roundtrips_every_scope() {
             ..first.clone()
         };
         assert_eq!(h.repo.update(&stale).await, Err(RepoError::Conflict));
+        let second_global = record("g2");
+        h.repo.create(&second_global).await.unwrap();
+        let renamed_onto_n0 = IntegrationRecord {
+            name: "n0".to_owned(),
+            ..second_global.clone()
+        };
+        assert_eq!(
+            h.repo.update(&renamed_onto_n0).await,
+            Err(RepoError::NameTaken),
+            "a rename onto another global's name is a taken name, not a version race"
+        );
+        h.repo.delete(second_global.id).await.unwrap();
         let changed = IntegrationRecord {
             name: "renamed".to_owned(),
             enabled: false,

@@ -2,20 +2,23 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ::xtask::XtaskError;
+use ::xtask::db::{RUN_TEST_SETTINGS_FILE, TEST_SETTINGS_PATH, TestMode, TestSettings};
 use ::xtask::parity::gate::{Evaluation, ParityRule, Profile, RunArtifact, evaluate};
 use ::xtask::parity::ledger::{Approvers, Ledger, Waiver};
 use ::xtask::parity::ratchet::load_rc_report;
 use ::xtask::parity::results::{Run, SkipRow, TestOutcome};
 use ::xtask::parity::rows::{Row, RowId, RowStatus};
 use ::xtask::release::{
-    CARGO_STATIC, Context, LiveDebt, OPPORTUNISTIC_REASON, REPLAY_SAMPLE_REASON_PREFIX, Report,
-    SKIPPED_FILE, Stage, StageResult, TEST_MODE_VARIABLE, Totals, XTASK_STATIC,
-    check_cleanup_attestation, check_drill_records, check_skipped, check_test_args, child_command,
-    coverage_report_command, cutover, drill_records_stage, interpreter_violation,
-    live_debts_findings, live_debts_stage, live_skip_findings, load_live_debts, parity_stage,
-    parse_live_debts, parse_show_env, path_has_python, plan, post_cutover_check, preconditions,
-    remove_stale_skipped, sdk_lock_versions, strict_run_commands, workspace_version_is_ga,
-    write_report,
+    CARGO_STATIC, Context, LiveDebt, OPPORTUNISTIC_REASON, REPLAY_RESULTS_FILE,
+    REPLAY_SAMPLE_REASON_PREFIX, ReplayFigures, Report, RunSettings, SKIPPED_FILE, Stage,
+    StageOutputs, StageResult, Totals, XTASK_STATIC, assemble_report, check_cleanup_attestation,
+    check_drill_records, check_skipped, check_test_args, child_command, coverage_merge_command,
+    coverage_report_command, cutover, drill_records_stage, image_scan_stage, live_debts_findings,
+    live_debts_stage, live_skip_findings, load_live_debts, parity_stage, parse_live_debts,
+    parse_show_env, path_has_python, plan, post_cutover_check, preconditions, remove_stale_skipped,
+    replay_gate_args, replay_gate_result, replay_gate_stage, sdk_lock_versions, sha256_hex,
+    strict_run_commands, strict_run_profile_dir, workspace_version_is_ga, write_report,
 };
 use ::xtask::replay::scan_bytes;
 use ::xtask::repo::tip_valid;
@@ -39,15 +42,25 @@ fn run_with_skip(test: &str, reason: &str) -> Run {
 
 #[test]
 fn extra_libtest_arguments_are_refused() {
-    for bad in [
-        &["--skip", "x"][..],
-        &["--skip=x"],
-        &["--exact"],
-        &["--ignored"],
-        &["--include-ignored"],
-        &["harness::"],
-    ] {
-        assert!(check_test_args(&strings(bad)).is_err(), "{bad:?}");
+    let narrowing = |arg: &str| format!("libtest argument `{arg}` would narrow the strict run");
+    let cases: [(&[&str], String); 6] = [
+        (&["--skip", "x"], narrowing("--skip")),
+        (&["--skip=x"], narrowing("--skip=x")),
+        (&["--exact"], narrowing("--exact")),
+        (&["--ignored"], narrowing("--ignored")),
+        (&["--include-ignored"], narrowing("--include-ignored")),
+        (
+            &["harness::"],
+            "`harness::` looks like a test filter or a detached flag value, use `--flag=value`"
+                .to_owned(),
+        ),
+    ];
+    for (bad, expected) in cases {
+        let err = check_test_args(&strings(bad)).unwrap_err();
+        assert!(
+            matches!(&err, XtaskError::Parity(message) if *message == expected),
+            "{bad:?}: {err:?}"
+        );
     }
     assert!(check_test_args(&strings(&["--test-threads=4", "--nocapture"])).is_ok());
     assert!(check_test_args(&[]).is_ok());
@@ -142,6 +155,15 @@ fn replay_scan_runs_in_every_profile() {
     );
 }
 
+/// Ruling 165: the Static stage runs the dependency advisory gate in every profile.
+#[test]
+fn the_static_stage_checks_advisories_bans_and_licenses_with_cargo_deny() {
+    assert!(
+        CARGO_STATIC.contains(&["deny", "check", "advisories", "bans", "licenses"].as_slice()),
+        "{CARGO_STATIC:?}"
+    );
+}
+
 #[test]
 fn stages_run_in_the_documented_order() {
     assert_eq!(
@@ -165,14 +187,103 @@ fn stages_run_in_the_documented_order() {
 }
 
 #[test]
-fn mode_variable_is_forced_to_release_for_children() {
+fn children_get_no_setting_through_the_environment() {
     let command = child_command("cargo", &["--version"], Path::new("."));
-    let forced: Vec<_> = command
-        .get_envs()
-        .filter(|(name, _)| *name == TEST_MODE_VARIABLE)
+    assert_eq!(command.get_envs().count(), 0);
+}
+
+const MACHINE_SETTINGS: &str = "network = true\n\n[services]\n\
+pg_admin_url = \"postgres:///m?host=/tmp\"\nredis_url = \"redis://127.0.0.1:6379\"\n\n\
+[live]\nLITELLM_TEST_OPENAI_API_KEY = \"sk-machine\"\n";
+
+fn machine_root(case: &str, settings: &str) -> PathBuf {
+    let root = dist_dir(case).unwrap();
+    let file = root.join(TEST_SETTINGS_PATH);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, settings).unwrap();
+    root
+}
+
+#[test]
+fn run_settings_are_the_machine_settings_in_release_mode_and_leave_with_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = machine_root("release_run_settings", MACHINE_SETTINGS);
+    let profile = root.join("target/release");
+    let machine = TestSettings::load(&root.join(TEST_SETTINGS_PATH)).unwrap();
+    assert_eq!(machine.mode, TestMode::Local);
+    let written = RunSettings::write(&root, &profile).unwrap();
+    let path = profile.join(RUN_TEST_SETTINGS_FILE);
+    assert_eq!(written.path(), path);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let run = TestSettings::load(&path).unwrap();
+    assert_eq!(
+        run,
+        TestSettings {
+            mode: TestMode::Release,
+            ..machine.clone()
+        }
+    );
+    // The machine file is not touched.
+    assert_eq!(
+        std::fs::read_to_string(root.join(TEST_SETTINGS_PATH)).unwrap(),
+        MACHINE_SETTINGS
+    );
+    drop(written);
+    assert!(!path.exists());
+}
+
+#[test]
+fn run_settings_without_a_machine_file_are_release_mode_alone() {
+    let root = dist_dir("release_run_settings_absent").unwrap();
+    let profile = root.join("target/release");
+    let written = RunSettings::write(&root, &profile).unwrap();
+    assert_eq!(
+        TestSettings::load(written.path()).unwrap(),
+        TestSettings {
+            mode: TestMode::Release,
+            ..TestSettings::default()
+        }
+    );
+}
+
+#[test]
+fn a_machine_settings_file_that_does_not_parse_fails_before_the_run() {
+    let root = machine_root(
+        "release_run_settings_bad",
+        "mode = \"release\"\nnetwrok = true\n",
+    );
+    let profile = root.join("target/release");
+    let err = RunSettings::write(&root, &profile).unwrap_err();
+    assert!(
+        matches!(&err, XtaskError::TestSettings { message, .. } if message.contains("netwrok")),
+        "{err}"
+    );
+    assert!(!profile.join(RUN_TEST_SETTINGS_FILE).exists());
+}
+
+#[test]
+fn the_suite_finds_the_run_settings_where_the_strict_run_writes_them() {
+    let env = parse_show_env(SHOW_ENV_SAMPLE).unwrap();
+    let profile = strict_run_profile_dir(&env).unwrap();
+    assert_eq!(profile, Path::new("/w/target/release"));
+    let written = profile.join(RUN_TEST_SETTINGS_FILE);
+    for exe in [
+        "/w/target/release/deps/test_suite-0123456789abcdef",
+        "/w/target/release/bench_hot_account",
+    ] {
+        assert_eq!(
+            litellm_test_suite::env::run_settings_path(Path::new(exe)),
+            Some(written.clone()),
+            "{exe}"
+        );
+    }
+    let without: Vec<(String, String)> = env
+        .into_iter()
+        .filter(|(key, _)| key != "CARGO_LLVM_COV_TARGET_DIR")
         .collect();
-    assert_eq!(forced.len(), 1);
-    assert_eq!(forced[0].1, Some(std::ffi::OsStr::new("release")));
+    assert!(strict_run_profile_dir(&without).is_err());
 }
 
 /// Lines as `cargo llvm-cov show-env` 0.8.2 prints them (the rustflags joined by U+001F).
@@ -232,7 +343,6 @@ fn carries_env(command: &Command, env: &[(String, String)]) -> bool {
         })
         .collect();
     env.iter().all(|pair| set.contains(pair))
-        && set.contains(&(TEST_MODE_VARIABLE.to_owned(), "release".to_owned()))
 }
 
 #[test]
@@ -271,18 +381,75 @@ fn the_strict_run_builds_every_workspace_bin_instrumented_next_to_the_suite() {
             args_of(command)
         );
     }
-    let report = coverage_report_command(Path::new("."), &env);
+    let merge = coverage_merge_command(Path::new("."), &env);
     assert_eq!(
-        args_of(&report),
+        args_of(&merge),
+        ["llvm-cov", "report", "--release", "--json", "-v"]
+    );
+    assert!(carries_env(&merge, &env));
+}
+
+/// The `-v` line of `cargo llvm-cov report --release --json` 0.8.2: the objects sorted by path,
+/// the auxiliary binaries of the test package before `deps/test_suite-*`.
+const MERGE_LOG: &str = "warning: 3 functions have mismatched data\n     Running `/t/bin/llvm-cov \
+export -format=text -instr-profile=/w/target/litellm.profdata -object /w/target/release/bench_seed \
+-object /w/target/release/deps/billing_probe-b990 -object /w/target/release/deps/test_suite-9f2e \
+-object /w/target/release/litellm-server -ignore-filename-regex '^/w/crates/cli($|/)|^/w/xtask($|/)'`\n";
+
+/// Ruling 238: llvm-cov keeps the first record of a function name, so the export names the test
+/// executable first among the objects and keeps every other argument of the logged invocation.
+#[test]
+fn the_coverage_export_names_the_test_executable_first_among_the_logged_objects() {
+    let export = coverage_report_command(Path::new("."), MERGE_LOG).unwrap();
+    assert_eq!(export.get_program(), "/t/bin/llvm-cov");
+    assert_eq!(
+        args_of(&export),
         [
-            "llvm-cov",
-            "report",
-            "--release",
-            "--json",
-            "--summary-only"
+            "export",
+            "-format=text",
+            "-instr-profile=/w/target/litellm.profdata",
+            "-ignore-filename-regex",
+            "^/w/crates/cli($|/)|^/w/xtask($|/)",
+            "-object",
+            "/w/target/release/deps/test_suite-9f2e",
+            "-object",
+            "/w/target/release/bench_seed",
+            "-object",
+            "/w/target/release/deps/billing_probe-b990",
+            "-object",
+            "/w/target/release/litellm-server",
         ]
     );
-    assert!(carries_env(&report, &env));
+    assert_eq!(export.get_current_dir(), Some(Path::new(".")));
+}
+
+#[test]
+fn a_merge_log_without_one_test_executable_or_without_an_export_is_an_error() {
+    let message = |log: &str| match coverage_report_command(Path::new("."), log) {
+        Err(XtaskError::Release(message)) => message,
+        other => panic!("{:?}", other.map(|command| args_of(&command))),
+    };
+    let without_test = MERGE_LOG.replace("deps/test_suite-9f2e", "deps/other-9f2e");
+    assert_eq!(
+        message(&without_test),
+        "the logged `llvm-cov export` names 0 test executables `deps/test_suite-*`, expected one"
+    );
+    let two_tests = MERGE_LOG.replace("deps/billing_probe-b990", "deps/test_suite-0000");
+    assert_eq!(
+        message(&two_tests),
+        "the logged `llvm-cov export` names 2 test executables `deps/test_suite-*`, expected one"
+    );
+    let report_only = MERGE_LOG.replace("llvm-cov export", "llvm-cov report");
+    for log in ["", "warning: no profiles\n", report_only.as_str()] {
+        assert_eq!(
+            message(log),
+            "`cargo llvm-cov report -v` logged no `llvm-cov export` invocation"
+        );
+    }
+    assert_eq!(
+        message("     Running `/t/bin/llvm-cov export -object`"),
+        "the logged `llvm-cov export` ends in `-object`"
+    );
 }
 
 fn path_with_interpreter(case: &str, name: &str) -> OsString {
@@ -294,21 +461,22 @@ fn path_with_interpreter(case: &str, name: &str) -> OsString {
     std::env::join_paths([dir]).unwrap()
 }
 
+/// Ruling 218: the precondition refuses an interpreter on PATH in every profile, so the check
+/// itself takes no profile.
 #[test]
-fn cutover_precondition_fails_when_an_interpreter_is_on_the_path() {
+fn an_interpreter_on_the_path_is_found() {
     let name = format!("py{}", "thon3");
     let path = path_with_interpreter("release_interpreter_path", &name);
-    assert!(path_has_python(&path).is_some());
-    let found = interpreter_violation(Profile::Cutover, &path).unwrap();
+    let found = path_has_python(&path).unwrap();
     assert_eq!(found.file_name().unwrap().to_string_lossy(), name);
 }
 
 #[test]
-fn rc_profile_does_not_require_an_interpreter_free_path() {
+fn a_versioned_interpreter_on_the_path_is_found() {
     let name = format!("py{}", "thon3.12");
     let path = path_with_interpreter("release_interpreter_path_rc", &name);
-    assert!(path_has_python(&path).is_some());
-    assert!(interpreter_violation(Profile::Rc, &path).is_none());
+    let found = path_has_python(&path).unwrap();
+    assert_eq!(found.file_name().unwrap().to_string_lossy(), name);
 }
 
 #[test]
@@ -317,7 +485,7 @@ fn unrelated_executables_are_not_interpreters() {
     assert!(path_has_python(&path).is_none());
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -338,7 +506,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn repo(case: &str) -> PathBuf {
+pub(super) fn repo(case: &str) -> PathBuf {
     let dir = workspace_root().join("dist/test_suite").join(case);
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
@@ -346,7 +514,7 @@ fn repo(case: &str) -> PathBuf {
     dir
 }
 
-fn commit(dir: &Path, rel: &str, body: &str) -> String {
+pub(super) fn commit(dir: &Path, rel: &str, body: &str) -> String {
     let path = dir.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, body).unwrap();
@@ -401,6 +569,7 @@ fn dirty_tree_is_refused_in_cutover_profile() {
         runs: Vec::new(),
         rc_report: None,
         images: Vec::new(),
+        rehearsal_run: None,
     };
     let outcome = preconditions(&ctx);
     assert_eq!(outcome.stage, Stage::Preconditions);
@@ -491,6 +660,7 @@ fn sample_report() -> Report {
     Report {
         source_tip: "aaaa".to_owned(),
         head: "bbbb".to_owned(),
+        head_at_report: Some("bbbb".to_owned()),
         profile: Profile::Rc,
         started_at: "2026-12-01T00:00:00Z".to_owned(),
         image_digests: vec!["sha256:1".to_owned()],
@@ -586,7 +756,28 @@ fn rc_report_round_trips_into_the_ratchet_rc_report() {
     let (dir, _, _) = written("release_rc_round_trip");
     let loaded = load_rc_report(&dir.join("report.json")).unwrap();
     assert_eq!(loaded.source_tip, "aaaa");
-    assert_eq!(loaded.head_at_report, "bbbb");
+    assert_eq!(loaded.head_at_report.as_deref(), Some("bbbb"));
+}
+
+/// Ruling 218: an rc report written from a dirty tree carries a null `head_at_report`.
+#[test]
+fn an_rc_report_from_a_dirty_tree_has_a_null_head_at_report() {
+    let dir = dist_dir("release_rc_dirty_tree").unwrap();
+    let report = Report {
+        head_at_report: None,
+        ..sample_report()
+    };
+    write_report(&report, &dir).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+    assert!(json["head_at_report"].is_null(), "{json}");
+    assert_eq!(json["head"], "bbbb");
+    assert_eq!(
+        load_rc_report(&dir.join("report.json"))
+            .unwrap()
+            .head_at_report,
+        None
+    );
 }
 
 mod cutover_state {
@@ -676,6 +867,38 @@ mod cutover_state {
         std::fs::create_dir_all(root.join("docs/release")).unwrap();
         std::fs::write(root.join("docs/release/cleanup-attestation.toml"), ATTESTED).unwrap();
         post_cutover_check(&root).unwrap();
+    }
+
+    /// Ruling 218: an empty or absent `expected` makes the check vacuous and is refused even when
+    /// every attested environment is clean.
+    #[test]
+    fn a_cleanup_attestation_with_an_empty_expected_list_is_refused() {
+        for text in [
+            ATTESTED.replace("expected = [\"production\"]", "expected = []"),
+            ATTESTED.replace("expected = [\"production\"]\n", ""),
+        ] {
+            assert_ne!(text, ATTESTED);
+            let err = check_cleanup_attestation(&text).unwrap_err().to_string();
+            assert_eq!(
+                err, "parity error: cleanup attestation: `expected` names no environment",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_committed_cleanup_attestation_expects_production() {
+        let text =
+            std::fs::read_to_string(workspace_root().join("docs/release/cleanup-attestation.toml"))
+                .unwrap();
+        let parsed: toml::Value = toml::from_str(&text).unwrap();
+        let expected: Vec<&str> = parsed["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect();
+        assert!(expected.contains(&"production"), "{expected:?}");
     }
 
     #[test]
@@ -932,6 +1155,7 @@ fn context(root: PathBuf, profile: Profile) -> Context {
         runs: Vec::new(),
         rc_report: None,
         images: Vec::new(),
+        rehearsal_run: None,
     }
 }
 
@@ -1131,17 +1355,28 @@ fn live_debt_file_refuses_duplicate_blank_and_unknown_entries() {
 #[test]
 fn live_debt_without_an_owner_or_a_reason_is_refused() {
     let head = "[[debt]]\ntest = \"a::one\"\ngroup = \"G1\"\n";
-    assert!(parse_live_debts(&format!("{head}reason = \"r\"\n")).is_err());
-    assert!(parse_live_debts(&format!("{head}owner = \"o\"\n")).is_err());
-    assert!(parse_live_debts(&format!("{head}owner = \" \"\nreason = \"r\"\n")).is_err());
-    assert!(parse_live_debts(&format!("{head}owner = \"o\"\nreason = \"\"\n")).is_err());
+    let refusal = |tail: &str| match parse_live_debts(&format!("{head}{tail}")) {
+        Err(XtaskError::Parity(message)) => message,
+        other => panic!("expected a live debt refusal for `{tail}`: {other:?}"),
+    };
+    for (tail, field) in [("reason = \"r\"\n", "owner"), ("owner = \"o\"\n", "reason")] {
+        let message = refusal(tail);
+        assert!(
+            message.starts_with("docs/parity/live_debts.toml: ")
+                && message.contains(&format!("missing field `{field}`")),
+            "{message}"
+        );
+    }
+    let blank = "docs/parity/live_debts.toml: a debt has an empty test id, group, owner or reason";
+    assert_eq!(refusal("owner = \" \"\nreason = \"r\"\n"), blank);
+    assert_eq!(refusal("owner = \"o\"\nreason = \"\"\n"), blank);
 }
 
 #[test]
 fn committed_live_debts_are_transcribed_from_the_register() {
     let root = workspace_root();
     let debts = load_live_debts(&root).unwrap();
-    assert_eq!(debts.len(), 227);
+    assert_eq!(debts.len(), 463);
     let register =
         std::fs::read_to_string(root.join("docs/superpowers/live-acceptance-register.md")).unwrap();
     let missing: Vec<&str> = debts
@@ -1205,32 +1440,49 @@ fn assert_names_a_test_of_the_suite(root: &Path, id: &str) {
 
 const REQUIRED_DRILLS: &str = "cases = [\"e2e::drills::one\", \"e2e::drills::two\"]\n";
 
-fn drill_record(tip: &str, cases: &[(&str, &str)]) -> String {
+/// Commits a strict-run directory at `rel` whose run reports `case` with `outcome` on `tip`, and
+/// returns the sha256 of its `run.txt`.
+fn drill_run(dir: &Path, rel: &str, tip: &str, case: &str, outcome: &str) -> String {
+    let run = format!("test {case} ... {outcome}\n");
+    commit(dir, &format!("{rel}/list.txt"), &format!("{case}: test\n"));
+    commit(dir, &format!("{rel}/run.txt"), &run);
+    commit(
+        dir,
+        &format!("{rel}/report.json"),
+        &format!("{{\"started_at\":\"2026-12-10T00:00:00Z\",\"source_tip\":\"{tip}\"}}"),
+    );
+    sha256_hex(run.as_bytes())
+}
+
+fn drill_record(tip: &str, cases: &[(&str, &str, &str)]) -> String {
     let mut text =
         format!("source_tip = \"{tip}\"\nenvironment = \"staging\"\ndate = \"2026-12-10\"\n");
-    for (case, artifact) in cases {
+    for (case, artifact, sha256) in cases {
         text.push_str(&format!(
-            "\n[[drills]]\ncase = \"{case}\"\nartifact = \"{artifact}\"\n"
+            "\n[[drills]]\ncase = \"{case}\"\nartifact = \"{artifact}\"\nsha256 = \"{sha256}\"\n"
         ));
     }
     text
 }
+
+const RUN_ONE: &str = "docs/release/drills/2026-12-10/one";
+const RUN_TWO: &str = "docs/release/drills/2026-12-10/two";
 
 #[test]
 fn drill_records_cover_the_required_cases_on_a_valid_source_tip() {
     let dir = repo("release_drill_records_valid");
     let tip = commit(&dir, "crates/a/src/lib.rs", "one");
     commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
-    commit(&dir, "docs/release/drills/2026-12-10/one.txt", "timeline");
-    commit(&dir, "docs/release/drills/2026-12-10/two.txt", "timeline");
+    let one = drill_run(&dir, RUN_ONE, &tip, "e2e::drills::one", "ok");
+    let two = drill_run(&dir, RUN_TWO, &tip, "e2e::drills::two", "ok");
     let head = commit(
         &dir,
         "docs/release/drills/2026-12-10.toml",
         &drill_record(
             &tip,
             &[
-                ("e2e::drills::one", "docs/release/drills/2026-12-10/one.txt"),
-                ("e2e::drills::two", "docs/release/drills/2026-12-10/two.txt"),
+                ("e2e::drills::one", RUN_ONE, &one),
+                ("e2e::drills::two", RUN_TWO, &two),
             ],
         ),
     );
@@ -1245,14 +1497,11 @@ fn a_drill_record_on_a_stale_source_tip_covers_nothing() {
     let dir = repo("release_drill_records_stale");
     let tip = commit(&dir, "crates/a/src/lib.rs", "one");
     commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
-    commit(&dir, "docs/release/drills/2026-12-10/one.txt", "timeline");
+    let one = drill_run(&dir, RUN_ONE, &tip, "e2e::drills::one", "ok");
     commit(
         &dir,
         "docs/release/drills/2026-12-10.toml",
-        &drill_record(
-            &tip,
-            &[("e2e::drills::one", "docs/release/drills/2026-12-10/one.txt")],
-        ),
+        &drill_record(&tip, &[("e2e::drills::one", RUN_ONE, &one)]),
     );
     let head = commit(&dir, "crates/a/src/lib.rs", "two");
     let coverage = check_drill_records(&dir, &head).unwrap();
@@ -1260,19 +1509,42 @@ fn a_drill_record_on_a_stale_source_tip_covers_nothing() {
     assert_eq!(coverage.missing, ["e2e::drills::one", "e2e::drills::two"]);
 }
 
+/// Ruling 218: the record's tip is valid but the run directory was produced on an older source
+/// tip, so the case is not covered.
 #[test]
-fn a_drill_record_missing_a_required_case_lists_it() {
-    let dir = repo("release_drill_records_partial");
-    let tip = commit(&dir, "crates/a/src/lib.rs", "one");
+fn a_drill_run_on_a_stale_source_tip_does_not_cover_its_case() {
+    let dir = repo("release_drill_run_stale");
+    let old = commit(&dir, "crates/a/src/lib.rs", "one");
+    let tip = commit(&dir, "crates/a/src/lib.rs", "two");
     commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
-    commit(&dir, "docs/release/drills/2026-12-10/one.txt", "timeline");
+    let one = drill_run(&dir, RUN_ONE, &old, "e2e::drills::one", "ok");
+    let two = drill_run(&dir, RUN_TWO, &tip, "e2e::drills::two", "ok");
     let head = commit(
         &dir,
         "docs/release/drills/2026-12-10.toml",
         &drill_record(
             &tip,
-            &[("e2e::drills::one", "docs/release/drills/2026-12-10/one.txt")],
+            &[
+                ("e2e::drills::one", RUN_ONE, &one),
+                ("e2e::drills::two", RUN_TWO, &two),
+            ],
         ),
+    );
+    let coverage = check_drill_records(&dir, &head).unwrap();
+    assert_eq!(coverage.stale_records, 0);
+    assert_eq!(coverage.missing, ["e2e::drills::one"]);
+}
+
+#[test]
+fn a_drill_record_missing_a_required_case_lists_it() {
+    let dir = repo("release_drill_records_partial");
+    let tip = commit(&dir, "crates/a/src/lib.rs", "one");
+    commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
+    let one = drill_run(&dir, RUN_ONE, &tip, "e2e::drills::one", "ok");
+    let head = commit(
+        &dir,
+        "docs/release/drills/2026-12-10.toml",
+        &drill_record(&tip, &[("e2e::drills::one", RUN_ONE, &one)]),
     );
     assert_eq!(
         check_drill_records(&dir, &head).unwrap().missing,
@@ -1282,38 +1554,86 @@ fn a_drill_record_missing_a_required_case_lists_it() {
 
 #[test]
 fn malformed_drill_records_are_refused() {
-    let cases: [(&str, String); 4] = [
-        (
-            "artifact_absent",
-            drill_record("t", &[("e2e::drills::one", "docs/release/drills/none.txt")]),
-        ),
-        (
-            "artifact_outside",
-            drill_record("t", &[("e2e::drills::one", "../outside.txt")]),
-        ),
-        ("no_drill", drill_record("t", &[])),
-        (
-            "unknown_key",
-            format!("{}extra = 1\n", drill_record("t", &[])),
-        ),
-    ];
-    for (label, text) in cases {
+    let refusal = |dir: &Path, head: &str| match check_drill_records(dir, head) {
+        Err(XtaskError::Drill(message)) => message,
+        other => panic!("expected a drill record refusal: {other:?}"),
+    };
+    for label in [
+        "artifact_absent",
+        "artifact_outside",
+        "artifact_a_file",
+        "digest_differs",
+        "case_failed",
+        "no_drill",
+        "unknown_key",
+    ] {
         let dir = repo(&format!("release_drill_records_bad_{label}"));
-        commit(&dir, "crates/a/src/lib.rs", "one");
+        let tip = commit(&dir, "crates/a/src/lib.rs", "one");
         commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
+        let ok = drill_run(&dir, RUN_ONE, &tip, "e2e::drills::one", "ok");
+        let failed = drill_run(&dir, RUN_TWO, &tip, "e2e::drills::one", "FAILED");
+        let entry = |artifact: &str, sha256: &str| {
+            drill_record(&tip, &[("e2e::drills::one", artifact, sha256)])
+        };
+        let text = match label {
+            "artifact_absent" => entry("docs/release/drills/none", &ok),
+            "artifact_outside" => entry("../outside", &ok),
+            "artifact_a_file" => entry(&format!("{RUN_ONE}/run.txt"), &ok),
+            "digest_differs" => entry(RUN_ONE, "00"),
+            "case_failed" => entry(RUN_TWO, &failed),
+            "no_drill" => drill_record(&tip, &[]),
+            _ => format!("{}extra = 1\n", drill_record(&tip, &[])),
+        };
         let head = commit(&dir, "docs/release/drills/2026-12-10.toml", &text);
-        assert!(check_drill_records(&dir, &head).is_err(), "{label}");
+        let record = dir.join("docs/release/drills/2026-12-10.toml");
+        let message = refusal(&dir, &head);
+        let detail = message
+            .strip_prefix(&format!("{}: ", record.display()))
+            .unwrap_or_else(|| panic!("{label}: the refusal does not name the record: {message}"));
+        let not_a_run = |artifact: &str| {
+            format!(
+                "artifact `{artifact}` of `e2e::drills::one` is not a strict-run directory inside \
+                 the repository (list.txt, run.txt, report.json)"
+            )
+        };
+        match label {
+            "artifact_absent" => assert_eq!(detail, not_a_run("docs/release/drills/none")),
+            "artifact_outside" => assert_eq!(detail, not_a_run("../outside")),
+            "artifact_a_file" => assert_eq!(detail, not_a_run(&format!("{RUN_ONE}/run.txt"))),
+            "digest_differs" => assert_eq!(
+                detail,
+                format!(
+                    "artifact `{RUN_ONE}` of `e2e::drills::one` has the run.txt sha256 {ok}, the \
+                     record says 00"
+                )
+            ),
+            "case_failed" => assert_eq!(
+                detail,
+                format!("the run `{RUN_TWO}` does not show `e2e::drills::one` passed")
+            ),
+            "no_drill" => assert_eq!(detail, "the record has no environment or no drill"),
+            _ => assert!(
+                detail.contains("unknown field `extra`"),
+                "{label}: {detail}"
+            ),
+        }
     }
     let dir = repo("release_drill_records_bad_name");
     let tip = commit(&dir, "crates/a/src/lib.rs", "one");
     commit(&dir, "docs/parity/required_drills.toml", REQUIRED_DRILLS);
-    commit(&dir, "docs/release/drills/a.txt", "x");
+    let one = drill_run(&dir, RUN_ONE, &tip, "e2e::drills::one", "ok");
     let head = commit(
         &dir,
         "docs/release/drills/2026-12-11.toml",
-        &drill_record(&tip, &[("e2e::drills::one", "docs/release/drills/a.txt")]),
+        &drill_record(&tip, &[("e2e::drills::one", RUN_ONE, &one)]),
     );
-    assert!(check_drill_records(&dir, &head).is_err());
+    assert_eq!(
+        refusal(&dir, &head),
+        format!(
+            "{}: the file name is not the record date 2026-12-10",
+            dir.join("docs/release/drills/2026-12-11.toml").display()
+        )
+    );
 }
 
 #[test]
@@ -1389,4 +1709,191 @@ fn parity_stage_reads_the_current_run_without_its_report_file() {
         "the stage looked for the report of the run in progress: {}",
         outcome.detail
     );
+}
+
+/// Ruling 163: the replay gate stage runs the gate on the inputs of the run itself; with none of
+/// them it fails in both profiles and names each missing input instead of passing.
+#[test]
+fn replay_gate_stage_fails_closed_naming_every_missing_input_in_every_profile() {
+    let dir = repo("release_replay_gate_missing_inputs");
+    commit(&dir, "crates/a/src/lib.rs", "one");
+    let run_dir = fresh_run_dir("release_replay_gate_missing_inputs_run");
+    for profile in [Profile::Rc, Profile::Cutover] {
+        let (outcome, figures) =
+            replay_gate_stage(&context(dir.clone(), profile), &run_dir, Timestamp::now());
+        assert_eq!(outcome.stage, Stage::ReplayGate);
+        assert!(!outcome.ok, "{profile:?}: {}", outcome.detail);
+        for named in ["replay results", "rehearsal record", "--rehearsal-run"] {
+            assert!(
+                outcome.detail.contains(named),
+                "{profile:?} does not name {named}: {}",
+                outcome.detail
+            );
+        }
+        assert_eq!(figures, ReplayFigures::default());
+    }
+}
+
+/// Ruling 163: the results come from the run directory, `as_of` is the gate start, the rehearsal
+/// record is the newest committed one and the record mode run is the one given on the command line.
+#[test]
+fn replay_gate_args_come_from_the_run_the_newest_rehearsal_and_the_rehearsal_run() {
+    let dir = repo("release_replay_gate_inputs");
+    commit(&dir, "docs/release/rehearsals/README.md", "records");
+    commit(&dir, "docs/release/rehearsals/2027-01-10.toml", "older");
+    commit(&dir, "docs/release/rehearsals/2027-01-20.toml", "newer");
+    let run_dir = fresh_run_dir("release_replay_gate_inputs_run");
+    std::fs::write(run_dir.join(REPLAY_RESULTS_FILE), "[]").unwrap();
+    let record_run = dir.join("record-run");
+    let mut ctx = context(dir.clone(), Profile::Cutover);
+    ctx.rehearsal_run = Some(record_run.clone());
+    let started_at = Timestamp::from_second(1_800_000_000).unwrap();
+    let args = replay_gate_args(&ctx, &run_dir, started_at).unwrap();
+    assert_eq!(
+        args.rehearsal,
+        dir.join("docs/release/rehearsals/2027-01-20.toml")
+    );
+    assert_eq!(args.results, run_dir.join(REPLAY_RESULTS_FILE));
+    assert_eq!(args.fixtures, dir.join("tests/test_suite/fixtures/replay"));
+    assert_eq!(args.record_run, Some(record_run));
+    assert_eq!(args.as_of, started_at);
+    assert_eq!(args.root, dir);
+    ctx.rehearsal_run = None;
+    let missing = replay_gate_args(&ctx, &run_dir, started_at).unwrap_err();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("--rehearsal-run"), "{missing:?}");
+}
+
+/// Ruling 164: a run without `--images` scanned no runtime image, so the image scan fails in both
+/// profiles and the cutover condition `python_free_path` is false.
+#[test]
+fn image_scan_without_an_image_fails_in_every_profile_and_fails_python_free_path() {
+    for profile in [Profile::Rc, Profile::Cutover] {
+        let (outcome, digests) = image_scan_stage(&context(workspace_root(), profile));
+        assert_eq!(outcome.stage, Stage::ImageScan);
+        assert!(!outcome.ok, "{profile:?}");
+        assert!(outcome.detail.contains("--images"), "{}", outcome.detail);
+        assert!(digests.is_empty());
+        let stages: Vec<StageResult> = plan(profile)
+            .into_iter()
+            .map(|stage| {
+                if stage == Stage::ImageScan {
+                    outcome.clone()
+                } else {
+                    StageResult {
+                        stage,
+                        ok: true,
+                        detail: String::new(),
+                    }
+                }
+            })
+            .collect();
+        assert_eq!(cutover(&stages, &[], true).failing(), ["python_free_path"]);
+    }
+}
+
+/// Ruling 166: the report lists every waiver of `docs/parity/waivers.toml` with its approver and
+/// carries the replay gate's `N_min` and sample count instead of fixed empty values.
+#[test]
+fn the_report_lists_the_committed_waivers_and_the_replay_gate_figures() {
+    use ::xtask::parity::ledger::{load_approvers, load_waivers};
+
+    let root = workspace_root();
+    let approvers = load_approvers(&root.join("docs/parity/approvers.toml"), false).unwrap();
+    let expected: Vec<String> = load_waivers(&root.join("docs/parity/waivers.toml"), &approvers)
+        .unwrap()
+        .into_iter()
+        .map(|waiver| format!("{} approved by {}", waiver.row, waiver.approver))
+        .collect();
+    assert!(
+        !expected.is_empty(),
+        "waivers.toml holds the committed waivers"
+    );
+    let run = Run {
+        listed: Default::default(),
+        outcomes: Default::default(),
+        skipped: Vec::new(),
+    };
+    let outputs = StageOutputs {
+        open_rows: vec!["A1:y".to_owned()],
+        image_digests: vec!["sha256:1".to_owned()],
+        replay: ReplayFigures {
+            n_min: Some(1200),
+            samples: Some(1300),
+        },
+        tree_clean: false,
+    };
+    let assemble = |outputs: StageOutputs| {
+        assemble_report(
+            &context(root.clone(), Profile::Rc),
+            Timestamp::now(),
+            Vec::new(),
+            &run,
+            outputs,
+            None,
+        )
+        .unwrap()
+    };
+    let clean = assemble(StageOutputs {
+        tree_clean: true,
+        ..outputs.clone()
+    });
+    assert_eq!(clean.head_at_report.as_deref(), Some(clean.head.as_str()));
+    let report = assemble(outputs);
+    assert_eq!(
+        report.head_at_report, None,
+        "a dirty tree has no head_at_report"
+    );
+    assert_eq!(report.waivers, expected);
+    assert_eq!(
+        (report.n_min, report.replay_samples),
+        (Some(1200), Some(1300))
+    );
+    assert_eq!(report.open_rows, ["A1:y"]);
+    assert_eq!(report.image_digests, ["sha256:1"]);
+}
+
+/// Ruling 187: replay findings only report in rc and block in cutover, as bench verdicts and drill
+/// records do; a gate that could not read its inputs fails both profiles.
+#[test]
+fn replay_findings_report_in_rc_and_block_in_cutover_and_a_gate_error_fails_both() {
+    use ::xtask::replay_gate::{GateOutcome, NMin, ReplayFinding, ReplayRule};
+
+    let outcome = |findings: Vec<ReplayFinding>| GateOutcome {
+        floor: NMin {
+            terms: vec![("cells", 30)],
+            open: Vec::new(),
+            pairs: Vec::new(),
+            unresolved: Vec::new(),
+        },
+        samples: 12,
+        findings,
+    };
+    let missing_cell = ReplayFinding {
+        rule: ReplayRule::CellMissing,
+        subject: "openai/chat".to_owned(),
+        detail: "no passing sample is recorded for this cell".to_owned(),
+    };
+    for (profile, ok_with_findings) in [(Profile::Rc, true), (Profile::Cutover, false)] {
+        let (clean, figures) = replay_gate_result(profile, Ok(outcome(Vec::new())));
+        assert!(clean.ok, "{profile:?}: {}", clean.detail);
+        assert_eq!(
+            figures,
+            ReplayFigures {
+                n_min: Some(30),
+                samples: Some(12)
+            }
+        );
+        let (found, figures) = replay_gate_result(profile, Ok(outcome(vec![missing_cell.clone()])));
+        assert_eq!(found.stage, Stage::ReplayGate);
+        assert_eq!(found.ok, ok_with_findings, "{profile:?}: {}", found.detail);
+        assert!(found.detail.contains("openai/chat"), "{}", found.detail);
+        assert_eq!(figures.samples, Some(12));
+        let (failed, figures) = replay_gate_result(
+            profile,
+            Err(XtaskError::Replay("results.json: unreadable".to_owned())),
+        );
+        assert!(!failed.ok, "{profile:?}");
+        assert_eq!(figures, ReplayFigures::default());
+    }
 }

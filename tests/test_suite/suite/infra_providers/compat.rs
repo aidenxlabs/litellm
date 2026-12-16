@@ -44,7 +44,7 @@ use ulid::Ulid;
 use url::Url;
 
 const KEY: &str = "test-key";
-const PART_D_QUIRKS: [&str; 17] = [
+const PART_D_QUIRKS: [&str; 19] = [
     "bigmodel",
     "chatgpt",
     "deepinfra",
@@ -53,6 +53,7 @@ const PART_D_QUIRKS: [&str; 17] = [
     "github_copilot",
     "heroku",
     "hosted_vllm",
+    "huggingface",
     "modelscope",
     "moonshot",
     "ovhcloud",
@@ -61,6 +62,7 @@ const PART_D_QUIRKS: [&str; 17] = [
     "snowflake",
     "tencent",
     "text-completion-codestral",
+    "volcengine",
     "zai",
 ];
 
@@ -72,6 +74,11 @@ const IDS: [&str; 6] = [
     "fireworks_ai",
     "together_ai",
 ];
+
+/// The sample specs whose chat page says generation stops at the cap the spec sends (ruling 252
+/// recheck, lane gap-costmatrix-recheck, pages read 2026-12-12 and quoted in each spec header);
+/// mistral, xai and groq give no such text and are unboundable under a hard budget.
+const ENFORCED_CAP_IDS: [&str; 3] = ["deepseek", "fireworks_ai", "together_ai"];
 
 fn catalog() -> &'static CatalogDocument {
     static DOC: OnceLock<CatalogDocument> = OnceLock::new();
@@ -112,6 +119,7 @@ fn deps(quirks: &'static QuirkRegistry) -> CompatDeps {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -232,6 +240,7 @@ async fn send(
         row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -371,7 +380,7 @@ fn builtin_specs_validate() {
             spec.hash(),
             "{id}: the canonical text hashes the same"
         );
-        assert!(IDS.contains(id) <= !spec.unboundable(), "{id}");
+        assert_eq!(!spec.unboundable(), ENFORCED_CAP_IDS.contains(id), "{id}");
     }
     let stored = set.stored();
     assert_eq!(stored.len(), BUILTIN_SPECS.len());
@@ -450,8 +459,50 @@ fn frozen(body: FrozenBody) -> FrozenRequest {
     }
 }
 
+/// The legacy DeepSeek model names (`deepseek-chat` and the older aliases) were announced as
+/// discontinued on 2026-07-24 (https://api-docs.deepseek.com/updates, 2026-04-24 entry) and the
+/// current models think by default (https://api-docs.deepseek.com/quick_start/pricing); whether the
+/// legacy names are still served, and in which mode, is not documented, so the catalog marks them
+/// reasoning and a hard budget refuses them as it refuses the current models (fail closed).
 #[test]
-fn deepseek_messages_cap_is_unboundable_while_chat_is_bounded() {
+fn deepseek_legacy_model_names_are_refused_as_reasoning_under_a_hard_budget() {
+    let adapter = adapter("deepseek");
+    for model in [
+        "deepseek-chat",
+        "deepseek/deepseek-chat",
+        "deepseek/deepseek-coder",
+        "deepseek/deepseek-v3",
+    ] {
+        let row = row(
+            "deepseek",
+            "https://api.deepseek.com",
+            model,
+            DeploymentParams::default(),
+        );
+        let base = base_of(&row);
+        let view = DeploymentView {
+            row: &row,
+            captured_model: None,
+            base_url: &base,
+            client_base: false,
+            provider_params: &row.params.provider,
+            flags: None,
+        };
+        let chat: chat::Request =
+            serde_json::from_str(r#"{"model":"m","messages":[],"max_tokens":40}"#).unwrap();
+        let err = adapter
+            .bound(&view, &frozen(FrozenBody::Chat(chat)), &price_version())
+            .unwrap_err();
+        assert_eq!(
+            (err.unit, err.reason),
+            ("output_reasoning", "reasoning_not_in_cap"),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn deepseek_messages_cap_is_unboundable() {
     let adapter = adapter("deepseek");
     let row = row(
         "deepseek",
@@ -464,16 +515,10 @@ fn deepseek_messages_cap_is_unboundable_while_chat_is_bounded() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
-    let chat: chat::Request =
-        serde_json::from_str(r#"{"model":"m","messages":[],"max_tokens":40}"#).unwrap();
-    assert!(
-        adapter
-            .bound(&view, &frozen(FrozenBody::Chat(chat)), &price_version())
-            .is_ok()
-    );
     let msg: messages::Request =
         serde_json::from_str(r#"{"model":"m","max_tokens":40,"messages":[]}"#).unwrap();
     let err = adapter
@@ -717,6 +762,7 @@ async fn upstream_status_is_classified() {
         row: &row,
         captured_model: None,
         base_url: &view_base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -790,6 +836,7 @@ async fn a_body_that_is_not_the_protocol_shape_is_a_sent_server_error() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -1346,9 +1393,25 @@ fn builtin_settlement_and_streamed_usage_follow_the_matrix() {
     assert_eq!(proven("groq"), [400, 401, 403, 404, 413, 429, 498]);
     assert_eq!(proven("fireworks_ai"), [422]);
     assert_eq!(proven("together_ai"), [400, 401, 404, 429]);
+    // User rulings 260 and 262: groq's error page says server errors are not charged, and the spec
+    // carries that text as contract evidence (the one evidenced 5xx exception, design §7.3.8).
+    let groq = builtin("groq");
+    let evidence = &groq.spec().settlement.contract_evidence;
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].url, "https://console.groq.com/docs/errors");
+    assert!(
+        evidence[0]
+            .quote
+            .contains("will not be charged for requests that return server error codes")
+    );
+    // User rulings 260 and 262: groq's error page says server errors are not charged.
     for id in IDS {
-        assert!(
-            builtin(id).spec().settlement.proven_zero_5xx.is_empty(),
+        let expected: &[u16] = if id == "groq" { &[500, 502, 503] } else { &[] };
+        let declared = builtin(id).spec().settlement.proven_zero_5xx.clone();
+        assert_eq!(declared.into_iter().collect::<Vec<u16>>(), expected, "{id}");
+        assert_eq!(
+            builtin(id).spec().settlement.contract_evidence.is_empty(),
+            expected.is_empty(),
             "{id}"
         );
     }
@@ -1919,6 +1982,7 @@ fn proven_zero_statuses_are_exactly_the_specs_declared_sets() {
             row: &row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -1936,6 +2000,7 @@ fn proven_zero_statuses_are_exactly_the_specs_declared_sets() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -1998,6 +2063,7 @@ async fn chat_stream(wire: Vec<u8>) -> Items<chat::Chunk> {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -2035,6 +2101,7 @@ async fn messages_stream(wire: Vec<u8>) -> Items<messages::StreamEvent> {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -2148,6 +2215,7 @@ async fn completions_stream(wire: Vec<u8>) -> Items<completions::Chunk> {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -2183,6 +2251,7 @@ async fn responses_stream(wire: Vec<u8>) -> Items<responses::StreamEvent> {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -2247,12 +2316,13 @@ async fn a_responses_stream_needs_a_terminal_event() {
 #[test]
 fn bound_prices_the_highest_tier_the_request_may_resolve_to() {
     // `writer.palmyra-vision-7b` carries distinct flex and priority rates in the embedded catalog
-    // (checked 2026-11-09); only the order of the bounds is asserted, never an amount.
-    let adapter = adapter("mistral");
+    // (checked 2026-11-09); only the order of the bounds is asserted, never an amount. The spec is
+    // one whose chat cap is enforced (deepseek, ruling 252 recheck 2026-12-12).
+    let adapter = adapter("deepseek");
     let model = "writer.palmyra-vision-7b";
     let row = row(
-        "mistral",
-        "https://api.mistral.ai",
+        "deepseek",
+        "https://api.deepseek.com",
         model,
         DeploymentParams::default(),
     );
@@ -2261,6 +2331,7 @@ fn bound_prices_the_highest_tier_the_request_may_resolve_to() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

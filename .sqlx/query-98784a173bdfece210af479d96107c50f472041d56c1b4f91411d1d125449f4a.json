@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "turns",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_daily_rollups",
+            "name": "turns"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "cost!: rust_decimal::Decimal",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_daily_rollups",
+            "name": "cost"
+          }
+        }
       }
     ],
     "parameters": {

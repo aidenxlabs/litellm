@@ -6,27 +6,57 @@
       {
         "ordinal": 0,
         "name": "cost",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "cost"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "input_tokens",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "input_tokens"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "output_tokens",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "output_tokens"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "requests",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "requests"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "provider",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "provider"
+          }
+        }
       }
     ],
     "parameters": {

@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "lineage_root_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "lineage_root_id"
+          }
+        }
       }
     ],
     "parameters": {

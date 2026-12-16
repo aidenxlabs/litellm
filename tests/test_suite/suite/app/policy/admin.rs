@@ -428,7 +428,9 @@ async fn org_admin_cannot_write_global_policy_or_global_attachment() {
             scope_orgs: Vec::new(),
         };
         assert_eq!(
-            svc.create_attachment(&org, row.clone()).await.unwrap_err(),
+            svc.create_attachment(&org, row.clone(), None)
+                .await
+                .unwrap_err(),
             PolicyError::Forbidden
         );
         let global = svc
@@ -436,7 +438,7 @@ async fn org_admin_cannot_write_global_policy_or_global_attachment() {
             .await
             .unwrap();
         promote(&svc, &w.root, global.record.row.id).await.unwrap();
-        svc.create_attachment(&w.root, row).await.unwrap();
+        svc.create_attachment(&w.root, row, None).await.unwrap();
         w.close().await;
     })
     .await;
@@ -468,7 +470,7 @@ async fn another_orgs_policy_and_attachment_do_not_exist_for_an_org_admin() {
             .await
             .unwrap();
         let attachment = svc
-            .create_attachment(&org_admin(w.b.org), row)
+            .create_attachment(&org_admin(w.b.org), row, None)
             .await
             .unwrap();
 
@@ -517,7 +519,7 @@ async fn attachment_with_foreign_org_scope_is_422() {
             scope_orgs: vec![w.b.org],
         };
         assert!(matches!(
-            svc.create_attachment(&org_admin(w.a.org), row)
+            svc.create_attachment(&org_admin(w.a.org), row, None)
                 .await
                 .unwrap_err(),
             PolicyError::Invalid(_)
@@ -766,6 +768,7 @@ async fn a_binding_changed_since_it_was_read_is_a_conflict_and_the_audit_holds_h
             id: litellm_domain::ids::EventId::new(Ulid::new()),
             actor_kind: litellm_ports::tenancy::AuditActorKind::System,
             actor_id: "test".to_owned(),
+            jwt_subject: None,
         };
         use litellm_ports::platform::PolicyBindingRepo;
         assert_eq!(
@@ -853,20 +856,20 @@ async fn an_attachment_needs_a_production_policy_the_owner_can_see() {
             .await
             .unwrap();
         assert_eq!(
-            svc.create_attachment(&actor, plain_row(Some(w.a.org), "p"))
+            svc.create_attachment(&actor, plain_row(Some(w.a.org), "p"), None)
                 .await
                 .unwrap_err(),
             PolicyError::PolicyMissing
         );
         assert_eq!(
-            svc.create_attachment(&actor, plain_row(Some(w.a.org), "nobody"))
+            svc.create_attachment(&actor, plain_row(Some(w.a.org), "nobody"), None)
                 .await
                 .unwrap_err(),
             PolicyError::PolicyMissing
         );
         promote(&svc, &actor, draft.record.row.id).await.unwrap();
         let made = svc
-            .create_attachment(&actor, plain_row(Some(w.a.org), "p"))
+            .create_attachment(&actor, plain_row(Some(w.a.org), "p"), None)
             .await
             .unwrap();
         let other = svc
@@ -887,15 +890,57 @@ async fn an_attachment_needs_a_production_policy_the_owner_can_see() {
             .await
             .unwrap();
         promote(&svc, &w.root, global.record.row.id).await.unwrap();
-        svc.create_attachment(&actor, plain_row(Some(w.a.org), "gp"))
+        svc.create_attachment(&actor, plain_row(Some(w.a.org), "gp"), None)
             .await
             .unwrap();
         assert_eq!(
-            svc.create_attachment(&w.root, plain_row(None, "p"))
+            svc.create_attachment(&w.root, plain_row(None, "p"), None)
                 .await
                 .unwrap_err(),
             PolicyError::PolicyMissing,
             "a global attachment cannot name an organization's policy"
+        );
+        w.close().await;
+    })
+    .await;
+}
+
+/// `policy_attachments` has no natural key, so only the `Idempotency-Key` stops a retried create
+/// from attaching twice (design §8.11, ruling 145 C2): the same request answers the first
+/// attachment and writes nothing, another request under the key is refused.
+#[tokio::test]
+async fn attachment_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let w = GuardrailWorld::new("pol_admin_attach_idempotent").await;
+        guard(&w, "g", Some(w.a.org)).await;
+        let svc = admin(&w);
+        let actor = org_admin(w.a.org);
+        let draft = svc
+            .create(&actor, create(Some(w.a.org), "p", &["g"]))
+            .await
+            .unwrap();
+        promote(&svc, &actor, draft.record.row.id).await.unwrap();
+        let first = svc
+            .create_attachment(&actor, plain_row(Some(w.a.org), "p"), Some("att-1"))
+            .await
+            .unwrap();
+        let replay = svc
+            .create_attachment(&actor, plain_row(Some(w.a.org), "p"), Some("att-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first attachment");
+        let mut other = plain_row(Some(w.a.org), "p");
+        other.priority = Some(7);
+        assert_eq!(
+            svc.create_attachment(&actor, other, Some("att-1"))
+                .await
+                .unwrap_err(),
+            PolicyError::IdempotencyMismatch
+        );
+        assert_eq!(
+            svc.attachments(&actor).await.unwrap().len(),
+            1,
+            "the replay wrote nothing"
         );
         w.close().await;
     })
@@ -1066,6 +1111,7 @@ async fn overview_counts_the_entities_that_carry_policies_directly() {
 async fn an_admin_write_only_key_reads_no_policy_overview_counts() {
     bounded(async {
         let w = GuardrailWorld::new("pol_admin_write_only_key").await;
+        guard(&w, "g1", Some(w.a.org)).await;
         let svc = admin(&w);
         PolicyFixture::set_team(&w.pool, w.a.team.ulid(), &strings(&["p"]))
             .await
@@ -1079,6 +1125,7 @@ async fn an_admin_write_only_key_reads_no_policy_overview_counts() {
                     key: w.a.key,
                     owner_user: None,
                     scopes: [KeyScope::AdminWrite].into_iter().collect(),
+                    jwt_subject: None,
                 },
                 grants: vec![RoleGrant {
                     role: Role::OrgAdmin,

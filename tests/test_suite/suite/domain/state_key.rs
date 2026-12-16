@@ -2,9 +2,9 @@ use litellm_domain::state::InvalidTransition;
 use litellm_domain::state::api_key::{
     ApiKeyEvent as E, ApiKeyState as S, BlockReason as R, BlockReasons, KeyCascade, transition,
 };
-use litellm_domain::state::deployment::{self, AdminEvent, AdminState};
-use litellm_domain::state::plugin::{FailureMode, PluginFault, PluginOutcome, fold};
-use litellm_domain::state::request::{self, RequestEvent as RE, RequestState as RS};
+use litellm_domain::state::plugin::{
+    FailureMode, FaultRefusal, FaultVerdict, PluginFault, REJECT_STATUSES, fold,
+};
 
 fn blocked(rs: &[R]) -> S {
     let mut s = S::Blocked(BlockReasons::single(rs[0]));
@@ -208,127 +208,6 @@ fn invalid_transition_message_names_state_and_event() {
 }
 
 #[test]
-fn request_state_table_is_exhaustive() {
-    let states = [
-        RS::Accepted,
-        RS::Admitted,
-        RS::Dispatched,
-        RS::Streaming,
-        RS::Completed,
-        RS::Rejected,
-        RS::Failed,
-        RS::ClientCancelled,
-        RS::AbortedByPlugin,
-    ];
-    let events = [
-        RE::Admit,
-        RE::Dispatch,
-        RE::FirstContent,
-        RE::Complete,
-        RE::Reject,
-        RE::Fail,
-        RE::ClientCancel,
-        RE::PluginAbort,
-    ];
-    let expected = |s: RS, e: RE| -> Option<RS> {
-        match (s, e) {
-            (RS::Accepted, RE::Admit) => Some(RS::Admitted),
-            (RS::Accepted, RE::Reject) => Some(RS::Rejected),
-            (RS::Admitted, RE::Dispatch) => Some(RS::Dispatched),
-            (RS::Admitted | RS::Dispatched | RS::Streaming, RE::Complete) => Some(RS::Completed),
-            (RS::Dispatched, RE::FirstContent) => Some(RS::Streaming),
-            (RS::Accepted | RS::Admitted | RS::Dispatched | RS::Streaming, RE::Fail) => {
-                Some(RS::Failed)
-            }
-            (RS::Accepted | RS::Admitted | RS::Dispatched | RS::Streaming, RE::ClientCancel) => {
-                Some(RS::ClientCancelled)
-            }
-            (RS::Accepted | RS::Admitted | RS::Dispatched | RS::Streaming, RE::PluginAbort) => {
-                Some(RS::AbortedByPlugin)
-            }
-            _ => None,
-        }
-    };
-    for s in states {
-        for e in events {
-            match expected(s, e) {
-                Some(to) => assert_eq!(request::transition(s, e), Ok(to), "{s:?} + {e:?}"),
-                None => assert_eq!(
-                    request::transition(s, e),
-                    Err(InvalidTransition {
-                        from: s.name(),
-                        event: e.name()
-                    }),
-                    "{s:?} + {e:?} must be invalid"
-                ),
-            }
-        }
-    }
-}
-
-#[test]
-fn request_names_and_serde() {
-    let states: Vec<_> = [
-        RS::Accepted,
-        RS::Admitted,
-        RS::Dispatched,
-        RS::Streaming,
-        RS::Completed,
-        RS::Rejected,
-        RS::Failed,
-        RS::ClientCancelled,
-        RS::AbortedByPlugin,
-    ]
-    .iter()
-    .map(RS::name)
-    .collect();
-    assert_eq!(
-        states,
-        [
-            "accepted",
-            "admitted",
-            "dispatched",
-            "streaming",
-            "completed",
-            "rejected",
-            "failed",
-            "client_cancelled",
-            "aborted_by_plugin"
-        ]
-    );
-    let events: Vec<_> = [
-        RE::Admit,
-        RE::Dispatch,
-        RE::FirstContent,
-        RE::Complete,
-        RE::Reject,
-        RE::Fail,
-        RE::ClientCancel,
-        RE::PluginAbort,
-    ]
-    .iter()
-    .map(RE::name)
-    .collect();
-    assert_eq!(
-        events,
-        [
-            "admit",
-            "dispatch",
-            "first_content",
-            "complete",
-            "reject",
-            "fail",
-            "client_cancel",
-            "plugin_abort"
-        ]
-    );
-    assert_eq!(
-        serde_json::to_string(&RS::ClientCancelled).expect("serialize"),
-        r#""client_cancelled""#
-    );
-}
-
-#[test]
 fn block_reasons_iterate_in_set_order() {
     let rs = BlockReasons::single(R::OwnerDisabled).with(R::Admin);
     let order: Vec<R> = rs.iter().copied().collect();
@@ -336,83 +215,80 @@ fn block_reasons_iterate_in_set_order() {
 }
 
 #[test]
-fn deployment_admin_table_is_exhaustive() {
-    use deployment::transition as t;
-    assert_eq!(
-        t(AdminState::Enabled, AdminEvent::Disable),
-        Ok(AdminState::Disabled)
-    );
-    assert_eq!(
-        t(AdminState::Disabled, AdminEvent::Enable),
-        Ok(AdminState::Enabled)
-    );
-    assert_eq!(
-        t(AdminState::Enabled, AdminEvent::Enable),
-        Err(InvalidTransition {
-            from: "enabled",
-            event: "enable"
-        })
-    );
-    assert_eq!(
-        t(AdminState::Disabled, AdminEvent::Disable),
-        Err(InvalidTransition {
-            from: "disabled",
-            event: "disable"
-        })
-    );
-    assert_eq!(
-        serde_json::to_string(&AdminState::Disabled).expect("serialize"),
-        r#""disabled""#
-    );
+fn a_fail_open_plugin_fault_continues_whatever_the_fault() {
+    for fault in [
+        PluginFault::Error,
+        PluginFault::Panic,
+        PluginFault::Timeout,
+        PluginFault::InvalidStatus,
+    ] {
+        assert_eq!(
+            fold(fault, FailureMode::FailOpen),
+            FaultVerdict::Continue,
+            "{fault:?}"
+        );
+    }
 }
 
 #[test]
-fn plugin_faults_fold_by_failure_mode() {
-    assert_eq!(
-        fold("pii", Err(PluginFault::Timeout), FailureMode::FailOpen),
-        PluginOutcome::Continue
-    );
-    assert_eq!(
-        fold(
-            "pii",
-            Err(PluginFault::Error("boom".into())),
-            FailureMode::FailOpen
+fn a_fail_closed_plugin_fault_refuses_with_the_status_and_code_of_the_fault() {
+    let refused = |status, code, message| {
+        FaultVerdict::Reject(FaultRefusal {
+            status,
+            code,
+            message,
+        })
+    };
+    for (fault, want) in [
+        (
+            PluginFault::Error,
+            refused(503, "plugin_unavailable", "plugin unavailable"),
         ),
-        PluginOutcome::Continue
-    );
-    assert_eq!(
-        fold(
-            "pii",
-            Err(PluginFault::Error("boom".into())),
-            FailureMode::FailClosed
+        (
+            PluginFault::Panic,
+            refused(503, "plugin_unavailable", "plugin unavailable"),
         ),
-        PluginOutcome::Reject {
-            status: 503,
-            message: "plugin pii unavailable".into()
-        }
-    );
-    assert_eq!(
-        fold("pii", Err(PluginFault::Timeout), FailureMode::FailClosed),
-        PluginOutcome::Reject {
-            status: 503,
-            message: "plugin pii unavailable".into()
-        }
-    );
-    for mode in [FailureMode::FailOpen, FailureMode::FailClosed] {
-        assert_eq!(
-            fold("pii", Ok(PluginOutcome::Modify), mode),
-            PluginOutcome::Modify
-        );
-        assert_eq!(
-            fold("pii", Ok(PluginOutcome::Continue), mode),
-            PluginOutcome::Continue
-        );
-        let rej = PluginOutcome::Reject {
-            status: 400,
-            message: "no".into(),
-        };
-        assert_eq!(fold("pii", Ok(rej.clone()), mode), rej);
+        (
+            PluginFault::Timeout,
+            refused(504, "plugin_timeout", "plugin did not respond in time"),
+        ),
+        (
+            PluginFault::InvalidStatus,
+            refused(
+                500,
+                "plugin_invalid_status",
+                "plugin returned an invalid verdict",
+            ),
+        ),
+    ] {
+        assert_eq!(fold(fault, FailureMode::FailClosed), want, "{fault:?}");
     }
+}
+
+#[test]
+fn a_plugin_may_reject_only_with_a_status_from_400_to_599() {
+    assert_eq!(
+        (REJECT_STATUSES.start(), REJECT_STATUSES.end()),
+        (&400, &599)
+    );
+    for (status, valid) in [
+        (399, false),
+        (400, true),
+        (599, true),
+        (600, false),
+        (200, false),
+    ] {
+        assert_eq!(REJECT_STATUSES.contains(&status), valid, "{status}");
+    }
+    assert_eq!(
+        [
+            PluginFault::Error.name(),
+            PluginFault::Panic.name(),
+            PluginFault::Timeout.name(),
+            PluginFault::InvalidStatus.name()
+        ],
+        ["error", "panic", "timeout", "invalid_status"]
+    );
 }
 
 #[test]

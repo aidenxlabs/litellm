@@ -24,6 +24,10 @@ pub enum PolicyViolation {
     /// An organization host-name target while `OrgHostnameTargets::Refuse` and a proxy are set.
     #[error("host `{0}` must not be reached directly while an outbound proxy is required")]
     HostnameBehindProxy(String),
+    /// A platform target of a connector the gateway dials itself (WebSocket, gRPC, Valkey) while
+    /// an outbound proxy is configured: it cannot go through the proxy, so it is refused.
+    #[error("a platform target cannot be dialed directly while an outbound proxy is configured")]
+    PlatformDialBehindProxy,
     /// A K8s pod address that is loopback, unspecified, link-local or cloud metadata.
     #[error("pod address {0} is never reachable")]
     PodDenied(IpAddr),

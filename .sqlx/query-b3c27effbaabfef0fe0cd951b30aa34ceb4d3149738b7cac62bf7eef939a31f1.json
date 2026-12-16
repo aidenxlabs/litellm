@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "sequence",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "license_revocations",
+            "name": "sequence"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "envelope",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "license_revocations",
+            "name": "envelope"
+          }
+        }
       }
     ],
     "parameters": {

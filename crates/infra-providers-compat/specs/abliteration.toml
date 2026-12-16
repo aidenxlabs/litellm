@@ -1,5 +1,13 @@
 # Abliteration (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway); the docs give no parameter table.
 # Base URL and parameters follow the reference; reachability is a live case.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources read:
+# https://docs.abliteration.ai/api-reference/chat-completions/create-an-openai-compatible-chat-completion.md (max_tokens and
+# max_completion_tokens have only a title and a range, "maximum: 999990", nothing says what they limit),
+# https://docs.abliteration.ai/capabilities/thinking.md ("All Abliteration models reason before answering", nothing says
+# reasoning counts toward max_tokens), https://docs.abliteration.ai/capabilities/streaming.md (no usage chunk described) and
+# E1 = https://docs.abliteration.ai/api/errors.md. Conclusion: no public evidence that the output cap is enforced
+# (2026-12-11), it stays not enforced (matrix unverified) and streamed usage stays estimated. E1 says "Requests blocked before model generation are not billed" for policy blocks
+# only; no status is stated as unbilled, so proven_zero stays empty.
 schema_version = 1
 id = "abliteration"
 display_name = "Abliteration"

@@ -28,6 +28,7 @@ use litellm_domain::guardrails::stream::StreamPolicy;
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_domain::ids::{GuardrailId, ModelGroupId, OrgId, RequestId};
 use litellm_domain::integrations::IntegrationScope;
+use litellm_domain::request_log::PluginStop;
 use litellm_ports::config::{GuardrailConfigRow, ModelGroupRow};
 use litellm_ports::guardrail::{
     GuardrailVerdict, MAX_TOKEN_CHARS, Metering, ModelCallError, ModelCallReply, ModelCallRequest,
@@ -77,6 +78,10 @@ pub struct EarlyBindCtx<'a> {
     pub controls: &'a RequestControls,
     /// The model name the client asked for.
     pub model: Option<&'a str>,
+    /// The route the edge matched the request to (`RequestContext::route`, what `key_route_acl`
+    /// judges), the `route` of a policy condition (§8.23.2); `None` for a call with no client
+    /// route.
+    pub route: Option<&'a str>,
 }
 
 pub struct BindCtx<'a> {
@@ -87,6 +92,8 @@ pub struct BindCtx<'a> {
     pub controls: &'a RequestControls,
     pub protocol: Protocol,
     pub stream: bool,
+    /// The route the edge matched the request to, as in [`EarlyBindCtx::route`].
+    pub route: Option<&'a str>,
 }
 
 /// The target of a `Route` verdict. `sticky` asks for the session to be pinned to it.
@@ -110,15 +117,28 @@ struct Bound {
     /// after admission, its `during_call` and `post_call` checks settle as attached operations.
     metering: Option<Metering>,
     /// How the guardrail checks the response of a stream; `None` when it does not.
-    stream: Option<StreamPolicy>,
+    stream: Option<StreamCheck>,
     /// The guardrail masks into the request's vault: its response is restored, not checked.
     restores: bool,
+}
+
+/// How a guardrail checks the response of a stream, as far as it bounds what the checks cost
+/// (design §8.18.8, ruling 262).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamCheck {
+    pub policy: StreamPolicy,
+    pub protocol: Protocol,
+    /// The characters of text the stream guard holds per buffer ([`StreamLimits::max_buffer`]).
+    pub buffer_chars: usize,
 }
 
 /// A guardrail that costs money, with how it is metered.
 pub struct MeteredGuardrail<'a> {
     pub plugin: &'a Arc<GuardrailPlugin>,
     pub metering: &'a Metering,
+    /// How it checks the response of the stream; `None` when the call does not stream or the
+    /// guardrail does not check the stream.
+    pub stream: Option<StreamCheck>,
 }
 
 pub struct BoundGuardrails {
@@ -223,8 +243,10 @@ impl BoundGuardrails {
     }
 
     /// The error a stream the guard stopped ends with. A stop no guardrail's check caused, or one
-    /// caused by a guardrail this request is not bound to, fails closed.
+    /// caused by a guardrail this request is not bound to, fails closed. The stream had been
+    /// dispatched, so the request log records the stop as `aborted_by_plugin` (§8.20.6).
     pub fn stream_abort_error(&self, abort: StreamAbort) -> AppError {
+        crate::request_log::RequestLogContext::note_plugin_stop(PluginStop::AbortedByPlugin);
         let StreamAbort {
             cause, guardrail, ..
         } = abort;
@@ -261,6 +283,7 @@ impl BoundGuardrails {
                 .map(|metering| MeteredGuardrail {
                     plugin: &bound.plugin,
                     metering,
+                    stream: bound.stream,
                 })
         })
     }
@@ -418,12 +441,13 @@ impl SnapshotGuardrailBinder {
             team: Some(ctx.principal.team),
             project: ctx.principal.project,
             key: ctx.principal.key,
+            jwt_subject: ctx.principal.subject.caller.jwt_subject().cloned(),
             model_group: Some(ctx.group.id),
             tags: ctx.controls.tags.clone(),
             policy: PolicyFacts {
                 key_alias: ctx.principal.key_alias.clone(),
                 model: ctx.caller.model.map(str::to_owned),
-                route: None,
+                route: ctx.route.map(str::to_owned),
                 metadata: ctx.controls.metadata.clone().unwrap_or_default(),
                 direct: ctx.principal.policies.clone(),
                 requested: ctx.controls.guardrails.policies.clone(),
@@ -563,6 +587,23 @@ pub(super) fn facts_of(
     }
 }
 
+/// The request's `metadata` as drivers read it: a string value as it is, any other value as its
+/// JSON text (the grounding documents a client lists for `xecguard`, say). Only drivers that
+/// name a key read it; none forwards the whole map.
+fn metadata_facts(metadata: Option<&Map<String, Value>>) -> BTreeMap<String, String> {
+    metadata
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (key.clone(), text)
+        })
+        .collect()
+}
+
 fn stream_policy_of(
     row: &GuardrailConfigRow,
     params: &Value,
@@ -683,7 +724,8 @@ impl SnapshotGuardrailBinder {
         let params = params_of(row, resolved.overrides.get(&id));
         let sticky = sticky_of(&params);
         let open = resolved.disclosure.get(&id).copied().unwrap_or_default();
-        let facts = facts_of(ctx.principal, (ctx.caller, &ctx.controls.tags), open);
+        let mut facts = facts_of(ctx.principal, (ctx.caller, &ctx.controls.tags), open);
+        facts.metadata = metadata_facts(ctx.controls.metadata.as_ref());
         let instance = instance_of(
             row,
             params.clone(),
@@ -696,7 +738,12 @@ impl SnapshotGuardrailBinder {
         }
         let stream = (ctx.stream && modes.contains(&Mode::PostCall) && !restores)
             .then(|| stream_policy_of(row, &params))
-            .transpose()?;
+            .transpose()?
+            .map(|policy| StreamCheck {
+                policy,
+                protocol: ctx.protocol,
+                buffer_chars: self.stream_limits.max_buffer,
+            });
         let unit_prices = price_override(&row.params)
             .map_err(|_| GuardrailBindError::InvalidInstance { guardrail: id })?;
         let metering = self.runner.metering(&instance).map(|mut metering| {
@@ -755,7 +802,7 @@ impl SnapshotGuardrailBinder {
         let checked: Vec<(&Bound, StreamPolicy)> = plugins
             .iter()
             .filter(|bound| !managed.contains(&bound.plugin.guardrail()))
-            .filter_map(|bound| bound.stream.map(|policy| (bound, policy)))
+            .filter_map(|bound| bound.stream.map(|check| (bound, check.policy)))
             .collect();
         let buffered: Vec<&Arc<PipelinePlugin>> = pipelines
             .iter()
@@ -823,12 +870,13 @@ impl GuardrailBinder for SnapshotGuardrailBinder {
                 team: Some(ctx.principal.team),
                 project: ctx.principal.project,
                 key: ctx.principal.key,
+                jwt_subject: ctx.principal.subject.caller.jwt_subject().cloned(),
                 model_group: ctx.group,
                 tags: ctx.controls.tags.clone(),
                 policy: PolicyFacts {
                     key_alias: ctx.principal.key_alias.clone(),
                     model: ctx.model.map(str::to_owned),
-                    route: None,
+                    route: ctx.route.map(str::to_owned),
                     metadata: ctx.controls.metadata.clone().unwrap_or_default(),
                     direct: ctx.principal.policies.clone(),
                     requested: ctx.controls.guardrails.policies.clone(),
@@ -963,6 +1011,7 @@ impl SnapshotGuardrailBinder {
             team: Some(principal.team),
             project: principal.project,
             key: principal.key,
+            jwt_subject: principal.subject.caller.jwt_subject().cloned(),
             model_group,
             tags: Vec::new(),
             policy: PolicyFacts {

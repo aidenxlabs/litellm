@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "job_epoch",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "job_runs",
+            "name": "leader_epoch"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "watermark_epoch",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "event_log_watermark",
+            "name": "leader_epoch"
+          }
+        }
       }
     ],
     "parameters": {

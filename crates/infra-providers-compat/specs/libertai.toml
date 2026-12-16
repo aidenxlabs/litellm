@@ -1,5 +1,8 @@
 # LiberTAI (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/libertai (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://docs.libertai.io/apis/text/ and
+# https://docs.libertai.io/apis/text/usage.html (max_tokens only in an example request body). Conclusion: no public
+# evidence that the output cap is enforced (2026-12-11); output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "libertai"
 display_name = "LiberTAI"

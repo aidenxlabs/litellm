@@ -13,9 +13,9 @@ use litellm_domain::admission::models::{
     ModelCandidate, Resolution, ResolvedModel, resolve_model_group,
 };
 use litellm_domain::admission::priority::{
-    CapacityDim, DEFAULT_CLASS, DeploymentCapacity, GroupAdmission, PtuShareExceeded, class_limit,
-    effective_class, group_capacity, normalize_shares, ptu_capacity, ptu_share_check, saturation,
-    saturation_reached_at,
+    CapacityDim, CapacityWrite, DEFAULT_CLASS, DeploymentCapacity, GroupAdmission,
+    PtuShareExceeded, RequiredCapacity, class_limit, effective_class, group_capacity,
+    normalize_shares, ptu_capacity, ptu_share_check, saturation, saturation_reached_at,
 };
 use litellm_domain::admission::scopes::{
     AllowedModels, EntityFacts, PrincipalFacts, ScopeRejection, admission_scopes, allowed_models,
@@ -191,6 +191,44 @@ fn scopes_are_ordered_and_model_scopes_added() {
 
     // A model of another group adds no model scope.
     assert_eq!(scope_names(&p, mg(2)).len(), 3);
+}
+
+/// Design A.3.14 `enforce_project_model_quota`: a project's per-model rate limit is enforced
+/// whenever it is configured (no switch): it adds the project's model scope, between the key and
+/// the team, for that model group only.
+#[test]
+fn a_project_model_rate_limit_adds_the_project_model_scope_for_that_group_only() {
+    let g = mg(1);
+    let mut p = principal();
+    p.project = Some(facts(
+        ScopeKind::Project,
+        "p1",
+        Some(LimitPolicy {
+            resource_rates: BTreeMap::from([(
+                ResourceRef::ModelGroup(g),
+                RateLimits {
+                    rpm: Some(5),
+                    ..RateLimits::default()
+                },
+            )]),
+            ..LimitPolicy::default()
+        }),
+    ));
+    let scopes = admission_scopes(&p, g).unwrap();
+    assert_eq!(
+        scopes.iter().map(|s| s.scope.clone()).collect::<Vec<_>>(),
+        vec![
+            LimitScope::owner(ScopeKind::Key, "k1"),
+            LimitScope::owner(ScopeKind::Project, "p1").with_resource(ResourceRef::ModelGroup(g)),
+            LimitScope::owner(ScopeKind::Team, "t1"),
+            LimitScope::owner(ScopeKind::Org, "o1"),
+        ]
+    );
+    assert_eq!(scopes[1].rate.and_then(|r| r.rpm), Some(5));
+    assert_eq!(scopes[1].budget, None);
+
+    // Another group is not limited by the project's entry.
+    assert_eq!(scope_names(&p, mg(2)), ["key k1", "team t1", "org o1"]);
 }
 
 #[test]
@@ -796,6 +834,7 @@ fn v3_scope_names_are_fixed() {
         (ScopeKind::McpServer, "mcp_server"),
         (ScopeKind::ShadowEvalJob, "shadow_eval_job"),
         (ScopeKind::EnqueuedTokens, "enqueued_tokens"),
+        (ScopeKind::AsyncPendingJobs, "async_pending_jobs"),
     ] {
         assert_eq!(v3_scope_name(kind), name);
     }
@@ -1077,4 +1116,177 @@ fn keyless_facts_expand_scopes_from_team() {
         admission_scopes(&p, mg(1)),
         Err(ScopeRejection::ModelNotAllowed)
     );
+}
+
+#[test]
+fn enforced_params_find_the_first_missing_top_level_or_nested_field() {
+    use litellm_domain::admission::enforced_params::first_missing;
+    let params: Vec<String> = ["user", "metadata.generation_name"]
+        .iter()
+        .map(|p| (*p).to_owned())
+        .collect();
+    let body = |value: serde_json::Value| value;
+    assert_eq!(
+        first_missing(&params, &body(serde_json::json!({}))),
+        Some("user")
+    );
+    assert_eq!(
+        first_missing(&params, &body(serde_json::json!({"user": "u"}))),
+        Some("metadata.generation_name")
+    );
+    assert_eq!(
+        first_missing(
+            &params,
+            &body(serde_json::json!({"user": "u", "metadata": "not an object"}))
+        ),
+        Some("metadata.generation_name"),
+        "a parent that is not an object holds no field"
+    );
+    assert_eq!(
+        first_missing(
+            &params,
+            &body(serde_json::json!({"user": null, "metadata": {"generation_name": "g"}}))
+        ),
+        None,
+        "presence is what counts, as in the old check"
+    );
+    assert_eq!(first_missing(&[], &body(serde_json::json!({}))), None);
+}
+
+#[test]
+fn enforced_params_lists_are_bounded_and_well_formed() {
+    use litellm_domain::admission::enforced_params::{
+        EnforcedParamsInvalid, MAX_ENFORCED_PARAMS, validate_enforced_params,
+    };
+    let owned = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        validate_enforced_params(&owned(&["user", "metadata.tag_1"])),
+        Ok(())
+    );
+    for bad in ["", "a.b.c", ".a", "a.", "a b", "metadata.\u{e9}"] {
+        assert_eq!(
+            validate_enforced_params(&owned(&[bad])),
+            Err(EnforcedParamsInvalid::Malformed(bad.to_owned())),
+            "{bad:?}"
+        );
+    }
+    let many: Vec<String> = (0..=MAX_ENFORCED_PARAMS).map(|n| format!("p{n}")).collect();
+    assert_eq!(
+        validate_enforced_params(&many),
+        Err(EnforcedParamsInvalid::TooMany)
+    );
+}
+
+fn required_capacity(value: serde_json::Value) -> RequiredCapacity {
+    serde_json::from_value(value).unwrap()
+}
+
+fn declared(rpm: Option<u64>, tpm: Option<u64>) -> DeploymentCapacity {
+    DeploymentCapacity {
+        enabled: true,
+        rpm,
+        tpm,
+        ptu_count: None,
+    }
+}
+
+fn write<'a>(group: &'a str, provider: &'a str, capacity: DeploymentCapacity) -> CapacityWrite<'a> {
+    CapacityWrite {
+        group,
+        provider,
+        capacity,
+    }
+}
+
+#[test]
+fn required_capacity_takes_the_model_entry_then_the_provider_then_the_default() {
+    let rule = required_capacity(serde_json::json!({
+        "providers": {"ollama": [], "anthropic": ["tpm"]},
+        "models": {"gpt-4o": ["rpm"], "gpt-*": ["tpm"]},
+    }));
+    let both = BTreeSet::from([CapacityDim::Rpm, CapacityDim::Tpm]);
+    assert_eq!(rule.default, both, "an unstated default requires both");
+    assert_eq!(
+        rule.required("gpt-4o", "anthropic"),
+        &BTreeSet::from([CapacityDim::Rpm])
+    );
+    assert_eq!(
+        rule.required("gpt-5", "ollama"),
+        &BTreeSet::from([CapacityDim::Tpm])
+    );
+    assert_eq!(
+        rule.required("claude", "anthropic"),
+        &BTreeSet::from([CapacityDim::Tpm])
+    );
+    assert!(rule.required("llama", "ollama").is_empty());
+    assert_eq!(rule.required("mistral", "mistral"), &both);
+    assert!(
+        serde_json::from_value::<RequiredCapacity>(serde_json::json!({"default": ["rpd"]}))
+            .is_err()
+    );
+    assert!(serde_json::from_value::<RequiredCapacity>(serde_json::json!({"model": {}})).is_err());
+}
+
+#[test]
+fn the_most_specific_pattern_wins_and_a_pattern_matches_from_the_start_only() {
+    let rule = required_capacity(serde_json::json!({
+        "default": [],
+        "models": {"gpt-*": ["rpm"], "gpt-4o*": ["tpm"], "*-mini": ["rpm", "tpm"]},
+    }));
+    // The reference ranks the regular expressions: `gpt\-4o(.*)` (11 characters) over
+    // `(.*)\-mini` (10) over `gpt\-(.*)` (9).
+    let both = BTreeSet::from([CapacityDim::Rpm, CapacityDim::Tpm]);
+    assert_eq!(
+        rule.required("gpt-4o-mini", "openai"),
+        &BTreeSet::from([CapacityDim::Tpm])
+    );
+    assert_eq!(rule.required("gpt-5-mini", "openai"), &both);
+    assert_eq!(
+        rule.required("gpt-5", "openai"),
+        &BTreeSet::from([CapacityDim::Rpm])
+    );
+    assert_eq!(rule.required("o4-mini", "openai"), &both);
+    // Anchored at the start, not at the end: `gpt-*` matches a longer name, not a name with a
+    // prefix of its own.
+    assert!(rule.required("my-gpt-5", "openai").is_empty());
+}
+
+#[test]
+fn a_new_deployment_declares_every_required_field_and_a_change_what_it_newly_requires_or_clears() {
+    let rule = required_capacity(serde_json::json!({
+        "default": ["rpm"],
+        "models": {"strict": ["rpm", "tpm"]},
+    }));
+    let bare = declared(None, None);
+    assert_eq!(
+        rule.missing(None, &write("open", "openai", bare)),
+        [CapacityDim::Rpm]
+    );
+    assert!(
+        rule.missing(None, &write("open", "openai", declared(Some(10), None)))
+            .is_empty()
+    );
+    // A deployment stored before the rule may still change what the rule does not newly require.
+    let stored = write("open", "openai", bare);
+    assert!(
+        rule.missing(Some(&stored), &write("open", "openai", bare))
+            .is_empty()
+    );
+    // A change into a stricter entry must declare what that entry adds.
+    assert_eq!(
+        rule.missing(Some(&stored), &write("strict", "openai", bare)),
+        [CapacityDim::Tpm]
+    );
+    // Clearing a required field that was declared is refused.
+    let limited = write("open", "openai", declared(Some(10), None));
+    assert_eq!(
+        rule.missing(Some(&limited), &write("open", "openai", bare)),
+        [CapacityDim::Rpm]
+    );
+}
+
+#[test]
+fn each_capacity_dimension_names_its_deployment_field() {
+    assert_eq!(CapacityDim::Rpm.name(), "rpm");
+    assert_eq!(CapacityDim::Tpm.name(), "tpm");
 }

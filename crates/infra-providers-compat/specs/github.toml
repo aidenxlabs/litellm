@@ -1,5 +1,9 @@
 # GitHub Models (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/github (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL is the reference default, chat is appended without a /v1 segment.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://docs.github.com/en/rest/models/inference and
+# https://docs.github.com/en/github-models, which say "As of July 30, 2026, GitHub Models has been fully retired." No page
+# documents the output cap of models.inference.ai.azure.com. Conclusion: no public evidence (2026-12-11); output_cap_enforced
+# stays false (矩阵未核实), and the upstream itself is retired.
 schema_version = 1
 id = "github"
 display_name = "GitHub Models"

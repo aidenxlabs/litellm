@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::{created, no_content, ok, parsed, path_id, query_param, shape};
 
 pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: crate::session::PublicEdge) -> Router
@@ -63,6 +65,7 @@ impl From<ToolsetError> for AdminError {
                 "toolset_in_use",
                 "the toolset is still granted",
             ),
+            ToolsetError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             ToolsetError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -144,6 +147,7 @@ async fn read<Au: AdminAuthority, S: ToolsetFlows>(
 async fn create_toolset<Au: AdminAuthority, S: ToolsetFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
@@ -155,7 +159,13 @@ async fn create_toolset<Au: AdminAuthority, S: ToolsetFlows>(
         .transpose()?;
     let id = st
         .service
-        .create(&caller.actor, owner, body.name, tools_of(body.tools)?)
+        .create(
+            &caller.actor,
+            owner,
+            body.name,
+            tools_of(body.tools)?,
+            idem.0.as_deref(),
+        )
         .await?;
     Ok(created(&row_json(
         &st.service.get(&caller.actor, id).await?,

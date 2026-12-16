@@ -56,8 +56,16 @@ fn realtime_transcription_models_must_be_named_and_priced() {
         realtime_transcription_models: models.iter().map(|m| (*m).to_owned()).collect(),
         ..DeploymentParams::default()
     };
-    assert!(DeploymentParams::default().realtime_transcription_models.is_empty());
-    assert!(declaring(&["gpt-4o-transcribe", "whisper-1"]).validate().is_ok());
+    assert!(
+        DeploymentParams::default()
+            .realtime_transcription_models
+            .is_empty()
+    );
+    assert!(
+        declaring(&["gpt-4o-transcribe", "whisper-1"])
+            .validate()
+            .is_ok()
+    );
     for bad in ["", " ", " whisper-1", "whisper-1 "] {
         assert_eq!(
             declaring(&[bad]).validate(),

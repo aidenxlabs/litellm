@@ -294,12 +294,22 @@ where
         credential: CredentialId,
         ciphertext: &[u8],
     ) -> Option<TokenPayload> {
-        let plain = self
+        let plain = match self
             .sealer
             .open(team, &token_aad(user, credential), ciphertext)
             .await
-            .ok()?;
-        serde_json::from_slice(&plain).ok()
+        {
+            Ok(plain) => plain,
+            Err(error) => {
+                tracing::error!(%credential, %error, "a personal connection could not be opened");
+                return None;
+            }
+        };
+        serde_json::from_slice(&plain)
+            .inspect_err(|_| {
+                tracing::error!(%credential, "a personal connection does not decode");
+            })
+            .ok()
     }
 
     pub async fn start(
@@ -383,7 +393,7 @@ where
             .sealer
             .open(team, &handle_aad(user, credential.id, host), &sealed)
             .await
-            .map_err(|_| invalid())?;
+            .map_err(|e| litellm_ports::cause::transient("provider_connections", &e, invalid()))?;
         let payload: HandlePayload = serde_json::from_slice(&plain).map_err(|_| invalid())?;
         if payload.user != user.to_string()
             || payload.credential != credential.id.to_string()
@@ -607,8 +617,8 @@ where
                 &connection.ciphertext,
             )
             .await
-            .map_err(|_| {
-                tracing::error!(%credential, "a personal connection could not be opened");
+            .map_err(|error| {
+                tracing::error!(%credential, %error, "a personal connection could not be opened");
                 PersonalTokenError::Unavailable
             })?;
         let payload: TokenPayload = serde_json::from_slice(&plain).map_err(|_| {
@@ -681,7 +691,7 @@ where
                 return None;
             }
         };
-        let plain = self
+        let plain = match self
             .sealer
             .open(
                 connection.team,
@@ -689,7 +699,13 @@ where
                 &sealed,
             )
             .await
-            .ok()?;
+        {
+            Ok(plain) => plain,
+            Err(error) => {
+                tracing::error!(%credential, %error, "a cached personal token could not be opened");
+                return None;
+            }
+        };
         String::from_utf8(plain).ok().map(SecretValue::new)
     }
 
@@ -743,8 +759,8 @@ where
             .sealer
             .seal(connection.team, &token_aad(user, credential), &plain)
             .await
-            .map_err(|_| {
-                tracing::error!(%credential, "a rotated personal token could not be sealed");
+            .map_err(|error| {
+                tracing::error!(%credential, %error, "a rotated personal token could not be sealed");
                 PersonalTokenError::Unavailable
             })?;
         let stored = self

@@ -8,10 +8,11 @@ use litellm_domain::alerting::{AlertType, Level};
 use litellm_domain::billing::UsageOrigin;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::GuardrailStatus;
+use litellm_domain::ids::OrgId;
 use litellm_ports::telemetry::{
-    AttemptOutcome, DeliveryOutcome, DeploymentLabel, MEDIA_IMAGES_GENERATED, MEDIA_VIDEO_SECONDS,
-    PolicyResolutionOutcome, RequestLabels, ServiceMetrics, ShapeLabel, StatusClass,
-    SubCallOutcome, Suppressed,
+    AttemptOutcome, DeliveryOutcome, DeploymentLabel, MANAGED_BATCH, MANAGED_FILE,
+    MEDIA_IMAGES_GENERATED, MEDIA_VIDEO_SECONDS, PolicyResolutionOutcome, RequestLabels,
+    ServiceMetrics, ShapeLabel, StatusClass, SubCallOutcome, Suppressed,
 };
 use prometheus::{Counter, CounterVec, GaugeVec, HistogramOpts, HistogramVec, Opts, Registry};
 use rust_decimal::prelude::ToPrimitive;
@@ -33,8 +34,12 @@ const PER_TOKEN_BUCKETS: [f64; 11] = [
 const DEPENDENCY_BUCKETS: [f64; 12] = [
     0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5,
 ];
+/// Batch jobs run for minutes to hours: one minute to one day, as the legacy family.
+const BATCH_DURATION_BUCKETS: [f64; 12] = [
+    60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0, 14400.0, 28800.0, 43200.0, 86400.0,
+];
 
-fn counter(
+pub(crate) fn counter(
     registry: &Registry,
     name: &str,
     help: &str,
@@ -145,6 +150,47 @@ struct IntegrationFamilies {
     deferred: CounterVec,
 }
 
+/// The managed file and batch families (design §8.19.7, §8.18): by provider or by a closed
+/// result, never by user, key or file.
+pub(crate) struct ManagedFamilies {
+    files_created: CounterVec,
+    files_deleted: CounterVec,
+    batches_created: CounterVec,
+    pub(crate) batch_duration: HistogramVec,
+}
+
+impl ManagedFamilies {
+    fn new(registry: &Registry) -> Result<ManagedFamilies, prometheus::Error> {
+        Ok(ManagedFamilies {
+            files_created: counter(
+                registry,
+                "litellm_managed_file_created_total",
+                "Managed files created for clients, by provider.",
+                &["provider"],
+            )?,
+            files_deleted: counter(
+                registry,
+                "litellm_managed_file_deleted_total",
+                "Managed file deletions by result.",
+                &["result"],
+            )?,
+            batches_created: counter(
+                registry,
+                "litellm_managed_batch_created_total",
+                "Managed batches created for clients, by provider.",
+                &["provider"],
+            )?,
+            batch_duration: histogram(
+                registry,
+                "litellm_managed_batch_duration_seconds",
+                "Time from the creation of a managed batch to its settled end, by provider.",
+                &["provider"],
+                &BATCH_DURATION_BUCKETS,
+            )?,
+        })
+    }
+}
+
 pub(crate) struct ServiceFamilies {
     cooldowns: CounterVec,
     k8s_pods: GaugeVec,
@@ -153,9 +199,11 @@ pub(crate) struct ServiceFamilies {
     deployments: DeploymentFamilies,
     guardrails: GuardrailFamilies,
     integrations: IntegrationFamilies,
+    pub(crate) managed: ManagedFamilies,
     upstream_failures: CounterVec,
     zero_cost: CounterVec,
     ratelimit_rejections: CounterVec,
+    ratelimit_compensation_failures: CounterVec,
     dependency_latency: HistogramVec,
     overhead_with_guardrails: HistogramVec,
     images_generated: CounterVec,
@@ -244,6 +292,7 @@ impl ServiceFamilies {
                     &["integration"],
                 )?,
             },
+            managed: ManagedFamilies::new(registry)?,
             upstream_failures: counter(
                 registry,
                 "litellm_upstream_failures_total",
@@ -261,6 +310,12 @@ impl ServiceFamilies {
                 "litellm_ratelimit_rejections_total",
                 "Calls the rate limiter refused, by refusing scope kind and admission shape.",
                 &["scope_type", "shape"],
+            )?,
+            ratelimit_compensation_failures: counter(
+                registry,
+                "litellm_ratelimit_compensation_failures_total",
+                "Rate-limit reservations (compensate) and concurrency permits (release) admission could not give back.",
+                &["step"],
             )?,
             dependency_latency: histogram(
                 registry,
@@ -345,6 +400,16 @@ impl MetricsRegistry {
             [&d.deployment, &d.model_group, &d.provider]
         } else {
             [ORG_PRIVATE; 3]
+        }
+    }
+
+    /// The `provider` value of a series of an `org`-owned deployment: `org_private` unless the
+    /// organization is whitelisted (`None`: a global deployment).
+    pub(crate) fn provider_label<'a>(&self, org: Option<OrgId>, provider: &'a str) -> &'a str {
+        if self.listed_org(org) {
+            provider
+        } else {
+            ORG_PRIVATE
         }
     }
 
@@ -501,6 +566,13 @@ impl ServiceMetrics for MetricsRegistry {
             .inc();
     }
 
+    fn ratelimit_compensation_failed(&self, step: &'static str) {
+        self.service
+            .ratelimit_compensation_failures
+            .with_label_values(&[step])
+            .inc();
+    }
+
     fn dependency_latency(&self, dependency: &'static str, took: Duration) {
         self.service
             .dependency_latency
@@ -587,6 +659,25 @@ impl ServiceMetrics for MetricsRegistry {
         self.service
             .smart_routes
             .with_label_values(&[router_type, cause])
+            .inc();
+    }
+
+    fn managed_created(&self, kind: &'static str, org: Option<OrgId>, provider: &str) {
+        let family = match kind {
+            MANAGED_FILE => &self.service.managed.files_created,
+            MANAGED_BATCH => &self.service.managed.batches_created,
+            _ => return,
+        };
+        family
+            .with_label_values(&[self.provider_label(org, provider)])
+            .inc();
+    }
+
+    fn managed_file_deleted(&self, result: &'static str) {
+        self.service
+            .managed
+            .files_deleted
+            .with_label_values(&[result])
             .inc();
     }
 }

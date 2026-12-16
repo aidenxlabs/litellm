@@ -1547,6 +1547,11 @@ impl CostBoundProvider for OllamaAdapter {
     /// §7.3.8: input is the catalog context window, output `num_predict × n`, priced at the
     /// deployment's override price (a self-hosted model is free at the catalog's); images and
     /// reasoning cannot be bounded.
+    ///
+    /// Evidence re-read 2026-12-11: https://docs.ollama.com/api/chat `options.num_predict` "Maximum
+    /// number of tokens to generate"; https://docs.ollama.com/modelfile `num_predict` "Maximum
+    /// number of tokens to predict when generating text. (Default: -1, infinite generation)", hence
+    /// the injected default cap. Whether thinking counts toward it is not stated.
     fn bound(
         &self,
         d: &DeploymentView<'_>,

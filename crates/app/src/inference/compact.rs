@@ -73,6 +73,11 @@ async fn prepare_compact<A: ApiAuthentication + 'static>(
     group: ModelGroupId,
     mut req: CompactRequest,
 ) -> Result<Prepared<CompactRequest>, AppError> {
+    if req.extra.contains_key(OUTPUT_CAP) {
+        return Err(AppError::InvalidRequest {
+            reason: format!("the request field `{OUTPUT_CAP}` is not accepted by the deployment"),
+        });
+    }
     let declared = group_deployments(&svc.snapshot.load(), p, group)
         .iter()
         .any(|row| row.params.compact);
@@ -109,8 +114,12 @@ impl CallEndpoint for CompactEndpoint {
     const PROTOCOL: Protocol = Protocol::Responses;
     const DONE: Option<&'static [u8]> = None;
 
+    /// The gateway's own output-cap key is not the client's (a client that sends it is refused in
+    /// `prepare_compact`, before the gateway sets it); every other unknown key is (ruling 122).
     fn unknown_keys(req: &CompactRequest) -> Vec<String> {
-        super::extra_gate::compact_keys(req)
+        let mut keys = super::extra_gate::compact_keys(req);
+        keys.retain(|key| key != OUTPUT_CAP);
+        keys
     }
 
     fn top_extra(req: &mut CompactRequest) -> Option<&mut litellm_protocol::Extra> {

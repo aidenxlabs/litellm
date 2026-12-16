@@ -24,9 +24,11 @@ use litellm_app::sandbox::{
     TurnInput,
 };
 use litellm_domain::ids::{ApiKeyId, HarnessSessionId, OrgId, SandboxProfileId, TeamId};
+use litellm_domain::limits::LimitPolicy;
 use litellm_domain::sandbox::harness::{Harness, Permission};
 use litellm_domain::sandbox::harness_wire::{HarnessEventWire, StopReason};
 use litellm_domain::sandbox::session::HarnessSessionState;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -37,6 +39,7 @@ use super::inference::{Site, json_of, post_json, request};
 use super::send as send_from_peer;
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::chat;
+use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
 const CANARY: &str = "canary-harness-7c41";
@@ -366,6 +369,107 @@ async fn session_key_works_on_harness_v1_inference_routes_and_nowhere_else() {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(stub.called(), ["harnesses"]);
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn harness_v1_requests_are_admitted_and_billed_as_normal_inference() {
+    bounded(async {
+        let mut site = Site::open("http_harness_billed", Setup::default(), 100).await;
+        site.stub_group("alpha").await;
+        let session = site.rig.session_key("billed", true).await;
+        let key = sqlx::query_scalar!("SELECT id FROM api_keys WHERE kind = 'sandbox_session'")
+            .fetch_one(site.rig.pg())
+            .await
+            .unwrap();
+        let stub = Arc::new(Stub::default());
+        let app = app(&site, &stub, 1 << 20);
+        let body = chat("alpha");
+
+        let (status, _, bytes) = send(
+            &app,
+            post_json(
+                "/harness/v1/chat/completions",
+                Some(session.expose()),
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let (status, _, _) = send(
+            &app,
+            post_json("/v1/chat/completions", Some(site.key()), &body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let events: Vec<_> =
+            sqlx::query!("SELECT key_id, request_id, role, status, cost FROM spend_events")
+                .fetch_all(site.rig.pg())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.key_id, e.request_id, e.role, e.status, e.cost))
+                .collect();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let (harness, standard): (Vec<_>, Vec<_>) =
+            events.iter().partition(|event| event.0 == Some(key));
+        assert_eq!((harness.len(), standard.len()), (1, 1), "{events:?}");
+        assert_eq!(
+            (harness[0].2.as_str(), harness[0].3.as_str()),
+            ("primary", "settled")
+        );
+        assert!(harness[0].4 > Decimal::ZERO);
+        assert_eq!(
+            harness[0].4, standard[0].4,
+            "priced and settled like the same call on /v1"
+        );
+        let states = sqlx::query_scalar!(
+            "SELECT state FROM billing_operations WHERE request_id = $1",
+            harness[0].1
+        )
+        .fetch_all(site.rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(states, ["settled"]);
+
+        let exhausted = LimitPolicy {
+            budget: Some(monthly("0.000001")),
+            ..LimitPolicy::default()
+        };
+        sqlx::query!(
+            "UPDATE api_keys SET limit_policy = $2 WHERE id = $1",
+            key,
+            serde_json::to_value(&exhausted).unwrap()
+        )
+        .execute(site.rig.pg())
+        .await
+        .unwrap();
+        site.rig.publish().await;
+        let (status, _, bytes) = send(
+            &app,
+            post_json(
+                "/harness/v1/chat/completions",
+                Some(session.expose()),
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::PAYMENT_REQUIRED,
+            "the session key's hard budget is admitted against: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(json_of(&bytes)["error"]["code"], "budget_exceeded");
+        assert_eq!(site.rig.stub.calls.load(Ordering::SeqCst), 2);
         site.close().await;
     })
     .await;

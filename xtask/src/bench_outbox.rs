@@ -106,7 +106,7 @@ pub fn validate_rate(rate: u32) -> Result<u32, XtaskError> {
 }
 
 fn parse_duration(value: &str) -> Result<Duration, XtaskError> {
-    match humantime::parse_duration(value) {
+    match litellm_util::duration::parse_duration(value) {
         Ok(duration) if !duration.is_zero() => Ok(duration),
         Ok(_) => Err(bench_error("duration must be positive")),
         Err(err) => Err(bench_error(format!("invalid duration `{value}`: {err}"))),

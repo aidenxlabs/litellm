@@ -14,6 +14,7 @@ use litellm_ports::provider::UpstreamError;
 use litellm_ports::session_summary::{
     SessionKey, SessionOwner, SessionSummary, SessionSummaryStore,
 };
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
 use serde_json::json;
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -102,7 +103,12 @@ async fn a_completed_stream_is_counted_once_and_a_failed_call_not_at_all() {
             .await
             .unwrap_err();
         settled_operations(&rig, 2).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no session summary write for the failed call",
+            Duration::from_millis(200),
+            || std::future::ready(rig.sessions_store.writes.load(Ordering::SeqCst) == 1),
+        )
+        .await;
         let missed = rig
             .sessions_store
             .get(&key_of(&rig, "sess-f"))
@@ -155,7 +161,12 @@ async fn calls_without_a_usable_session_id_write_nothing() {
                 .is_err()
         );
         settled_operations(&rig, 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no session summary write without a usable session id",
+            Duration::from_millis(200),
+            || std::future::ready(rig.sessions_store.writes.load(Ordering::SeqCst) == 0),
+        )
+        .await;
         assert_eq!(rig.sessions_store.writes.load(Ordering::SeqCst), 0);
         rig.close().await;
     })
@@ -221,7 +232,12 @@ async fn a_stream_the_client_left_writes_no_summary() {
         cancel.cancel();
         assert_eq!(frame(&mut body).await, None);
         settled_operations(&rig, 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no session summary write for a stream the client left",
+            Duration::from_millis(200),
+            || std::future::ready(rig.sessions_store.writes.load(Ordering::SeqCst) == 0),
+        )
+        .await;
         let missed = rig
             .sessions_store
             .get(&key_of(&rig, "sess-left"))

@@ -129,7 +129,7 @@ async fn admit_statement_counts_match_adr_007() {
         let op = &admitted.ops[0];
         let dispatched = l
             .repo
-            .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+            .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap();
         l.repo
@@ -319,7 +319,7 @@ async fn dispatch_then_settle_authoritative() {
         batch.attribution.membership = Some(membership);
         let admitted = l.repo.admit(batch).await.unwrap();
         let op = &admitted.ops[0];
-        let dispatched = l.repo.dispatch(&[op.id], owner).await.unwrap();
+        let dispatched = l.repo.dispatch(&[op.id], owner, &[]).await.unwrap();
         assert_eq!(
             dispatched.lease,
             Lease {
@@ -451,7 +451,7 @@ async fn duplicate_settle_is_existing() {
         let op = &admitted.ops[0];
         let lease = l
             .repo
-            .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+            .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -509,7 +509,7 @@ async fn stale_generation_is_rejected() {
             .unwrap();
         let op = &admitted.ops[0];
         let owner = InstanceId::new(Ulid::new());
-        l.repo.dispatch(&[op.id], owner).await.unwrap();
+        l.repo.dispatch(&[op.id], owner, &[]).await.unwrap();
         let err = l
             .repo
             .settle(SettlementBatch {
@@ -575,7 +575,7 @@ async fn resource_budgets_reserve_and_settle_only_their_own_operations() {
         let ids = [admitted.ops[0].id, admitted.ops[1].id];
         let lease = l
             .repo
-            .dispatch(&ids, InstanceId::new(Ulid::new()))
+            .dispatch(&ids, InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -668,7 +668,7 @@ async fn a_server_budget_counts_the_calls_of_its_server_and_no_other_operation()
         let ids = [admitted.ops[1].id];
         let lease = l
             .repo
-            .dispatch(&ids, InstanceId::new(Ulid::new()))
+            .dispatch(&ids, InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -762,7 +762,7 @@ async fn settlement_amount_must_match_basis_and_price_version() {
         let op = admitted.ops[0].id;
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;

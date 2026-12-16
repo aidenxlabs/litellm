@@ -139,3 +139,23 @@ fn crashed_instance_members_expire_by_ttl() {
         Ok(())
     );
 }
+
+#[test]
+fn a_member_queued_again_keeps_its_place_and_an_expired_queue_is_empty() {
+    let mut queue = QueueModel::default();
+    let limits = limits(1, 1);
+    assert!(queue.is_empty(NOW_MS));
+    assert_eq!(
+        queue.enqueue("a", "p1", score(3, 1), NOW_MS, &limits),
+        Ok(())
+    );
+    // The group is full, yet the member already queued is accepted again.
+    assert_eq!(
+        queue.enqueue("a", "p1", score(0, 9), NOW_MS, &limits),
+        Ok(())
+    );
+    assert_eq!(queue.len(NOW_MS), 1);
+    assert_eq!(queue.rank("a", NOW_MS), Some(0));
+    assert!(!queue.is_empty(NOW_MS));
+    assert!(queue.is_empty(NOW_MS + 60_000));
+}

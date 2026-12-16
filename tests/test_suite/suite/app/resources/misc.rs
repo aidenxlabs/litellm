@@ -519,25 +519,40 @@ impl ContainersProvider for Misc {
         container: &'a ProviderResourceRef,
         call: litellm_ports::provider::Call<'a, Upload<containers::CreateFileRequest>>,
     ) -> ProviderFuture<'a, Created<containers::ContainerFile>> {
-        self.note(
-            "create_container_file",
-            call.deployment,
-            json!({"container": container.expose(),
-                   "fields": serde_json::to_value(&call.request.fields).unwrap(),
-                   "parts": call.request.files.len()}),
-        );
-        let id = self.next_id("cfile");
-        ready(Ok(Created {
-            reference: ProviderResourceRef::new(id.clone()),
-            view: containers::ContainerFile {
-                id,
-                object: Some("container.file".to_owned()),
-                container_id: Some(container.expose().to_owned()),
-                bytes: None,
-                path: None,
-                extra: BTreeMap::new(),
-            },
-        }))
+        let deployment = call.deployment;
+        let fields = serde_json::to_value(&call.request.fields).unwrap();
+        let files = call.request.files;
+        Box::pin(async move {
+            // The upload is read to its end as an upstream does; a body that fails fails the call.
+            let parts = files.len();
+            let mut names = Vec::new();
+            let mut bytes = 0_usize;
+            for mut part in files {
+                names.push(json!({"field": part.field, "filename": part.filename,
+                                  "content_type": part.content_type}));
+                while let Some(chunk) = part.body.next().await {
+                    bytes += chunk.map_err(|_| refused())?.len();
+                }
+            }
+            self.note(
+                "create_container_file",
+                deployment,
+                json!({"container": container.expose(), "fields": fields, "parts": parts,
+                       "files": names, "bytes": bytes}),
+            );
+            let id = self.next_id("cfile");
+            Ok(Created {
+                reference: ProviderResourceRef::new(id.clone()),
+                view: containers::ContainerFile {
+                    id,
+                    object: Some("container.file".to_owned()),
+                    container_id: Some(container.expose().to_owned()),
+                    bytes: None,
+                    path: None,
+                    extra: BTreeMap::new(),
+                },
+            })
+        })
     }
 
     fn get_file_on<'a>(
@@ -2365,6 +2380,42 @@ async fn a_container_that_was_not_created_is_settled_as_zero_and_never_active() 
     .await;
 }
 
+/// User ruling 245: a container create that failed with a 5xx before any answer settles on the
+/// one session it was admitted for, never left uncertain with its reservation held.
+#[tokio::test]
+async fn a_container_whose_upstream_failed_before_answering_settles_on_its_admitted_session() {
+    bounded(async {
+        let env = env("misc_container_unanswered").await;
+        let owner = env.owner().await;
+        locked(&env.stub.script).fail_create = Some(leaky());
+        let error = env
+            .misc
+            .create_container(&owner, MODEL, container_body())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Upstream(_)), "{error:?}");
+        let settled = locked(&env.rig.settled).clone();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert!(
+            matches!(
+                settled[0].event,
+                BillingEvent::Settle {
+                    basis: SettlementBasis::PartialEvidence
+                }
+            ),
+            "{:?}",
+            settled[0].event
+        );
+        assert_eq!(
+            settled[0].evidence.as_ref().unwrap()["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert_eq!(env.rig.stack.in_state("uncertain").await, 0);
+        env.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn container_files_follow_parent_binding() {
     bounded(async {
@@ -3012,3 +3063,211 @@ async fn gemini_agent_of_another_team_is_404_like_a_missing_one_and_never_reache
     })
     .await;
 }
+
+/// The multipart reader of `POST /v1/containers/{id}/files` ([协调方按推荐裁定 2026-12-07：ruling
+/// 174]) over the real parser, with `file_bytes` as the container files route limit when given.
+fn container_uploads(
+    file_bytes: Option<u64>,
+) -> litellm_app::resources::misc::ContainerFileUploads {
+    use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
+    let mut limits = litellm_app::uploads::BodyLimits::default();
+    if let Some(bytes) = file_bytes {
+        let team_admin = Subject {
+            caller: Caller::Session {
+                user: litellm_domain::ids::UserId::new(Ulid::new()),
+            },
+            grants: vec![RoleGrant {
+                role: Role::TeamAdmin,
+                scope: RoleScope::Team(litellm_domain::ids::TeamId::new(Ulid::new())),
+            }],
+        };
+        limits
+            .set_route(
+                &team_admin,
+                litellm_app::uploads::UploadRoute::ContainerFiles,
+                bytes,
+            )
+            .unwrap();
+    }
+    litellm_app::resources::misc::ContainerFileUploads::new(
+        Arc::new(litellm_infra_http::multipart::MultipartUploadParser),
+        limits,
+    )
+}
+
+/// One part of a test form: its name, the file name of a file part, and its bytes.
+type FormPart<'a> = (&'a str, Option<&'a str>, &'a [u8]);
+
+fn form(parts: &[FormPart<'_>]) -> (http::HeaderMap, litellm_app::uploads::BodyStream) {
+    let mut body = Vec::new();
+    for (name, filename, data) in parts {
+        body.extend_from_slice(b"--b\r\n");
+        let head = match filename {
+            Some(file) => format!(
+                "Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: text/csv\r\n\r\n"
+            ),
+            None => format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"),
+        };
+        body.extend_from_slice(head.as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("multipart/form-data; boundary=b"),
+    );
+    let stream: litellm_app::uploads::BodyStream =
+        futures_util::stream::once(async move { Ok(Bytes::from(body)) }).boxed();
+    (headers, stream)
+}
+
+fn container_file_creates(env: &Env) -> Vec<Seen> {
+    env.stub
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.op == "create_container_file")
+        .collect()
+}
+
+#[tokio::test]
+async fn a_multipart_container_file_is_streamed_whole_to_the_containers_deployment() {
+    bounded(async {
+        let env = env("misc_container_file_multipart").await;
+        let owner = env.owner().await;
+        let container = env.container(&owner).await;
+        let data = b"name,score\nada,1\n";
+        let (headers, body) = form(&[("file", Some("scores.csv"), data.as_slice())]);
+        let created = container_uploads(None)
+            .upload(&env.misc, &owner, &container, &headers, body)
+            .await
+            .unwrap()
+            .body;
+        let sent = container_file_creates(&env);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].deployment, env.deployment);
+        assert_eq!(
+            sent[0].body["container"],
+            env.provider_ref_of(&container, env.deployment)
+                .await
+                .as_str()
+        );
+        assert_eq!(sent[0].body["parts"], 1);
+        assert_eq!(sent[0].body["bytes"], data.len());
+        assert_eq!(sent[0].body["files"][0]["field"], "file");
+        assert_eq!(sent[0].body["files"][0]["filename"], "scores.csv");
+        assert_eq!(sent[0].body["files"][0]["content_type"], "text/csv");
+        assert_eq!(sent[0].body["fields"]["file_id"], Value::Null);
+        let id = created["id"].as_str().unwrap();
+        let shown = env
+            .misc
+            .get_container_file(&owner, &container, id)
+            .await
+            .unwrap()
+            .body;
+        assert_eq!(shown["container_id"], container.as_str(), "{shown}");
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_multipart_container_file_over_the_route_limit_is_refused_and_leaves_no_file() {
+    bounded(async {
+        let env = env("misc_container_file_oversize").await;
+        let owner = env.owner().await;
+        let container = env.container(&owner).await;
+        let data = b"name,score\nada,1\nbob,2\ncyd,3\n";
+        let (headers, body) = form(&[("file", Some("scores.csv"), data.as_slice())]);
+        let error = container_uploads(Some(16))
+            .upload(&env.misc, &owner, &container, &headers, body)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::PayloadTooLarge { limit_bytes: 16 }),
+            "refused at the limit, never cut: {error:?}"
+        );
+        assert!(container_file_creates(&env).is_empty());
+        let listed = env
+            .misc
+            .list_container_files(
+                &owner,
+                &container,
+                &ListQuery {
+                    after: None,
+                    limit: None,
+                },
+            )
+            .await
+            .unwrap()
+            .body;
+        assert_eq!(listed["data"], json!([]), "{listed}");
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_multipart_container_file_with_a_text_part_a_second_file_or_no_file_is_refused() {
+    bounded(async {
+        let env = env("misc_container_file_parts").await;
+        let owner = env.owner().await;
+        let container = env.container(&owner).await;
+        let csv = b"a,b\n1,2\n".as_slice();
+        let cases: [(&[FormPart<'_>], &str); 4] = [
+            (
+                &[
+                    ("purpose", None, b"user_data".as_slice()),
+                    ("file", Some("a.csv"), csv),
+                ],
+                "the upload has a part that is not accepted here",
+            ),
+            (
+                &[("file", Some("a.csv"), csv), ("file", Some("b.csv"), csv)],
+                "the upload has too many parts",
+            ),
+            (
+                &[("image", Some("a.csv"), csv)],
+                "the upload has a part that is not accepted here",
+            ),
+            (&[], "the file part is missing"),
+        ];
+        for (parts, reason) in cases {
+            let (headers, body) = form(parts);
+            let error = container_uploads(None)
+                .upload(&env.misc, &owner, &container, &headers, body)
+                .await
+                .unwrap_err();
+            assert_eq!(invalid_reason(&error), reason, "{parts:?}");
+        }
+        let (headers, body) = form(&[("file", Some("a.png"), csv)]);
+        let error = container_uploads(None)
+            .upload(&env.misc, &owner, &container, &headers, body)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::UnsupportedMediaType), "{error:?}");
+        let listed = env
+            .misc
+            .list_container_files(
+                &owner,
+                &container,
+                &ListQuery {
+                    after: None,
+                    limit: None,
+                },
+            )
+            .await
+            .unwrap()
+            .body;
+        assert_eq!(
+            listed["data"],
+            json!([]),
+            "a second file deletes the file its first part created: {listed}"
+        );
+        env.close().await;
+    })
+    .await;
+}
+
+mod misc_edges;

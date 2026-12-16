@@ -330,6 +330,7 @@ impl Plan {
                 cap: *cap,
                 window: String::new(),
                 mode: Collect::Whole,
+                dirty: false,
             }),
             Plan::Full { checker, cap } => Stage::Full(Full {
                 checker: checker.clone(),
@@ -554,12 +555,15 @@ enum Collect {
 }
 
 /// Sends everything and checks the whole text once, when the message ends. It can flag the
-/// result or end the stream with an error, never take back what was sent.
+/// result or end the stream with an error, never take back what was sent. An end that brings no
+/// text since the last check (the upstream ending after the finish chunk, another lane finishing)
+/// checks nothing again.
 pub(super) struct EndOnly {
     checker: Checker,
     cap: usize,
     window: String,
     mode: Collect,
+    dirty: bool,
 }
 
 impl EndOnly {
@@ -570,7 +574,9 @@ impl EndOnly {
         results: &mut Results,
     ) -> Result<String, AbortCause> {
         self.collect(delta)?;
-        if edge == Some(Edge::End) && !self.window.is_empty() {
+        self.dirty |= !delta.is_empty();
+        if edge == Some(Edge::End) && self.dirty && !self.window.is_empty() {
+            self.dirty = false;
             let mut checked = self.checker.check_text(&self.window, None).await;
             if matches!(checked.verdict, Ok(Some(_))) {
                 for result in &mut checked.results {

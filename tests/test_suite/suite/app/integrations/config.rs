@@ -297,6 +297,30 @@ fn unknown_fields_and_missing_endpoints_are_refused() {
     );
 }
 
+/// [协调方按推荐裁定 2026-12-08：ruling 214] (audit G5): a numeric field outside the range its
+/// manifest schema gives is refused at the admin write naming the field, never clamped.
+#[test]
+fn numeric_fields_out_of_range_are_refused_at_the_admin_write() {
+    let v = validator(&[]);
+    let scope = IntegrationScope::Org(org_id());
+    let cases = [
+        ("s3_v2", json!({"put_concurrency": 201}), "put_concurrency"),
+        ("langsmith", json!({"sampling_rate": 1.5}), "sampling_rate"),
+        ("focus", json!({"backfill_days": 32}), "backfill_days"),
+    ];
+    for (id, config, path) in cases {
+        let kind = IntegrationKind::resolve(id).unwrap();
+        assert_eq!(
+            v.validate_integration(ConfigActor::PlatformAdmin, &scope, kind, &config, None)
+                .map(|_| ()),
+            Err(IntegrationConfigError::InvalidField {
+                path: path.to_owned()
+            }),
+            "{id}: {config}"
+        );
+    }
+}
+
 #[test]
 fn endpoints_are_checked_like_a_delivery() {
     let hosts: &[(IntegrationKind, &[&str])] = &[(

@@ -902,6 +902,67 @@ fn non_image_attachments_are_listed_for_the_runner_not_dropped() {
     );
 }
 
+fn inline_bytes(protocol: Protocol, body: &Value) -> Vec<(String, Option<(String, String)>)> {
+    request(protocol, body)
+        .unscannable
+        .iter()
+        .map(|a| {
+            let content = a
+                .content
+                .as_ref()
+                .map(|file| (file.media_type().to_owned(), file.base64().to_owned()));
+            (a.path.as_str().to_owned(), content)
+        })
+        .collect()
+}
+
+#[test]
+fn inline_files_carry_their_bytes_and_files_by_id_or_url_carry_none() {
+    let pdf = Some(("application/pdf".to_owned(), "JVBERi0x".to_owned()));
+    let chat = json!({"messages": [{"role": "user", "content": [
+        {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0x", "filename": "a.pdf"}},
+        {"type": "file", "file": {"file_id": "file-1"}},
+        {"type": "file", "file": {"file_data": "data:application/pdf,not-base64"}},
+        {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}}
+    ]}]});
+    assert_eq!(
+        inline_bytes(Protocol::Chat, &chat),
+        vec![
+            ("/messages/0/content/0".to_owned(), pdf.clone()),
+            ("/messages/0/content/1".to_owned(), None),
+            ("/messages/0/content/2".to_owned(), None),
+            ("/messages/0/content/3".to_owned(), None),
+        ]
+    );
+    let responses = json!({"input": [{"type": "message", "role": "user", "content": [
+        {"type": "input_file", "file_data": "data:application/pdf;base64,JVBERi0x"},
+        {"type": "input_file", "file_url": "https://example.test/a.pdf"}
+    ]}]});
+    assert_eq!(
+        inline_bytes(Protocol::Responses, &responses),
+        vec![
+            ("/input/0/content/0".to_owned(), pdf.clone()),
+            ("/input/0/content/1".to_owned(), None),
+        ]
+    );
+    let messages = json!({"messages": [{"role": "user", "content": [
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0x"}},
+        {"type": "document", "source": {"type": "url", "url": "https://example.test/a.pdf"}}
+    ]}]});
+    assert_eq!(
+        inline_bytes(Protocol::Messages, &messages),
+        vec![
+            ("/messages/0/content/0".to_owned(), pdf),
+            ("/messages/0/content/1".to_owned(), None),
+        ]
+    );
+    let debug = format!("{:?}", request(Protocol::Chat, &chat).unscannable);
+    assert!(
+        !debug.contains("JVBERi0x"),
+        "the bytes reach no log: {debug}"
+    );
+}
+
 #[test]
 fn attachments_outside_the_scan_scope_are_not_listed() {
     let body = json!({"messages": [

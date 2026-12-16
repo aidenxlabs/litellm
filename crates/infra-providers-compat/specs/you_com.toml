@@ -1,4 +1,5 @@
 # You.com search (plan P5 Task 41 and 42). Evidence: https://you.com/docs/api-reference/search/v1-search (read 2026-11-21, doc, not recorded, through a summary). Only the request and response fields the page shows are declared, the mapper refuses any other field before it is sent. One query is one flat billed unit, so no field that raises the vendor's own price per call is passed (the cheapest tier is fixed, deeper options are not declared and the result count is capped) and there is no chat protocol. A status that proves the request did not run is not documented, so nothing settles at zero on a status alone.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): no generative protocol, so the output-cap cells do not apply. https://you.com/pricing: "One request to an endpoint is one billable call, whatever it returns." (no status is free); https://you.com/docs/search/overview: "Each call is billed once, for up to 100 results."
 schema_version = 1
 id = "you_com"
 display_name = "You.com"

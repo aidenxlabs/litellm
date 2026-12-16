@@ -97,6 +97,7 @@ fn api_key(scopes: &[KeyScope], owner: Option<UserId>, grants: Vec<RoleGrant>) -
             key: ApiKeyId::new(u(7)),
             owner_user: owner,
             scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
+            jwt_subject: None,
         },
         grants,
     }
@@ -1335,7 +1336,10 @@ fn every_user_lists_and_revokes_its_own_oauth_grants_and_only_a_platform_admin_a
         owner_user: Some(user(OTHER)),
         ..Target::default()
     };
-    for a in [Action::Read(R::OauthClients), Action::Write(R::OauthClients)] {
+    for a in [
+        Action::Read(R::OauthClients),
+        Action::Write(R::OauthClients),
+    ] {
         assert_eq!(authorize(&session(vec![]), &a, &mine), ALLOW, "{a:?}");
         assert_eq!(
             authorize(&session(vec![]), &a, &theirs),

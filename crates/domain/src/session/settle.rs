@@ -72,6 +72,10 @@ pub enum Finding {
     /// Nothing was observed, but the upstream was not closed by the gateway, so it may have
     /// billed after the last event.
     UpstreamNotClosedByGateway,
+    /// The upstream ended the session with nothing observed in the window (user ruling 254): it
+    /// failed before any answer of the window, which settles on what the gateway measured of it
+    /// (the input audio it forwarded), never left uncertain.
+    UpstreamEndedBeforeAnswer,
     CrashedHolder,
 }
 
@@ -96,7 +100,9 @@ fn evidence(ending: Ending, finding: Finding, limit: Option<LimitHit>) -> Eviden
 /// when the window saw no billing event and the gateway closed the upstream itself; a crash, a
 /// response without usage and every unproven disconnect keep the reservation (`Unknown`), except
 /// a transcription-only window that ends from the gateway side, which is estimated on its
-/// wall-clock seconds ([`Finding::WallClockSeconds`]).
+/// wall-clock seconds ([`Finding::WallClockSeconds`]), and a window the upstream ended before any
+/// billing event, which is partial on what was measured of it
+/// ([`Finding::UpstreamEndedBeforeAnswer`], user ruling 254).
 pub fn disposition(situation: &Situation) -> (SettlementBasis, Evidence) {
     match *situation {
         Situation::ResponseDone {
@@ -167,6 +173,11 @@ fn by_facts(
         (SettlementBasis::Unknown, Finding::BillingEventWithoutUsage)
     } else if gateway_closes && facts.upstream_closed_by_gateway {
         (SettlementBasis::ProvenZero, Finding::NoBillingEvent)
+    } else if !gateway_closes {
+        (
+            SettlementBasis::PartialEvidence,
+            Finding::UpstreamEndedBeforeAnswer,
+        )
     } else {
         (
             SettlementBasis::Unknown,

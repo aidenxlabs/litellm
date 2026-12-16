@@ -22,7 +22,7 @@ use ulid::Ulid;
 use super::background::{append, queued};
 use super::{World, envelope, items, message, row, seed, world};
 use crate::app::inference::rig::Scripted;
-use crate::support::bounded;
+use crate::support::{RecordedLoops, bounded};
 
 fn op_of(response: Option<ResponseId>) -> ExpiredOp {
     ExpiredOp {
@@ -396,6 +396,7 @@ async fn executor_loss_through_a_real_expired_ledger_operation() {
                 paused: false,
             },
             Arc::from(vec![Arc::new(hook(&w)) as Arc<dyn ExpiredOpHook>]),
+            Arc::new(RecordedLoops::default()),
             stop.clone(),
         ));
         let ended = super::background::until_status(&w, &id, ResponseState::Failed).await;

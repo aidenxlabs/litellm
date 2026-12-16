@@ -14,6 +14,8 @@ CREATE TABLE organizations (
   logging_policy jsonb,   -- P8：NULL = 不覆盖上层的日志策略（§8.19.8）
   public_skills_index boolean NOT NULL DEFAULT false, skill_search_embedding_model text,   -- P9（§8.23.4、§8.23.7）
   search_tool_deny_by_default boolean NOT NULL DEFAULT false,   -- P9 Task 32：true = key、project、team、user 每层都必须显式列出 search tool（§8.23.9）
+  agent_access_default_deny boolean NOT NULL DEFAULT false,   -- ruling 152：true = key 与 team 都未限定 agent（allowed_agents 均为 NULL）时一个 agent 也不可达（§8.23.7，旧 agent_access_default_deny）
+  vector_store_deny_by_default boolean NOT NULL DEFAULT false,   -- ruling 157：true = key、team、user 的 allowed_vector_stores 都为 NULL 时一个 vector store 也不可达（§8.18.7.4，旧 vector_store_deny_by_default）
   request_log_retention_days integer CHECK (request_log_retention_days >= 0),   -- P9：NULL 取平台默认，0 为不保留
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz
@@ -35,6 +37,8 @@ CREATE TABLE teams (
   allowed_models text[] NOT NULL DEFAULT '{}', model_aliases jsonb NOT NULL DEFAULT '{}', blocked boolean NOT NULL DEFAULT false,
   allowed_tags text[] NOT NULL DEFAULT '{}', default_tags text[] NOT NULL DEFAULT '{}',
   end_user_sources text[] NOT NULL DEFAULT '{header,body_user}', priority_class text, is_system boolean NOT NULL DEFAULT false,
+  end_user_required boolean NOT NULL DEFAULT false,   -- ruling 152：true = 推理请求必须经 end_user_sources 之一带出 end user，否则准入前 400 end_user_required（旧 enforce_user_param）
+  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 152：推理请求体必须带的参数（`name` 或 `name.field`），缺一个即 400；写入受许可特性 enforced_params 门控（旧 enforced_params）
   ptu_share numeric CHECK (ptu_share > 0 AND ptu_share <= 1),
   joinable boolean NOT NULL DEFAULT false,   -- P10：true = 成员可自助加入（设计 §8.11.2 `?joinable=true`、`join`）
   store_policy jsonb,   -- P4：NULL 等于 honor 加 30 天（§8.15）
@@ -45,7 +49,9 @@ CREATE TABLE teams (
   policies text[] NOT NULL DEFAULT '{}', allowed_prompts text[] NOT NULL DEFAULT '{}', allowed_plugins text[] NOT NULL DEFAULT '{}',   -- P9：allowed_prompts 空 = 不得引用任何 prompt（fail closed），allowed_plugins 空 = 不受限
   allowed_search_tools text[] NOT NULL DEFAULT '{}', allowed_harnesses text[] NOT NULL DEFAULT '{}',
   allowed_agents uuid[],   -- P9 Task 30：NULL = 不限制，空数组 = 一个也不可达；与 key 的 allowed_agents 取交集（§8.23.7）
+  allowed_vector_stores text[],   -- ruling 157：vector store 网关 id；NULL = 不限制，空数组 = 一个也不可达；与 key、user 的列取交集（§8.18.7.4）
   body_retention_days integer CHECK (body_retention_days >= 0),   -- P9：NULL 取平台默认，0 为不保留
+  member_key_max_duration bigint CHECK (member_key_max_duration > 0),   -- ruling 262：成员 key 最长有效期（秒）；NULL = 无 team 上限；与 [keys] max_duration 取较小值，签发/轮换/领取超出即拒绝（旧 team_member_key_duration，许可特性 key_duration_policy）
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz,
   UNIQUE (id, org_id) -- 复合外键目标（PF10）：账本行的 team 必须属于其 org
@@ -63,6 +69,7 @@ CREATE TABLE users (
   display_name text CHECK (display_name IS NULL OR char_length(display_name) BETWEEN 1 AND 128),   -- P6 Task 24；SSO webhook 返回的显示名
   policies text[] NOT NULL DEFAULT '{}', allowed_prompts text[] NOT NULL DEFAULT '{}', allowed_plugins text[] NOT NULL DEFAULT '{}',   -- P9：allowed_prompts 空 = 不得引用任何 prompt（fail closed），allowed_plugins 空 = 不受限
   allowed_search_tools text[] NOT NULL DEFAULT '{}', allowed_harnesses text[] NOT NULL DEFAULT '{}',
+  allowed_vector_stores text[],   -- ruling 157：vector store 网关 id；NULL = 不限制，空数组 = 一个也不可达；与 key、team 的列取交集（§8.18.7.4），只由平台写入
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz,
   CHECK (platform_role_granted_by_provider_id IS NULL OR platform_role IS NOT NULL)
@@ -138,7 +145,8 @@ CREATE TABLE api_keys (
   owner_user_id uuid REFERENCES users (id), owner_service_account_id uuid REFERENCES service_accounts (id), project_id uuid,
   name text, key_hash bytea UNIQUE CHECK (octet_length(key_hash) = 32), key_prefix text CHECK (key_prefix ~ '^[0-9A-Za-z]{8}$'), issued_at timestamptz,
   scopes text[] NOT NULL DEFAULT '{inference}', allowed_models text[] NOT NULL DEFAULT '{}', allowed_tags text[] NOT NULL DEFAULT '{}',
-  default_tags text[] NOT NULL DEFAULT '{}', end_user_sources text[], limit_policy jsonb, priority_class text, bound_role text,
+  default_tags text[] NOT NULL DEFAULT '{}', end_user_sources text[], limit_policy jsonb, priority_class text,
+  bound_role text CHECK (bound_role IN ('team_admin','project_admin','member','viewer')),   -- service account 角色集（service_accounts.role；ruling 144）
   limit_template_id uuid REFERENCES limit_policy_templates (id),   -- P10：只在谱系根行；与 limit_policy 互斥
   kind text NOT NULL DEFAULT 'standard' CHECK (kind IN ('standard','sandbox_session','oauth_session')),
   origin text NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','cli_login','jwt_mapping','playground')),
@@ -157,7 +165,10 @@ CREATE TABLE api_keys (
   policies text[] NOT NULL DEFAULT '{}', allowed_prompts text[] NOT NULL DEFAULT '{}', allowed_plugins text[] NOT NULL DEFAULT '{}',   -- P9：allowed_prompts 空 = 不得引用任何 prompt（fail closed），allowed_plugins 空 = 不受限
   allowed_search_tools text[] NOT NULL DEFAULT '{}', allowed_harnesses text[] NOT NULL DEFAULT '{}',
   agent_id uuid,   -- P9：agent key（actor agent，§8.23.7）；外键在 agents 之后补加
+  oauth_grant_id uuid,   -- ruling 262：oauth_session key 所属的授权族（族首行 id，§8.10.12），随该族撤销；外键在 oauth_grants 之后补加
   allowed_agents uuid[],   -- P9 Task 30：NULL = 不限制，空数组 = 一个也不可达；与 team 的 allowed_agents 取交集（§8.23.7）
+  allowed_vector_stores text[],   -- ruling 157：vector store 网关 id；NULL = 不限制，空数组 = 一个也不可达；与 team、user 的列取交集（§8.18.7.4），轮换时复制
+  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 157 后续（旧 key metadata enforced_params）：推理请求体必须带的参数（`name` 或 `name.field`），与 team 的 enforced_params 取并集，缺一个即 400；非空写入受许可特性 enforced_params 门控；轮换时复制
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
   CHECK ((state = 'blocked') = (cardinality(block_reasons) > 0)),
@@ -165,6 +176,7 @@ CREATE TABLE api_keys (
   -- 轮换谱系不跨租户：前任必须属于同一 team 与 org。同一归属（owner）由 Task 16 用例层保证：
   -- 两个 owner 列均可空（二选一），MATCH SIMPLE 复合外键遇 NULL 不检查，无法在 DDL 中约束
   UNIQUE (id, team_id, org_id),
+  UNIQUE (id, team_id),   -- 复合外键目标：responses、managed_resources、oauth_grants 的 key 必属行上的 team（ruling 144）
   FOREIGN KEY (predecessor_key_id, team_id, org_id) REFERENCES api_keys (id, team_id, org_id),
   FOREIGN KEY (lineage_root_id, team_id, org_id) REFERENCES api_keys (id, team_id, org_id),
   CHECK ((predecessor_key_id IS NULL) = (lineage_root_id = id)),
@@ -177,7 +189,8 @@ CREATE TABLE api_keys (
   CHECK (issued_at IS NOT NULL OR state IN ('pending_claim','expired','revoked')),
   CHECK (state <> 'pending_claim' OR (predecessor_key_id IS NOT NULL AND claim_expires_at IS NOT NULL AND issued_at IS NULL)),
   CHECK (state <> 'rotating' OR grace_until IS NOT NULL),
-  CHECK ((owner_service_account_id IS NULL) = (bound_role IS NULL))
+  CHECK ((owner_service_account_id IS NULL) = (bound_role IS NULL)),
+  CHECK ((kind = 'oauth_session') = (oauth_grant_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX api_keys_one_pending_per_predecessor ON api_keys (predecessor_key_id) WHERE state = 'pending_claim';
 CREATE INDEX api_keys_team ON api_keys (team_id) WHERE deleted_at IS NULL;
@@ -186,13 +199,44 @@ CREATE INDEX api_keys_lineage ON api_keys (lineage_root_id);
 CREATE INDEX api_keys_expiry_due ON api_keys (expires_at) WHERE state IN ('active','blocked') AND deleted_at IS NULL;
 CREATE INDEX api_keys_grace_due ON api_keys (grace_until) WHERE state = 'rotating' AND deleted_at IS NULL;
 CREATE INDEX api_keys_claim_due ON api_keys (claim_expires_at) WHERE state = 'pending_claim' AND deleted_at IS NULL;
+-- 认证主体查找的唯一 SQL（E-T21-4 single query；协调方按推荐裁定 2026-12-08：ruling 216）：按 hash 与按 id 的两个查找都读此视图，
+-- 只差 WHERE；列名与类型即 infra-postgres auth `key_record!` 的投影。软删除的 key 不在视图中。
+CREATE VIEW principal_keys AS
+  SELECT k.id, k.lineage_root_id, k.org_id, k.team_id, k.project_id, k.key_hash, k.state,
+         k.block_reasons, k.scopes, k.allowed_models, k.allowed_prompts, k.allowed_search_tools, k.policies,
+         k.name AS key_name, k.agent_id, k.allowed_tags, k.default_tags,
+         k.end_user_sources, k.priority_class, COALESCE(r.limit_policy, rt.policy) AS limit_policy, r.limit_version,
+         r.logging_policy, k.disable_global_guardrails,
+         k.bound_role, k.owner_user_id, k.owner_service_account_id,
+         k.allowed_cidrs::text[] AS allowed_cidrs, k.allowed_routes, k.allowed_cache_controls, k.enforced_params,
+         (k.kind = 'sandbox_session') AS session_key,
+         (extract(epoch from k.expires_at) * 1000000)::bigint AS expires_us,
+         (extract(epoch from k.grace_until) * 1000000)::bigint AS grace_us,
+         (o.deleted_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL) AS scope_live,
+         t.blocked AS team_blocked,
+         u.status AS user_status, u.platform_role AS user_role, u.policies AS user_policies,
+         u.allowed_search_tools AS user_allowed_search_tools,
+         sa.status AS sa_status
+    FROM api_keys k
+    JOIN api_keys r ON r.id = k.lineage_root_id
+    LEFT JOIN limit_policy_templates rt ON rt.id = r.limit_template_id AND rt.deleted_at IS NULL
+    JOIN organizations o ON o.id = k.org_id
+    JOIN teams t ON t.id = k.team_id
+    LEFT JOIN projects p ON p.id = k.project_id
+    LEFT JOIN users u ON u.id = k.owner_user_id AND u.deleted_at IS NULL
+    LEFT JOIN service_accounts sa ON sa.id = k.owner_service_account_id AND sa.deleted_at IS NULL
+   WHERE k.deleted_at IS NULL;
 CREATE INDEX api_keys_rotation_due ON api_keys (next_rotation_at) WHERE state = 'active' AND deleted_at IS NULL;
 CREATE TABLE credentials (
   id uuid PRIMARY KEY, owner_org uuid REFERENCES organizations (id), owner_user_id uuid REFERENCES users (id), name text NOT NULL,
   credential_kind text NOT NULL CHECK (credential_kind IN ('api_key','aws','gcp_service_account','azure_client_secret',
     'azure_api_key','oauth_device','oauth_client_credentials','ibm_iam','oci_api_key','gdch_service_account',
-    'workload_identity','integration_secret','tls_client','databricks_oauth','identity_secret','saml_sp_keypair','oauth_private_key')),
+    'workload_identity','integration_secret','tls_client','databricks_oauth','identity_secret','saml_sp_keypair','oauth_private_key',
+    'webhook_url')),
   allowed_provider text, allowed_origins text[] NOT NULL DEFAULT '{}',
+  -- [协调方按推荐裁定 2026-12-07：ruling 147] 安全复审 C1-1：webhook_url 凭证保存 Slack/Teams 入站 webhook 的完整 URL（路径即凭据），
+  -- 只发往它的 allowed_origins（至少一个 https 源），告警通道以 credential_id 引用它（§8.22.3、design:7506），视图从不显示路径
+  CHECK (credential_kind <> 'webhook_url' OR cardinality(allowed_origins) >= 1),
   ciphertext bytea NOT NULL, wrapped_dek bytea NOT NULL, kek_id text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -226,8 +270,13 @@ CREATE TABLE agents (
   -- model_group_id 的外键在 model_groups 之后补加；mcp_tools 只经 domain AgentMcpTool 读写，失效在调用时判定，不存外键
   model_group_id uuid, system_prompt text CHECK (octet_length(system_prompt) <= 65536),
   mcp_tools jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(mcp_tools) = 'array'),
-  owner_team uuid REFERENCES teams (id), owner_user uuid REFERENCES users (id),
-  CHECK (owner_team IS NULL OR owner_org IS NOT NULL), CHECK (owner_user IS NULL OR owner_team IS NOT NULL),
+  owner_team uuid, owner_user uuid REFERENCES users (id),
+  CHECK (owner_team IS NULL OR owner_org IS NOT NULL),
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] 租户一致：owner_team 必属 owner_org；组织 agent 的 secrets_team 必属 owner_org。
+  -- 全局 agent（owner_org 为空）由平台系统 team 封存，复合外键不检查，secrets_team 的单列外键保证其存在
+  FOREIGN KEY (owner_team, owner_org) REFERENCES teams (id, org_id),
+  FOREIGN KEY (secrets_team, owner_org) REFERENCES teams (id, org_id),
+  CHECK (owner_user IS NULL OR owner_team IS NOT NULL),
   CHECK ((backend_kind = 'model_group') = (model_group_id IS NOT NULL)),
   CHECK (backend_kind = 'model_group'
          OR (system_prompt IS NULL AND mcp_tools = '[]'::jsonb AND owner_team IS NULL AND owner_user IS NULL)),
@@ -257,8 +306,8 @@ CREATE TABLE retired_agent_identities (
 CREATE TABLE retired_agents (original_agent_id uuid PRIMARY KEY, retired_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE verified_subjects (
   id uuid PRIMARY KEY, issuer text NOT NULL, tenant_id text NOT NULL, oid text NOT NULL,
-  kind text NOT NULL DEFAULT 'human' CHECK (kind <> ''), user_id uuid REFERENCES users (id) ON DELETE CASCADE,
-  verified_via text NOT NULL DEFAULT 'sso_interactive', verified_at timestamptz NOT NULL DEFAULT now(),
+  kind text NOT NULL DEFAULT 'human' CHECK (kind IN ('human')), user_id uuid REFERENCES users (id) ON DELETE CASCADE,
+  verified_via text NOT NULL DEFAULT 'sso_interactive' CHECK (verified_via IN ('sso_interactive')), verified_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (issuer, tenant_id, oid)
 );
 CREATE INDEX verified_subjects_user ON verified_subjects (user_id);
@@ -354,6 +403,7 @@ CREATE TABLE harness_sessions (
   FOREIGN KEY (team_id, org_id) REFERENCES teams (id, org_id)
 );
 CREATE INDEX harness_sessions_team ON harness_sessions (team_id, status);
+CREATE INDEX harness_sessions_team_keyset ON harness_sessions (team_id, id);   -- ruling 144 C1：team 会话列表的键集分页
 CREATE INDEX harness_sessions_status ON harness_sessions (status);
 -- P9 智能路由、provider 预算路由与影子评估（§8.24）
 CREATE TABLE router_profile_embeddings (
@@ -373,7 +423,8 @@ CREATE TABLE adaptive_router_cells (
 CREATE TABLE adaptive_router_sessions (
   router_profile_id uuid NOT NULL REFERENCES router_profiles (id), org_id uuid NOT NULL REFERENCES organizations (id),
   session_hash text NOT NULL CHECK (char_length(session_hash) <= 256), model_group_id uuid NOT NULL REFERENCES model_groups (id),
-  classified_type text NOT NULL,
+  classified_type text NOT NULL CHECK (classified_type IN
+    ('code_generation','code_understanding','technical_design','analytical_reasoning','writing','factual_lookup','general')),
   misalignment_count integer NOT NULL DEFAULT 0, stagnation_count integer NOT NULL DEFAULT 0, disengagement_count integer NOT NULL DEFAULT 0,
   satisfaction_count integer NOT NULL DEFAULT 0, failure_count integer NOT NULL DEFAULT 0, loop_count integer NOT NULL DEFAULT 0,
   exhaustion_count integer NOT NULL DEFAULT 0, turn_count integer NOT NULL DEFAULT 0, last_processed_turn integer NOT NULL DEFAULT -1,
@@ -384,7 +435,7 @@ CREATE INDEX adaptive_router_sessions_activity ON adaptive_router_sessions (last
 CREATE TABLE smart_router_session_rollups (
   router_group_id uuid NOT NULL REFERENCES model_groups (id), principal_kind text NOT NULL CHECK (principal_kind IN ('api_key','user')),
   principal_id uuid NOT NULL, session_hash text NOT NULL CHECK (char_length(session_hash) <= 256),
-  org_id uuid NOT NULL REFERENCES organizations (id), router_type text NOT NULL,
+  org_id uuid NOT NULL REFERENCES organizations (id), router_type text NOT NULL CHECK (router_type IN ('semantic','complexity','adaptive','quality')),
   first_turn_at timestamptz NOT NULL, last_turn_at timestamptz NOT NULL, last_group text NOT NULL, models jsonb NOT NULL DEFAULT '{}',
   turns integer NOT NULL DEFAULT 0, unordered_turns integer NOT NULL DEFAULT 0, covered_turns integer NOT NULL DEFAULT 0,
   cache_hits integer NOT NULL DEFAULT 0, same_turns integer NOT NULL DEFAULT 0, same_hits integer NOT NULL DEFAULT 0,
@@ -392,20 +443,21 @@ CREATE TABLE smart_router_session_rollups (
   return_turns integer NOT NULL DEFAULT 0, return_hits integer NOT NULL DEFAULT 0,
   return_expired_misses integer NOT NULL DEFAULT 0, return_within_ttl_misses integer NOT NULL DEFAULT 0,
   ttl_5m_turns integer NOT NULL DEFAULT 0, ttl_1h_turns integer NOT NULL DEFAULT 0, total_tokens bigint NOT NULL DEFAULT 0,
-  cost numeric NOT NULL DEFAULT 0, saved_cost numeric NOT NULL DEFAULT 0,
-  estimated_turns integer NOT NULL DEFAULT 0, estimated_actual_cost numeric NOT NULL DEFAULT 0, estimated_saved_cost numeric NOT NULL DEFAULT 0,
-  estimated_baseline_models jsonb NOT NULL DEFAULT '{}', classifier_cost numeric NOT NULL DEFAULT 0,
+  cost numeric NOT NULL DEFAULT 0 CHECK (cost >= 0), saved_cost numeric NOT NULL DEFAULT 0,
+  estimated_turns integer NOT NULL DEFAULT 0, estimated_actual_cost numeric NOT NULL DEFAULT 0 CHECK (estimated_actual_cost >= 0), estimated_saved_cost numeric NOT NULL DEFAULT 0,
+  estimated_baseline_models jsonb NOT NULL DEFAULT '{}', classifier_cost numeric NOT NULL DEFAULT 0 CHECK (classifier_cost >= 0),
   classifier_cost_recorded_turns integer NOT NULL DEFAULT 0, tier_turns jsonb NOT NULL DEFAULT '{}', baseline_models jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (router_group_id, principal_kind, principal_id, session_hash)
 );
 CREATE INDEX smart_router_session_rollups_last_turn ON smart_router_session_rollups (last_turn_at);
 CREATE TABLE smart_router_daily_rollups (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, day date NOT NULL, principal_id uuid NOT NULL, user_id uuid,
-  router_group_id uuid NOT NULL REFERENCES model_groups (id), org_id uuid NOT NULL REFERENCES organizations (id), router_type text NOT NULL,
+  router_group_id uuid NOT NULL REFERENCES model_groups (id), org_id uuid NOT NULL REFERENCES organizations (id),
+  router_type text NOT NULL CHECK (router_type IN ('semantic','complexity','adaptive','quality')),
   turns integer NOT NULL DEFAULT 0, total_tokens bigint NOT NULL DEFAULT 0, token_recorded_turns integer NOT NULL DEFAULT 0,
-  cost numeric NOT NULL DEFAULT 0, saved_cost numeric NOT NULL DEFAULT 0,
-  estimated_turns integer NOT NULL DEFAULT 0, estimated_actual_cost numeric NOT NULL DEFAULT 0, estimated_saved_cost numeric NOT NULL DEFAULT 0,
-  classifier_cost numeric NOT NULL DEFAULT 0, classifier_cost_recorded_turns integer NOT NULL DEFAULT 0,
+  cost numeric NOT NULL DEFAULT 0 CHECK (cost >= 0), saved_cost numeric NOT NULL DEFAULT 0,
+  estimated_turns integer NOT NULL DEFAULT 0, estimated_actual_cost numeric NOT NULL DEFAULT 0 CHECK (estimated_actual_cost >= 0), estimated_saved_cost numeric NOT NULL DEFAULT 0,
+  classifier_cost numeric NOT NULL DEFAULT 0 CHECK (classifier_cost >= 0), classifier_cost_recorded_turns integer NOT NULL DEFAULT 0,
   UNIQUE NULLS NOT DISTINCT (day, principal_id, user_id, router_group_id)
 );
 -- 已折入 rollup 的 usage 事件（§8.24.7）：消费者按 outbox 至少一次投递，靠它保证每个事件只折入一次；按保留期清理
@@ -420,11 +472,15 @@ CREATE TABLE autorouter_baseline_comparisons (
   retired boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX autorouter_baseline_comparisons_updated ON autorouter_baseline_comparisons (updated_at);
+-- 待发布的比较（§8.24.7）：revision 超过 published_revision 的未退役行，由选主作业 autorouter_baseline_publish 按 attempted_at 领取
+CREATE INDEX autorouter_baseline_comparisons_dirty ON autorouter_baseline_comparisons (attempted_at, updated_at, scope)
+  WHERE NOT retired AND revision <> published_revision;
 CREATE TABLE autorouter_baseline_observations (
   request_id uuid PRIMARY KEY, scope text NOT NULL, team_id uuid NOT NULL REFERENCES teams (id), started_at timestamptz NOT NULL,
   revision bigint NOT NULL, data text NOT NULL, publication text, conflicted boolean NOT NULL DEFAULT false
 );
 CREATE INDEX autorouter_baseline_observations_order ON autorouter_baseline_observations (scope, started_at, request_id);
+CREATE INDEX autorouter_baseline_observations_revision ON autorouter_baseline_observations (scope, revision, started_at);
 -- 产品遥测报告（§8.23.12，ruling 130）：报告 JSON（schema_version=1）按窗口保存，keyset 按 (window_end, id) 读取；
 -- 保留期由 platform_retention 按 created_at 清理（[retention] telemetry_report_days）
 CREATE TABLE telemetry_reports (
@@ -450,8 +506,9 @@ CREATE TABLE shadow_eval_attempts (
   id uuid PRIMARY KEY, job_id uuid NOT NULL REFERENCES shadow_eval_jobs (id), request_id uuid NOT NULL,
   outcome text NOT NULL CHECK (outcome IN ('real','shadow','tie','error')), router_group_id uuid REFERENCES model_groups (id),
   tier text, real_model text, shadow_model text, confidence double precision CHECK (confidence >= 0 AND confidence <= 1),
-  judge_cost numeric NOT NULL DEFAULT 0, shadow_cost numeric NOT NULL DEFAULT 0, real_cost numeric,
-  real_classifier_cost numeric, shadow_classifier_cost numeric,
+  judge_cost numeric NOT NULL DEFAULT 0 CHECK (judge_cost >= 0), shadow_cost numeric NOT NULL DEFAULT 0 CHECK (shadow_cost >= 0),
+  real_cost numeric CHECK (real_cost >= 0),
+  real_classifier_cost numeric CHECK (real_classifier_cost >= 0), shadow_classifier_cost numeric CHECK (shadow_classifier_cost >= 0),
   real_cache_hit boolean NOT NULL DEFAULT false, error text, created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX shadow_eval_attempts_job ON shadow_eval_attempts (job_id);
@@ -605,13 +662,16 @@ CREATE TABLE policy_attachments (
 );
 CREATE TABLE skills (
   id uuid PRIMARY KEY, owner_org uuid REFERENCES organizations (id), name text NOT NULL CHECK (name <> ''),
-  team_id uuid REFERENCES teams (id), owner_principal text, display_title text, description text, instructions text,
+  team_id uuid, owner_principal text, display_title text, description text, instructions text,
   visibility text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public')),
   latest_version text, archive_blob_id uuid, archive_sha256 text CHECK (archive_sha256 ~ '^[0-9a-f]{64}$'),
   archive_size bigint CHECK (archive_size >= 0), metadata jsonb NOT NULL DEFAULT '{}', embedding real[], embedding_model text,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz,
-  CHECK ((archive_blob_id IS NULL) = (archive_sha256 IS NULL) AND (archive_blob_id IS NULL) = (archive_size IS NULL))
+  CHECK ((archive_blob_id IS NULL) = (archive_sha256 IS NULL) AND (archive_blob_id IS NULL) = (archive_size IS NULL)),
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] skill 的 team 必属 owner_org；全局 skill 没有 team
+  CHECK (team_id IS NULL OR owner_org IS NOT NULL),
+  FOREIGN KEY (team_id, owner_org) REFERENCES teams (id, org_id)
 );
 CREATE UNIQUE INDEX skills_owner_name_live ON skills (owner_org, name) NULLS NOT DISTINCT WHERE deleted_at IS NULL;
 CREATE TABLE search_tools (
@@ -641,18 +701,19 @@ CREATE TABLE ui_plugins (
 CREATE UNIQUE INDEX ui_plugins_owner_name_live ON ui_plugins (owner_org, name) NULLS NOT DISTINCT WHERE deleted_at IS NULL;
 CREATE TABLE memories (
   id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES organizations (id), team_id uuid, user_id uuid REFERENCES users (id),
-  key text NOT NULL CHECK (key <> ''), value_ciphertext bytea NOT NULL, dek_team_id uuid NOT NULL REFERENCES teams (id),
+  key text NOT NULL CHECK (key <> ''), value_ciphertext bytea NOT NULL, dek_team_id uuid NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}', created_by_user_id uuid REFERENCES users (id),
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
   FOREIGN KEY (team_id, org_id) REFERENCES teams (id, org_id),
   CHECK (num_nonnulls(team_id, user_id) >= 1),
+  FOREIGN KEY (dek_team_id, org_id) REFERENCES teams (id, org_id),   -- [协调方按推荐裁定 2026-12-07：ruling 144] 封存用的 DEK team 必属本组织
   UNIQUE (org_id, key)
 );
 CREATE INDEX memories_org_key_prefix ON memories (org_id, key text_pattern_ops);
 CREATE TABLE workflow_runs (
   id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES organizations (id), team_id uuid NOT NULL, owner_principal text NOT NULL,
-  session_id text NOT NULL, workflow_type text NOT NULL CHECK (workflow_type <> ''), status text NOT NULL DEFAULT 'pending' CHECK (status <> ''),
+  session_id text NOT NULL, workflow_type text NOT NULL CHECK (workflow_type <> ''), status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','paused','completed','failed')),
   input jsonb, output jsonb, metadata jsonb, next_seq bigint NOT NULL DEFAULT 1 CHECK (next_seq >= 1),
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (team_id, org_id) REFERENCES teams (id, org_id),
@@ -798,7 +859,7 @@ CREATE TABLE billing_operations (
   event_controls jsonb,                      -- P8 Task 16b：请求的 no-log、禁用目的地与脱敏旗标，准入时写入，NULL 表示请求没有提出；读不出按 no-log 处理（fail closed）
   charge_policy text NOT NULL CHECK (charge_policy IN ('billable','metered_only')),
   origin text NOT NULL CHECK (origin IN ('user','router_classifier','router_embedding','compaction','shadow_eval','judge',
-    'harness','rag_subcall','estimator','probe','policy_template_assist','system')),
+    'harness','rag_subcall','estimator','probe','policy_template_assist','safeguard_classifier','system')),
   settlement_contract text NOT NULL CHECK (settlement_contract IN ('metered','price_contract')),
   state text NOT NULL CHECK (state IN ('reserved','dispatched','async_pending','uncertain','settled','cancelled')),
   settlement_basis text CHECK (settlement_basis IN ('authoritative','proven_zero','contract_estimated','partial_evidence','unknown')),
@@ -807,9 +868,9 @@ CREATE TABLE billing_operations (
   membership_id uuid,                        -- 结算的 membership rollup 作用域（D22）
   tags text[] NOT NULL DEFAULT '{}',
   tag_ids uuid[] NOT NULL DEFAULT '{}',      -- 与 tags 逐项对应；tag rollup 以 id 为 scope_id（名称只在组织内唯一，D22）
-  resource_kind text NOT NULL, resource_id uuid NOT NULL, deployment_id uuid REFERENCES deployments (id), provider text,
+  resource_kind text NOT NULL CHECK (resource_kind IN ('model_group','mcp_server','mcp_tool','search_tool','vector_store','guardrail','agent','passthrough','container','sandbox_profile')), resource_id uuid NOT NULL, deployment_id uuid REFERENCES deployments (id), provider text,
   -- 用户裁定 35（2026-12-04）：operation 的父资源，工具调用为所在的 mcp_server；资源预算覆盖自身资源与以它为父资源的 operation（§8.2 covers 规则）
-  parent_resource_kind text, parent_resource_id uuid,
+  parent_resource_kind text CHECK (parent_resource_kind IN ('model_group','mcp_server','mcp_tool','search_tool','vector_store','guardrail','agent','passthrough','container','sandbox_profile')), parent_resource_id uuid,
   catalog_version_id uuid NOT NULL REFERENCES catalog_versions (id),
   overrides_revision bigint NOT NULL REFERENCES price_override_versions (revision),
   upper_bound numeric NOT NULL CHECK (upper_bound >= 0), bound_units jsonb NOT NULL,
@@ -820,9 +881,14 @@ CREATE TABLE billing_operations (
   recovery_retry_at timestamptz,
   -- 租约首次被接管（恢复或人工核对）时记录的前任属主与接管时刻；`worker_is_gone` 以此判定原 worker 已终止（设计 §8.7、E-T11-1）。bump_lease 覆盖 lease_owner，故前任属主必须另存；只记第一次接管
   taken_over_from uuid, taken_over_at timestamptz,
+  -- 被接管后旧 generation 的最近一次写入尝试时刻（ruling 211，§8.7 D8）：持旧租约的结算或续约被世代围栏拒绝时记录；在其后一个完整 lease_ttl 内人工核对拒绝（原 worker 仍在运行）
+  last_stale_write_at timestamptz,
   dispatched_at timestamptz, terminal_at timestamptz,
   settled_amount numeric CHECK (settled_amount >= 0), evidence jsonb, response_saved boolean NOT NULL DEFAULT false,
   async_job_id uuid, session_id text,
+  -- 协调方按推荐裁定 2026-12-08（ruling 212）：新异步作业的准入在同一事务内占用组织的一个待决异步作业名额（§8.7.1 积压隔离），
+  -- reserved/dispatched 期间与 async_pending 一起计入该组织的上限 [jobs] async_pending_per_org，终态后自然不计
+  holds_async_slot boolean NOT NULL DEFAULT false,
   realtime boolean NOT NULL DEFAULT false,   -- P8 Task 66：realtime 会话的 operation 由会话边界结算，挂起检测（llm_requests_hanging）排除；写入点随 realtime 会话准入
   response_id text,                          -- P4：background 租约恢复据此定位 responses 行（Task 9）
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -841,6 +907,11 @@ CREATE INDEX billing_operations_lease ON billing_operations (lease_until) WHERE 
 CREATE INDEX billing_operations_open_event_at ON billing_operations (event_at) WHERE state NOT IN ('settled','cancelled');
 CREATE INDEX billing_operations_terminal ON billing_operations (terminal_at) WHERE state IN ('settled','cancelled');
 CREATE INDEX billing_operations_response ON billing_operations (response_id) WHERE response_id IS NOT NULL;
+-- 每组织待决异步作业计数（ruling 212）：准入效果 ReserveAsyncPending 在组织咨询锁下按此谓词计数
+CREATE INDEX billing_operations_async_pending_org ON billing_operations (org_id)
+  WHERE state = 'async_pending' OR (holds_async_slot AND state IN ('reserved','dispatched'));
+-- 管理面 operation 列表（billing_ops.rs list）：event_at 日期范围加 id keyset，覆盖已结算、已取消的行
+CREATE INDEX billing_operations_event_at ON billing_operations (event_at, id);
 
 CREATE TABLE billing_operations_archive (
   request_month date NOT NULL, operation_id uuid NOT NULL, request_id uuid NOT NULL,
@@ -856,12 +927,23 @@ CREATE TABLE billing_operation_tombstones (
   operation_id uuid PRIMARY KEY, request_month date NOT NULL,
   final_state text NOT NULL CHECK (final_state IN ('settled','cancelled')), settled_amount numeric CHECK (settled_amount >= 0)
 );
+-- 墓碑的按账户结算拆分（ruling 213，§8.7.1）：归档删除 budget_reservations 时在同一语句写入被删除的每一行，预算账户跨归档围栏仍可按 operation 核对
+-- （账户 settled = 主表 settled 预占之和 + 本表 settled 之和）。终态 operation 的预占只有 settled/released。account_id 不建外键：空闲 agent 会话账户回收时与账户一同删除
+CREATE TABLE billing_operation_tombstone_accounts (
+  operation_id uuid NOT NULL REFERENCES billing_operation_tombstones (operation_id), account_id uuid NOT NULL,
+  amount numeric NOT NULL CHECK (amount >= 0),
+  state text NOT NULL CHECK (state IN ('settled','released')),
+  settled_amount numeric CHECK (settled_amount >= 0),
+  PRIMARY KEY (operation_id, account_id),
+  CHECK ((state = 'settled') = (settled_amount IS NOT NULL))
+);
+CREATE INDEX billing_operation_tombstone_accounts_account ON billing_operation_tombstone_accounts (account_id);
 
 CREATE TABLE billing_resolutions (
   id uuid PRIMARY KEY, operation_id uuid NOT NULL,   -- 不建外键：operation 归档后核对记录永久保留（§8.7.1）
   decision text NOT NULL CHECK (decision IN ('settled','not_executed')),
   verified_amount numeric CHECK (verified_amount >= 0), evidence jsonb NOT NULL, actor_user_id uuid NOT NULL,
-  amount_before numeric NOT NULL, amount_after numeric NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  amount_before numeric NOT NULL CHECK (amount_before >= 0), amount_after numeric NOT NULL CHECK (amount_after >= 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CHECK ((decision = 'settled') = (verified_amount IS NOT NULL))
 );
 -- P10 Task 46b：账本导入的整条记录摘要（含 extra_scopes）；重复导入以摘要比对，内容不同为冲突，不覆盖
@@ -875,7 +957,7 @@ CREATE TABLE budget_accounts (
   id uuid PRIMARY KEY,                       -- domain::limits::account_id（D4）
   scope_kind text NOT NULL CHECK (scope_kind IN ('key','project','team','membership','org','end_user','tag','model_group',
     'agent_session','mcp_server','shadow_eval_job')),
-  scope_id text NOT NULL, resource_kind text, resource_id uuid,
+  scope_id text NOT NULL, resource_kind text CHECK (resource_kind IN ('model_group','mcp_server','mcp_tool','search_tool','vector_store','guardrail','agent','passthrough','container','sandbox_profile')), resource_id uuid,
   period_type text NOT NULL CHECK (period_type IN ('day','week','month','total')), period_start date NOT NULL,
   hard_limit numeric CHECK (hard_limit >= 0), soft_limit numeric CHECK (soft_limit >= 0), policy_version bigint NOT NULL,
   settled numeric NOT NULL DEFAULT 0 CHECK (settled >= 0), reserved numeric NOT NULL DEFAULT 0 CHECK (reserved >= 0),
@@ -931,6 +1013,15 @@ CREATE TABLE spend_events (
   free_units bigint NOT NULL DEFAULT 0 CHECK (free_units >= 0),
   agent_actor_id uuid, agent_target_id uuid, agent_billing_id uuid,   -- P9（§8.23.7）：agent 归因，写入点在 P9 Task 30
   baseline_cost numeric, saved_spend numeric,   -- P9（§8.24.7）：仅展示，不进预算；NULL = 不估计
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] 枚举列与 billing_operations 的 CHECK 逐项相同
+  CHECK (role IN ('primary','attached','storage_accrual')),
+  CHECK (attached_role IN ('guardrail_pre','guardrail_during','guardrail_post','guardrail_logging',
+    'router_classifier','router_embedding','cache_embedding','tool_filter_embedding','compaction','rag_embedding','rag_rerank','rag_vector_search')),
+  CHECK (origin IN ('user','router_classifier','router_embedding','compaction','shadow_eval','judge',
+    'harness','rag_subcall','estimator','probe','policy_template_assist','safeguard_classifier','system')),
+  CHECK (charge_policy IN ('billable','metered_only')),
+  CHECK (settlement_basis IN ('authoritative','proven_zero','contract_estimated','partial_evidence','unknown')),
+  CHECK (resource_kind IN ('model_group','mcp_server','mcp_tool','search_tool','vector_store','guardrail','agent','passthrough','container','sandbox_profile')),
   CHECK ((kind = 'spend_adjustment') = (adjusts_event_id IS NOT NULL)),
   PRIMARY KEY (event_at, event_id)
 ) PARTITION BY RANGE (event_at);
@@ -947,12 +1038,18 @@ CREATE TABLE price_backfill_applied (
 CREATE TABLE spend_rollups (
   scope_type text NOT NULL CHECK (scope_type IN ('key','team','org','org_team','project','membership','end_user','tag')),   -- org_team 的 scope_id 是 `<org_id>:<team_id>`（两段 ULID），每个 operation 恰好一行，供 FOCUS 导出带出组织与团队两列
   scope_id text NOT NULL, period_type text NOT NULL CHECK (period_type IN ('day','month')), period_start date NOT NULL,
-  resource_kind text NOT NULL, resource_id uuid NOT NULL, provider text NOT NULL,
-  cost numeric NOT NULL DEFAULT 0, metered_only_cost numeric NOT NULL DEFAULT 0,
+  resource_kind text NOT NULL CHECK (resource_kind IN ('model_group','mcp_server','mcp_tool','search_tool','vector_store','guardrail','agent','passthrough','container','sandbox_profile')), resource_id uuid NOT NULL, provider text NOT NULL,
+  cost numeric NOT NULL DEFAULT 0 CHECK (cost >= 0), metered_only_cost numeric NOT NULL DEFAULT 0 CHECK (metered_only_cost >= 0),
   input_tokens bigint NOT NULL DEFAULT 0, output_tokens bigint NOT NULL DEFAULT 0,
   cache_read_tokens bigint NOT NULL DEFAULT 0, cache_write_tokens bigint NOT NULL DEFAULT 0, requests bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (scope_type, scope_id, period_type, period_start, resource_kind, resource_id, provider)
 );
+-- 不带 scope_id 的跨 scope 读（spend_alerts 排名与 captured、export_runs、request_log/analytics 成员排名）：按 scope 类型、周期与日期
+CREATE INDEX spend_rollups_period ON spend_rollups (scope_type, period_type, period_start);
+-- 按组织的 org_team 日行（spend_exports read_rows、export_runs rollup_rows）：scope_id 为 `<org_id>:<team_id>`，按第一段取组织
+CREATE INDEX spend_rollups_org_team_org ON spend_rollups (split_part(scope_id, ':', 1), period_start) WHERE scope_type = 'org_team' AND period_type = 'day';
+-- 单个资源跨全部 org_team 的花费（spend_admin agent_rollups、mcp_catalog spend）
+CREATE INDEX spend_rollups_org_team_resource ON spend_rollups (resource_id, period_type, period_start) WHERE scope_type = 'org_team';
 
 CREATE TABLE event_outbox (
   created_seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event_id uuid NOT NULL UNIQUE,
@@ -967,7 +1064,10 @@ CREATE UNIQUE INDEX event_outbox_dedup ON event_outbox (dedup_key) WHERE dedup_k
 -- P8 §8.19.3 两段式流水线：排序器（选主）把 event_outbox 搬入有序的 event_log。
 -- seq 在持有 event_log_watermark 单行 FOR UPDATE 的事务内按 high + row_number() 分配，回滚不留号（D3）。
 CREATE TABLE event_log (
-  seq bigint NOT NULL, event_day date NOT NULL, event_id uuid NOT NULL, kind text NOT NULL,
+  seq bigint NOT NULL, event_day date NOT NULL, event_id uuid NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('usage','usage_failed','budget_alert','key_lifecycle','admin_audit','uncertain_backlog',
+    'failed_tracking_spend','contract_overage','end_user_capacity','ops','license','identity','guardrail_verdict','alert','mcp','request_end',
+    'external_log')),   -- 与 event_outbox.kind 逐项一致（ruling 144）
   org_id uuid, team_id uuid, key_id uuid, metadata jsonb NOT NULL, payload_ref uuid,
   sequenced_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   enqueued_at timestamptz NOT NULL DEFAULT clock_timestamp(),   -- 取自 event_outbox.created_at，排序后 outbox 行被删除，滞后 sequenced_at - enqueued_at（adr_007 G6c）仅靠此列可读
@@ -1000,7 +1100,10 @@ CREATE INDEX event_payloads_expiry ON event_payloads (expires_at);
 CREATE TABLE integrations (
   id uuid PRIMARY KEY,
   scope text NOT NULL CHECK (scope IN ('global','org','team','key')),
-  org_id uuid REFERENCES organizations (id), team_id uuid REFERENCES teams (id), key_id uuid REFERENCES api_keys (id),
+  org_id uuid REFERENCES organizations (id), team_id uuid, key_id uuid,
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] team 必属 org，key 必属该 team 与 org（下方 CHECK 保证三列按 scope 同时非空）
+  FOREIGN KEY (team_id, org_id) REFERENCES teams (id, org_id),
+  FOREIGN KEY (key_id, team_id, org_id) REFERENCES api_keys (id, team_id, org_id),
   kind text NOT NULL CHECK (kind <> ''), name text NOT NULL CHECK (name <> ''), config jsonb NOT NULL DEFAULT '{}',
   credential_id uuid REFERENCES credentials (id), event_kinds text[] NOT NULL DEFAULT '{}',
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused')),
@@ -1043,7 +1146,8 @@ CREATE TABLE integration_gaps (
 );
 CREATE TABLE export_runs (
   integration_id uuid NOT NULL REFERENCES integrations (id) ON DELETE CASCADE,
-  window_start timestamptz NOT NULL, window_end timestamptz NOT NULL, status text NOT NULL, row_count bigint NOT NULL DEFAULT 0,
+  window_start timestamptz NOT NULL, window_end timestamptz NOT NULL, status text NOT NULL CHECK (status IN ('running','done','failed')),
+  row_count bigint NOT NULL DEFAULT 0,
   started_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz,
   PRIMARY KEY (integration_id, window_start)
 );
@@ -1071,10 +1175,15 @@ CREATE TABLE guardrail_configs (
   params jsonb NOT NULL DEFAULT '{}', credential_id uuid REFERENCES credentials (id),
   default_on boolean NOT NULL DEFAULT false, enforced boolean NOT NULL DEFAULT false, priority integer NOT NULL DEFAULT 0,
   weight integer NOT NULL DEFAULT 1, run_in_parallel boolean NOT NULL DEFAULT false, scan_raw_request boolean NOT NULL DEFAULT false,
-  stream_policy text, on_unreachable text, on_error text, timeout_ms integer CHECK (timeout_ms > 0),
+  stream_policy text CHECK (stream_policy IN ('sampled','buffer_until_moderated','holdback','end_of_stream_only','incremental_diff','reversible')),   -- domain StreamPolicy::from_config（ruling 144）
+  on_unreachable text CHECK (on_unreachable IN ('fail_closed','fail_open')), on_error text CHECK (on_error IN ('fail_closed','fail_open')),
+  timeout_ms integer CHECK (timeout_ms > 0),
   num_retries integer CHECK (num_retries >= 0), price_override jsonb, in_spend boolean,   -- NULL = 驱动声明的缺省（Metering.in_spend），非空 = 实例显式取值
   logging_only boolean NOT NULL DEFAULT false,   -- P8 Task 43：true = 只在事后由 logging_only 消费者检查，永不阻断请求
-  owner_org uuid REFERENCES organizations (id), submitted_by_team uuid REFERENCES teams (id),
+  owner_org uuid REFERENCES organizations (id), submitted_by_team uuid,
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] 提交的 team 必属 owner_org；全局实例没有提交 team
+  CHECK (submitted_by_team IS NULL OR owner_org IS NOT NULL),
+  FOREIGN KEY (submitted_by_team, owner_org) REFERENCES teams (id, org_id),
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','pending_review','rejected')),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1)
 );
@@ -1085,7 +1194,9 @@ CREATE TABLE guardrail_mounts (
   PRIMARY KEY (scope_kind, scope_id, guardrail_id)
 );
 CREATE TABLE guardrail_results (
-  created_at timestamptz NOT NULL DEFAULT clock_timestamp(), request_id uuid NOT NULL, guardrail_id uuid NOT NULL, mode text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(), request_id uuid NOT NULL, guardrail_id uuid NOT NULL,
+  mode text NOT NULL CHECK (mode IN ('pre_call','post_call','during_call','logging_only','pre_mcp_call','during_mcp_call','post_mcp_call',
+    'realtime_input_transcription')),
   status text NOT NULL CHECK (status IN ('success','flagged','intervened','failed_open','failed_closed','not_run')),
   duration_ms integer NOT NULL CHECK (duration_ms >= 0), cost numeric NOT NULL DEFAULT 0 CHECK (cost >= 0),
   units jsonb NOT NULL DEFAULT '{}',   -- 厂商计费的单元数，键为单元名
@@ -1097,24 +1208,29 @@ CREATE TABLE guardrail_results (
 CREATE TABLE guardrail_results_default PARTITION OF guardrail_results DEFAULT;
 CREATE INDEX guardrail_results_request ON guardrail_results (request_id);
 CREATE TABLE guardrail_rollups (
-  day date NOT NULL, subject_kind text NOT NULL, subject_id uuid NOT NULL, org_id uuid NOT NULL, team_id uuid NOT NULL,
-  decision text NOT NULL, count bigint NOT NULL DEFAULT 0 CHECK (count >= 0), duration_ms_sum bigint NOT NULL DEFAULT 0,
+  day date NOT NULL, subject_kind text NOT NULL CHECK (subject_kind IN ('guardrail')), subject_id uuid NOT NULL, org_id uuid NOT NULL, team_id uuid NOT NULL,
+  decision text NOT NULL CHECK (decision IN ('success','flagged','intervened','failed_open','failed_closed','not_run')), count bigint NOT NULL DEFAULT 0 CHECK (count >= 0), duration_ms_sum bigint NOT NULL DEFAULT 0,
   score_sum double precision NOT NULL DEFAULT 0,
   PRIMARY KEY (day, subject_kind, subject_id, org_id, team_id, decision)
 );
 CREATE TABLE content_filter_lists (
-  id uuid PRIMARY KEY, owner_org uuid REFERENCES organizations (id), kind text NOT NULL, name text NOT NULL,
+  id uuid PRIMARY KEY, owner_org uuid REFERENCES organizations (id), kind text NOT NULL CHECK (kind IN ('blocked_words','category')), name text NOT NULL,
   content bytea NOT NULL, sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$')
 );
 
 -- 告警（§8.22.1、§8.22.3）
 CREATE TABLE alert_channels (
-  id uuid PRIMARY KEY, kind text NOT NULL, owner_org uuid REFERENCES organizations (id), config jsonb NOT NULL DEFAULT '{}',
-  credential_id uuid REFERENCES credentials (id), status text NOT NULL DEFAULT 'active'
+  id uuid PRIMARY KEY, kind text NOT NULL CHECK (kind IN ('slack','teams','webhook','smtp','sendgrid','resend','pagerduty')),
+  owner_org uuid REFERENCES organizations (id), config jsonb NOT NULL DEFAULT '{}',
+  credential_id uuid REFERENCES credentials (id), status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+  -- [协调方按推荐裁定 2026-12-07：ruling 147] Slack/Teams 通道的端点只在它引用的 webhook_url 凭证里，config 不含端点
+  CHECK (kind NOT IN ('slack','teams') OR credential_id IS NOT NULL)
 );
 CREATE TABLE alert_routes (
-  id uuid PRIMARY KEY, alert_type text NOT NULL, scope_type text NOT NULL CHECK (scope_type IN ('global','org','team')), scope_id uuid,
-  min_level text NOT NULL, channel_id uuid NOT NULL REFERENCES alert_channels (id) ON DELETE CASCADE, filter_cel text,
+  id uuid PRIMARY KEY,
+  alert_type text NOT NULL CHECK (alert_type IN ('*','llm_exceptions','llm_too_slow','llm_requests_hanging','budget_alerts','spend_reports','failed_tracking_spend','user_spend_thresholds','user_spend_anomalies','db_exceptions','daily_reports','cooldown_deployment','new_model_added','model_deprecation_warnings','outage_alerts','region_outage_alerts','fallback_reports','new_virtual_key_created','virtual_key_updated','virtual_key_deleted','new_team_created','team_updated','team_deleted','new_internal_user_created','internal_user_updated','internal_user_deleted','mcp_tool_description_blocked','mcp_pinned_tools_changed','integration_misconfigured','integration_stalled','guardrail_unavailable','license_expiring','license_grace','license_over_limit','license_lapsed','license_clock_rollback','license_feature_blocked','license_feature_skipped','license_usage_drift','scim_change_guard_tripped','request_log_write_failing','break_glass_used','job_failed','kek_rotation_blocked','uncertain_backlog','ops_alert_channel_down','key_rotated','appended_spec_attestation_breached','cel_expression_refused','rate_limit_compensation_failed','ratelimit_degraded','mcp_server_credential_rejected','sandbox_runner_unavailable','contract_overage')),   -- '*' 加 domain AlertType 全部名称（ruling 144）
+  scope_type text NOT NULL CHECK (scope_type IN ('global','org','team')), scope_id uuid,
+  min_level text NOT NULL CHECK (min_level IN ('low','medium','high')), channel_id uuid NOT NULL REFERENCES alert_channels (id) ON DELETE CASCADE, filter_cel text,
   digest_interval_s integer CHECK (digest_interval_s > 0), enabled boolean NOT NULL DEFAULT true,
   CHECK ((scope_type = 'global') = (scope_id IS NULL))
 );
@@ -1123,14 +1239,22 @@ CREATE TABLE alert_state (
   count bigint NOT NULL DEFAULT 1 CHECK (count >= 1),
   PRIMARY KEY (alert_type, dedup_key)
 );
+-- [协调方按推荐裁定 2026-12-07：ruling 144] 静默的归属是列（owner_org、owner_team，皆空 = 全局），不在 matcher JSON 里：
+-- 可见范围按 owner_org 过滤，组织或 team 删除受外键约束；matcher 只存 alert_type 与 filter
 CREATE TABLE alert_silences (
-  id uuid PRIMARY KEY, matcher jsonb NOT NULL, starts_at timestamptz NOT NULL, ends_at timestamptz NOT NULL,
+  id uuid PRIMARY KEY, matcher jsonb NOT NULL CHECK (NOT matcher ? 'scope'), starts_at timestamptz NOT NULL, ends_at timestamptz NOT NULL,
   created_by text NOT NULL, reason text,
+  owner_org uuid REFERENCES organizations (id), owner_team uuid,
+  FOREIGN KEY (owner_team, owner_org) REFERENCES teams (id, org_id),
+  CHECK (owner_team IS NULL OR owner_org IS NOT NULL),
   CHECK (ends_at > starts_at)
 );
+CREATE INDEX alert_silences_owner ON alert_silences (owner_org) WHERE owner_org IS NOT NULL;
 CREATE TABLE alert_deliveries (
   id uuid PRIMARY KEY, alert_type text NOT NULL, dedup_key text NOT NULL, channel_id uuid NOT NULL,
-  recipient_sha256 text CHECK (recipient_sha256 ~ '^[0-9a-f]{64}$'), template text, result text NOT NULL,
+  recipient_sha256 text CHECK (recipient_sha256 ~ '^[0-9a-f]{64}$'), template text,
+  result text NOT NULL CHECK (result IN ('delivered','failed','circuit_open','channel_unavailable','no_driver','rate_limited',
+    'rerouted_unlicensed','email_event_disabled','email_events_unlicensed','already_delivered')),   -- app alerting::channels 的结果常量（ruling 144）
   attempted_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE alert_detector_state (
@@ -1153,7 +1277,7 @@ CREATE TABLE alert_recipients (
   PRIMARY KEY (scope_kind, scope_id, email)
 );
 CREATE TABLE spend_capture_checks (
-  day date NOT NULL, provider text NOT NULL, captured numeric NOT NULL, billed numeric NOT NULL, ratio numeric,
+  day date NOT NULL, provider text NOT NULL, captured numeric NOT NULL CHECK (captured >= 0), billed numeric NOT NULL CHECK (billed >= 0), ratio numeric,
   PRIMARY KEY (day, provider)
 );
 
@@ -1280,7 +1404,9 @@ CREATE TABLE license_state (
 );
 INSERT INTO license_state (id, state) VALUES (1, 'community');
 CREATE TABLE license_usage (name text PRIMARY KEY CHECK (name ~ '^(users|orgs|teams|idp_users|auto_router:[a-z0-9_]+)$'), value bigint NOT NULL DEFAULT 0 CHECK (value >= 0));
-INSERT INTO license_usage (name) VALUES ('users'), ('orgs'), ('teams'), ('idp_users');
+INSERT INTO license_usage (name) VALUES ('users'), ('orgs'), ('teams'), ('idp_users'),
+  -- ruling 175：auto router 受许可能力各一行（§8.17.9，名称同 RouterProfileConfig::licensed_capabilities），由 router profile 写事务增减
+  ('auto_router:heuristic_v2'), ('auto_router:capability'), ('auto_router:llm_v2'), ('auto_router:customization');
 
 -- 身份（§8.21、§8.23.23；P6）
 CREATE TABLE identity_providers (
@@ -1290,7 +1416,8 @@ CREATE TABLE identity_providers (
   config jsonb NOT NULL, credential_id uuid REFERENCES credentials (id), aux_credential_id uuid REFERENCES credentials (id),   -- D34
   max_role text NOT NULL CHECK (max_role IN ('platform_admin','platform_viewer','org_admin','team_admin','project_admin','member','viewer')),
   role_sync text NOT NULL DEFAULT 'sync' CHECK (role_sync IN ('sync','jit_only')), jit_enabled boolean NOT NULL DEFAULT false,
-  jwt_issuer text, jwt_audience text, created_by_user_id uuid REFERENCES users (id), created_by_role text,
+  jwt_issuer text, jwt_audience text, created_by_user_id uuid REFERENCES users (id),
+  created_by_role text CHECK (created_by_role IN ('platform_admin','platform_viewer','org_admin','team_admin','project_admin','member','viewer','billing_admin')),   -- Role::name（ruling 144 C2）
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz,
   jwks_refreshed_at timestamptz,   -- 管理员强制刷新 JWKS 的时刻（跨实例）：早于它取回的副本不再使用
@@ -1372,13 +1499,15 @@ CREATE TABLE invitations (
   FOREIGN KEY (team_id, org_id) REFERENCES teams (id, org_id), CHECK ((role = 'org_admin') = (team_id IS NULL))
 );
 CREATE INDEX invitations_pending_email ON invitations (email) WHERE accepted_at IS NULL AND revoked_at IS NULL;   -- P6 Task 20：SSO 登录按邮箱查 pending 邀请
+CREATE INDEX invitations_org_keyset ON invitations (org_id, id);   -- ruling 144 C1：组织邀请列表的键集分页
 
 -- Responses 状态存储（§8.15、§8.18.4.1；P4）。已删除与已过期由 deleted_at、expires_at 表达，不是 status 取值
 CREATE TABLE responses (
   id text PRIMARY KEY CHECK (id <> ''),
   team_id uuid NOT NULL REFERENCES teams (id),
   owner_user_id uuid REFERENCES users (id), owner_service_account_id uuid REFERENCES service_accounts (id),   -- 创建时从 api_keys 复制，key 轮换后沿谱系不变
-  key_id uuid NOT NULL REFERENCES api_keys (id),
+  key_id uuid NOT NULL,
+  FOREIGN KEY (key_id, team_id) REFERENCES api_keys (id, team_id),   -- [协调方按推荐裁定 2026-12-07：ruling 144] key 必属本行 team
   model_group_id uuid NOT NULL REFERENCES model_groups (id),
   origin_deployment_id uuid REFERENCES deployments (id),   -- queued 的 background 行尚未选定 deployment
   previous_response_id text,                                -- 不建外键：父行可先于子行被清理，子行靠自身 input_snapshot 续接
@@ -1423,7 +1552,8 @@ CREATE TABLE managed_resources (
   parent_id text REFERENCES managed_resources (id),
   team_id uuid NOT NULL REFERENCES teams (id),
   owner_user_id uuid REFERENCES users (id), owner_service_account_id uuid REFERENCES service_accounts (id),
-  key_id uuid NOT NULL REFERENCES api_keys (id),
+  key_id uuid NOT NULL,
+  FOREIGN KEY (key_id, team_id) REFERENCES api_keys (id, team_id),   -- [协调方按推荐裁定 2026-12-07：ruling 144] key 必属本行 team
   state text NOT NULL CHECK (state IN ('creating','active','deleting','deleted','orphaned')),
   placement uuid[] NOT NULL DEFAULT '{}',                   -- 目标模型组集合
   min_bindings integer NOT NULL DEFAULT 1 CHECK (min_bindings >= 1), min_bindings_any boolean NOT NULL DEFAULT false,
@@ -1431,6 +1561,7 @@ CREATE TABLE managed_resources (
   created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz, deleted_at timestamptz,
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
   UNIQUE (id, internal_id),
+  UNIQUE (id, internal_id, team_id),   -- 复合外键目标：async_jobs 的 team 与其托管资源一致（ruling 144）
   CHECK (num_nonnulls(owner_user_id, owner_service_account_id) = 1)
 );
 CREATE INDEX managed_resources_parent ON managed_resources (parent_id) WHERE parent_id IS NOT NULL;
@@ -1477,7 +1608,7 @@ CREATE TABLE async_jobs (
   deadline_at timestamptz NOT NULL, cancel_requested_at timestamptz, last_error text,
   created_at timestamptz NOT NULL DEFAULT now(), finalized_at timestamptz,
   state_changed_at timestamptz NOT NULL DEFAULT now(),               -- 每次 state 变化时更新（插入时与 created_at 同值）；P12 G5 async-minute-buckets 按它分桶（用户裁定 2026-12-04）
-  FOREIGN KEY (job_id, internal_id) REFERENCES managed_resources (id, internal_id),
+  FOREIGN KEY (job_id, internal_id, team_id) REFERENCES managed_resources (id, internal_id, team_id),   -- [协调方按推荐裁定 2026-12-07：ruling 144] 作业的 team 即其托管资源的 team
   CHECK (num_nonnulls(owner_user_id, owner_service_account_id) = 1),
   CHECK (provider_job_ref IS NOT NULL OR state IN ('submitting','failed_to_submit'))
 );
@@ -1599,6 +1730,7 @@ CREATE TABLE mcp_user_credentials (
   UNIQUE (user_id, server_id, kind)
 );
 CREATE INDEX mcp_user_credentials_org ON mcp_user_credentials (org_id);
+CREATE INDEX mcp_user_credentials_server_keyset ON mcp_user_credentials (server_id, user_id, kind);   -- ruling 144 C1：服务器用户凭证列表的键集分页
 CREATE TABLE mcp_user_variables (
   id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users (id), org_id uuid NOT NULL REFERENCES organizations (id),
   server_id uuid NOT NULL REFERENCES mcp_servers (id) ON DELETE CASCADE, ciphertext bytea NOT NULL, dek_wrapped bytea NOT NULL,
@@ -1626,8 +1758,11 @@ CREATE TABLE oauth_clients (
 CREATE INDEX oauth_clients_last_used ON oauth_clients (last_used_at);
 CREATE TABLE oauth_grants (
   id uuid PRIMARY KEY, family_id uuid NOT NULL, client_id text NOT NULL REFERENCES oauth_clients (client_id),
-  user_id uuid NOT NULL REFERENCES users (id), team_id uuid REFERENCES teams (id), kind text NOT NULL CHECK (kind IN ('mcp','cli')),
-  api_key_id uuid REFERENCES api_keys (id),   -- the key a jwt_key_mappings row mapped the assertion to: the grant carries that key's limits
+  user_id uuid NOT NULL REFERENCES users (id), team_id uuid REFERENCES teams (id), kind text NOT NULL CHECK (kind IN ('mcp','cli','proxy_api')),
+  api_key_id uuid,   -- the key a jwt_key_mappings row mapped the assertion to: the grant carries that key's limits
+  -- [协调方按推荐裁定 2026-12-07：ruling 144] 映射到 key 的 grant 必带该 key 的 team
+  CHECK (api_key_id IS NULL OR team_id IS NOT NULL),
+  FOREIGN KEY (api_key_id, team_id) REFERENCES api_keys (id, team_id),
   scopes text[] NOT NULL, resource text NOT NULL,
   refresh_token_sha256 bytea NOT NULL UNIQUE CHECK (octet_length(refresh_token_sha256) = 32), replaced_by uuid REFERENCES oauth_grants (id),
   expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz, revoked_at timestamptz
@@ -1636,6 +1771,9 @@ CREATE INDEX oauth_grants_family ON oauth_grants (family_id);
 CREATE INDEX oauth_grants_user ON oauth_grants (user_id);
 CREATE INDEX oauth_grants_client ON oauth_grants (client_id);
 CREATE INDEX oauth_grants_key ON oauth_grants (api_key_id) WHERE api_key_id IS NOT NULL;
+-- ruling 262：代理 API 授权族（kind proxy_api）签发的 oauth_session key 指向族首行；撤销该族时同一事务撤销这些 key
+ALTER TABLE api_keys ADD FOREIGN KEY (oauth_grant_id) REFERENCES oauth_grants (id);
+CREATE INDEX api_keys_oauth_grant ON api_keys (oauth_grant_id) WHERE oauth_grant_id IS NOT NULL;
 CREATE TABLE access_group_members (
   id uuid PRIMARY KEY, access_group_id uuid NOT NULL REFERENCES access_groups (id) ON DELETE CASCADE,
   model_group_id uuid REFERENCES model_groups (id), mcp_server_id uuid REFERENCES mcp_servers (id), agent_id uuid REFERENCES agents (id),
@@ -1672,6 +1810,7 @@ CREATE TABLE sandbox.instances (
   expires_at timestamptz NOT NULL, version bigint NOT NULL DEFAULT 1 CHECK (version >= 1)
 );
 CREATE UNIQUE INDEX sandbox_instances_key_live ON sandbox.instances (server_id, spec_version, isolation_key, env_fingerprint) WHERE state <> 'gone';
+CREATE INDEX sandbox_instances_org_keyset ON sandbox.instances (org_id, id);   -- ruling 144 C1：实例列表按组织的键集分页
 CREATE TABLE sandbox.leases (
   instance_id uuid PRIMARY KEY REFERENCES sandbox.instances (id) ON DELETE CASCADE, holder text NOT NULL, expires_at timestamptz NOT NULL
 );
@@ -1698,7 +1837,7 @@ $$;
 -- P10 管理面（plan P10 Task 2 的一部分，D18、§8.11.9）：类型化设置与控制台品牌资源。
 -- `settings` 的键为 (namespace, owner_org, owner_team)，全局行两者皆空；`owner_team` 非空时 `owner_org` 必非空。
 CREATE TABLE settings (
-  namespace text NOT NULL CHECK (namespace IN ('pricing', 'routing-defaults', 'request-logging', 'websearch-interception',
+  namespace text NOT NULL CHECK (namespace IN ('routing-defaults', 'request-logging', 'websearch-interception',
     'observability', 'release-check', 'ui-settings', 'hub', 'claude-code-marketplace', 'tenant-defaults.team', 'tenant-defaults.user')),
   owner_org uuid REFERENCES organizations (id), owner_team uuid REFERENCES teams (id),
   value jsonb NOT NULL, version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -1717,6 +1856,8 @@ CREATE TABLE ui_assets (
 -- P10 管理面（plan P10 Task 1）：审计日志只追加（OD-4）。UPDATE、DELETE、TRUNCATE 一律以 42501 失败，INSERT 不受影响。
 CREATE INDEX audit_log_target_at ON audit_log (target_kind, target_id, at);
 CREATE INDEX audit_log_actor_at ON audit_log (actor_id, at);
+-- 维护模式切换在全局 advisory 锁内按 action 读最近一行与 max(at)（restore_gate.rs record_maintenance）：无此索引时倒扫整个只追加日志
+CREATE INDEX audit_log_action_at ON audit_log (action, at);
 CREATE FUNCTION litellm_audit_log_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'audit_log is append-only' USING ERRCODE = '42501';
@@ -1778,12 +1919,13 @@ CREATE TABLE request_logs (
   surface text NOT NULL CHECK (surface IN ('inference', 'mcp', 'passthrough', 'a2a', 'realtime')),
   route_family text NOT NULL, http_status smallint,
   outcome text NOT NULL CHECK (outcome IN ('success', 'client_cancelled', 'rejected_auth', 'rejected_forbidden', 'rejected_invalid',
-    'rejected_rate_limit', 'rejected_budget', 'upstream_error', 'gateway_error', 'unavailable')),
+    'rejected_rate_limit', 'rejected_budget', 'upstream_error', 'gateway_error', 'unavailable', 'blocked_by_guardrail',
+    'aborted_by_plugin')),
   error_code text, error_message text CHECK (octet_length(error_message) <= 2048), upstream_status smallint,
   key_id uuid, key_prefix text, org_id uuid, team_id uuid, project_id uuid, user_id uuid, service_account_id uuid,
   end_user_id uuid, agent_id uuid, client_ip inet, user_agent text CHECK (octet_length(user_agent) <= 256), session_id text,
   tags text[], requested_model text, requested_group_id uuid, served_group_id uuid, deployment_id uuid, provider text,
-  attempts smallint, fallback_used boolean, cache_hit boolean, stream boolean, usage_summary jsonb, cost_display numeric,
+  attempts smallint, fallback_used boolean, cache_hit boolean, stream boolean, usage_summary jsonb, cost_display numeric CHECK (cost_display >= 0),
   trace_id text, mcp_server_id uuid, tool_name text, guardrail_ids uuid[], guardrail_summary jsonb,
   body_stored boolean NOT NULL DEFAULT false, sample_weight integer NOT NULL DEFAULT 1 CHECK (sample_weight >= 1),
   -- 认证失败的行没有租户：只可能带调用方给出的 8 位 key 前缀，永不带完整 key
@@ -1805,6 +1947,8 @@ CREATE INDEX request_logs_tool_started ON request_logs (tool_name, started_at DE
 CREATE INDEX request_logs_mcp_server_started ON request_logs (mcp_server_id, started_at DESC) WHERE mcp_server_id IS NOT NULL;
 CREATE INDEX request_logs_tags ON request_logs USING gin (tags);
 CREATE INDEX request_logs_request_id_prefix ON request_logs (request_id text_pattern_ops);
+-- 按 end user 擦除（request_log/maintenance.rs erase_batch：end_user_id = $2）；user 与 key 分支由 request_logs_user_started、request_logs_key_started 承载
+CREATE INDEX request_logs_end_user_started ON request_logs (end_user_id, started_at DESC) WHERE end_user_id IS NOT NULL;
 
 CREATE TABLE request_log_bodies (
   started_at timestamptz NOT NULL, request_id text NOT NULL, team_id uuid NOT NULL, dek_id text NOT NULL,
@@ -1813,11 +1957,12 @@ CREATE TABLE request_log_bodies (
   PRIMARY KEY (started_at, request_id)
 ) PARTITION BY RANGE (started_at);
 CREATE TABLE request_log_bodies_default PARTITION OF request_log_bodies DEFAULT;
-CREATE INDEX request_log_bodies_team ON request_log_bodies (team_id);
+CREATE INDEX request_log_bodies_team_started ON request_log_bodies (team_id, started_at);   -- 按 team 的正文保留期删除：WHERE team_id = $1 AND started_at < … ORDER BY started_at LIMIT（request_log/maintenance.rs delete_team_bodies）
 
 CREATE TABLE request_rollups (
   day date NOT NULL, org_id uuid, team_id uuid, project_id uuid, key_id uuid, user_id uuid, end_user_id uuid, agent_id uuid,
-  served_group_id uuid, provider text, deployment_id uuid, route_family text, http_status smallint, cache_hit boolean, client_kind text,
+  served_group_id uuid, provider text, deployment_id uuid, route_family text, http_status smallint, cache_hit boolean,
+  client_kind text CHECK (client_kind IN ('claude_code','codex','cursor','openai_sdk','anthropic_sdk','browser','curl','other')),   -- ClientKind::name（ruling 144 C2）
   requests bigint NOT NULL DEFAULT 0, errors bigint NOT NULL DEFAULT 0, sampled_logs bigint NOT NULL DEFAULT 0,
   duration_ms_sum bigint NOT NULL DEFAULT 0, ttft_ms_sum bigint NOT NULL DEFAULT 0, ttft_count bigint NOT NULL DEFAULT 0,
   input_tokens bigint NOT NULL DEFAULT 0, output_tokens bigint NOT NULL DEFAULT 0,
@@ -1826,6 +1971,10 @@ CREATE TABLE request_rollups (
     deployment_id, route_family, http_status, cache_hit, client_kind)
 ) PARTITION BY RANGE (day);
 CREATE TABLE request_rollups_default PARTITION OF request_rollups DEFAULT;
+-- 擦除时抹去身份维度（request_log/maintenance.rs scrub_rollups：user_id = $1 OR key_id IN (…) OR end_user_id = $2），三个分支各有一个部分索引
+CREATE INDEX request_rollups_user ON request_rollups (user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX request_rollups_key ON request_rollups (key_id) WHERE key_id IS NOT NULL;
+CREATE INDEX request_rollups_end_user ON request_rollups (end_user_id) WHERE end_user_id IS NOT NULL;
 
 CREATE TABLE tool_call_rollups (
   day date NOT NULL, mcp_server_id uuid, tool_name text, org_id uuid, team_id uuid,
@@ -1836,8 +1985,12 @@ CREATE TABLE tool_call_rollups_default PARTITION OF tool_call_rollups DEFAULT;
 
 CREATE TABLE deployment_health_checks (
   check_id uuid NOT NULL, deployment_id uuid NOT NULL, model_group_id uuid, checked_at timestamptz NOT NULL,
-  source text NOT NULL CHECK (source IN ('probe', 'manual', 'circuit')), status text NOT NULL, latency_ms integer CHECK (latency_ms >= 0),
-  error_class text, error_message text, checked_by text, instance_id uuid,
+  source text NOT NULL CHECK (source IN ('probe', 'manual', 'circuit')),
+  status text NOT NULL CHECK (status IN ('healthy', 'unhealthy', 'half_open', 'open', 'closed')),   -- 探测结果与熔断状态（app jobs::probe、router::health；ruling 144）
+  latency_ms integer CHECK (latency_ms >= 0),
+  error_class text CHECK (error_class IN ('rate_limited', 'auth', 'payment_required', 'not_found', 'timeout', 'context_window',
+    'content_policy', 'bad_request', 'server', 'overloaded', 'connection')),   -- domain UpstreamErrorClass
+  error_message text, checked_by text, instance_id uuid,
   PRIMARY KEY (checked_at, check_id)
 ) PARTITION BY RANGE (checked_at);
 CREATE TABLE deployment_health_checks_default PARTITION OF deployment_health_checks DEFAULT;

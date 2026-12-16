@@ -1,5 +1,12 @@
 # Moonshot AI (plan P5 Task 30, batch D1). Evidence: https://platform.kimi.ai/docs/guide/migrating-from-openai-to-kimi (checked 2026-11-16, doc, not recorded) for the base https://api.moonshot.ai/v1, POST /v1/chat/completions, temperature 0 to 1, the n above 1 temperature rule, kimi-k3.1-pro taking tool_choice required, reasoning_effort low, high and max on K3.1 Pro, usage prompt_tokens, completion_tokens and total_tokens (also per choice) and stream_options.include_usage. The page does not describe the auth header (Bearer is the reference's), the content list rule, the reasoning_content rule for tool-call turns or error statuses. Parameter list is the reference's (the OpenAI list without the legacy functions).
 # The hook caps the temperature at 1, raises it to 0.3 for n above 1, sends tool_choice required as a closing user message for every model but kimi-k3.1-pro and flattens text-only content lists. For a model the catalog marks as reasoning the hook also drops temperature and fills reasoning_content (the one kept in provider_specific_fields, else " ") on assistant tool-call turns, as the reference does (E-P5E-7). reasoning_effort is limited to the page's three values. The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): source checked https://platform.kimi.ai/docs/api/chat. max_completion_tokens:
+# "The maximum number of tokens to generate for the chat completion." and "If the result reaches the maximum number of
+# tokens without ending, the finish reason will be "length"", but max_tokens, the field this spec sends, only reads
+# "Deprecated, please refer to max_completion_tokens". Conclusion: no public evidence for the field sent (2026-12-11);
+# output_cap_enforced stays false (矩阵未核实). Streamed usage: "If the stream is interrupted, you may not receive the final
+# usage chunk".
+# Output cap (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://platform.kimi.ai/docs/api/chat, max_tokens: "Deprecated, please refer to max_completion_tokens"; max_completion_tokens: "The maximum number of tokens to generate for the chat completion." and "If the result reaches the maximum number of tokens without ending, the finish reason will be "length"; otherwise, it will be "stop"." The chat cap is sent as max_completion_tokens, so it is enforced (the conclusion above is superseded). The page does not say thinking tokens count toward it ("This refers to the length of tokens you expect us to return"): reasoning_in_cap stays false, a reasoning model or request is refused under a hard budget.
 schema_version = 1
 id = "moonshot"
 display_name = "Moonshot AI"
@@ -24,13 +31,13 @@ stream = true
 stream_usage = "stream_options"
 
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "parallel_tool_calls", "response_format", "seed", "user", "logprobs", "top_logprobs", "logit_bias",
   "presence_penalty", "frequency_penalty", "reasoning_effort",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [params.chat.allowed_values]
 reasoning_effort = ["low", "high", "max"]
@@ -48,7 +55,7 @@ proven_zero = []
 
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"

@@ -4,15 +4,13 @@
 use litellm_app::config::seed::parse_seed as server_parse_seed;
 use litellm_cli::cmd::models::parse_seed as cli_parse_seed;
 use serde_json::{Value, json};
-use serial_test::serial;
 
 use super::login_e2e::Gateway;
-use super::{Home, run_cli, stderr, stdout};
+use super::{Home, run_cli_with_key, stderr, stdout};
 use crate::client::fixture::{Reply, Script};
 use crate::server::p6_wiring::MASTER;
 
 const API_KEY: &str = "sk-seed-plaintext-secret-9";
-const MASTER_KEY: &[(&str, &str)] = &[("LITELLM_API_KEY", MASTER)];
 
 /// One credential, one model group and two deployments (one bound to the credential, one
 /// disabled), in the format of the server's seed file.
@@ -129,10 +127,11 @@ async fn import_unknown_keys_are_rejected_like_the_server() {
     let home = Home::new("cli_models_import_unknown_keys");
     let file = home.root.join("seed.toml");
     std::fs::write(&file, format!("{}\nbogus = 1\n", seed_text())).unwrap();
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        MASTER_KEY,
+        MASTER,
+        &[],
         None,
         &["models", "import", file.to_str().unwrap()],
     )
@@ -158,8 +157,8 @@ fn items(output: &std::process::Output) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn add_then_list_then_delete_roundtrip() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_master_key("cli_models_roundtrip").await;
     gateway.bootstrap().await;
     let home = Home::new("cli_models_roundtrip_home");
@@ -173,10 +172,11 @@ async fn add_then_list_then_delete_roundtrip() {
         .await;
     assert_eq!(status, 201, "{group}");
 
-    let credential = run_cli(
+    let credential = run_cli_with_key(
         &home,
         base,
-        MASTER_KEY,
+        MASTER,
+        &[],
         Some(&json!({"name": "c", "kind": "api_key", "payload": {"api_key": API_KEY}}).to_string()),
         &["credentials", "create", "--from-stdin"],
     )
@@ -192,10 +192,11 @@ async fn add_then_list_then_delete_roundtrip() {
         "upstream_model": "gpt-test",
         "credential_id": credential["id"],
     });
-    let added = run_cli(
+    let added = run_cli_with_key(
         &home,
         base,
-        MASTER_KEY,
+        MASTER,
+        &[],
         Some(&deployment.to_string()),
         &["models", "add", "-"],
     )
@@ -205,14 +206,14 @@ async fn add_then_list_then_delete_roundtrip() {
     let id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(created["credential_id"], credential["id"]);
 
-    let listed = run_cli(&home, base, MASTER_KEY, None, &["models", "list"]).await;
+    let listed = run_cli_with_key(&home, base, MASTER, &[], None, &["models", "list"]).await;
     assert!(listed.status.success(), "{}", stderr(&listed));
     let rows = items(&listed);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["id"], json!(id));
-    let got = run_cli(&home, base, MASTER_KEY, None, &["models", "get", &id]).await;
+    let got = run_cli_with_key(&home, base, MASTER, &[], None, &["models", "get", &id]).await;
     assert!(got.status.success(), "{}", stderr(&got));
-    let groups = run_cli(&home, base, MASTER_KEY, None, &["model-groups", "list"]).await;
+    let groups = run_cli_with_key(&home, base, MASTER, &[], None, &["model-groups", "list"]).await;
     assert!(groups.status.success(), "{}", stderr(&groups));
     assert!(items(&groups).iter().any(|g| g["id"] == group["id"]));
     for output in [&added, &listed, &got, &groups] {
@@ -222,27 +223,29 @@ async fn add_then_list_then_delete_roundtrip() {
         );
     }
 
-    let deleted = run_cli(&home, base, MASTER_KEY, None, &["models", "delete", &id]).await;
+    let deleted =
+        run_cli_with_key(&home, base, MASTER, &[], None, &["models", "delete", &id]).await;
     assert!(deleted.status.success(), "{}", stderr(&deleted));
-    let after = run_cli(&home, base, MASTER_KEY, None, &["models", "list"]).await;
+    let after = run_cli_with_key(&home, base, MASTER, &[], None, &["models", "list"]).await;
     assert!(items(&after).is_empty());
-    let gone = run_cli(&home, base, MASTER_KEY, None, &["models", "get", &id]).await;
+    let gone = run_cli_with_key(&home, base, MASTER, &[], None, &["models", "get", &id]).await;
     assert_eq!(gone.status.code(), Some(5), "{}", stderr(&gone));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn import_creates_the_seed_and_never_prints_the_secret() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_master_key("cli_models_import").await;
     gateway.bootstrap().await;
     let home = Home::new("cli_models_import_home");
     let base = gateway.base.as_str();
     let file = home.root.join("seed.toml");
     std::fs::write(&file, seed_text()).unwrap();
-    let imported = run_cli(
+    let imported = run_cli_with_key(
         &home,
         base,
-        MASTER_KEY,
+        MASTER,
+        &[],
         None,
         &["models", "import", file.to_str().unwrap()],
     )
@@ -254,18 +257,134 @@ async fn import_creates_the_seed_and_never_prints_the_secret() {
         json!({"credentials": 1, "model_groups": 1, "deployments": 2})
     );
 
-    let listed = run_cli(&home, base, MASTER_KEY, None, &["models", "list"]).await;
+    let listed = run_cli_with_key(&home, base, MASTER, &[], None, &["models", "list"]).await;
     let rows = items(&listed);
     assert_eq!(rows.len(), 2, "{rows:?}");
     let mut states: Vec<&str> = rows.iter().filter_map(|r| r["state"].as_str()).collect();
     states.sort_unstable();
     assert_eq!(states, ["disabled", "enabled"]);
-    let credentials = run_cli(&home, base, MASTER_KEY, None, &["credentials", "list"]).await;
+    let credentials =
+        run_cli_with_key(&home, base, MASTER, &[], None, &["credentials", "list"]).await;
     assert_eq!(items(&credentials).len(), 1);
     for output in [&imported, &listed, &credentials] {
         assert!(
             !stdout(output).contains(API_KEY) && !stderr(output).contains(API_KEY),
             "the secret of the seed stayed out of the output"
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_sends_the_document_with_the_read_version_as_if_match() {
+    let script = Script::start(|seen| match seen.method.as_str() {
+        "GET" => Reply::json(200, r#"{"id":"d1"}"#).with("etag", "\"7\""),
+        _ => Reply::json(200, r#"{"id":"d1","upstream_model":"gpt-next"}"#),
+    })
+    .await;
+    let home = Home::new("cli_models_update");
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        "admin-key",
+        &[],
+        Some(r#"{"upstream_model":"gpt-next"}"#),
+        &["models", "update", "d1", "-"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let seen = script.seen();
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].target, "/admin/v1/deployments/d1");
+    assert_eq!(seen[1].method, "PATCH");
+    assert_eq!(seen[1].headers["if-match"], "\"7\"");
+    let body: Value = serde_json::from_slice(&seen[1].body).unwrap();
+    assert_eq!(body, json!({"upstream_model": "gpt-next"}));
+    let reply: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(reply["upstream_model"], "gpt-next");
+}
+
+fn created_with_an_id() -> Reply {
+    Reply::json(201, r#"{"id":"x1"}"#)
+}
+
+const DEPLOYMENT: &str = r#"
+[[deployments]]
+model_group = "g"
+provider = "openai"
+endpoint = { kind = "url", base_url = "https://api.example.com/v1" }
+upstream_model = "u"
+"#;
+
+#[tokio::test]
+async fn import_sends_the_failed_job_billing_of_a_deployment() {
+    let script = Script::start(|_| created_with_an_id()).await;
+    let home = Home::new("cli_models_import_billing");
+    let file = home.root.join("seed.toml");
+    std::fs::write(
+        &file,
+        format!("[[model_groups]]\nname = \"g\"\n{DEPLOYMENT}failed_job_billing = \"charged\"\n"),
+    )
+    .unwrap();
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        "admin-key",
+        &[],
+        None,
+        &["models", "import", file.to_str().unwrap()],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let deployment = script
+        .seen()
+        .into_iter()
+        .find(|s| s.target == "/admin/v1/deployments")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&deployment.body).unwrap();
+    assert_eq!(body["params"], json!({"failed_job_billing": "charged"}));
+    assert_eq!(body["group_id"], "x1");
+    assert!(body.get("credential_id").is_none());
+}
+
+#[tokio::test]
+async fn import_refuses_a_deployment_naming_an_unknown_group_or_credential() {
+    for (case, seed, refusal) in [
+        (
+            "cli_models_import_unknown_group",
+            DEPLOYMENT.to_owned(),
+            "a deployment names the unknown model group `g`",
+        ),
+        (
+            "cli_models_import_unknown_credential",
+            format!("[[model_groups]]\nname = \"g\"\n{DEPLOYMENT}credential = \"nope\"\n"),
+            "a deployment names the unknown credential `nope`",
+        ),
+    ] {
+        let script = Script::start(|_| created_with_an_id()).await;
+        let home = Home::new(case);
+        let file = home.root.join("seed.toml");
+        std::fs::write(&file, seed).unwrap();
+        let output = run_cli_with_key(
+            &home,
+            script.url().as_str(),
+            "admin-key",
+            &[],
+            None,
+            &["models", "import", file.to_str().unwrap()],
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(2), "{case}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains(refusal),
+            "{case}: {}",
+            stderr(&output)
+        );
+        assert!(
+            script
+                .seen()
+                .iter()
+                .all(|s| s.target != "/admin/v1/deployments"),
+            "{case}: no deployment is created"
         );
     }
 }

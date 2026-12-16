@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_domain::router::budget_window::{
@@ -24,7 +25,11 @@ use litellm_ports::budget_window::{
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
+use litellm_ports::telemetry::{GaugeSample, LoopMetrics, LoopName, ScrapeSource};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::config::{Snapshot, SnapshotHandle};
 
@@ -47,6 +52,9 @@ struct Inner {
     state: ArcSwap<WindowState>,
     snapshot: SnapshotHandle,
     clock: Arc<dyn Clock>,
+    /// The calls' task tracker: a counter update a settlement starts runs on it, so shutdown
+    /// waits for it like for the call that settled.
+    tasks: TaskTracker,
 }
 
 /// The window counters as the router and the settlement see them.
@@ -67,6 +75,7 @@ impl BudgetWindows {
         store: Arc<dyn BudgetWindow>,
         snapshot: SnapshotHandle,
         clock: Arc<dyn Clock>,
+        tasks: TaskTracker,
     ) -> BudgetWindows {
         BudgetWindows {
             inner: Arc::new(Inner {
@@ -74,6 +83,7 @@ impl BudgetWindows {
                 state: ArcSwap::from_pointee(WindowState::default()),
                 snapshot,
                 clock,
+                tasks,
             }),
         }
     }
@@ -167,12 +177,14 @@ impl BudgetWindows {
     }
 
     /// Reads the stored budgets and every counter the current windows need, in one pass.
-    pub async fn refresh<R: ProviderBudgetRepo>(&self, repo: &R) {
+    /// `true` when both were read; unreadable budgets keep the last state, unreadable counters
+    /// skip the filter, and either is `false`.
+    pub async fn refresh<R: ProviderBudgetRepo>(&self, repo: &R) -> bool {
         let budgets = match repo.list_all().await {
             Ok(budgets) => budgets,
             Err(error) => {
                 tracing::warn!(%error, "provider budgets unreadable, the budget filter keeps its last state");
-                return;
+                return false;
             }
         };
         let snapshot = self.inner.snapshot.load();
@@ -199,20 +211,82 @@ impl BudgetWindows {
                 }
             }
         };
+        let readable = state.readable;
         self.inner.state.store(Arc::new(state));
+        readable
     }
 
-    /// Runs [`BudgetWindows::refresh`] every `period` until the task is dropped.
-    pub fn spawn_sync<R: ProviderBudgetRepo + 'static>(&self, repo: R, period: Duration) {
-        let windows = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(period);
-            loop {
-                tick.tick().await;
-                windows.refresh(&repo).await;
+    /// Runs [`BudgetWindows::refresh`] every `period` until `stop` is cancelled. The caller puts
+    /// the future in the server's background task set, which joins it on shutdown, as the
+    /// backlog refresh is (design §8.7: 由后台任务集持有; ruling 145). Every refresh is reported to
+    /// `loops` as `budget_window_sync` (§8.9).
+    pub async fn sync<R: ProviderBudgetRepo>(
+        self,
+        repo: R,
+        period: Duration,
+        loops: Arc<dyn LoopMetrics>,
+        stop: CancellationToken,
+    ) {
+        let mut tick = tokio::time::interval(period);
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                _ = tick.tick() => {}
             }
+            let read = self.refresh(&repo).await;
+            loops.pass(LoopName::BudgetWindowSync, read);
+        }
+    }
+}
+
+/// `litellm_provider_remaining_budget_metric{provider}` (design §8.19.7): the limit of each
+/// platform provider budget less the spend of its current window, as read by the last refresh. An
+/// organization's provider budget has no series (its scope is tenant data, §8.9), nor has a budget
+/// without a limit or a window the last refresh did not read, and nothing is reported while the
+/// counters are unreadable.
+impl ScrapeSource for BudgetWindows {
+    fn collect(&self) -> BoxFuture<'_, Vec<GaugeSample>> {
+        let state = self.inner.state.load_full();
+        let now = self.now();
+        Box::pin(async move { remaining_budgets(&state, now) })
+    }
+}
+
+fn remaining_budgets(state: &WindowState, now: Timestamp) -> Vec<GaugeSample> {
+    if !state.readable {
+        return Vec::new();
+    }
+    let mut samples = Vec::new();
+    for budget in state.budgets.iter().filter(|b| b.owner_org.is_none()) {
+        let Some(limit) = budget.budget_limit else {
+            continue;
+        };
+        let start = match window_start(&budget.period, now) {
+            Ok(start) => start,
+            Err(error) => {
+                tracing::error!(%error, provider = %budget.provider, "budget window cannot be computed");
+                continue;
+            }
+        };
+        let key = CounterKey {
+            kind: BudgetKind::Provider,
+            id: provider_counter_id(None, &budget.provider),
+            window_start: start.as_second(),
+        };
+        let Some(spent) = state.spent.get(&key) else {
+            continue;
+        };
+        let Some(remaining) = limit.checked_sub(*spent) else {
+            tracing::error!(provider = %budget.provider, "provider budget remainder overflows");
+            continue;
+        };
+        samples.push(GaugeSample {
+            name: "litellm_provider_remaining_budget_metric",
+            labels: vec![("provider", budget.provider.clone())],
+            value: remaining.to_f64().unwrap_or(0.0),
         });
     }
+    samples
 }
 
 impl SettledSpend for BudgetWindows {
@@ -221,7 +295,7 @@ impl SettledSpend for BudgetWindows {
             return;
         }
         let windows = self.clone();
-        tokio::spawn(async move {
+        self.inner.tasks.spawn(async move {
             let snapshot = windows.inner.snapshot.load();
             let state = windows.inner.state.load_full();
             let now = windows.now();

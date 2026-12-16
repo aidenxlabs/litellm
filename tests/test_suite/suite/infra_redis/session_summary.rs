@@ -7,12 +7,15 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use litellm_domain::ids::{ApiKeyId, TeamId, UserId};
 use litellm_infra_redis::keys::hash_tag;
-use litellm_infra_redis::{KeySpace, RedisClient, RedisConfig, RedisMode, RedisSessionSummaries};
+use litellm_infra_redis::{
+    KeySpace, RedisClient, RedisConfig, RedisMode, RedisSessionSummaries, RedisStatus,
+};
 use litellm_ports::session_summary::{
     MAX_SESSION_ID_CHARS, SESSION_SUMMARY_TTL_SECONDS, SessionDelta, SessionKey, SessionOwner,
     SessionSummaryError, SessionSummaryStore,
 };
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use ulid::Ulid;
@@ -208,8 +211,19 @@ async fn absent_and_unreachable_stores_are_told_apart() {
     let cfg = RedisConfig::new(RedisMode::Single {
         url: SecretValue::new(format!("redis://127.0.0.1:{port}")),
     });
-    let down = RedisSessionSummaries::new(RedisClient::connect_lazy(cfg), KeySpace::new("lgw:"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let client = RedisClient::connect_lazy(cfg);
+    let down = RedisSessionSummaries::new(client.clone(), KeySpace::new("lgw:"));
+    wait::until(
+        "the first connection attempt to the closed port to fail",
+        Duration::from_secs(10),
+        || {
+            std::future::ready(matches!(
+                client.status(),
+                RedisStatus::Down { error, .. } if error != "not connected yet"
+            ))
+        },
+    )
+    .await;
     assert_eq!(
         down.record(&k, &delta("1", "m")).await,
         Err(SessionSummaryError::Unavailable)
@@ -239,6 +253,12 @@ async fn an_expired_summary_reads_as_absent() {
         .query_async::<()>(&mut conn)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (store_ref, k_ref) = (&store, &k);
+    wait::until(
+        "the 50 ms summary to expire",
+        Duration::from_secs(5),
+        move || async move { store_ref.get(k_ref).await.is_ok_and(|read| read.is_none()) },
+    )
+    .await;
     assert_eq!(store.get(&k).await.unwrap(), None);
 }

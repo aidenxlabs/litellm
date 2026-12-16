@@ -47,10 +47,13 @@ pub use litellm_ports::guardrail::GuardrailAdminRepo;
 pub use litellm_ports::tenancy::Actor;
 
 use super::resolver::{DriverFacts, scope_key};
-use super::runner::{GuardrailInstance, GuardrailRunner, RequestModels, RunCtx};
+use super::runner::{
+    GuardrailInstance, GuardrailRunner, RequestModels, RunCtx, TOKEN_ENDPOINT_KEY,
+    token_endpoint_of,
+};
 use crate::admin::tenancy::audit_entry;
 use crate::integrations::{IntegrationSecrets, SecretOpenError, canonical};
-use crate::license::{Gate, GatedObject};
+use crate::license::{Gate, GatedObject, LicenseError};
 
 pub const PAGE_DEFAULT: u32 = 50;
 pub const PAGE_MAX: u32 = 200;
@@ -81,6 +84,19 @@ pub enum GuardrailAdminError {
     Unavailable,
 }
 
+impl GuardrailAdminError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`GuardrailAdminError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> GuardrailAdminError {
+        litellm_ports::cause::report(
+            "guardrail_admin",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        GuardrailAdminError::Unavailable
+    }
+}
+
 pub(super) fn invalid(field: &str, code: &'static str) -> GuardrailAdminError {
     GuardrailAdminError::Invalid {
         field: field.chars().take(FIELD_MAX_CHARS).collect(),
@@ -100,7 +116,9 @@ fn unknown_driver(name: &str) -> GuardrailAdminError {
 pub(super) fn store_failure(error: RepoError) -> GuardrailAdminError {
     match error {
         RepoError::NotFound => GuardrailAdminError::NotFound,
-        RepoError::Conflict => GuardrailAdminError::Conflict("changed_or_name_taken"),
+        RepoError::Conflict | RepoError::NameTaken => {
+            GuardrailAdminError::Conflict("changed_or_name_taken")
+        }
         RepoError::SecretInConfig { path } => invalid(&path, "inline_secret"),
         RepoError::IdempotencyMismatch => GuardrailAdminError::Conflict("idempotency"),
         RepoError::Db(detail) => {
@@ -110,7 +128,8 @@ pub(super) fn store_failure(error: RepoError) -> GuardrailAdminError {
     }
 }
 
-/// The license check of a write, over whatever holds the license.
+/// The license check of a write, over whatever holds the license: a missing entitlement is
+/// `LicenseRequired`, a license store that cannot answer is `Unavailable` (ruling 146 C3).
 pub trait GuardrailWriteGate: Send + Sync {
     fn check_write<'a>(
         &'a self,
@@ -118,7 +137,7 @@ pub trait GuardrailWriteGate: Send + Sync {
         feature: FeatureId,
         change: (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
         object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, FeatureId>>;
+    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>>;
 }
 
 impl<R, G> GuardrailWriteGate for Gate<R, G>
@@ -132,11 +151,16 @@ where
         feature: FeatureId,
         (before, after): (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
         object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, FeatureId>> {
+    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
         Box::pin(async move {
             Gate::check_write(self, actor, feature, before, after, object)
                 .await
-                .map_err(|_| feature)
+                .map_err(|error| match error {
+                    LicenseError::LicenseRequired { feature } => {
+                        GuardrailAdminError::LicenseRequired(feature)
+                    }
+                    other => GuardrailAdminError::from_cause(&other),
+                })
         })
     }
 }
@@ -596,8 +620,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
             self.svc
                 .gate
                 .check_write(actor, feature, (previous.as_ref(), Some(&now)), &object)
-                .await
-                .map_err(GuardrailAdminError::LicenseRequired)?;
+                .await?;
         }
         Ok(())
     }
@@ -612,7 +635,11 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                 .and_then(DriverKind::default_api_base)
                 .map(str::to_owned),
         };
-        let record = IntegrationRecord {
+        // The credential also travels to a token endpoint the instance names, so it must cover
+        // that origin as well.
+        let token = token_endpoint_of(&row.params)
+            .map_err(|_| invalid(&format!("params.{TOKEN_ENDPOINT_KEY}"), "url_refused"))?;
+        let record = |url: Option<String>| IntegrationRecord {
             id: IntegrationId::new(row.id.ulid()),
             kind: IntegrationKind::GenericApi,
             scope: row
@@ -620,7 +647,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                 .map_or(IntegrationScope::Global, IntegrationScope::Org),
             name: String::new(),
             enabled: true,
-            config: endpoint.map_or(Value::Null, |url| serde_json::json!({ ENDPOINT_KEY: url })),
+            config: url.map_or(Value::Null, |url| serde_json::json!({ ENDPOINT_KEY: url })),
             credential_id: Some(credential),
             event_kinds: Vec::new(),
             suppress_inherited: false,
@@ -628,17 +655,24 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
             version: 0,
             created_by: String::new(),
         };
-        self.svc
-            .secrets
-            .authorize(&record)
-            .await
-            .map_err(|error| match error {
-                SecretOpenError::Unavailable => GuardrailAdminError::Unavailable,
-                SecretOpenError::NotFound
-                | SecretOpenError::Invalid
-                | SecretOpenError::ReferenceNotAllowed
-                | SecretOpenError::OriginNotAllowed => invalid("credential_id", "credential"),
-            })
+        let mut endpoints = vec![endpoint];
+        if let Some(token) = token {
+            endpoints.push(Some(token.to_string()));
+        }
+        for endpoint in endpoints {
+            self.svc
+                .secrets
+                .authorize(&record(endpoint))
+                .await
+                .map_err(|error| match error {
+                    SecretOpenError::Unavailable => GuardrailAdminError::Unavailable,
+                    SecretOpenError::NotFound
+                    | SecretOpenError::Invalid
+                    | SecretOpenError::ReferenceNotAllowed
+                    | SecretOpenError::OriginNotAllowed => invalid("credential_id", "credential"),
+                })?;
+        }
+        Ok(())
     }
 
     pub async fn create(
@@ -832,8 +866,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                     (Some(&before), Some(&after)),
                     &object,
                 )
-                .await
-                .map_err(GuardrailAdminError::LicenseRequired)?;
+                .await?;
         }
         self.store
             .replace_mounts_audited(&self.audit(actor), &row, &scopes)
@@ -863,7 +896,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
         self.check(actor, &row, None).await?;
         let cel_cost = cel_cost_estimate(&row)?;
         let input = trial_input(&texts, mode, row.id);
-        let instance = self.trial_instance(&row);
+        let instance = self.trial_instance(&row)?;
         let set = FrozenGuardrailSet::single(FrozenMember {
             guardrail: row.id,
             sources: vec![MountSource::Request],
@@ -922,8 +955,14 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
         })
     }
 
-    fn trial_instance(&self, row: &GuardrailConfigRow) -> GuardrailInstance {
-        GuardrailInstance {
+    /// The instance a trial runs. A failure policy or scan scope that does not validate refuses the
+    /// trial with the codes of the write check, as the production binder refuses the instance; it
+    /// never falls back to defaults.
+    fn trial_instance(
+        &self,
+        row: &GuardrailConfigRow,
+    ) -> Result<GuardrailInstance, GuardrailAdminError> {
+        Ok(GuardrailInstance {
             cfg: ResolvedGuardrail {
                 id: row.id,
                 driver: row.driver.clone(),
@@ -947,15 +986,16 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                 }),
                 row.num_retries.unwrap_or(0),
             )
-            .unwrap_or_default(),
-            scan: ScanScope::from_params(&row.params).unwrap_or_default(),
+            .map_err(|_| invalid("timeout_ms", "failure_policy"))?,
+            scan: ScanScope::from_params(&row.params)
+                .map_err(|_| invalid("params", "scan_scope"))?,
             models: self.svc.models.clone(),
             request: RequestFacts {
                 org: row.owner_org,
                 ..RequestFacts::default()
             },
             vault: PiiVault::default(),
-        }
+        })
     }
 
     /// Every registered driver name with what the manifest and the registry say of it.
@@ -1005,7 +1045,9 @@ fn scoped(scopes: &[MountScope]) -> BTreeSet<String> {
 /// worst case of one evaluation), measured by the same check the driver applies when it compiles
 /// the draft, against the draft's own `max_cost` (at most the platform limit). A draft the check
 /// refuses is `Invalid` on the field that holds the source.
-fn cel_cost_estimate(row: &GuardrailConfigRow) -> Result<Option<u64>, GuardrailAdminError> {
+pub(crate) fn cel_cost_estimate(
+    row: &GuardrailConfigRow,
+) -> Result<Option<u64>, GuardrailAdminError> {
     if DriverKind::from_name(&row.driver) != Some(DriverKind::CelRule) {
         return Ok(None);
     }

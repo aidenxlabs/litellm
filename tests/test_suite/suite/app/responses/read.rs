@@ -324,7 +324,15 @@ async fn expired_resource_is_unreadable_before_cleanup_runs() {
             json!({"model": MODEL, "input": "and?", "previous_response_id": first.id}),
         )
         .await;
-        assert!(follow_up.is_err(), "an expired parent was continued");
+        assert!(
+            matches!(
+                follow_up,
+                Err(AppError::Admission(
+                    litellm_app::admission::AdmissionFailure::PreviousResponseNotFound
+                ))
+            ),
+            "an expired parent is not found, never continued: {follow_up:?}"
+        );
         assert!(
             row(&w.rig, &id_of(&first)).await.is_some(),
             "no cleanup has run, the row is still there"
@@ -392,6 +400,7 @@ async fn service_account_continues_after_key_rotation() {
                             name: "bot".to_owned(),
                             role: Role::Member,
                         },
+                        None,
                     )
                     .await
                     .unwrap();

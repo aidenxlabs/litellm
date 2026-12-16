@@ -6,22 +6,41 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "org_email_domains",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "org_email_domains",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "domain",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "org_email_domains",
+            "name": "domain"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "age_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

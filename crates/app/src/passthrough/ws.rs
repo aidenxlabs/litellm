@@ -917,10 +917,15 @@ impl Driver {
             ),
             SocketCaller::Anonymous(ip) => (AuditActorKind::System, ip.to_string(), None),
         };
+        let jwt_subject = match &self.live.caller {
+            SocketCaller::Keyed(principal) => principal.subject.caller.jwt_subject().cloned(),
+            SocketCaller::Anonymous(_) => None,
+        };
         let entry = AuditEntry {
             id: EventId::new(self.shared.service.p.ids.ulid()),
             actor_kind,
             actor_id,
+            jwt_subject,
             action: "ws_frame_rejected",
             target_kind: "passthrough_session",
             target_id: self.live.request_id.to_string(),

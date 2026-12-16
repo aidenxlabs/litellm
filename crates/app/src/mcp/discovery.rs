@@ -351,7 +351,7 @@ where
         self.scans
             .try_get_with(key, self.scan_batches(row.id, offered))
             .await
-            .map_err(|_| ServerOutcome::Internal)
+            .map_err(|outcome| *outcome)
     }
 
     async fn scan_batches(

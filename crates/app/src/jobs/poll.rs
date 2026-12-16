@@ -48,6 +48,43 @@ use crate::pricing::versions::PriceBook;
 use crate::resources::BindingSealer;
 
 const REQUIRES_ACTION: &str = "requires_action";
+/// The last error of a job whose output has an answered row without readable usage; finding it
+/// already set tells the poller the alert of ruling 207a was raised for the job.
+const USAGE_UNREADABLE: &str = "an answered row of the job's output has no readable usage";
+
+/// Whether the alert of ruling 207a was raised for the job already: its last error says so.
+fn usage_unreadable_raised(claim: &ClaimedJob) -> bool {
+    claim.row.last_error.as_deref() == Some(USAGE_UNREADABLE)
+}
+
+/// A charge the poller made on its own account, or a job it cannot settle from its usage, with the
+/// audit action and the `job_failed` alert event the design names for it (§8.18.6.3: audit
+/// `async_job.abandoned_charge`, alert event `async_job_abandoned_charged`; audit and alert event
+/// `async_job_usage_anomaly`; ruling 207a: audit and alert event `async_job_usage_unreadable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Announcement {
+    AbandonedCharge,
+    UsageAnomaly,
+    UsageUnreadable,
+}
+
+impl Announcement {
+    fn audit_action(self) -> &'static str {
+        match self {
+            Announcement::AbandonedCharge => "async_job.abandoned_charge",
+            Announcement::UsageAnomaly => "async_job_usage_anomaly",
+            Announcement::UsageUnreadable => "async_job_usage_unreadable",
+        }
+    }
+
+    fn alert_event(self) -> &'static str {
+        match self {
+            Announcement::AbandonedCharge => "async_job_abandoned_charged",
+            Announcement::UsageAnomaly => "async_job_usage_anomaly",
+            Announcement::UsageUnreadable => "async_job_usage_unreadable",
+        }
+    }
+}
 
 /// What one pass of the poller found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -380,6 +417,7 @@ impl AsyncJobPoller {
                 service_detail(row.kind, &open.deployment, Usage::default()),
                 cost,
                 evidence,
+                None,
             )
             .await;
         let outcome = match settled {
@@ -411,24 +449,29 @@ impl AsyncJobPoller {
                 "amount": charge.amount().to_string(),
                 "ttl_s": self.cfg.assistants_run_input_ttl.as_secs(),
             });
-            self.announce(row, "async_job_abandoned_charged", details)
+            self.announce(row, Announcement::AbandonedCharge, details)
                 .await;
         }
         Ok(())
     }
 
-    /// The audit record and the alert of a charge the gateway made on its own account. Neither
-    /// carries content, and a failure to write one is logged, never a reason to undo the charge.
+    /// The audit record and the alert of a charge the gateway made on its own account, or of a job
+    /// it cannot settle from its usage. Neither carries content, and a failure to write one is
+    /// logged, never a reason to undo the charge. The summary names the job, so the alert is
+    /// deduplicated per job and not per event (§8.18.6.3).
     async fn announce(
         &self,
         row: &litellm_ports::async_jobs::AsyncJobRow,
-        action: &'static str,
+        announcement: Announcement,
         details: Value,
     ) {
+        let action = announcement.audit_action();
+        let event = announcement.alert_event();
         let entry = AuditEntry {
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: "async_job_poller".to_owned(),
+            jwt_subject: None,
             action,
             target_kind: "async_job",
             target_id: row.job.to_string(),
@@ -442,16 +485,17 @@ impl AsyncJobPoller {
             alert_type: AlertType::JobFailed,
             level: AlertType::JobFailed.default_level(),
             org: Some(row.owner.org),
-            summary: action.to_owned(),
+            summary: format!("{event} {}", row.job),
             detail: json!({
-                "event": action,
+                "event": event,
                 "job": row.job.to_string(),
                 "team": row.owner.team.to_string(),
                 "details": details,
             }),
         };
         if let Err(error) = self.ops.emit(&alert).await {
-            tracing::error!(event = "job_alert_failed", job = %row.job, action, %error);
+            tracing::error!(event = "job_alert_failed", job = %row.job,
+                alert_event = event, %error);
         }
     }
 
@@ -670,8 +714,18 @@ impl AsyncJobPoller {
                     .items
                     .iter()
                     .any(|item| matches!(item.outcome, SettleOutcome::Applied { .. }));
+                if applied {
+                    let took = self.clock.now().duration_since(row.created_at);
+                    self.metrics.finished(
+                        row.kind,
+                        open.deployment.owner_org,
+                        &open.deployment.provider,
+                        Duration::try_from(took).unwrap_or(Duration::ZERO),
+                    );
+                }
                 if let Some(details) = anomaly.filter(|_| applied) {
-                    self.announce(row, "async_job_usage_anomaly", details).await;
+                    self.announce(row, Announcement::UsageAnomaly, details)
+                        .await;
                 }
                 if let Some(amount) = charged.filter(|_| applied) {
                     let details = json!({
@@ -679,7 +733,7 @@ impl AsyncJobPoller {
                         "amount": amount.amount().to_string(),
                         "source": "ended_at_requires_action",
                     });
-                    self.announce(row, "async_job_abandoned_charged", details)
+                    self.announce(row, Announcement::AbandonedCharge, details)
                         .await;
                 }
                 Ok(())
@@ -702,6 +756,12 @@ impl AsyncJobPoller {
         error: &UpstreamError,
         wait: Duration,
     ) -> Result<(), AppError> {
+        if error.is_batch_usage_unreadable() {
+            let raised = usage_unreadable_raised(claim);
+            self.advance_failed(claim, USAGE_UNREADABLE, wait).await?;
+            self.announce_usage_unreadable(claim, raised).await;
+            return Ok(());
+        }
         tracing::warn!(event = "job_finalize_failed", job = %claim.row.job,
             class = ?error.class, status = ?error.status);
         self.advance_failed(
@@ -710,6 +770,21 @@ impl AsyncJobPoller {
             wait,
         )
         .await
+    }
+
+    /// An answered row of the job's output has no readable usage (ruling 207a): the first failure
+    /// raises the `job_failed` alert, the retries until the deadline do not, and the job then
+    /// takes the deadline's path to `uncertain`. The deadline rewrites the last error, so a late
+    /// poll of the timed out job that fails alike announces once more, its retries do not.
+    async fn announce_usage_unreadable(&self, claim: &ClaimedJob, raised: bool) {
+        let row = &claim.row;
+        tracing::error!(event = "job_usage_unreadable", job = %row.job,
+            kind = row.kind.name(), operation = %row.operation, raised);
+        if !raised {
+            let details = json!({ "operation": row.operation.to_string() });
+            self.announce(row, Announcement::UsageUnreadable, details)
+                .await;
+        }
     }
 
     async fn advance_failed(
@@ -878,6 +953,12 @@ impl AsyncJobPoller {
                     .await
                 {
                     Ok(finalized) => finalized,
+                    Err(error) if error.is_batch_usage_unreadable() => {
+                        let raised = usage_unreadable_raised(claim);
+                        self.record(claim, wait, USAGE_UNREADABLE).await?;
+                        self.announce_usage_unreadable(claim, raised).await;
+                        return Ok(());
+                    }
                     Err(error) => return self.provider_failed(claim, &error, wait).await,
                 };
                 self.late_evidence(claim, open, terminal, &label, finalized, wait)
@@ -928,6 +1009,7 @@ impl AsyncJobPoller {
                 item.usage_detail,
                 item.cost,
                 evidence,
+                item.settle_at_reservation,
             )
             .await
         {

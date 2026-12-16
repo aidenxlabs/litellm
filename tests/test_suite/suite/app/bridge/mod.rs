@@ -102,3 +102,14 @@ fn image_urls_are_refused_for_a_vision_flag_that_is_false_and_for_one_the_catalo
         "unknown stays fail-closed"
     );
 }
+
+mod b1_edges;
+mod b2_edges;
+mod b3_edges;
+mod b4_edges;
+mod b5_edges;
+mod b6_edges;
+mod b7_edges;
+mod b8_edges;
+mod b9_edges;
+mod bridge_edges;

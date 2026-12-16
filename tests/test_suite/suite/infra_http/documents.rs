@@ -2,14 +2,19 @@
 //! public addresses whatever the platform allows itself, and the pooled client of one scope is
 //! never reused for the other.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use litellm_domain::ids::OrgId;
-use litellm_infra_http::{HttpClients, HttpConfig, HttpDocumentFetcher, UrlPolicy};
+use litellm_infra_http::{
+    HttpClients, HttpConfig, HttpDocumentFetcher, OrgHostnameTargets, UrlPolicy,
+};
 use litellm_ports::media::{DocumentFetcher, FetchError, FetchScope};
+use litellm_test_suite::faults::{Fault, FaultProxy};
+use litellm_test_suite::http_fixture::{HttpFixture, StaticResolver};
 use ulid::Ulid;
 use url::Url;
 
@@ -198,4 +203,68 @@ async fn a_document_over_the_byte_limit_is_too_large_and_a_redirect_is_not_follo
         "a redirect is an answer, not a document"
     );
     server.abort();
+}
+
+/// Clients whose outbound proxy forwards every connection to `fixture`, with `docs.example`
+/// resolving to loopback.
+async fn behind_proxy(
+    fixture: &HttpFixture,
+    org_hostname_targets: OrgHostnameTargets,
+) -> (FaultProxy, Arc<HttpClients>) {
+    let target = format!("127.0.0.1:{}", fixture.port()).parse().unwrap();
+    let proxy = FaultProxy::start(target, Fault::Passthrough).await.unwrap();
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let clients = HttpClients::with_resolver(
+        HttpConfig {
+            proxy: Some(Url::parse(&format!("http://{}", proxy.addr())).unwrap()),
+            org_hostname_targets,
+            ..HttpConfig::default()
+        },
+        Arc::new(StaticResolver::new(&[("docs.example", &[loopback])])),
+    )
+    .unwrap();
+    (proxy, Arc::new(clients))
+}
+
+#[tokio::test]
+async fn an_org_or_anonymous_fetch_connects_directly_while_a_proxy_is_set() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let (proxy, clients) = behind_proxy(&fixture, OrgHostnameTargets::Direct).await;
+    let fetcher = HttpDocumentFetcher::new(clients, loopback());
+    let url = Url::parse("http://docs.example/").unwrap();
+    assert_eq!(
+        outcome(&fetcher, FetchScope::Platform, &url).await,
+        Ok(b"ok".to_vec()),
+        "the platform's fetch goes through the proxy"
+    );
+    assert_eq!(fixture.connections(), 1);
+    for scope in [org(), FetchScope::Anonymous] {
+        assert_eq!(
+            outcome(&fetcher, scope, &url).await,
+            Err(FetchError::Refused),
+            "connected directly, the loopback answer is checked and refused"
+        );
+    }
+    assert_eq!(
+        fixture.connections(),
+        1,
+        "nothing tenant-chosen went through the proxy"
+    );
+    drop(proxy);
+}
+
+#[tokio::test]
+async fn an_org_host_name_fetch_under_refuse_is_refused_and_never_reaches_the_proxy() {
+    let fixture = HttpFixture::start(None).await.unwrap();
+    let (proxy, clients) = behind_proxy(&fixture, OrgHostnameTargets::Refuse).await;
+    let fetcher = HttpDocumentFetcher::new(clients, loopback());
+    let url = Url::parse("http://docs.example/").unwrap();
+    for scope in [org(), FetchScope::Anonymous] {
+        assert_eq!(
+            outcome(&fetcher, scope, &url).await,
+            Err(FetchError::Refused)
+        );
+    }
+    assert_eq!(fixture.connections(), 0, "refused, not proxied");
+    drop(proxy);
 }

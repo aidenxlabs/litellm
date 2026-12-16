@@ -23,7 +23,7 @@ A batch needs three things from the user, none of which this repository can supp
 2. A list-price, pay-as-you-go account. If only a discounted account exists, the reviewer writes the discount factor into `manifest.toml`.
 3. A reviewer who is not the recorder. The reviewer signs `expect.toml` and the manifest.
 
-The environment variables per provider are in the credential table of the P3 plan (Task 0 table). Credentials go through `SecretValue` only and never appear in logs, recordings, or the manifest. The manifest holds a credential label, never the secret.
+The `[live]` settings per provider (in `tests/test_suite/test-env.toml`, ruling 248; the names of the credential table of the P3 plan, Task 0 table) hold the credentials. Credentials go through `SecretValue` only and never appear in logs, recordings, or the manifest. The manifest holds a credential label, never the secret.
 
 ## Procedure for one batch
 
@@ -33,9 +33,10 @@ One batch is one provider, one credential, and one closed window `[t0, t1]`.
 2. Window. Set `t0` (UTC) and record `git rev-parse HEAD` as the gateway tip SHA. Run the live cases of that provider in record mode, with the recording hook enabled through `[http.record] dir` in the bootstrap config:
 
    ```
-   LITELLM_TEST_MODE=record LITELLM_TEST_NETWORK=1 \
-     cargo test --profile release-fast --test test_suite e2e::recorded::<provider>
+   cargo test --profile release-fast --test test_suite e2e::recorded::<provider>
    ```
+
+   with `mode = "record"` and `network = true` in `tests/test_suite/test-env.toml` (set `mode` back to `"local"` after the batch).
 
    The record plan drives each cell to its minimum (10 successes per cell for a sample provider, one request per required error class, and stream truncations derived from the stream recordings without new upstream calls). Request content is authored by the project for testing and holds no personal data. Set `t1` when the last case ends.
 3. Quiet period after the window. Another 10 minutes with no traffic on the credential.

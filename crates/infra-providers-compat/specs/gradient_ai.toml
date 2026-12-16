@@ -1,5 +1,12 @@
 # Gradient AI (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/gradient_ai (pre-rewrite gateway), no vendor documentation was checked.
 # The serverless endpoint serves /v1/chat/completions. An agent endpoint serves /api/v1/chat/completions under its own host, so a deployment for an agent declares base_url = <agent host>/api and the same appended path reaches it. The nine agent parameters of the reference table (k, kb_filters, retrieval_method and others) are declared as extra parameters with a type and no range, the types are not from vendor documentation (E-P5E-1).
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://docs.digitalocean.com/products/inference/how-to/use-chat-completions-api/
+# (max_completion_tokens: "The maximum number of tokens to generate in the response."; max_tokens: "This parameter is
+# deprecated.") and https://docs.digitalocean.com/reference/pydo/reference/inference/create_chat_completion/ (max_tokens:
+# "The maximum number of tokens that can be generated in the completion."; max_completion_tokens is "best effort"). Those
+# pages cover the serverless endpoint only; this spec also serves agent endpoints (base <agent host>/api), for which no
+# page states a cap. Conclusion: no public evidence for every endpoint the spec serves (2026-12-11); output_cap_enforced stays
+# false (矩阵未核实).
 schema_version = 1
 id = "gradient_ai"
 display_name = "Gradient AI"

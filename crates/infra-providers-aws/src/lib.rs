@@ -21,6 +21,7 @@ mod bound;
 mod converse;
 mod count_tokens;
 mod decider;
+mod embeddings;
 pub mod event_stream;
 mod files;
 mod images;
@@ -56,11 +57,11 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::Outcome;
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
-    CountTokensProvider, DeploymentView, FamilyPorts, FilesProvider, ImagesProvider,
-    MessagesProvider, ModelListingProvider, NoBetaPlacements, ParamMatrix, PriceLookup, Protocol,
-    ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider, ResolvedCredentials,
-    ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, signature_family,
-    upstream_model_of,
+    CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts, FilesProvider,
+    ImagesProvider, MessagesProvider, ModelListingProvider, NoBetaPlacements, ParamMatrix,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
+    ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
+    VectorStoresProvider, signature_family, upstream_model_of,
 };
 use litellm_ports::session::RealtimeProvider;
 use litellm_protocol::{audio, chat, messages};
@@ -108,7 +109,24 @@ pub const SIGNED_PROVIDERS: [&str; 8] = [
     S3_VECTORS_ID,
 ];
 /// Statuses Bedrock documents as not billed (design §7.3.8): validation, access, not found and
-/// throttling. 408 and 424 are excluded because the model may have run.
+/// throttling. 408 and 424 are excluded because the model may have run. User ruling 260
+/// (2026-12-12): each is a rejection before execution on the pages read 2026-12-12:
+/// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html and
+/// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html
+/// "ValidationException The input fails to satisfy the constraints specified by Amazon Bedrock .
+/// ... HTTP Status Code: 400"; "AccessDeniedException The request is denied because you do not
+/// have sufficient permissions to perform the requested action. ... HTTP Status Code: 403";
+/// "ResourceNotFoundException The specified resource ARN was not found. ... HTTP Status Code: 404";
+/// "ThrottlingException Your request was denied due to exceeding the account quotas for Amazon
+/// Bedrock . ... HTTP Status Code: 429". The AgentCore runtimes (`agentcore`, `decider`) share
+/// the set: https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeAgentRuntime.html
+/// "ValidationException The exception that occurs when the input fails to satisfy the constraints
+/// specified by the service. ... HTTP Status Code: 400"; "AccessDeniedException The exception that
+/// occurs when you do not have sufficient permissions to perform an action. ... HTTP Status Code:
+/// 403"; "ResourceNotFoundException The exception that occurs when the specified resource does not
+/// exist. ... HTTP Status Code: 404"; "ThrottlingException The exception that occurs when the
+/// request was denied due to request throttling. ... HTTP Status Code: 429". Polly and Textract
+/// keep their own pages' sets, and a Responses deployment its spec's.
 const PROVEN_ZERO: [u16; 4] = [400, 403, 404, 429];
 
 /// What every adapter of one gateway shares.
@@ -162,8 +180,10 @@ impl BedrockAdapter {
         self
     }
 
-    /// Every port the adapter serves natively: chat, messages (Claude on InvokeModel) and token
-    /// counting. Responses and text completion calls reach it through the pipeline's bridges.
+    /// Every port the adapter serves natively: chat, messages (Claude on InvokeModel), token
+    /// counting, embeddings of the embedding families and the family endpoints. Responses of a
+    /// model that is not on the runtime's OpenAI endpoint and text completion calls reach it
+    /// through the pipeline's bridges.
     pub fn ports(self) -> ProviderPorts {
         let adapter = Arc::new(self);
         ProviderPorts {
@@ -171,7 +191,7 @@ impl BedrockAdapter {
             messages: Some(Arc::clone(&adapter) as Arc<dyn MessagesProvider>),
             responses: Some(Arc::clone(&adapter) as Arc<dyn ResponsesProvider>),
             completions: None,
-            embeddings: None,
+            embeddings: Some(Arc::clone(&adapter) as Arc<dyn EmbeddingsProvider>),
             count_tokens: Some(Arc::clone(&adapter) as Arc<dyn CountTokensProvider>),
             models: Some(Arc::clone(&adapter) as Arc<dyn ModelListingProvider>),
             families: FamilyPorts {
@@ -328,7 +348,8 @@ pub(crate) const INVOKE_SUPPORTED: [&str; 12] = [
 
 /// The endpoints beyond chat, messages and token counting a model serves: rerank for the Amazon and
 /// Cohere rerank models, images for Titan Image Generator and Nova Canvas, Responses for the OpenAI
-/// models of the runtime endpoint. Any other model serves none of them.
+/// models of the runtime endpoint, embeddings for the Titan, Cohere, Nova and Marengo embedding
+/// models. Any other model serves none of them.
 pub fn family_protocols(model: &str) -> ProtocolSet {
     if rerank::serves(model) {
         ProtocolSet::EMPTY.with(Protocol::Rerank)
@@ -340,13 +361,23 @@ pub fn family_protocols(model: &str) -> ProtocolSet {
         ProtocolSet::EMPTY.with(Protocol::Responses)
     } else if transcription::serves(model) {
         ProtocolSet::EMPTY.with(Protocol::Transcription)
+    } else if embeddings::serves(model) {
+        ProtocolSet::EMPTY.with(Protocol::Embeddings)
     } else {
         ProtocolSet::EMPTY
     }
 }
 
-fn family_usage_source(protocol: Protocol) -> UsageSource {
+/// The deployment serves the Responses API of the runtime endpoint: an OpenAI model of that
+/// endpoint deployed with the `responses` protocol.
+fn serves_responses(d: &DeploymentView<'_>) -> bool {
+    family_protocols(&upstream_model_of(d.row, d.captured_model)).contains(Protocol::Responses)
+        && d.row.protocol.as_deref() == Some("responses")
+}
+
+fn family_usage_source(protocol: Protocol, model: &str) -> UsageSource {
     match protocol {
+        Protocol::Embeddings => embeddings::usage_source(model),
         Protocol::Rerank
         | Protocol::ImageGeneration
         | Protocol::ImageEdit
@@ -389,11 +420,10 @@ impl Provider for BedrockAdapter {
         } else {
             ProtocolSet::EMPTY.with(Protocol::Chat)
         };
-        let family = family_protocols(&upstream_model_of(d.row, d.captured_model));
+        let model = upstream_model_of(d.row, d.captured_model);
+        let family = family_protocols(&model);
         let native = family.iter().fold(chat, ProtocolSet::with);
-        let responses =
-            family.contains(Protocol::Responses) && d.row.protocol.as_deref() == Some("responses");
-        let supported = if responses {
+        let supported = if serves_responses(d) {
             self.responses.capabilities(d).params.supported
         } else {
             chat_supported(claude)
@@ -407,20 +437,24 @@ impl Provider for BedrockAdapter {
             params: ParamMatrix { supported },
             usage_source: native
                 .iter()
-                .map(|protocol| (protocol, family_usage_source(protocol)))
+                .map(|protocol| (protocol, family_usage_source(protocol, &model)))
                 .collect(),
-            max_batch: None,
+            max_batch: embeddings::max_batch(&model),
             tokenizer: Some(TOKENIZER),
             count_tokens_native: claude,
             assistant_prefill: claude,
         }
     }
 
-    /// Responses takes what its spec lists; Messages to a Claude model also takes the nested keys
-    /// Anthropic documents, and an image edit its `mask_prompt` (user ruling 122).
+    /// Responses takes what its spec lists; embeddings the vendor keys of the model's family;
+    /// Messages to a Claude model also takes the nested keys Anthropic documents, and an image
+    /// edit its `mask_prompt` (user ruling 122).
     fn accepted_extra(&self, protocol: Protocol, d: &DeploymentView<'_>) -> BTreeSet<String> {
         if protocol == Protocol::Responses {
             return self.responses.accepted_extra(protocol, d);
+        }
+        if protocol == Protocol::Embeddings {
+            return embeddings::accepted_extra(&upstream_model_of(d.row, d.captured_model));
         }
         let mut accepted = self.capabilities(d).params.supported;
         match protocol {
@@ -435,7 +469,12 @@ impl Provider for BedrockAdapter {
         accepted
     }
 
-    fn proven_zero_statuses(&self, _: &DeploymentView<'_>) -> BTreeSet<u16> {
+    /// A Responses deployment settles by its spec's statuses (`specs/bedrock_responses.toml`), any
+    /// other by the runtime's.
+    fn proven_zero_statuses(&self, d: &DeploymentView<'_>) -> BTreeSet<u16> {
+        if serves_responses(d) {
+            return self.responses.proven_zero_statuses(d);
+        }
         PROVEN_ZERO.into_iter().collect()
     }
 }

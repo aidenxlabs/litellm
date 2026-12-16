@@ -71,6 +71,7 @@ async fn cohere_embeddings_split_at_96() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -109,6 +110,7 @@ async fn live_chat_citations_and_billed_units() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -165,6 +167,7 @@ async fn live_embeddings_at_the_limit() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

@@ -10,22 +10,30 @@ use litellm_domain::authz::{Action, Decision, Subject, Target, authorize};
 use litellm_domain::ids::{DeploymentId, ModelGroupId, TeamId};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::managed::binding::backoff;
-use litellm_domain::managed::ownership::{Reach, client_visible, reference_reach, visible};
+use litellm_domain::managed::ownership::{
+    Reach, VectorStoreGrants, client_visible, reference_reach, visible,
+};
 use litellm_domain::managed::placement::{creation_event, required_bindings};
 use litellm_domain::responses::{Access, Owner, Viewer};
 use litellm_domain::state::managed_resource::{
     BindingState, MinBindings, ResourceEvent, ResourceState, transition,
 };
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{ProviderResourceRef, UpstreamError};
 use litellm_ports::resources::{
     BindingRow, MetadataPatch, NewBinding, NewLostCopy, NewResource, ResourceRepo, ResourceRow,
+    VectorStoreGrantReader,
 };
 use litellm_ports::responses::SealedBytes;
+use litellm_ports::telemetry::{
+    MANAGED_DELETE_FAILED, MANAGED_DELETE_SUCCESS, MANAGED_FILE, NoopServiceMetrics, ServiceMetrics,
+};
 use moka::future::Cache;
 use serde_json::Value;
 
+use super::vector_stores::VectorStoresEndpoint;
 use super::{
     BindingDeleter, BindingSealer, BindingTarget, Deleters, ResolvedBinding, ResolvedRef,
     ResourceEndpoint, ResourceRefSet, ResourcesConfig, batch_input_aad, binding_aad, lost_copy_aad,
@@ -82,9 +90,20 @@ pub struct ManagedResourceService {
     pub(super) deleters: Deleters,
     pub(super) cfg: ResourcesConfig,
     cache: Cache<(TeamId, ManagedId), Arc<Resolved>>,
+    metrics: Arc<dyn ServiceMetrics>,
+    /// The vector store grants of a caller's key, team and user (§8.18.7.4, ruling 157).
+    grants: Arc<dyn VectorStoreGrantReader>,
 }
 
 impl ManagedResourceService {
+    /// Counts the managed files it creates and deletes in `metrics` (an assembly without it
+    /// records nothing).
+    pub fn with_metrics(mut self, metrics: Arc<dyn ServiceMetrics>) -> ManagedResourceService {
+        self.metrics = metrics;
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         repo: Arc<dyn ResourceRepo>,
         sealer: Arc<dyn BindingSealer>,
@@ -93,6 +112,7 @@ impl ManagedResourceService {
         ids: Arc<dyn IdGen>,
         deleters: Deleters,
         cfg: ResourcesConfig,
+        grants: Arc<dyn VectorStoreGrantReader>,
     ) -> ManagedResourceService {
         ManagedResourceService {
             repo,
@@ -102,10 +122,12 @@ impl ManagedResourceService {
             ids,
             deleters,
             cfg,
+            grants,
             cache: Cache::builder()
                 .time_to_live(cfg.cache_ttl)
                 .max_capacity(10_000)
                 .build(),
+            metrics: Arc::new(NoopServiceMetrics),
         }
     }
 
@@ -197,6 +219,11 @@ impl ManagedResourceService {
             .into_iter()
             .next()
             .ok_or(AppError::Internal("no deployment accepted the resource"))?;
+        // One count per file, by the provider of its first placement target.
+        if let Some(first) = targets.first().filter(|_| E::KIND == MANAGED_FILE) {
+            self.metrics
+                .managed_created(MANAGED_FILE, first.owner_org, &first.provider);
+        }
         Ok(Provisioned {
             record: self.row(&id).await?,
             view,
@@ -447,9 +474,46 @@ impl ManagedResourceService {
         Ok(targets)
     }
 
-    /// The resource `raw` names when `viewer` may see it. Every refusal is one `NotFound`.
+    /// The resource `raw` names when `principal` may see it, a vector store only when its grants
+    /// list it. Every refusal is one `NotFound`.
     pub async fn get(&self, raw: &str, principal: &Principal) -> Result<ResourceRow, AppError> {
-        self.get_as(raw, &viewer_of(principal)).await
+        let row = self.get_as(raw, &viewer_of(principal)).await?;
+        self.granted(principal, &row.kind, &row.id).await?;
+        Ok(row)
+    }
+
+    /// The vector store grants of `principal`'s key, team and user. Grants that cannot be read
+    /// refuse the request; they never allow it.
+    pub(super) async fn vector_store_grants(
+        &self,
+        principal: &Principal,
+    ) -> Result<VectorStoreGrants, AppError> {
+        self.grants
+            .facts(principal.key, principal.team, principal.user)
+            .await
+            .map_err(|error| {
+                tracing::error!(event = "vector_store_grants_unavailable", %error);
+                AppError::Admission(crate::admission::AdmissionFailure::PersistenceUnavailable)
+            })
+    }
+
+    /// The one check of the vector store grants on a row `principal` may otherwise address
+    /// (§8.18.7.4, ruling 157): a vector store none of its grants admits is `NotFound`, like one
+    /// it does not own; a resource of any other kind passes.
+    async fn granted(
+        &self,
+        principal: &Principal,
+        kind: &str,
+        id: &ManagedId,
+    ) -> Result<(), AppError> {
+        if kind != VectorStoresEndpoint::KIND {
+            return Ok(());
+        }
+        if self.vector_store_grants(principal).await?.allows(id) {
+            Ok(())
+        } else {
+            Err(AppError::NotFound)
+        }
     }
 
     /// [`get`](Self::get) for a caller already reduced to a viewer.
@@ -461,7 +525,8 @@ impl ManagedResourceService {
         Ok(row)
     }
 
-    /// The resources of `kind` the caller may see, from the cursor, at most `limit`.
+    /// The resources of `kind` the caller may see, from the cursor, at most `limit`; vector
+    /// stores only as far as its grants list them, so the list and `get` agree.
     pub async fn list(
         &self,
         principal: &Principal,
@@ -471,6 +536,11 @@ impl ManagedResourceService {
     ) -> Result<Vec<ResourceRow>, AppError> {
         let viewer = viewer_of(principal);
         let now = self.clock.now();
+        let grants = if kind == VectorStoresEndpoint::KIND {
+            Some(self.vector_store_grants(principal).await?)
+        } else {
+            None
+        };
         let mut cursor = match after {
             Some(raw) => Some(ManagedId::parse(raw).map_err(|_| AppError::NotFound)?),
             None => None,
@@ -486,7 +556,8 @@ impl ManagedResourceService {
             let exhausted = rows.len() < usize::try_from(page).unwrap_or(usize::MAX);
             cursor = rows.last().map(|row| row.id.clone());
             for row in rows {
-                if listed(&viewer, &row, now) {
+                let granted = grants.as_ref().is_none_or(|grants| grants.allows(&row.id));
+                if granted && listed(&viewer, &row, now) {
                     found.push(row);
                 }
             }
@@ -509,6 +580,8 @@ impl ManagedResourceService {
         req: Option<&E::Update>,
     ) -> Result<ResourceRow, AppError> {
         let resolved = self.usable(raw, &viewer_of(principal)).await?;
+        self.granted(principal, &resolved.row.kind, &resolved.row.id)
+            .await?;
         if let Some(req) = req {
             for binding in &resolved.bindings {
                 let Some(provider) = binding.provider.as_ref() else {
@@ -550,7 +623,9 @@ impl ManagedResourceService {
         raw: &str,
         principal: &Principal,
     ) -> Result<ResourceRow, AppError> {
-        self.authorize_delete_as(raw, &viewer_of(principal)).await
+        let row = self.authorize_delete_as(raw, &viewer_of(principal)).await?;
+        self.granted(principal, &row.kind, &row.id).await?;
+        Ok(row)
     }
 
     /// [`authorize_delete`](Self::authorize_delete) for a caller already reduced to a viewer.
@@ -572,13 +647,40 @@ impl ManagedResourceService {
     /// Deletes the resource: it is hidden at once, then every binding is deleted on its provider.
     /// A binding that fails is retried by the compensation.
     pub async fn delete(&self, raw: &str, principal: &Principal) -> Result<(), AppError> {
-        self.delete_as(raw, &viewer_of(principal)).await
+        self.authorize_delete(raw, principal).await?;
+        self.delete_as(raw, &viewer_of(principal), None).await
     }
 
-    /// [`delete`](Self::delete) for a caller already reduced to a viewer.
-    pub async fn delete_as(&self, raw: &str, viewer: &Viewer) -> Result<(), AppError> {
+    /// [`delete`](Self::delete) for a caller already reduced to a viewer. An administrative
+    /// delete carries its `audit` row, committed with the move to `deleting`.
+    pub async fn delete_as(
+        &self,
+        raw: &str,
+        viewer: &Viewer,
+        audit: Option<&AuditEntry>,
+    ) -> Result<(), AppError> {
         let row = self.authorize_delete_as(raw, viewer).await?;
-        if !self.move_to(&row, ResourceEvent::Delete).await? {
+        let file = row.kind == MANAGED_FILE;
+        let deleted = self.delete_authorized(row, audit).await;
+        if file {
+            let result = if deleted.is_ok() {
+                MANAGED_DELETE_SUCCESS
+            } else {
+                MANAGED_DELETE_FAILED
+            };
+            self.metrics.managed_file_deleted(result);
+        }
+        deleted
+    }
+
+    /// The deletion of a row the caller was authorized to delete; an administrative delete's
+    /// `audit` row is committed with the move to `deleting`.
+    async fn delete_authorized(
+        &self,
+        row: ResourceRow,
+        audit: Option<&AuditEntry>,
+    ) -> Result<(), AppError> {
+        if !self.move_to(&row, ResourceEvent::Delete, audit).await? {
             return Err(AppError::NotFound);
         }
         let deleting = self.row(&row.id).await?;
@@ -679,16 +781,31 @@ impl ManagedResourceService {
         Ok(())
     }
 
-    /// The resources a request references, each judged for its caller (§8.18.7.3, §8.18.7.4).
+    /// The resources a request references, each judged for its caller (§8.18.7.3, §8.18.7.4),
+    /// a vector store only when the caller's grants list it.
     pub async fn resolve_refs(
         &self,
         raw: &[String],
         principal: &Principal,
     ) -> Result<ResourceRefSet, AppError> {
-        let viewer = viewer_of(principal);
+        let refs = self.resolve_refs_as(raw, &viewer_of(principal)).await?;
+        for found in refs.refs() {
+            self.granted(principal, &found.kind, &found.id).await?;
+        }
+        Ok(refs)
+    }
+
+    /// [`resolve_refs`](Self::resolve_refs) for a caller already reduced to a viewer, judged on
+    /// ownership alone: the rendering of a store its creator just made, before any grant can list
+    /// the new id.
+    pub(super) async fn resolve_refs_as(
+        &self,
+        raw: &[String],
+        viewer: &Viewer,
+    ) -> Result<ResourceRefSet, AppError> {
         let mut refs: Vec<ResolvedRef> = Vec::with_capacity(raw.len());
         for text in raw {
-            let resolved = self.usable(text, &viewer).await?;
+            let resolved = self.usable(text, viewer).await?;
             if refs.iter().any(|known| known.id == resolved.row.id) {
                 continue;
             }
@@ -839,19 +956,29 @@ impl ManagedResourceService {
             .ok_or(AppError::Internal("a resource row vanished"))
     }
 
-    /// Applies `event` to `row` at its version; false when another writer moved it first.
+    /// Applies `event` to `row` at its version; false when another writer moved it first. An
+    /// administrative move carries its `audit` row, written in the move's transaction.
     pub(super) async fn move_to(
         &self,
         row: &ResourceRow,
         event: ResourceEvent,
+        audit: Option<&AuditEntry>,
     ) -> Result<bool, AppError> {
         let to = transition(row.state, event)
             .map_err(|_| AppError::Internal("a resource event does not apply to its state"))?;
-        let moved = self
-            .repo
-            .transition(&row.id, row.state, to, row.version)
-            .await
-            .map_err(store_error)?;
+        let moved = match audit {
+            None => self.repo.transition(&row.id, row.state, to, row.version),
+            Some(audit) => self.repo.transition_audited(
+                &row.id,
+                row.state,
+                to,
+                row.version,
+                row.owner.team,
+                audit,
+            ),
+        }
+        .await
+        .map_err(store_error)?;
         self.evict(row.owner.team, &row.id).await;
         Ok(moved)
     }
@@ -863,7 +990,7 @@ impl ManagedResourceService {
         row: &ResourceRow,
         event: ResourceEvent,
     ) -> Result<(), AppError> {
-        if self.move_to(row, event).await? {
+        if self.move_to(row, event, None).await? {
             return Ok(());
         }
         let to = transition(row.state, event)

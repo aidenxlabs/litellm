@@ -1,5 +1,6 @@
 # TypeSafe (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/typesafe/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), no vendor documentation was read.
 # The reference opens images, assets and box questions with the request header typesafe-danger-zone-images. Here a caller's header never widens what is sent upstream under the deployment's credential, so the opt-in is the deployment parameter danger_zone_images (the long-context limit header is not modelled). A messages input is sent as a state with its png and jpeg images as assets.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): no generative text protocol, so the output-cap cells do not apply. https://typesafe.ai/ prices input tokens ("Per Billion input tokens."). No status is stated as not billed (https://docs.typesafe.ai/api/errors.md).
 schema_version = 1
 id = "typesafe"
 display_name = "TypeSafe"

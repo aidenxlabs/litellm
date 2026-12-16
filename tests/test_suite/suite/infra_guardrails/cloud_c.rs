@@ -17,7 +17,7 @@ use litellm_ports::guardrail::{GuardrailDriver, ResolvedGuardrail, UnitMeter};
 use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor, Received};
 use serde_json::{Value, json};
 
-use super::cloud_a::{guardrail, loopback, run, run_as};
+use super::cloud_a::{guardrail, loopback, refused, run, run_as};
 
 const TOKEN: &str = "test-only-access-token";
 const CLIENT: &str = "11111111-2222-3333-4444-555555555555";
@@ -378,40 +378,38 @@ async fn model_armor_checks_a_long_text_in_full_and_a_match_stops_the_rest() {
 #[tokio::test]
 async fn an_unusable_model_armor_config_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
-    for extra in [
-        json!({ "project_id": "Upper" }),
-        json!({ "project_id": "a/b" }),
-        json!({ "project_id": "" }),
-        json!({ "template_id": "t/../x" }),
-        json!({ "template_id": "t?x=1" }),
-        json!({ "location": "us central" }),
-        json!({ "location": "a:b" }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "max_chunk_chars": 250_001 }),
-        json!({ "surprise": true }),
+    for (extra, path) in [
+        (json!({ "project_id": "Upper" }), "project_id"),
+        (json!({ "project_id": "a/b" }), "project_id"),
+        (json!({ "project_id": "" }), "project_id"),
+        (json!({ "template_id": "t/../x" }), "template_id"),
+        (json!({ "template_id": "t?x=1" }), "template_id"),
+        (json!({ "location": "us central" }), "location"),
+        (json!({ "location": "a:b" }), "location"),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "max_chunk_chars": 250_001 }), "max_chunk_chars"),
+        (json!({ "surprise": true }), "surprise"),
     ] {
         let cfg = token(armor_config(&vendor, &extra));
-        assert!(
-            ModelArmorDriver::new().validate(&cfg).await.is_err(),
+        assert_eq!(
+            ModelArmorDriver::new().validate(&cfg).await,
+            refused(path),
             "{extra}"
         );
     }
     let mut missing = armor_config(&vendor, &json!({}));
     missing.as_object_mut().unwrap().remove("template_id");
-    assert!(
-        ModelArmorDriver::new()
-            .validate(&token(missing))
-            .await
-            .is_err()
+    assert_eq!(
+        ModelArmorDriver::new().validate(&token(missing)).await,
+        refused("."),
+        "a missing field is named at the config root"
     );
     for key in ["api_base", "location"] {
         let mut missing = armor_config(&vendor, &json!({}));
         missing.as_object_mut().unwrap().remove(key);
-        assert!(
-            ModelArmorDriver::new()
-                .validate(&token(missing))
-                .await
-                .is_err(),
+        assert_eq!(
+            ModelArmorDriver::new().validate(&token(missing)).await,
+            refused("."),
             "{key} has no default: the egress is pinned to the configured origin"
         );
     }
@@ -419,7 +417,7 @@ async fn an_unusable_model_armor_config_is_refused() {
 
 fn service_account_json() -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
     let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
     json!({
         "type": "service_account",
@@ -635,21 +633,31 @@ async fn a_google_text_answer_that_cannot_be_read_never_allows() {
 #[tokio::test]
 async fn an_unusable_google_text_config_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
-    for extra in [
-        json!({ "confidence_threshold": 1.1 }),
-        json!({ "confidence_threshold": -0.1 }),
-        json!({ "category_thresholds": { "Toxic": 2.0 } }),
-        json!({ "category_thresholds": { "": 0.5 } }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "max_chunk_chars": 250_001 }),
-        json!({ "surprise": true }),
+    for (extra, path) in [
+        (
+            json!({ "confidence_threshold": 1.1 }),
+            "confidence_threshold",
+        ),
+        (
+            json!({ "confidence_threshold": -0.1 }),
+            "confidence_threshold",
+        ),
+        (
+            json!({ "category_thresholds": { "Toxic": 2.0 } }),
+            "category_thresholds.Toxic",
+        ),
+        (
+            json!({ "category_thresholds": { "": 0.5 } }),
+            "category_thresholds.",
+        ),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "max_chunk_chars": 250_001 }), "max_chunk_chars"),
+        (json!({ "surprise": true }), "surprise"),
     ] {
         let cfg = token(base(&vendor, &extra));
-        assert!(
-            GoogleTextModerationDriver::new()
-                .validate(&cfg)
-                .await
-                .is_err(),
+        assert_eq!(
+            GoogleTextModerationDriver::new().validate(&cfg).await,
+            refused(path),
             "{extra}"
         );
     }
@@ -965,38 +973,54 @@ async fn purview_counts_the_compute_call_against_the_call_bound() {
 #[tokio::test]
 async fn an_unusable_purview_config_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
-    for extra in [
-        json!({ "client_id": "not-a-guid" }),
-        json!({ "user_object_id": "user@example.test" }),
-        json!({ "user_object_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeeg" }),
-        json!({ "tenant_id": "contoso.example" }),
-        json!({ "enforcement": "warn_only" }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "surprise": true }),
+    for (extra, path) in [
+        (json!({ "client_id": "not-a-guid" }), "client_id"),
+        (
+            json!({ "user_object_id": "user@example.test" }),
+            "user_object_id",
+        ),
+        (
+            json!({ "user_object_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeeg" }),
+            "user_object_id",
+        ),
+        (json!({ "tenant_id": "contoso.example" }), "tenant_id"),
+        (json!({ "enforcement": "warn_only" }), "enforcement"),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "surprise": true }), "surprise"),
     ] {
         let cfg = token(purview_config(&vendor, &extra));
-        assert!(
-            MicrosoftPurviewDriver::new().validate(&cfg).await.is_err(),
+        assert_eq!(
+            MicrosoftPurviewDriver::new().validate(&cfg).await,
+            refused(path),
             "{extra}"
         );
     }
     let secret = |extra: Value, secrets: &[(&str, &str)]| {
         guardrail(purview_config(&vendor, &extra), secrets)
     };
-    for (extra, secrets) in [
-        (json!({}), vec![("client_secret", "s")]),
-        (json!({ "tenant_id": "a b" }), vec![("client_secret", "s")]),
-        (json!({ "tenant_id": "contoso.example" }), vec![]),
+    for (extra, secrets, path) in [
+        (json!({}), vec![("client_secret", "s")], "tenant_id"),
+        (
+            json!({ "tenant_id": "a b" }),
+            vec![("client_secret", "s")],
+            "tenant_id",
+        ),
+        (
+            json!({ "tenant_id": "contoso.example" }),
+            vec![],
+            "secrets.client_secret",
+        ),
         (
             json!({ "tenant_id": "contoso.example" }),
             vec![("client_secret", "s"), ("bearer_token", TOKEN)],
+            "secrets.bearer_token",
         ),
     ] {
-        assert!(
+        assert_eq!(
             MicrosoftPurviewDriver::new()
                 .validate(&secret(extra.clone(), &secrets))
-                .await
-                .is_err(),
+                .await,
+            refused(path),
             "{extra} {secrets:?}"
         );
     }
@@ -1244,11 +1268,9 @@ async fn purview_needs_exactly_one_way_to_name_the_user() {
     neither.as_object_mut().unwrap().remove("user_object_id");
     let both = purview_config(&vendor, &json!({ "user_from_principal": true }));
     for config in [neither, both] {
-        assert!(
-            MicrosoftPurviewDriver::new()
-                .validate(&token(config))
-                .await
-                .is_err()
+        assert_eq!(
+            MicrosoftPurviewDriver::new().validate(&token(config)).await,
+            refused("user_from_principal")
         );
     }
     assert!(

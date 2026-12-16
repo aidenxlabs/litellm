@@ -11,6 +11,7 @@ use litellm_ports::billing_ops::{
 use litellm_ports::tenancy::TenancyError;
 use sqlx::PgPool;
 
+use crate::error::DbError;
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::tenancy::persistence;
@@ -27,6 +28,22 @@ impl PgBillingOpsRepo {
             pool: pools.admin().clone(),
         }
     }
+}
+
+/// The [`WorkerFacts`] of one `billing_operations` row as both of its readers select them (the
+/// management API and the take-over under the operation's lock, ruling 211): the owner before the
+/// first take-over (`COALESCE(taken_over_from, lease_owner)`), and `taken_over_at` and
+/// `last_stale_write_at` in epoch microseconds.
+pub(crate) fn worker_facts_of(
+    owner: Option<sqlx::types::Uuid>,
+    taken_over_us: Option<i64>,
+    stale_write_us: Option<i64>,
+) -> Result<WorkerFacts, DbError> {
+    Ok(WorkerFacts {
+        owner: owner.map(|owner| InstanceId::new(from_uuid(owner))),
+        taken_over_at: taken_over_us.map(ts_from_micros).transpose()?,
+        last_stale_write_at: stale_write_us.map(ts_from_micros).transpose()?,
+    })
 }
 
 fn bad_filter(what: &str) -> TenancyError {
@@ -96,7 +113,9 @@ impl BillingOpsRepo for PgBillingOpsRepo {
     async fn worker_facts(&self, id: OperationId) -> Result<Option<WorkerFacts>, TenancyError> {
         let row = sqlx::query!(
             r#"SELECT COALESCE(taken_over_from, lease_owner) AS owner,
-                      (extract(epoch from taken_over_at) * 1000000)::bigint AS "taken_over_us"
+                      (extract(epoch from taken_over_at) * 1000000)::bigint AS "taken_over_us",
+                      (extract(epoch from last_stale_write_at) * 1000000)::bigint
+                        AS "stale_write_us"
                  FROM billing_operations WHERE id = $1"#,
             to_uuid(id.ulid())
         )
@@ -104,14 +123,7 @@ impl BillingOpsRepo for PgBillingOpsRepo {
         .await
         .map_err(persistence)?;
         row.map(|r| {
-            Ok(WorkerFacts {
-                owner: r.owner.map(|owner| InstanceId::new(from_uuid(owner))),
-                taken_over_at: r
-                    .taken_over_us
-                    .map(ts_from_micros)
-                    .transpose()
-                    .map_err(persistence)?,
-            })
+            worker_facts_of(r.owner, r.taken_over_us, r.stale_write_us).map_err(persistence)
         })
         .transpose()
     }

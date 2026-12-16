@@ -15,7 +15,6 @@ pub enum FeatureId {
     EnforcedParams,
     KeyDurationPolicy,
     PassthroughRouteAcl,
-    CustomPublicRoutes,
     GuardrailOptOut,
     GuardrailDynamicParams,
     ScopedGuardrails,
@@ -27,7 +26,6 @@ pub enum FeatureId {
     EntGuardrailBannedKeywords,
     EntGuardrailOpenaiModeration,
     EntGuardrailGoogleTextModeration,
-    TeamMetadataValidationHook,
     ScopedCallbacks,
     CallbackGcsBucket,
     CallbackAzureBlob,
@@ -43,7 +41,6 @@ pub enum FeatureId {
     UiCustomization,
     AutoRouter,
     Projects,
-    WorkerRegistry,
     AdminMcp,
     ConsoleAdminAssistant,
 }
@@ -62,7 +59,6 @@ persisted_names!(FeatureId, id, {
     EnforcedParams => "enforced_params",
     KeyDurationPolicy => "key_duration_policy",
     PassthroughRouteAcl => "passthrough_route_acl",
-    CustomPublicRoutes => "custom_public_routes",
     GuardrailOptOut => "guardrail_opt_out",
     GuardrailDynamicParams => "guardrail_dynamic_params",
     ScopedGuardrails => "scoped_guardrails",
@@ -74,7 +70,6 @@ persisted_names!(FeatureId, id, {
     EntGuardrailBannedKeywords => "ent_guardrail.banned_keywords",
     EntGuardrailOpenaiModeration => "ent_guardrail.openai_moderation",
     EntGuardrailGoogleTextModeration => "ent_guardrail.google_text_moderation",
-    TeamMetadataValidationHook => "team_metadata_validation_hook",
     ScopedCallbacks => "scoped_callbacks",
     CallbackGcsBucket => "callback.gcs_bucket",
     CallbackAzureBlob => "callback.azure_blob",
@@ -89,7 +84,6 @@ persisted_names!(FeatureId, id, {
     UiCustomization => "ui_customization",
     AutoRouter => "auto_router",
     Projects => "projects",
-    WorkerRegistry => "worker_registry",
     AdminMcp => "admin_mcp",
     ConsoleAdminAssistant => "console_admin_assistant",
 });
@@ -112,7 +106,7 @@ pub enum FeatureScope {
 }
 
 impl FeatureId {
-    pub const COUNT: usize = 43;
+    pub const COUNT: usize = 40;
 
     pub const ALL: [FeatureId; Self::COUNT] = [
         Self::SamlSso,
@@ -128,7 +122,6 @@ impl FeatureId {
         Self::EnforcedParams,
         Self::KeyDurationPolicy,
         Self::PassthroughRouteAcl,
-        Self::CustomPublicRoutes,
         Self::GuardrailOptOut,
         Self::GuardrailDynamicParams,
         Self::ScopedGuardrails,
@@ -140,7 +133,6 @@ impl FeatureId {
         Self::EntGuardrailBannedKeywords,
         Self::EntGuardrailOpenaiModeration,
         Self::EntGuardrailGoogleTextModeration,
-        Self::TeamMetadataValidationHook,
         Self::ScopedCallbacks,
         Self::CallbackGcsBucket,
         Self::CallbackAzureBlob,
@@ -155,7 +147,6 @@ impl FeatureId {
         Self::UiCustomization,
         Self::AutoRouter,
         Self::Projects,
-        Self::WorkerRegistry,
         Self::AdminMcp,
         Self::ConsoleAdminAssistant,
     ];
@@ -179,7 +170,6 @@ impl FeatureId {
             | Self::EntGuardrailBannedKeywords
             | Self::EntGuardrailOpenaiModeration
             | Self::EntGuardrailGoogleTextModeration
-            | Self::TeamMetadataValidationHook
             | Self::AdminMcp => UnlicensedBehavior::BlockRequest,
             Self::ScopedIpAllowlist
             | Self::KeyRouteAcl
@@ -187,10 +177,8 @@ impl FeatureId {
             | Self::KeyDurationPolicy
             | Self::PassthroughRouteAcl
             | Self::AutoRouter
-            | Self::Projects
-            | Self::WorkerRegistry => UnlicensedBehavior::DenyNewConfig,
-            Self::CustomPublicRoutes
-            | Self::GuardrailOptOut
+            | Self::Projects => UnlicensedBehavior::DenyNewConfig,
+            Self::GuardrailOptOut
             | Self::GuardrailDynamicParams
             | Self::ScopedCallbacks
             | Self::CallbackGcsBucket
@@ -221,8 +209,6 @@ impl FeatureId {
         match self {
             Self::Oauth2Introspection
             | Self::CustomSsoWebhook
-            | Self::CustomPublicRoutes
-            | Self::WorkerRegistry
             | Self::AdminMcp
             | Self::UiCustomization
             | Self::EmailBranding
@@ -246,8 +232,7 @@ impl FeatureId {
             | Self::EntGuardrailOpenaiModeration
             | Self::EntGuardrailGoogleTextModeration
             | Self::AutoRouter
-            | Self::Projects
-            | Self::TeamMetadataValidationHook => FeatureScope::PlatformOrOrg,
+            | Self::Projects => FeatureScope::PlatformOrOrg,
             Self::ScopedIpAllowlist
             | Self::KeyRouteAcl
             | Self::EnforcedParams

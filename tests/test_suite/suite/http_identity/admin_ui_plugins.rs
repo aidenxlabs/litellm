@@ -18,6 +18,7 @@ use litellm_domain::authz::Role;
 use litellm_domain::ids::CredentialId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::ui_plugins::PgUiPluginRepo;
+use litellm_ports::ui_plugins::UpstreamFault;
 use litellm_test_suite::ui_plugin_fakes::{MemKeys, Ring, ScriptedUpstream};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -445,6 +446,14 @@ async fn the_proxy_carries_a_logged_in_administrators_request_and_nobody_elses()
         .send(&rig.app)
         .await;
     assert_eq!(big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // The plugin does not answer: the reply names no address, only the code.
+    *rig.plugins.upstream.next.lock().unwrap() = Some(Err(UpstreamFault::Failed));
+    let unreachable = admin.get("/plugin-proxy/one/x").send(&rig.app).await;
+    assert_eq!(unreachable.status(), StatusCode::BAD_GATEWAY);
+    let refused = body_json(unreachable).await;
+    assert_eq!(error_code(&refused), "bad_gateway");
+    assert!(!refused.to_string().contains("plugin.example.test"));
 }
 
 #[tokio::test]

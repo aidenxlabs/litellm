@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "id!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "scope_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "cost!",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": "Expression"
       }
     ],
     "parameters": {

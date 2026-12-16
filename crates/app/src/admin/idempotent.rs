@@ -1,14 +1,74 @@
 //! One idempotency digest and header rule for every management write (design §8.11; plan P10
 //! Task 5, D6, D28). The record itself is claimed and finished by the repository inside the
 //! business transaction; this module decides what the header must be and what the request
-//! digest is, so that every route and the key use cases agree.
+//! digest is, so that every route and the key use cases agree, and records the reply of work that
+//! is not one transaction ([`recorded`]).
 
-use litellm_ports::idempotency::RequiredPolicy;
+use std::future::Future;
+
+use litellm_ports::config::Grantee;
 pub use litellm_ports::idempotency::principal_id;
+use litellm_ports::idempotency::{
+    IdemOutcome, IdemState, IdempotencyKey, IdempotencyRepo, RequiredPolicy,
+};
+use litellm_ports::tenancy::Actor;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::failure::AdminFailure;
+
+/// Runs `work` under the record of `k` for a request whose work is not one transaction and is
+/// harmless to repeat (a bulk edit that commits item by item, an import that dedupes by record
+/// id, a cache retirement; design §8.11, ruling 145 C2). A live record of the same request
+/// answers its stored reply without running `work`; one of another request is a mismatch.
+/// Otherwise `work` runs and its reply is claimed and completed in one transaction, so no
+/// committed record is ever unfinished: a request that dies before that leaves no record and its
+/// retry runs `work` again. A concurrent same-key request that recorded first wins: its reply is
+/// answered. The flag says whether the reply is a replay.
+pub async fn recorded<R, F, E>(repo: &R, k: &IdempotencyKey, work: F) -> Result<(Value, bool), E>
+where
+    R: IdempotencyRepo,
+    F: Future<Output = Result<Value, E>>,
+    E: From<AdminFailure>,
+{
+    // A stored reply without a body cannot be replayed (D28 keeps no secret-bearing body).
+    let replayable = |body: Option<Value>| {
+        body.filter(|body| !body.is_null())
+            .ok_or(AdminFailure::Persistence)
+    };
+    match repo.lookup(k).await {
+        Err(error) => {
+            tracing::error!(%error, "an idempotency record could not be read");
+            return Err(AdminFailure::Persistence.into());
+        }
+        Ok(IdemState::Mismatch) => return Err(AdminFailure::IdempotencyMismatch.into()),
+        // A record without a response is still pending: another request holds the key.
+        Ok(IdemState::InFlightOrCompleted { response: None, .. }) => {
+            return Err(AdminFailure::IdempotencyInProgress.into());
+        }
+        Ok(IdemState::InFlightOrCompleted {
+            response: Some(mut response),
+            ..
+        }) => {
+            let body = response.get_mut("body").map(Value::take);
+            return Ok((replayable(body)?, true));
+        }
+        Ok(IdemState::New) => {}
+    }
+    let reply = work.await?;
+    match repo.record(k, 200, &reply).await {
+        Err(error) => {
+            tracing::error!(%error, "an idempotency record could not be completed");
+            Err(AdminFailure::Persistence.into())
+        }
+        Ok(IdemOutcome::Fresh) => Ok((reply, false)),
+        Ok(IdemOutcome::Mismatch) => Err(AdminFailure::IdempotencyMismatch.into()),
+        Ok(IdemOutcome::Replay { status: 0, .. }) => {
+            Err(AdminFailure::IdempotencyInProgress.into())
+        }
+        Ok(IdemOutcome::Replay { body, .. }) => Ok((replayable(body)?, true)),
+    }
+}
 
 /// Request members never part of the digest (D28: secrets are not digested).
 pub const SECRET_FIELDS: [&str; 5] = ["key", "api_key", "secret", "token", "password"];
@@ -56,6 +116,35 @@ fn canonical_json(value: &Value, out: &mut String) {
             out.push(']');
         }
         scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+/// The record of a create whose `Idempotency-Key` is optional (design §8.11, §8.11 ruling 145
+/// C2): `None` when the caller sent no key; otherwise the caller's principal, the key and the
+/// digest of `op` over `body` (the fields the create is written with). A key that is empty or
+/// longer than 255 bytes is refused, as [`resolve`] does.
+pub fn create_key(
+    actor: &Actor,
+    op: &str,
+    idem_key: Option<&str>,
+    body: &Value,
+) -> Result<Option<IdempotencyKey>, AdminFailure> {
+    Ok(
+        resolve(RequiredPolicy::Optional, idem_key)?.map(|key| IdempotencyKey {
+            principal_id: principal_id(actor),
+            key,
+            request_sha256: request_digest(op, None, body),
+        }),
+    )
+}
+
+/// The digest fields of a grant's grantee, shared by every grant create (agents, sandbox
+/// profiles, search tools) so that one grantee always digests the same.
+pub fn grantee_fields(grantee: Grantee) -> Value {
+    match grantee {
+        Grantee::Org(org) => serde_json::json!({"org_id": org.to_string()}),
+        Grantee::Team(team) => serde_json::json!({"team_id": team.to_string()}),
+        Grantee::Project(project) => serde_json::json!({"project_id": project.to_string()}),
     }
 }
 

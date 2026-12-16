@@ -72,6 +72,15 @@ pub enum SkillError {
     Unavailable,
 }
 
+impl SkillError {
+    /// A store or the archive reader failed with `cause`: logged once (ruling 146 C1), answered
+    /// as [`SkillError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> SkillError {
+        litellm_ports::cause::report("skills", litellm_ports::cause::Severity::Transient, cause);
+        SkillError::Unavailable
+    }
+}
+
 impl From<SkillRepoError> for SkillError {
     fn from(error: SkillRepoError) -> SkillError {
         match error {

@@ -601,10 +601,55 @@ fn rustcrypto_supports(operation: Operation) -> bool {
             | Operation::Pbkdf2(HashAlgorithm::Sha3_512)
     );
     let is_unsupported_pkcs12 = matches!(operation, Operation::Pkcs12Kdf(hash) if !matches!(hash, HashAlgorithm::Sha1 | HashAlgorithm::Sha256));
+    // Ed448, X448 and SLH-DSA are implemented by optional (pre-release)
+    // crates behind the `ed448`, `x448` and `slh-dsa` features; a build
+    // without the feature refuses the whole algorithm here.
+    let is_ed448 = matches!(
+        operation,
+        Operation::KeyImport(KeyAlgorithm::Ed448)
+            | Operation::KeyExport(KeyAlgorithm::Ed448)
+            | Operation::Sign(SignatureAlgorithm::Ed448)
+            | Operation::Verify(SignatureAlgorithm::Ed448)
+    );
+    #[cfg(feature = "post-quantum")]
+    let is_ed448 = is_ed448
+        || matches!(
+            operation,
+            Operation::KeyImport(KeyAlgorithm::CompositeMlDsa(
+                crate::algorithm::CompositeMlDsaVariant::MlDsa87Ed448
+            )) | Operation::KeyExport(KeyAlgorithm::CompositeMlDsa(
+                crate::algorithm::CompositeMlDsaVariant::MlDsa87Ed448
+            )) | Operation::Sign(SignatureAlgorithm::CompositeMlDsa(
+                crate::algorithm::CompositeMlDsaVariant::MlDsa87Ed448
+            )) | Operation::Verify(SignatureAlgorithm::CompositeMlDsa(
+                crate::algorithm::CompositeMlDsaVariant::MlDsa87Ed448
+            ))
+        );
+    let is_x448 = matches!(
+        operation,
+        Operation::KeyImport(KeyAlgorithm::X448)
+            | Operation::KeyExport(KeyAlgorithm::X448)
+            | Operation::X448Agreement
+    );
+    #[cfg(feature = "post-quantum")]
+    let is_slh_dsa = matches!(
+        operation,
+        Operation::KeyImport(KeyAlgorithm::PostQuantum(
+            crate::algorithm::PqAlgorithm::SlhDsa(_)
+        )) | Operation::KeyExport(KeyAlgorithm::PostQuantum(
+            crate::algorithm::PqAlgorithm::SlhDsa(_)
+        )) | Operation::Sign(SignatureAlgorithm::SlhDsa(_))
+            | Operation::Verify(SignatureAlgorithm::SlhDsa(_))
+    );
+    #[cfg(not(feature = "post-quantum"))]
+    let is_slh_dsa = false;
     (!is_legacy_key || cfg!(feature = "legacy"))
         && !is_unimplemented_curve
         && !is_unsupported_pbkdf2
         && !is_unsupported_pkcs12
+        && (!is_ed448 || cfg!(feature = "ed448"))
+        && (!is_x448 || cfg!(feature = "x448"))
+        && (!is_slh_dsa || cfg!(feature = "slh-dsa"))
 }
 
 #[cfg(feature = "aws-lc")]

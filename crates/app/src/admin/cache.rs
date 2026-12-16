@@ -14,13 +14,13 @@ use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::cache::{CacheError, CacheKey};
 use litellm_ports::cache_admin::{CacheAdmin, CacheInfo, CacheNamespace, KeyDelete, TeamFlush};
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger, RequiredPolicy};
+use litellm_ports::idempotency::{IdempotencyKey, IdempotencyRepo, RequiredPolicy};
 use litellm_ports::semantic_cache::{SemanticError, SemanticStore};
 use litellm_ports::tenancy::Actor;
 use serde_json::{Value, json};
 
 use super::failure::{AdminFailure, FieldError};
-use super::idempotent::{principal_id, request_digest, resolve};
+use super::idempotent::{principal_id, recorded, request_digest, resolve};
 use super::scope::permit;
 use super::tenancy::audit_entry;
 
@@ -82,7 +82,7 @@ fn backend(error: CacheError) -> AdminFailure {
 impl<C, I, A, G> CacheAdminService<C, I, A, G>
 where
     C: CacheAdmin,
-    I: IdempotencyLedger,
+    I: IdempotencyRepo,
     A: AuditSink,
     G: IdGen,
 {
@@ -99,6 +99,7 @@ where
                 id: who.id,
                 actor_kind: who.actor_kind,
                 actor_id: who.actor_id,
+                jwt_subject: who.jwt_subject,
                 action,
                 target_kind: "cache",
                 target_id,
@@ -167,56 +168,28 @@ where
             key,
             request_sha256: request_digest("cache-flush", None, &json!({"namespace": namespace})),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a cache flush failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => {
-                let removed = body
-                    .get("removed")
-                    .and_then(Value::as_u64)
-                    .ok_or(AdminFailure::Persistence)?;
-                return Ok((FlushReply { namespace, removed }, true));
-            }
-            Ok(IdemOutcome::Replay { body: None, .. }) => return Err(AdminFailure::Persistence),
-            Ok(IdemOutcome::Fresh) => {}
-        }
-        let removed = match self
-            .cache
-            .retire_namespace(&CacheNamespace(namespace))
-            .await
-        {
-            Ok(removed) => removed,
-            Err(error) => {
-                if let Err(release) = self.idempotency.abandon(&record).await {
-                    tracing::error!(%release, "an idempotency record could not be released");
-                }
-                return Err(backend(error));
-            }
+        // Retiring a namespace again removes only what was cached since, so the work may repeat.
+        let work = async {
+            let removed = self
+                .cache
+                .retire_namespace(&CacheNamespace(namespace))
+                .await
+                .map_err(backend)?;
+            self.audit(
+                actor,
+                "cache.namespace_flushed",
+                namespace.to_string(),
+                json!({"removed": removed}),
+            )
+            .await?;
+            Ok::<_, AdminFailure>(FlushReply { namespace, removed }.json())
         };
-        let reply = FlushReply { namespace, removed };
-        self.audit(
-            actor,
-            "cache.namespace_flushed",
-            namespace.to_string(),
-            json!({"removed": removed}),
-        )
-        .await?;
-        self.idempotency
-            .complete(&record, 200, &reply.json())
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "the idempotency record of a cache flush was not completed");
-                AdminFailure::Persistence
-            })?;
-        Ok((reply, false))
+        let (reply, replayed) = recorded(&self.idempotency, &record, work).await?;
+        let removed = reply
+            .get("removed")
+            .and_then(Value::as_u64)
+            .ok_or(AdminFailure::Persistence)?;
+        Ok((FlushReply { namespace, removed }, replayed))
     }
 }
 
@@ -243,7 +216,7 @@ pub fn parse_cache_key(text: &str) -> Result<CacheKey, AdminFailure> {
 impl<C, I, A, G> CacheFlows for CacheAdminService<C, I, A, G>
 where
     C: CacheAdmin + 'static,
-    I: IdempotencyLedger + 'static,
+    I: IdempotencyRepo + 'static,
     A: AuditSink + 'static,
     G: IdGen + 'static,
 {

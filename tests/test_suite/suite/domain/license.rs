@@ -17,8 +17,8 @@ use litellm_domain::license::gate::{
     write_allowed,
 };
 use litellm_domain::license::limits::{
-    LimitCounter, LimitOutcome, LimitPoint, Limits, UsageAfter, counters_for, limit_outcome,
-    over_limit,
+    LimitCounter, LimitOutcome, LimitPoint, Limits, UsageAfter, core_cap, counter_cap,
+    counters_for, limit_outcome, over_limit,
 };
 use litellm_domain::license::select::{
     Candidate, CandidateStatus, Selection, license_input, select_effective,
@@ -29,7 +29,7 @@ use litellm_domain::state::license::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const TABLE_C_IDS: [&str; 43] = [
+const TABLE_C_IDS: [&str; 40] = [
     "saml_sso",
     "org_idp",
     "scim",
@@ -43,7 +43,6 @@ const TABLE_C_IDS: [&str; 43] = [
     "enforced_params",
     "key_duration_policy",
     "passthrough_route_acl",
-    "custom_public_routes",
     "guardrail_opt_out",
     "guardrail_dynamic_params",
     "scoped_guardrails",
@@ -55,7 +54,6 @@ const TABLE_C_IDS: [&str; 43] = [
     "ent_guardrail.banned_keywords",
     "ent_guardrail.openai_moderation",
     "ent_guardrail.google_text_moderation",
-    "team_metadata_validation_hook",
     "scoped_callbacks",
     "callback.gcs_bucket",
     "callback.azure_blob",
@@ -70,12 +68,11 @@ const TABLE_C_IDS: [&str; 43] = [
     "ui_customization",
     "auto_router",
     "projects",
-    "worker_registry",
     "admin_mcp",
     "console_admin_assistant",
 ];
 
-const BLOCK: [&str; 19] = [
+const BLOCK: [&str; 18] = [
     "saml_sso",
     "org_idp",
     "scim",
@@ -93,11 +90,10 @@ const BLOCK: [&str; 19] = [
     "ent_guardrail.banned_keywords",
     "ent_guardrail.openai_moderation",
     "ent_guardrail.google_text_moderation",
-    "team_metadata_validation_hook",
     "admin_mcp",
 ];
 
-const DENY: [&str; 8] = [
+const DENY: [&str; 7] = [
     "scoped_ip_allowlist",
     "key_route_acl",
     "enforced_params",
@@ -105,11 +101,9 @@ const DENY: [&str; 8] = [
     "passthrough_route_acl",
     "auto_router",
     "projects",
-    "worker_registry",
 ];
 
-const SKIP: [&str; 16] = [
-    "custom_public_routes",
+const SKIP: [&str; 15] = [
     "guardrail_opt_out",
     "guardrail_dynamic_params",
     "scoped_callbacks",
@@ -127,11 +121,9 @@ const SKIP: [&str; 16] = [
     "console_admin_assistant",
 ];
 
-const PLATFORM: [&str; 15] = [
+const PLATFORM: [&str; 13] = [
     "oauth2_introspection",
     "custom_sso_webhook",
-    "custom_public_routes",
-    "worker_registry",
     "admin_mcp",
     "ui_customization",
     "email_branding",
@@ -145,7 +137,7 @@ const PLATFORM: [&str; 15] = [
     "email_events",
 ];
 
-const PLATFORM_OR_ORG: [&str; 14] = [
+const PLATFORM_OR_ORG: [&str; 13] = [
     "saml_sso",
     "org_idp",
     "scim",
@@ -159,7 +151,6 @@ const PLATFORM_OR_ORG: [&str; 14] = [
     "ent_guardrail.google_text_moderation",
     "auto_router",
     "projects",
-    "team_metadata_validation_hook",
 ];
 
 const SCOPED: [&str; 11] = [
@@ -224,10 +215,10 @@ fn net(s: &str) -> IpNet {
 
 #[test]
 fn feature_ids_match_design_table_c() {
-    assert_eq!(FeatureId::ALL.len(), 43);
+    assert_eq!(FeatureId::ALL.len(), 40);
     let actual: Vec<&str> = FeatureId::ALL.iter().map(|f| f.id()).collect();
     assert_eq!(actual, TABLE_C_IDS);
-    assert_eq!(actual.iter().collect::<BTreeSet<_>>().len(), 43);
+    assert_eq!(actual.iter().collect::<BTreeSet<_>>().len(), 40);
     for f in FeatureId::ALL {
         assert_eq!(FeatureId::from_str(f.id()).unwrap(), f);
     }
@@ -241,7 +232,7 @@ fn behaviors_match_design_table_c() {
     let block = ids_where(|f| f.behavior() == UnlicensedBehavior::BlockRequest);
     let deny = ids_where(|f| f.behavior() == UnlicensedBehavior::DenyNewConfig);
     let skip = ids_where(|f| f.behavior() == UnlicensedBehavior::SkipWithAlert);
-    assert_eq!((block.len(), deny.len(), skip.len()), (19, 8, 16));
+    assert_eq!((block.len(), deny.len(), skip.len()), (18, 7, 15));
     assert_eq!(block, names(&BLOCK));
     assert_eq!(deny, names(&DENY));
     assert_eq!(skip, names(&SKIP));
@@ -386,9 +377,7 @@ enum Shape {
 fn shape_of(f: FeatureId) -> Shape {
     match f {
         FeatureId::ScopedIpAllowlist => Shape::Cidrs,
-        FeatureId::KeyRouteAcl | FeatureId::PassthroughRouteAcl | FeatureId::CustomPublicRoutes => {
-            Shape::Routes
-        }
+        FeatureId::KeyRouteAcl | FeatureId::PassthroughRouteAcl => Shape::Routes,
         FeatureId::ScopedGuardrails
         | FeatureId::ScopedPolicies
         | FeatureId::ScopedPrompts
@@ -417,14 +406,12 @@ fn shape_of(f: FeatureId) -> Shape {
         | FeatureId::McpIdpTokenExchange => Shape::Idp,
         FeatureId::GuardrailDynamicParams
         | FeatureId::RequestCallbackOverride
-        | FeatureId::TeamMetadataValidationHook
         | FeatureId::AdminMcp
         | FeatureId::ConsoleAdminAssistant
         | FeatureId::EmailEvents => Shape::Enabled,
-        FeatureId::PriorityReservation
-        | FeatureId::AutoRouter
-        | FeatureId::Projects
-        | FeatureId::WorkerRegistry => Shape::Count,
+        FeatureId::PriorityReservation | FeatureId::AutoRouter | FeatureId::Projects => {
+            Shape::Count
+        }
         FeatureId::KeyDurationPolicy => Shape::DurationCap,
         FeatureId::EmailBranding | FeatureId::UiCustomization => Shape::Opaque,
     }
@@ -1308,7 +1295,6 @@ fn expected_counters(point: &LimitPoint) -> Vec<LimitCounter> {
         }
         LimitPoint::CreateOrg => vec![Orgs],
         LimitPoint::CreateTeamAdmin | LimitPoint::CreateTeamScim => vec![Teams],
-        LimitPoint::AutoRouterCreate { capability } => vec![AutoRouter(capability.clone())],
     }
 }
 
@@ -1324,13 +1310,6 @@ fn usage(base: u64, overrides: &[(&LimitCounter, u64)]) -> UsageAfter {
         orgs: get(LimitCounter::Orgs),
         teams: get(LimitCounter::Teams),
         idp_users: get(LimitCounter::IdpUsers),
-        auto_router: overrides
-            .iter()
-            .filter_map(|(c, v)| match c {
-                LimitCounter::AutoRouter(cap) => Some((cap.clone(), *v)),
-                _ => None,
-            })
-            .collect(),
     }
 }
 
@@ -1355,7 +1334,7 @@ fn limit_points_follow_design_table() {
             let counters = counters_for(point);
             assert_eq!(counters, expected_counters(point), "{point:?}");
             assert_eq!(
-                limit_outcome(point, &at_limit, Some(&limits), false),
+                limit_outcome(point, &at_limit, Some(&limits)),
                 LimitOutcome::Allow,
                 "{point:?}"
             );
@@ -1371,17 +1350,17 @@ fn limit_points_follow_design_table() {
                     }
                 };
                 assert_eq!(
-                    limit_outcome(point, &over, Some(&limits), true),
+                    limit_outcome(point, &over, Some(&limits)),
                     expected,
                     "{point:?}"
                 );
                 assert_eq!(
-                    limit_outcome(point, &over, None, false),
+                    limit_outcome(point, &over, None),
                     LimitOutcome::Allow,
                     "community {point:?}"
                 );
                 assert_eq!(
-                    limit_outcome(point, &over, Some(&Limits::default()), false),
+                    limit_outcome(point, &over, Some(&Limits::default())),
                     LimitOutcome::Allow,
                     "unlimited {point:?}"
                 );
@@ -1392,47 +1371,26 @@ fn limit_points_follow_design_table() {
                 .map(|c| (c, limit + 1))
                 .collect();
             assert_eq!(
-                limit_outcome(point, &usage(limit, &others), Some(&limits), false),
+                limit_outcome(point, &usage(limit, &others), Some(&limits)),
                 LimitOutcome::Allow,
                 "other counters do not apply to {point:?}"
             );
         }
     }
 
-    let router = LimitPoint::AutoRouterCreate {
-        capability: "chat".into(),
-    };
+    // Ruling 175a: no limit point counts an auto router capability; its counter is accounting
+    // only and reports no allowance without the `auto_router` entitlement (user ruling
+    // 2026-12-02), any number with it.
     let counter = LimitCounter::AutoRouter("chat".into());
-    assert_eq!(counters_for(&router), vec![counter.clone()]);
-    let routers = |n: u64| usage(0, &[(&counter, n)]);
-    for limits in [None, Some(&limits)] {
-        assert_eq!(
-            limit_outcome(&router, &routers(1), limits, false),
-            LimitOutcome::Allow
-        );
-        assert_eq!(
-            limit_outcome(&router, &routers(2), limits, false),
-            LimitOutcome::Reject {
-                counter: counter.clone()
-            }
-        );
-        assert_eq!(
-            limit_outcome(&router, &routers(100), limits, true),
-            LimitOutcome::Allow
-        );
+    for point in HARD.iter().chain(&SOFT) {
+        assert!(!counters_for(point).contains(&counter), "{point:?}");
     }
-    let embed = LimitCounter::AutoRouter("embed".into());
-    let missing_chat = usage(0, &[(&embed, 0)]);
+    assert_eq!(core_cap(&counter, Some(&limits)), None);
+    assert_eq!(counter_cap(&counter, Some(&limits), false), Some(0));
+    assert_eq!(counter_cap(&counter, None, true), None);
     assert_eq!(
-        limit_outcome(&router, &missing_chat, None, false),
-        LimitOutcome::Reject {
-            counter: counter.clone()
-        },
-        "a missing capability counter fails closed"
-    );
-    assert_eq!(
-        limit_outcome(&router, &missing_chat, None, true),
-        LimitOutcome::Allow
+        counter_cap(&LimitCounter::Users, Some(&limits), false),
+        core_cap(&LimitCounter::Users, Some(&limits))
     );
 
     assert_eq!(
@@ -1531,5 +1489,19 @@ fn an_idp_gate_widens_with_every_step_up_the_role_ladder() {
                 "{higher:?} -> {lower:?}"
             );
         }
+    }
+}
+
+#[test]
+fn each_write_class_has_its_persisted_name() {
+    for (class, name) in [
+        (WriteClass::Create, "create"),
+        (WriteClass::Expand, "expand"),
+        (WriteClass::Neutral, "neutral"),
+        (WriteClass::Narrow, "narrow"),
+        (WriteClass::Disable, "disable"),
+        (WriteClass::Delete, "delete"),
+    ] {
+        assert_eq!(class.as_str(), name);
     }
 }

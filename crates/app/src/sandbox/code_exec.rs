@@ -248,7 +248,7 @@ impl Wire {
         }
     }
 
-    fn of_response(body: &Value) -> Wire {
+    pub(crate) fn of_response(body: &Value) -> Wire {
         if body.get("choices").is_some() {
             Wire::Chat
         } else if body.get("output").is_some() {
@@ -281,13 +281,14 @@ impl Wire {
     }
 }
 
-struct ToolUse {
-    id: String,
-    name: String,
-    input: Value,
+pub(crate) struct ToolUse {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) input: Value,
 }
 
-fn tool_uses(wire: Wire, body: &Value) -> Option<Vec<ToolUse>> {
+/// The tool calls of a response, `None` when it has none.
+pub(crate) fn tool_uses(wire: Wire, body: &Value) -> Option<Vec<ToolUse>> {
     let uses: Vec<ToolUse> = match wire {
         Wire::Messages => body
             .get("content")?
@@ -368,6 +369,23 @@ struct Executed {
     attached: Vec<GeneratedFile>,
     refused: Vec<String>,
     record: Record,
+}
+
+impl Executed {
+    fn answer(&self) -> ToolAnswer<'_> {
+        ToolAnswer {
+            id: &self.id,
+            text: &self.text,
+            is_error: self.is_error,
+        }
+    }
+}
+
+/// The gateway's answer to one tool call, as the next model call reads it.
+pub(crate) struct ToolAnswer<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) is_error: bool,
 }
 
 /// Why the loop ended without an answer.
@@ -517,7 +535,10 @@ impl<R: CodeExecRunner> CodeExecLoop<R> {
     }
 
     /// Answers the code execution calls of `response` until the model stops asking. `files` are
-    /// mounted read-only; `sandbox` names the sandbox lineage when the caller keeps one.
+    /// mounted read-only; `sandbox` names the sandbox lineage when the caller keeps one. A first
+    /// answer without a code execution call is handed back untouched; once the loop runs, a call
+    /// to any other tool is answered as not handled beside the executed code, as the Python
+    /// reference does.
     pub async fn run(
         &self,
         ctx: &CallContextView,
@@ -535,12 +556,16 @@ impl<R: CodeExecRunner> CodeExecLoop<R> {
             let Some(uses) = tool_uses(wire, &body) else {
                 break;
             };
-            if uses.iter().any(|call| call.name != TOOL_NAME) {
+            if round == 0 && uses.iter().all(|call| call.name != TOOL_NAME) {
                 break;
             }
             let org = ctx.principal.org_id.ok_or(LoopFailure::NoOrganization)?;
             let mut results = Vec::with_capacity(uses.len());
             for call in &uses {
+                if call.name != TOOL_NAME {
+                    results.push(not_handled(call));
+                    continue;
+                }
                 let mut executed = self.execute(ctx, org, round, files, sandbox, call).await?;
                 generated.append(&mut executed.attached);
                 refused.append(&mut executed.refused);
@@ -553,7 +578,8 @@ impl<R: CodeExecRunner> CodeExecLoop<R> {
                 ));
                 results.push(executed);
             }
-            push_exchange(wire, &mut request, &body, &results);
+            let answers: Vec<ToolAnswer<'_>> = results.iter().map(Executed::answer).collect();
+            push_exchange(wire, &mut request, &body, &answers);
             body = self
                 .rerun
                 .rerun(ctx, request.clone(), round + 1)
@@ -737,7 +763,29 @@ impl<R: CodeExecRunner> CodeExecLoop<R> {
     }
 }
 
-fn push_exchange(wire: Wire, request: &mut Value, body: &Value, results: &[Executed]) {
+/// The answer to a call of a tool the loop does not run, as the Python reference gives it: the
+/// model is told so and asked again, and nothing runs or is billed.
+fn not_handled(call: &ToolUse) -> Executed {
+    Executed {
+        id: call.id.clone(),
+        text: format!("Tool '{}' not handled", call.name),
+        is_error: false,
+        attached: Vec::new(),
+        refused: Vec::new(),
+        record: Record {
+            code: String::new(),
+            logs: String::new(),
+        },
+    }
+}
+
+/// `request` followed by the model's turn `body` and the gateway's answers to its tool calls.
+pub(crate) fn push_exchange(
+    wire: Wire,
+    request: &mut Value,
+    body: &Value,
+    results: &[ToolAnswer<'_>],
+) {
     match wire {
         Wire::Messages => {
             let blocks: Vec<Value> = results

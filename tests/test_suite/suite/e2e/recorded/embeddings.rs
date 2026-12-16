@@ -111,8 +111,8 @@ async fn run(test: &str, fault: Option<(Fault, Window)>) -> Option<(Vec<Sample>,
 
 #[tokio::test]
 async fn embeddings_max_batch_1_is_2_plus_1_txns() {
-    let test = "e2e::recorded::embeddings_cases::embeddings_max_batch_1_is_2_plus_1_txns";
-    let Some((samples, replayed)) = run(test, None).await else {
+    let test = litellm_test_suite::test_id!();
+    let Some((samples, replayed)) = run(&test, None).await else {
         return;
     };
     // Three recorded exchanges were all used (F2 at the end of the run) and the answer holds the
@@ -138,9 +138,10 @@ async fn embeddings_max_batch_1_is_2_plus_1_txns() {
 
 #[tokio::test]
 async fn embeddings_sub_batch_failure_fails_whole_and_bills_successes() {
-    let test = "e2e::recorded::embeddings_cases::embeddings_sub_batch_failure_fails_whole_and_bills_successes";
+    let test = litellm_test_suite::test_id!();
     // The second upstream connection is reset; the first is served and billed.
-    let Some((_, replayed)) = run(test, Some((Fault::ResetOnConnect, Window::nth(1)))).await else {
+    let Some((_, replayed)) = run(&test, Some((Fault::ResetOnConnect, Window::nth(1)))).await
+    else {
         return;
     };
     assert!(

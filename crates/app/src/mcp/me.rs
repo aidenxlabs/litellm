@@ -22,10 +22,10 @@ use litellm_domain::mcp::server::{ApprovalStatus, Visibility};
 use litellm_domain::mcp::variable::{McpVariable, Resolved, VarScope};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::{Grantee, McpServerRow};
+pub use litellm_ports::mcp::UserCredentialKind;
 use litellm_ports::mcp::{
     CredentialInvalidation, CredentialUser, CredentialUsers, McpServerRepo,
-    UpstreamCredentialStore, UserCredentialKind, UserCredentialMeta, UserOAuth, UserRoles,
-    UserVariableStore,
+    UpstreamCredentialStore, UserCredentialMeta, UserOAuth, UserRoles, UserVariableStore,
 };
 use litellm_ports::mcp_catalog::{GrantAdminRepo, GrantResource};
 use litellm_ports::platform::AdminReach;
@@ -34,6 +34,7 @@ use litellm_util::secret::SecretValue;
 
 use super::credentials::{CredError, ServerCredentials, UserCredentialService};
 use crate::admin::tenancy::audit_entry;
+use crate::admin::visible_keyset;
 use crate::platform::acting_user;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -181,10 +182,14 @@ pub trait CredentialAdminFlows: Send + Sync + 'static {
         actor: &Actor,
     ) -> impl Future<Output = Result<Vec<(McpServerId, Vec<String>)>, CredentialAdminError>> + Send;
 
+    /// At most `want` credentials of `server` the actor reads, after `after` in `(user, kind)`
+    /// order (a keyset page, ruling 144 C1).
     fn list_user_credentials(
         &self,
         actor: &Actor,
         server: McpServerId,
+        after: Option<(UserId, UserCredentialKind)>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<UserCredentialRow>, CredentialAdminError>> + Send;
 
     fn revoke_user_credentials(
@@ -378,14 +383,65 @@ where
             .collect())
     }
 
+    /// At most `limit` credentials of `server`, of `user` alone when given, after `after` in
+    /// `(user, kind)` order.
     async fn metas(
         &self,
         server: McpServerId,
+        user: Option<UserId>,
+        after: Option<(UserId, UserCredentialKind)>,
+        limit: u32,
     ) -> Result<Vec<UserCredentialMeta>, CredentialAdminError> {
-        self.meta.list_for_server(server).await.map_err(|error| {
-            tracing::error!(%error, "mcp_credential_listing_unavailable");
-            CredentialAdminError::Unavailable
-        })
+        self.meta
+            .list_for_server(server, user, after, limit)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "mcp_credential_listing_unavailable");
+                CredentialAdminError::Unavailable
+            })
+    }
+
+    /// The credentials of one user on `server`: at most one per kind.
+    async fn user_metas(
+        &self,
+        server: McpServerId,
+        user: UserId,
+    ) -> Result<Vec<UserCredentialMeta>, CredentialAdminError> {
+        let kinds = u32::try_from(UserCredentialKind::ALL.len()).unwrap_or(u32::MAX);
+        self.metas(server, Some(user), None, kinds).await
+    }
+
+    /// The rows of `metas` the actor reads, each judged on its own Target: a credential of
+    /// another organization than the server's own is left out, as is one whose owner the actor
+    /// does not reach.
+    async fn readable_credentials(
+        &self,
+        actor: &Actor,
+        row: &McpServerRow,
+        metas: Vec<UserCredentialMeta>,
+    ) -> Result<Vec<UserCredentialRow>, CredentialAdminError> {
+        let read = Action::Read(AdminResource::McpUserCredentials);
+        let confined = |meta: &UserCredentialMeta| row.def.owner_org.is_none_or(|o| o == meta.org);
+        let reach_org = |meta: &UserCredentialMeta| row.def.owner_org.unwrap_or(meta.org);
+        let mut rows = Vec::new();
+        for meta in metas.iter().filter(|meta| confined(meta)) {
+            let org = reach_org(meta);
+            let reach = self.reaches(org, std::iter::once(meta.user)).await?;
+            let target = Target {
+                org: row.def.owner_org,
+                owner_user: Some(meta.user),
+                owner_reach: reach.get(&meta.user).copied(),
+                ..Target::default()
+            };
+            if decided(actor, read, target) {
+                rows.push(UserCredentialRow {
+                    user: meta.user,
+                    org: meta.org,
+                    info: info_of(meta),
+                });
+            }
+        }
+        Ok(rows)
     }
 
     async fn own_info(
@@ -395,7 +451,7 @@ where
         kind: UserCredentialKind,
     ) -> Result<Option<CredentialInfo>, CredentialAdminError> {
         Ok(self
-            .metas(server)
+            .user_metas(server, user.id)
             .await?
             .iter()
             .find(|meta| meta.user == user.id && meta.kind == kind)
@@ -689,6 +745,8 @@ where
         &self,
         actor: &Actor,
         server: McpServerId,
+        after: Option<(UserId, UserCredentialKind)>,
+        want: u32,
     ) -> Result<Vec<UserCredentialRow>, CredentialAdminError> {
         let row = self.managed_server(server).await?;
         let read = Action::Read(AdminResource::McpUserCredentials);
@@ -700,28 +758,15 @@ where
         if !decided(actor, read, list_level) {
             return Err(CredentialAdminError::Forbidden);
         }
-        let metas = self.metas(server).await?;
-        let confined = |meta: &UserCredentialMeta| row.def.owner_org.is_none_or(|o| o == meta.org);
-        let reach_org = |meta: &UserCredentialMeta| row.def.owner_org.unwrap_or(meta.org);
-        let mut rows = Vec::new();
-        for meta in metas.iter().filter(|meta| confined(meta)) {
-            let org = reach_org(meta);
-            let reach = self.reaches(org, std::iter::once(meta.user)).await?;
-            let target = Target {
-                org: row.def.owner_org,
-                owner_user: Some(meta.user),
-                owner_reach: reach.get(&meta.user).copied(),
-                ..Target::default()
-            };
-            if decided(actor, read, target) {
-                rows.push(UserCredentialRow {
-                    user: meta.user,
-                    org: meta.org,
-                    info: info_of(meta),
-                });
-            }
-        }
-        Ok(rows)
+        let row = &row;
+        visible_keyset(
+            after,
+            want,
+            |meta: &UserCredentialMeta| (meta.user, meta.kind),
+            move |after, want| self.metas(server, None, after, want),
+            move |metas: Vec<UserCredentialMeta>| self.readable_credentials(actor, row, metas),
+        )
+        .await
     }
 
     async fn revoke_user_credentials(
@@ -731,7 +776,7 @@ where
         user: UserId,
     ) -> Result<(), CredentialAdminError> {
         let row = self.managed_server(server).await?;
-        let metas = self.metas(server).await?;
+        let metas = self.user_metas(server, user).await?;
         // A credential of another organization is as absent as a missing one: the organization of
         // an organization server confines the revocation.
         let held: Vec<&UserCredentialMeta> = metas

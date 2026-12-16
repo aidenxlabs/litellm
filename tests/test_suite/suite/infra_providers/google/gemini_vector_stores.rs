@@ -255,3 +255,58 @@ fn only_a_plain_file_search_store_name_is_addressable() {
         assert_eq!(store_id(name), None, "{name}");
     }
 }
+
+/// A File Search store against the Gemini API (plan P9 live table, RAG vector backends): one
+/// search with the `file_search` tool on a real store, under the API key. Without the variables
+/// the case is skipped and recorded in `skipped.tsv`; it is a debt in
+/// `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    /// A real service answers within a minute; the suite's bounds are for local peers.
+    fn live_timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            ttft: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            total_non_stream: Duration::from_secs(90),
+        }
+    }
+
+    #[tokio::test]
+    async fn file_search_answers_from_a_real_file_search_store() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_GEMINI_API_KEY",
+            "LITELLM_TEST_RAG_GEMINI_STORE",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let adapter = GeminiAdapter::new(deps());
+        let credentials = adapter
+            .credentials_for(&SecretValue::new(env[vars[0]].clone()))
+            .unwrap();
+        let target = Target::gemini("https://generativelanguage.googleapis.com");
+        let (view, span) = (target.view(), tracing::Span::none());
+        let mut search = call(
+            search_request(json!({"max_num_results": 3})),
+            &view,
+            &credentials,
+            &span,
+        );
+        search.timeouts = live_timeouts();
+        let (response, usage) = adapter
+            .search_on(&ProviderResourceRef::new(&env[vars[1]]), search)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.search_query,
+            Some(json!("what is the refund policy"))
+        );
+        assert!(response.data.len() <= 3, "the cap holds on a real answer");
+        assert_eq!(usage.requests, 1);
+    }
+}

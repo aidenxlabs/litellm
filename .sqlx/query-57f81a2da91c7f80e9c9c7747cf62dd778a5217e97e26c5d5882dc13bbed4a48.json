@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "predecessor_key_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "predecessor_key_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "key_hash",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "key_hash"
+          }
+        }
       }
     ],
     "parameters": {

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM event_log\n                WHERE kind = 'ops' AND metadata->>'alert_type' = 'ratelimit_degraded'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "75eea58a9986e603ff8f8e9ee1bd6224201e988cddf9fe9f6b56d0e4b7df86be"
+}

@@ -3,7 +3,6 @@
 //! real management API; only the model behind the data plane is scripted.
 
 use litellm_test_suite::console::{ensure_installed, run_vitest};
-use serial_test::serial;
 use sqlx::PgPool;
 
 use super::gateway_seed::seed;
@@ -41,8 +40,8 @@ async fn invitation_audit_rows(pool: &PgPool) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn aria_vitest_suite_passes_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     if !ensure_installed(&litellm_test_suite::test_id!()).unwrap() {
         return;
     }

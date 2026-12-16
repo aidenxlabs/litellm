@@ -163,6 +163,14 @@ async fn status_codes_map_to_error_variants() {
                 .unwrap_err()
         }
     };
+    // Every refusal that carries an error body hands it out; a rate limit or server error has none.
+    for status in [401_u16, 403, 409, 412, 428, 422] {
+        let error = call(status).await;
+        let api = error.api_error().unwrap();
+        assert_eq!((api.status, api.message.as_str()), (status, "fixed text"));
+    }
+    assert_eq!(call(429).await.api_error(), None);
+    assert_eq!(call(500).await.api_error(), None);
     assert!(matches!(call(401).await, ClientError::Unauthenticated(_)));
     assert!(matches!(call(403).await, ClientError::Forbidden(_)));
     let not_found = call(404).await;
@@ -255,4 +263,181 @@ async fn admin_calls_outside_the_management_prefixes_are_refused() {
         .unwrap_err();
     assert!(matches!(error, ClientError::InvalidPath(_)));
     assert!(script.seen().is_empty());
+}
+
+/// A TCP server that answers its first connection with `reply` and then holds the socket open
+/// (`hold`) or closes it, so a response can be cut short or never sent.
+async fn raw_server(reply: &'static [u8], hold: bool) -> url::Url {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0u8; 16 * 1024];
+        let mut head = Vec::new();
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match socket.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => head.extend_from_slice(&buffer[..n]),
+            }
+        }
+        socket.write_all(reply).await.unwrap();
+        if hold {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+    url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap()
+}
+
+#[tokio::test]
+async fn same_origin_redirect_is_followed_with_the_credential() {
+    let script = Script::start(|seen| {
+        if seen.target == "/start" {
+            Reply::json(302, "").with("location", "/final")
+        } else {
+            Reply::json(200, r#"{"ok":true}"#)
+        }
+    })
+    .await;
+    let answer = get_value(&script.client(), "/start").await.unwrap();
+    assert_eq!(answer, json!({"ok": true}));
+    let seen = script.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].target, "/final");
+    assert_eq!(seen[1].headers["authorization"], format!("Bearer {TOKEN}"));
+}
+
+#[tokio::test]
+async fn a_credential_that_is_not_a_header_value_is_refused_before_sending() {
+    let script = Script::start(|_| Reply::json(200, "{}")).await;
+    let client = ClientBuilder::new(script.url())
+        .auth(litellm_client::Auth::Bearer(
+            litellm_util::secret::SecretValue::new("line\nbreak"),
+        ))
+        .build()
+        .unwrap();
+    let error = get_value(&client, "/ping").await.unwrap_err();
+    assert_eq!(
+        error,
+        ClientError::Transport("the credential is not a valid header value".into())
+    );
+    assert!(script.seen().is_empty());
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct Outer {
+    inner: Shape,
+}
+
+#[tokio::test]
+async fn decode_failures_name_the_nested_missing_field_the_mistyped_field_or_the_root() {
+    let script = Script::start(|seen| match seen.target.as_str() {
+        "/nested" => Reply::json(200, r#"{"inner":{"a":1}}"#),
+        "/mistyped" => Reply::json(200, r#"{"a":"one","b":"x"}"#),
+        _ => Reply::json(200, r#"{"a":1,"a":2,"b":"x"}"#),
+    })
+    .await;
+    let client = script.client();
+    let nested: Result<Outer, ClientError> = client
+        .request_json(
+            Method::GET,
+            "/nested",
+            None::<&()>,
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(
+        nested.unwrap_err(),
+        ClientError::Decode {
+            path: "inner.b".into()
+        }
+    );
+    let mistyped: Result<Shape, ClientError> = client
+        .request_json(
+            Method::GET,
+            "/mistyped",
+            None::<&()>,
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(
+        mistyped.unwrap_err(),
+        ClientError::Decode { path: "a".into() }
+    );
+    // A duplicate key fails the strict pass but not the path pass over the parsed value: the
+    // failure is reported at the root.
+    let duplicate: Result<Shape, ClientError> = client
+        .request_json(
+            Method::GET,
+            "/duplicate",
+            None::<&()>,
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(
+        duplicate.unwrap_err(),
+        ClientError::Decode { path: ".".into() }
+    );
+}
+
+#[tokio::test]
+async fn a_request_path_without_a_leading_slash_is_refused_before_any_request() {
+    let script = Script::start(|_| Reply::json(200, "{}")).await;
+    let error = get_value(&script.client(), "ping").await.unwrap_err();
+    assert_eq!(
+        error,
+        ClientError::InvalidPath("a request path starts with `/`".into())
+    );
+    assert!(script.seen().is_empty());
+}
+
+#[tokio::test]
+async fn the_builder_timeout_ends_a_call_the_server_never_answers() {
+    let url = raw_server(b"", true).await;
+    let client = ClientBuilder::new(url)
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    let error = get_value(&client, "/slow").await.unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        matches!(&error, ClientError::Transport(text) if text.starts_with("the request timed out")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_success_body_cut_short_is_a_transport_error() {
+    let url = raw_server(
+        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{\"a\"",
+        false,
+    )
+    .await;
+    let error = get_value(&client_for(url), "/cut").await.unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Transport(text) if text.starts_with("the request failed")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_error_body_cut_short_is_named_in_the_error_message() {
+    let url = raw_server(
+        b"HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{",
+        false,
+    )
+    .await;
+    let error = get_value(&client_for(url), "/cut").await.unwrap_err();
+    let ClientError::Api(api) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((api.status, api.code.as_str()), (400, "unknown"));
+    assert!(
+        api.message
+            .starts_with("the error body could not be read: the request failed"),
+        "{}",
+        api.message
+    );
 }

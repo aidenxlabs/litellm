@@ -531,8 +531,16 @@ const fn fail(unit: &'static str, reason: &'static str) -> Unboundable {
 }
 
 /// The bound of an interaction call: input is the catalog context window, output the request's
-/// `max_output_tokens` capped by the model's limit. A built-in tool, an agent, or thinking where
-/// the provider does not count thoughts in the cap (`reasoning_in_cap` false) is unboundable.
+/// `max_output_tokens` capped by the model's limit. A built-in tool, an agent, an image generation
+/// model (`crate::image_output_bound`), or thinking where the provider does not count thoughts in
+/// the cap (`reasoning_in_cap` false) is unboundable.
+///
+/// Evidence read 2026-12-11:
+/// https://aistudio.google.com/api-reference/interactions-api/create-interaction
+/// `max_output_tokens` "The maximum number of tokens to include in the response.";
+/// https://aistudio.google.com/docs/thinking "The `max_output_tokens` generation parameter sets the
+/// maximum number of tokens a response can generate, including thought tokens. When set, this
+/// parameter acts as a hard cutoff enforced by the infrastructure".
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bound(
     prices: &dyn PriceLookup,
@@ -572,6 +580,7 @@ pub(crate) fn bound(
         return Err(fail("server_tool_calls", "unbounded"));
     }
     let caps = &entry.capabilities;
+    crate::image_output_bound(caps)?;
     let config = request.generation_config.as_ref();
     let thinking = config
         .and_then(|config| config.thinking_level.as_deref())

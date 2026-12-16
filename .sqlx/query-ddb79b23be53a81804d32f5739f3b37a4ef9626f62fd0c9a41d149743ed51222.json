@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT metadata FROM event_log\n          WHERE kind = 'alert' AND metadata->>'alert_type' = 'llm_exceptions'\n          ORDER BY seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "event_log",
+            "name": "metadata"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ddb79b23be53a81804d32f5739f3b37a4ef9626f62fd0c9a41d149743ed51222"
+}

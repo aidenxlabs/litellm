@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "n!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

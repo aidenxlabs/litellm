@@ -317,7 +317,10 @@ where
             Some(AdminReach::All) => self.repo.list_providers(owner).await?,
             Some(AdminReach::Orgs(orgs)) => {
                 let mut rows = Vec::new();
-                for org in orgs.into_iter().filter(|org| owner.is_none_or(|o| o == *org)) {
+                for org in orgs
+                    .into_iter()
+                    .filter(|org| owner.is_none_or(|o| o == *org))
+                {
                     rows.extend(self.repo.list_providers(Some(org)).await?);
                 }
                 rows
@@ -611,6 +614,29 @@ where
             .repo
             .delete_jwt_key_mapping(&self.audit(actor), id, current.key_id)
             .await?)
+    }
+
+    /// One mapping, through the targets its update and delete use: the jwt provider must be
+    /// readable and the mapped key within the actor's reach. An unknown id is hidden like a
+    /// foreign one (`hide_missing`).
+    pub async fn get_jwt_key_mapping(
+        &self,
+        actor: &Actor,
+        id: JwtKeyMappingId,
+    ) -> Result<JwtKeyMappingRow, IdentityError> {
+        let current = self
+            .repo
+            .get_jwt_key_mapping(id)
+            .await
+            .map_err(|e| hide_missing(actor, e.into()))?;
+        let row = self.jwt_provider(actor, current.provider_id).await?;
+        let key_target = self.key_target(actor, row.scope(), current.key_id).await?;
+        permit(
+            actor,
+            Action::Read(AdminResource::JwtKeyMappings),
+            &key_target,
+        )?;
+        Ok(current)
     }
 
     /// The provider's mappings the actor may read; a mapping whose key the actor may not reach is
@@ -1240,6 +1266,12 @@ pub trait ProviderFlows: Send + Sync + 'static {
         id: JwtKeyMappingId,
     ) -> impl Future<Output = Result<(), IdentityError>> + Send;
 
+    fn get_jwt_key_mapping(
+        &self,
+        actor: &Actor,
+        id: JwtKeyMappingId,
+    ) -> impl Future<Output = Result<JwtKeyMappingRow, IdentityError>> + Send;
+
     fn list_jwt_key_mappings(
         &self,
         actor: &Actor,
@@ -1376,6 +1408,14 @@ where
         id: JwtKeyMappingId,
     ) -> impl Future<Output = Result<(), IdentityError>> + Send {
         ProviderAdmin::delete_jwt_key_mapping(self, actor, id)
+    }
+
+    fn get_jwt_key_mapping(
+        &self,
+        actor: &Actor,
+        id: JwtKeyMappingId,
+    ) -> impl Future<Output = Result<JwtKeyMappingRow, IdentityError>> + Send {
+        ProviderAdmin::get_jwt_key_mapping(self, actor, id)
     }
 
     fn list_jwt_key_mappings(

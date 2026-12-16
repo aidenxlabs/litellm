@@ -1033,3 +1033,20 @@ async fn toolset_scope_route_requires_a_toolset_grant() {
     assert_eq!(scoped.toolsets, Some(BTreeSet::from([granted.id])));
     rig.close().await;
 }
+
+#[test]
+fn mcp_request_debug_shows_header_names_and_never_their_values() {
+    const CANARY: &str = "sk-mcpdebugcanary0123456789abcdef";
+    let context = ctx(INTERNAL);
+    let aggregate = RouteScope::Aggregate;
+    let sent = headers(&[
+        ("authorization", &format!("Bearer {CANARY}")),
+        ("x-litellm-api-key", CANARY),
+    ]);
+    let shown = format!("{:?}", request(&context, &aggregate, &sent));
+    assert!(!shown.contains(CANARY), "{shown}");
+    assert!(
+        shown.contains("authorization") && shown.contains("x-litellm-api-key"),
+        "{shown}"
+    );
+}

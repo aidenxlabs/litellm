@@ -66,14 +66,14 @@ impl HibpClient {
         let response = client
             .send(request)
             .await
-            .map_err(|_| IdpError::Unavailable)?;
+            .map_err(|e| litellm_ports::cause::transient("hibp", &e, IdpError::Unavailable))?;
         if !response.status.is_success() {
             return Err(IdpError::Unavailable);
         }
         response
             .bytes_limited(MAX_BODY_BYTES)
             .await
-            .map_err(|_| IdpError::Unavailable)
+            .map_err(|e| litellm_ports::cause::transient("hibp", &e, IdpError::Unavailable))
     }
 }
 

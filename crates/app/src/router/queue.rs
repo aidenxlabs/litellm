@@ -31,10 +31,15 @@ pub struct QueueRuntime {
 pub(super) struct Place {
     queue: Arc<dyn PriorityQueue>,
     entry: QueueEntry,
+    /// False once the store has refused the entry: a refusal leaves nothing queued to remove.
+    queued: bool,
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
+        if !self.queued {
+            return;
+        }
         let queue = Arc::clone(&self.queue);
         let entry = self.entry.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -95,22 +100,29 @@ impl QueueRuntime {
         priority: u8,
         now_ms: u64,
     ) -> Result<Option<Place>, Refusal> {
-        let entry = QueueEntry {
-            group,
-            member: format!("{member}.{}", self.instance),
-            principal,
+        // The guard exists before the store is asked: a request cancelled after the store queued
+        // it, while the answer is still on its way, still has its place removed.
+        let mut place = Place {
+            queue: Arc::clone(&self.queue),
+            entry: QueueEntry {
+                group,
+                member: format!("{member}.{}", self.instance),
+                principal,
+            },
+            queued: true,
         };
         match self
             .queue
-            .enqueue(&entry, score(priority, now_ms), &self.limits)
+            .enqueue(&place.entry, score(priority, now_ms), &self.limits)
             .await
         {
-            Ok(Ok(())) => Ok(Some(Place {
-                queue: Arc::clone(&self.queue),
-                entry,
-            })),
-            Ok(Err(refusal)) => Err(refusal),
+            Ok(Ok(())) => Ok(Some(place)),
+            Ok(Err(refusal)) => {
+                place.queued = false;
+                Err(refusal)
+            }
             Err(error) => {
+                // Whether the store queued the entry is unknown: dropping the place removes it.
                 tracing::warn!(%error, %group, "priority queue unavailable, the request is not queued");
                 Ok(None)
             }

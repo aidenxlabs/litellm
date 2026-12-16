@@ -24,7 +24,7 @@ use ipnet::IpNet;
 use jiff::Timestamp;
 use litellm_domain::authz::{KeyScope, Role, Target};
 use litellm_domain::ids::{
-    AgentId, ApiKeyId, EventId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
+    AgentId, ApiKeyId, EventId, OAuthGrantId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
 };
 use litellm_domain::keys::{KeyHash, KeyPrefix, KeyTimes};
 use litellm_domain::license::feature::FeatureId;
@@ -75,6 +75,9 @@ pub struct NewKey {
     /// The cache controls the key may set on a request (`cache_control_check`); `None` allows
     /// every cache control, an empty list none.
     pub allowed_cache_controls: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's (`enforced_params`); empty requires none.
+    pub enforced_params: Vec<String>,
     pub kind: KeyKind,
     pub origin: KeyOrigin,
 }
@@ -109,11 +112,13 @@ pub enum ReplaceScope {
 }
 
 /// What a key is for: `SandboxSession` keys are issued with a harness session and are never
-/// managed by hand.
+/// managed by hand; an `OAuthSession` key is the proxy API credential of the OAuth grant family it
+/// names and dies with it (design §8.10.12, ruling 262).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
     Standard,
     SandboxSession,
+    OAuthSession(OAuthGrantId),
 }
 
 impl KeyKind {
@@ -121,6 +126,15 @@ impl KeyKind {
         match self {
             KeyKind::Standard => "standard",
             KeyKind::SandboxSession => "sandbox_session",
+            KeyKind::OAuthSession(_) => "oauth_session",
+        }
+    }
+
+    /// The grant family an `oauth_session` key belongs to.
+    pub fn grant(self) -> Option<OAuthGrantId> {
+        match self {
+            KeyKind::OAuthSession(grant) => Some(grant),
+            KeyKind::Standard | KeyKind::SandboxSession => None,
         }
     }
 }
@@ -159,6 +173,45 @@ pub struct StoredKey {
     pub default_tags: Vec<String>,
     pub allowed_cidrs: Option<Vec<IpNet>>,
     pub allowed_routes: Option<Vec<String>>,
+}
+
+/// What a key may do, as far as the key it mints is bounded by it (design §8.11.3 mint ceiling,
+/// plan P10 Task 13): its place, scopes, model and object permissions, lineage limit, lifetime,
+/// rotation and network controls. The same shape describes the key a mint or an edit would
+/// produce, so one comparison judges both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyCeiling {
+    pub team: TeamId,
+    pub project: Option<ProjectId>,
+    pub scopes: BTreeSet<KeyScope>,
+    /// Model group names; empty = every model the team allows.
+    pub allowed_models: Vec<String>,
+    /// Prompt names; empty = none.
+    pub allowed_prompts: Vec<String>,
+    /// Search tool names; empty = every tool the layers above allow.
+    pub allowed_search_tools: Vec<String>,
+    /// Policies attached to the key: each one restricts it.
+    pub policies: Vec<String>,
+    /// The lineage's key limit (the root row's policy or its template); `None` is unlimited.
+    pub limit_policy: Option<LimitPolicy>,
+    pub expires_at: Option<Timestamp>,
+    pub rotation_interval: Option<Duration>,
+    /// `None` is an unconfigured layer (every address).
+    pub allowed_cidrs: Option<Vec<IpNet>>,
+    /// `None` allows every route.
+    pub allowed_routes: Option<Vec<String>>,
+    /// `None` allows every cache control.
+    pub allowed_cache_controls: Option<Vec<String>>,
+    /// Body parameters every request must carry: each one restricts the key.
+    pub enforced_params: Vec<String>,
+    /// `None` is no passthrough ACL (every passthrough route).
+    pub allowed_passthrough_routes: Option<Vec<String>>,
+    /// Passthrough routes the key may not call: each one restricts it.
+    pub denied_passthrough_routes: Option<Vec<String>>,
+    /// `None` reaches every agent the team allows.
+    pub allowed_agents: Option<Vec<AgentId>>,
+    /// `None` reaches every vector store the team allows.
+    pub allowed_vector_stores: Option<Vec<String>>,
 }
 
 /// The tags a key of a team may carry (§6.1 tag trust, E-FR-1 ③): the team's `allowed_tags` and
@@ -243,6 +296,7 @@ impl From<TenancyError> for KeyError {
             TenancyError::Validation(why) => KeyError::Validation(why),
             TenancyError::Persistence(why) => KeyError::Persistence(why),
             TenancyError::LicenseRequired { feature } => KeyError::LicenseRequired { feature },
+            TenancyError::IdempotencyMismatch => KeyError::IdempotencyMismatch,
             other @ (TenancyError::Conflict(_)
             | TenancyError::CascadeConflict { .. }
             | TenancyError::ResourceBindings { .. }
@@ -262,6 +316,10 @@ pub trait KeyRepo: Send + Sync {
 
     /// A live key (`NotFound` if missing or deleted).
     fn load(&self, id: ApiKeyId) -> impl Future<Output = Result<StoredKey, KeyError>> + Send;
+
+    /// What the live, hashed key `id` may do, for the mint ceiling (`NotFound` if it is missing,
+    /// deleted or a pending successor without a secret yet).
+    fn ceiling(&self, id: ApiKeyId) -> impl Future<Output = Result<KeyCeiling, KeyError>> + Send;
 
     /// The tags a key of the live `team` may carry (`NotFound` if missing or deleted).
     fn team_tags(&self, team: TeamId) -> impl Future<Output = Result<TeamTags, KeyError>> + Send;
@@ -291,7 +349,9 @@ pub trait KeyRepo: Send + Sync {
     /// Issues the user-owned key `k` (origin `Playground` or `CliLogin`) after revoking every
     /// other live key of the same owner, origin and name (`scope` says whether the team must match
     /// too), in one transaction serialized per owner and name. `next_write` supplies the audit and
-    /// event ids of each revocation. Returns the keys it revoked.
+    /// event ids of each revocation. Returns the keys it revoked. With `idem` the transaction
+    /// first takes the caller's idempotency slot as the issuing methods do: a retry of the same
+    /// request answers `SecretAlreadyIssued` with the first key and writes nothing (design §8.11).
     fn replace_session_key(
         &self,
         w: &KeyWrite,
@@ -299,6 +359,19 @@ pub trait KeyRepo: Send + Sync {
         s: &IssuedSecret,
         scope: ReplaceScope,
         next_write: &(dyn Fn() -> KeyWrite + Send + Sync),
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Vec<ApiKeyId>, KeyError>> + Send;
+
+    /// Issues the user-owned `oauth_session` key `k` of the grant family its kind names (ruling
+    /// 262): the family's head row is locked and must not be revoked (`NotFound` otherwise), the
+    /// key is written with its `key_lifecycle` event and audit row, and the family's other live
+    /// keys are revoked in the same transaction, so a family holds one live key. Returns the keys
+    /// it revoked.
+    fn issue_grant_key(
+        &self,
+        w: &KeyWrite,
+        k: &NewKey,
+        s: &IssuedSecret,
     ) -> impl Future<Output = Result<Vec<ApiKeyId>, KeyError>> + Send;
 
     /// Issues `new_id` as the successor of the `active` predecessor, which becomes `rotating`
@@ -415,6 +488,10 @@ pub struct KeyRow {
     pub default_tags: Vec<String>,
     /// The agents the key may reach; `None` is unrestricted.
     pub allowed_agents: Option<Vec<AgentId>>,
+    /// The vector stores the key may address; `None` is unrestricted (ruling 157).
+    pub allowed_vector_stores: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry (`enforced_params`).
+    pub enforced_params: Vec<String>,
     pub expires_at: Option<Timestamp>,
     pub origin: String,
     /// The key opts out of every `default_on` global guardrail (license `guardrail_opt_out`).
@@ -461,6 +538,11 @@ pub struct KeyPatch {
     /// The agents the key may reach: the outer `Option` says whether to change the list, the inner
     /// `None` lifts the restriction (every agent the team allows). An empty list reaches none.
     pub allowed_agents: Option<Option<Vec<AgentId>>>,
+    /// The vector stores the key may address, in the same shape as `allowed_agents` (ruling 157).
+    pub allowed_vector_stores: Option<Option<Vec<litellm_domain::managed::ManagedId>>>,
+    /// The body parameters the key requires; an empty list requires none. Setting a non-empty
+    /// list is the licensed `enforced_params` feature.
+    pub enforced_params: Option<Vec<String>>,
 }
 
 /// Listing, reading and editing keys for the management API (design §8.11.3).

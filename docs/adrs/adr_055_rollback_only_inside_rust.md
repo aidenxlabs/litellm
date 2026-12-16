@@ -11,7 +11,7 @@ Status: Accepted **[设计方决定，2026-10-31 用户范围修订；本文件�
 回滚只有三层，全部在 Rust 系统内：
 
 1. **版本回退**：回退到上一个 Rust 版本。同一 schema 版本内的二进制可以互相回退且计费状态一致；跨 schema 的回退按设计 §9 的"备份 → 重建 → 恢复"执行，不引入迁移机制。
-2. **能力开关**：新上线的能力可在引导配置中单独关闭，故障时只关闭出问题的能力，随下次启动生效（设计 §13 的 P12 drills 回写，协调者裁定 2026-12-02）：端点族 `[endpoints] disabled`（封闭集合，关闭的族在认证与准入之前返回 503 `capability_disabled`，不预留、不计费、不调上游）、provider 家族 `[providers] disabled`（未知名称退出码 2）、`[guardrails] enabled = false`、`[routing] smart_enabled = false`；策略所需的 guardrail 因开关关闭而不在快照中时按 fail_closed 返回 503 `policy_unresolvable`，不静默跳过。
+2. **能力开关**：新上线的能力可在引导配置中单独关闭，故障时只关闭出问题的能力，随下次启动生效（设计 §13 的 P12 drills 回写，协调者裁定 2026-12-02）：端点族 `[endpoints] disabled`（封闭集合，关闭的族在认证与准入之前返回 503 `capability_disabled`，不预留、不计费、不调上游）、provider 家族 `[providers] disabled`（未知名称退出码 2）、`[guardrails] enabled = false`、`[routing] smart_enabled = false`；P7–P9 平台能力（MCP、decisions、memory、traces、workflows、harness、会话摘要、Claude Code 网关、compliance、UI 插件、公开目录、RAG）并入同一个 `[endpoints] disabled` 封闭集合，关闭的能力全部入口返回 503 `capability_disabled`，MCP 与 harness 的选主作业不启动（[用户裁定 2026-12-11：ruling 246]，审计 1211 G3-04）；策略所需的 guardrail 因开关关闭而不在快照中时按 fail_closed 返回 503 `policy_unresolvable`，不静默跳过。
 3. **配置回退**：配置与路由策略的变更有审计记录与版本，可回退到上一个已知良好的版本（价格目录经 catalog version 回滚）。
 
 不提供任何回退到 Python 的路径。上线 runbook 的"不可回头点"之前发现门禁未满足即中止上线，这不属于回退到 Python。切换后的第一个周期按值守模式运行。
@@ -19,7 +19,7 @@ Status: Accepted **[设计方决定，2026-10-31 用户范围修订；本文件�
 ## 验证
 
 - 设计 §11 的演练行"Rust 系统内回滚演练：版本回退、单项能力关闭、配置回退"。
-- 用例：`e2e::drills::rollback::binary_swap_within_one_schema_version_keeps_the_ledger_consistent`、`e2e::drills::rollback::disabling_one_capability_affects_only_that_capability`、`e2e::drills::rollback::config_rollback_through_catalog_version_rollback_restores_the_previous_version`；能力开关的路由覆盖见 `api_http::capability_switch`。
+- 用例：`e2e::drills::rollback::binary_swap_within_one_schema_version_keeps_the_ledger_consistent`、`e2e::drills::rollback::disabling_one_capability_affects_only_that_capability`、`e2e::drills::rollback::config_rollback_through_catalog_version_rollback_restores_the_previous_version`；能力开关的路由覆盖见 `api_http::capability_switch`；平台能力开关见 `api_http::capability_switch::each_platform_capability_switched_off_refuses_exactly_its_routes_and_serves_them_when_on` 与 `e2e::drills::rollback::switching_the_platform_capabilities_off_refuses_each_entry_and_starts_no_mcp_job`。
 - 发布记录：P12 的演练记录（`docs/release/drills/`）在可丢弃环境里实跑后补入，属 live 债务，不在本 ADR 的结论内。
 
 ## Alternatives Considered

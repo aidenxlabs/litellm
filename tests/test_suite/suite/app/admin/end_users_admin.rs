@@ -16,19 +16,44 @@ async fn used(rig: &Rig, org: litellm_domain::ids::OrgId) -> i32 {
     .unwrap()
 }
 
+/// A retried end user create under its `Idempotency-Key` answers the first id and counts nothing
+/// against the quota again; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn end_user_create_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = rig("end_users_idempotent").await;
+    let first = rig
+        .ends
+        .create_end_user(&rig.root, rig.org_a, "customer-1".into(), Some("eu-1"))
+        .await
+        .unwrap();
+    let replay = rig
+        .ends
+        .create_end_user(&rig.root, rig.org_a, "customer-1".into(), Some("eu-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(used(&rig, rig.org_a).await, 1, "the replay wrote nothing");
+    assert_eq!(
+        rig.ends
+            .create_end_user(&rig.root, rig.org_a, "customer-2".into(), Some("eu-1"))
+            .await,
+        Err(TenancyError::IdempotencyMismatch)
+    );
+}
+
 #[tokio::test]
 async fn delete_decrements_quota_and_block_is_noop_when_unchanged() {
     let rig = rig("end_users_quota").await;
     let id = rig
         .ends
-        .create_end_user(&rig.root, rig.org_a, "customer-1".into())
+        .create_end_user(&rig.root, rig.org_a, "customer-1".into(), None)
         .await
         .unwrap();
     assert_eq!(used(&rig, rig.org_a).await, 1);
     // A duplicate identity is a conflict and is not counted.
     assert!(matches!(
         rig.ends
-            .create_end_user(&rig.root, rig.org_a, "customer-1".into())
+            .create_end_user(&rig.root, rig.org_a, "customer-1".into(), None)
             .await,
         Err(TenancyError::Conflict(_))
     ));
@@ -70,16 +95,18 @@ async fn org_admin_manages_only_own_org_end_users() {
     );
     let own = rig
         .ends
-        .create_end_user(&boss, rig.org_a, "own".into())
+        .create_end_user(&boss, rig.org_a, "own".into(), None)
         .await
         .unwrap();
     assert_eq!(
-        rig.ends.create_end_user(&boss, rig.org_b, "x".into()).await,
+        rig.ends
+            .create_end_user(&boss, rig.org_b, "x".into(), None)
+            .await,
         Err(TenancyError::Forbidden)
     );
     let foreign = rig
         .ends
-        .create_end_user(&rig.root, rig.org_b, "foreign".into())
+        .create_end_user(&rig.root, rig.org_b, "foreign".into(), None)
         .await
         .unwrap();
     assert_eq!(
@@ -130,19 +157,19 @@ async fn the_organization_cap_refuses_one_more_end_user() {
     .await
     .unwrap();
     rig.ends
-        .create_end_user(&rig.root, rig.org_a, "first".into())
+        .create_end_user(&rig.root, rig.org_a, "first".into(), None)
         .await
         .unwrap();
     assert!(matches!(
         rig.ends
-            .create_end_user(&rig.root, rig.org_a, "second".into())
+            .create_end_user(&rig.root, rig.org_a, "second".into(), None)
             .await,
         Err(TenancyError::Conflict(_))
     ));
     assert_eq!(used(&rig, rig.org_a).await, 1);
     assert!(matches!(
         rig.ends
-            .create_end_user(&rig.root, rig.org_b, String::new())
+            .create_end_user(&rig.root, rig.org_b, String::new(), None)
             .await,
         Err(TenancyError::Validation(_))
     ));

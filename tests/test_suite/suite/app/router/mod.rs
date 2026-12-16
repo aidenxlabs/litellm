@@ -1,5 +1,6 @@
 mod affinity;
 mod budget_window;
+mod complexity;
 mod continuity;
 mod fallback;
 pub(crate) mod fixture;
@@ -8,9 +9,11 @@ mod p5_owner_filter;
 mod prefix_affinity;
 mod priority_queue;
 mod select;
+mod selection_paths;
 mod shadow_eval_runtime;
 mod smart_adaptive;
 mod smart_hook;
+mod smart_insight_shadow;
 mod smart_rollup_consumer;
 mod smart_semantic;
 mod tag_routing;

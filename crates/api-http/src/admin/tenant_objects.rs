@@ -24,7 +24,9 @@ use serde_json::Value;
 
 use super::error::AdminError;
 use super::etag::with_etag;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::identity::present;
 use super::openapi::GranteeView;
 use super::paging::{decode_cursor, encode_cursor, paged};
@@ -206,6 +208,7 @@ pub(crate) struct NewTemplateBody {
 async fn create_template<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
     State(st): St<Au, T, G>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -217,7 +220,13 @@ async fn create_template<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlow
     let id = st
         .service
         .templates
-        .create_template(&caller.actor, owner, body.name, body.policy)
+        .create_template(
+            &caller.actor,
+            owner,
+            body.name,
+            body.policy,
+            idem.0.as_deref(),
+        )
         .await
         .map_err(tenancy_error)?;
     Ok(created(&id_reply(&id)))
@@ -362,6 +371,7 @@ pub(crate) struct NewGroupBody {
 async fn create_group<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
     State(st): St<Au, T, G>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -373,7 +383,13 @@ async fn create_group<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
     let id = st
         .service
         .grants
-        .create_access_group(&caller.actor, owner, body.name, body.description)
+        .create_access_group(
+            &caller.actor,
+            owner,
+            body.name,
+            body.description,
+            idem.0.as_deref(),
+        )
         .await
         .map_err(tenancy_error)?;
     Ok(created(&id_reply(&id)))
@@ -589,6 +605,7 @@ pub(crate) struct NewGrantBody {
 async fn create_grant<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
     State(st): St<Au, T, G>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -612,6 +629,7 @@ async fn create_grant<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
                 model_group: parsed::<ModelGroupId>(&body.model_group_id, "model_group_id")?,
                 grantee,
             },
+            idem.0.as_deref(),
         )
         .await
         .map_err(tenancy_error)?;

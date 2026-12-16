@@ -81,8 +81,8 @@ fn json_body(reply: &crate::server::p3_wiring::Reply) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn matrix_covers_every_p9_store_and_redis_keyspace() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open("p9_tenant_matrix", Setup::default()).await;
     let one = live.key().to_owned();
     let org_one = *live.ids();

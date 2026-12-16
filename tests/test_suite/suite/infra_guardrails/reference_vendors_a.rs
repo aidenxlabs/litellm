@@ -9,6 +9,8 @@ use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::DriverFailure;
 use litellm_domain::guardrails::input::Direction;
 use litellm_domain::guardrails::verdict::Verdict;
+use litellm_domain::ids::OrgId;
+use litellm_domain::integrations::IntegrationScope;
 use litellm_infra_guardrails_saas::airia::AiriaDriver;
 use litellm_infra_guardrails_saas::alice::AliceDriver;
 use litellm_infra_guardrails_saas::hiddenlayer::HiddenLayerDriver;
@@ -24,9 +26,13 @@ use litellm_infra_guardrails_saas::straiker::StraikerDriver;
 use litellm_infra_guardrails_saas::vigil_guard::VigilGuardDriver;
 use litellm_infra_guardrails_saas::xecguard::XecGuardDriver;
 use litellm_infra_guardrails_saas::zscaler_ai_guard::ZscalerAiGuardDriver;
+use litellm_infra_integrations_sinks::config::GenericApiConfig;
+use litellm_infra_integrations_sinks::presets;
 use litellm_ports::guardrail::{GuardrailDriver, ResolvedGuardrail};
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
 use serde_json::{Value, json};
+use ulid::Ulid;
 
 use super::saas_s1::{at, base, body, instance, keyed, run, run_with, with_extra};
 
@@ -98,6 +104,14 @@ fn every_name() -> Vec<&'static str> {
 
 fn cfg(name: &str, vendor: &FakeGuardrailVendor) -> ResolvedGuardrail {
     keyed(config_for(name, vendor, &json!({})))
+}
+
+/// The refusal a driver's validation gives for the field at `path`; a required field that is
+/// missing is named by the object that lacks it, the configuration root `.`.
+fn invalid_at(path: &str) -> Result<(), ConfigError> {
+    Err(ConfigError::InvalidField {
+        path: path.to_owned(),
+    })
 }
 
 fn word(verdict: &Verdict) -> &'static str {
@@ -216,7 +230,11 @@ async fn an_instance_without_its_key_is_refused_at_validation() {
     {
         let keyless = instance(config_for(name, &vendor, &json!({})), None);
         let verdict = driver_for(name).validate(&keyless).await;
-        assert!(verdict.is_err(), "{name} accepted an instance with no key");
+        assert_eq!(
+            verdict,
+            invalid_at("secrets.api_key"),
+            "{name} accepted an instance with no key"
+        );
         let keyed = cfg(name, &vendor);
         assert!(driver_for(name).validate(&keyed).await.is_ok(), "{name}");
     }
@@ -227,7 +245,11 @@ async fn an_unknown_configuration_key_is_refused() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     for name in every_name() {
         let cfg = keyed(config_for(name, &vendor, &json!({ "surprise": true })));
-        assert!(driver_for(name).validate(&cfg).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&cfg).await,
+            invalid_at("surprise"),
+            "{name}"
+        );
     }
 }
 
@@ -240,7 +262,11 @@ async fn a_plain_http_endpoint_needs_the_instance_to_allow_it() {
             &vendor,
             &json!({ "allow_insecure_http": false }),
         ));
-        assert!(driver_for(name).validate(&cfg).await.is_err(), "{name}");
+        assert_eq!(
+            driver_for(name).validate(&cfg).await,
+            invalid_at("api_base"),
+            "{name}"
+        );
     }
 }
 
@@ -291,7 +317,11 @@ async fn onyx_refuses_a_key_that_would_change_the_path() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     for bad in ["a/b", "a?b", "a#b", "a b", "a%2Fb", "..", ""] {
         let cfg = instance(base(&vendor, &json!({})), Some(("api_key", bad)));
-        assert!(OnyxDriver::new().validate(&cfg).await.is_err(), "{bad}");
+        assert_eq!(
+            OnyxDriver::new().validate(&cfg).await,
+            invalid_at("secrets.api_key"),
+            "{bad}"
+        );
     }
 }
 
@@ -494,8 +524,9 @@ async fn ovalix_needs_an_explicit_endpoint_header_and_checkpoint() {
     for removed in ["checkpoint_path", "auth_header", "application_id"] {
         let mut config = config_for("ovalix", &vendor, &json!({}));
         config.as_object_mut().unwrap().remove(removed);
-        assert!(
-            OvalixDriver::new().validate(&keyed(config)).await.is_err(),
+        assert_eq!(
+            OvalixDriver::new().validate(&keyed(config)).await,
+            invalid_at("."),
             "{removed}"
         );
     }
@@ -503,14 +534,21 @@ async fn ovalix_needs_an_explicit_endpoint_header_and_checkpoint() {
         config_for("ovalix", &vendor, &json!({})),
         &json!({ "pre_checkpoint_id": null, "post_checkpoint_id": null }),
     );
-    assert!(OvalixDriver::new().validate(&keyed(none)).await.is_err());
+    assert_eq!(
+        OvalixDriver::new().validate(&keyed(none)).await,
+        invalid_at("pre_checkpoint_id")
+    );
     for path in ["no-slash", "/a/../b", "/a//b", "/a?x=1"] {
         let c = keyed(config_for(
             "ovalix",
             &vendor,
             &json!({ "checkpoint_path": path }),
         ));
-        assert!(OvalixDriver::new().validate(&c).await.is_err(), "{path}");
+        assert_eq!(
+            OvalixDriver::new().validate(&c).await,
+            invalid_at("checkpoint_path"),
+            "{path}"
+        );
     }
 }
 
@@ -636,7 +674,10 @@ async fn noma_v2_needs_the_key_only_for_the_hosted_service() {
         .unwrap();
     assert!(vendor.requests()[0].headers.get("authorization").is_none());
     let hosted = instance(json!({}), None);
-    assert!(NomaV2Driver::new().validate(&hosted).await.is_err());
+    assert_eq!(
+        NomaV2Driver::new().validate(&hosted).await,
+        invalid_at("secrets.api_key")
+    );
 }
 
 #[tokio::test]
@@ -718,14 +759,15 @@ async fn zscaler_maps_the_action_and_refuses_an_answer_that_did_not_succeed() {
 #[tokio::test]
 async fn zscaler_needs_a_policy_id() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
-    for config in [
-        json!({}),
-        json!({ "policy_id": 0 }),
-        json!({ "policy_id": -1 }),
+    for (config, path) in [
+        (json!({}), "."),
+        (json!({ "policy_id": 0 }), "policy_id"),
+        (json!({ "policy_id": -1 }), "policy_id"),
     ] {
         let c = keyed(with_extra(base(&vendor, &json!({})), &config));
-        assert!(
-            ZscalerAiGuardDriver::new().validate(&c).await.is_err(),
+        assert_eq!(
+            ZscalerAiGuardDriver::new().validate(&c).await,
+            invalid_at(path),
             "{config}"
         );
     }
@@ -1438,18 +1480,19 @@ async fn hiddenlayer_needs_an_explicit_runtime_address() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let mut config = config_for("hiddenlayer", &vendor, &json!({}));
     config.as_object_mut().unwrap().remove("api_base");
-    assert!(
-        HiddenLayerDriver::new()
-            .validate(&keyed(config))
-            .await
-            .is_err()
+    assert_eq!(
+        HiddenLayerDriver::new().validate(&keyed(config)).await,
+        invalid_at(".")
     );
     let bad = keyed(config_for(
         "hiddenlayer",
         &vendor,
         &json!({ "project_id": "bad\nid" }),
     ));
-    assert!(HiddenLayerDriver::new().validate(&bad).await.is_err());
+    assert_eq!(
+        HiddenLayerDriver::new().validate(&bad).await,
+        invalid_at("project_id")
+    );
 }
 
 #[tokio::test]
@@ -1662,6 +1705,91 @@ async fn straiker_refuses_a_v3_key_and_an_oversized_body() {
         &json!({ "max_payload_bytes": 0 }),
     ));
     assert!(StraikerDriver::new().validate(&zero).await.is_err());
+}
+
+#[tokio::test]
+async fn rubrik_guardrail_and_log_preset_do_not_share_state() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    for (key, value) in [
+        ("webhook_url", json!("https://logs.example.org/rubrik")),
+        ("batch_size", json!(10)),
+        ("template", json!("rubrik")),
+        ("endpoint", json!("https://logs.example.org/rubrik")),
+        ("event_kinds", json!(["usage"])),
+        (
+            "headers",
+            json!({ "Authorization": "Bearer {{secrets.api_key}}" }),
+        ),
+    ] {
+        let mixed = keyed(config_for("rubrik", &vendor, &json!({ key: value })));
+        assert_eq!(
+            RubrikDriver::new().validate(&mixed).await,
+            invalid_at(key),
+            "the guardrail takes no setting of the log preset: {key}"
+        );
+    }
+
+    let guard = cfg("rubrik", &vendor);
+    vendor.always(Behavior::Json(json!({})));
+    run(&RubrikDriver::new(), &vendor, &guard, &["hello"])
+        .await
+        .unwrap();
+    vendor.always(Behavior::Json(
+        json!({ "choices": [{ "message": { "content": "answer" } }] }),
+    ));
+    let answered = run_with(
+        &RubrikDriver::new(),
+        &vendor,
+        &guard,
+        Direction::Response,
+        Mode::PostCall,
+        &["answer"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(word(&answered), "allow");
+    let paths: Vec<String> = vendor.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        vec![
+            at(&vendor, "v1/before_prompt/openai/v1"),
+            at(&vendor, "v1/after_completion/openai/v1"),
+        ],
+        "the guardrail calls the moderation webhooks only, never the batch log endpoint"
+    );
+
+    let scope = IntegrationScope::Org(OrgId::new(Ulid::new()));
+    assert_eq!(
+        GenericApiConfig::parse(&json!({ "template": "rubrik" }), &scope).unwrap_err(),
+        ConfigError::InvalidField {
+            path: "endpoint".to_owned()
+        },
+        "after the guardrail ran, the log preset still has no endpoint of its own"
+    );
+    assert_eq!(
+        GenericApiConfig::parse(
+            &json!({
+                "template": "rubrik",
+                "endpoint": "https://logs.example.org/rubrik",
+                "api_base": vendor.base().unwrap().to_string(),
+            }),
+            &scope
+        )
+        .unwrap_err(),
+        ConfigError::InvalidField {
+            path: "api_base".to_owned()
+        },
+        "the log preset takes no setting of the guardrail"
+    );
+    let preset = presets::import("rubrik").unwrap().config;
+    assert!(preset.get("api_base").is_none() && preset.get("endpoint").is_none());
+    assert!(
+        !preset
+            .to_string()
+            .contains(&vendor.base().unwrap().to_string()),
+        "the preset knows nothing of the guardrail's address"
+    );
 }
 
 #[tokio::test]

@@ -219,7 +219,9 @@ pub(crate) async fn aws_json_request(
         .map_err(|_| malformed(backend, "request"))?;
     auth.sign(&mut req, op.service, region, at)
         .await
-        .map_err(|_| credentials_unavailable(backend))?;
+        .map_err(|e| {
+            litellm_ports::cause::transient("secret_backend", &e, credentials_unavailable(backend))
+        })?;
     Ok(req)
 }
 

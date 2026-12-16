@@ -268,6 +268,7 @@ async fn a_platform_admin_token_with_admin_read_only_is_refused_and_writes_nothi
                 email: "pa-token@example.test".to_owned(),
                 platform_role: Some(Role::PlatformAdmin),
             },
+            None,
         )
         .await
         .unwrap();
@@ -281,6 +282,7 @@ async fn a_platform_admin_token_with_admin_read_only_is_refused_and_writes_nothi
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();

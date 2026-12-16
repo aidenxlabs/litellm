@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "previous_response_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "responses",
+            "name": "previous_response_id"
+          }
+        }
       }
     ],
     "parameters": {

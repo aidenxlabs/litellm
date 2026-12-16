@@ -335,3 +335,55 @@ fn a_flag_set_to_false_is_unsupported_and_an_absent_one_is_unknown() {
         ["thinking_always_on", "vision"]
     );
 }
+
+/// Ruling 204: a provider prices a model only from its own rows, as the reference's
+/// `_check_provider_match` decides; the bare name of another provider's row leaves it unpriced.
+#[test]
+fn a_provider_prices_only_from_its_own_rows() {
+    use litellm_app::catalog::lookup;
+    let doc = real_doc();
+    let openai = lookup(doc, "openai", "text-embedding-3-small").unwrap();
+    assert_eq!(openai.capabilities.provider.as_deref(), Some("openai"));
+    assert!(lookup(doc, "sap", "text-embedding-3-small").is_none());
+    assert_eq!(
+        lookup(doc, "github_copilot", "text-embedding-3-small")
+            .and_then(|entry| entry.capabilities.provider.as_deref()),
+        Some("github_copilot"),
+        "the provider's own row, never openai's"
+    );
+    assert_eq!(
+        lookup(doc, "vertex_ai", "gemini-2.5-pro")
+            .and_then(|entry| entry.capabilities.provider.as_deref()),
+        Some("vertex_ai-language-models"),
+        "a vertex_ai-* row is a row of vertex_ai"
+    );
+}
+
+/// The reference reads the row the catalog keys under the provider before the bare name.
+#[test]
+fn the_provider_keyed_row_comes_before_the_bare_name() {
+    let doc = real_doc();
+    let keyed = doc.entry("deepseek/deepseek-chat").unwrap();
+    let found = litellm_app::catalog::lookup(doc, "deepseek", "deepseek-chat").unwrap();
+    assert!(std::ptr::eq(found, keyed));
+}
+
+/// A row of an alias spelling (`cohere_chat`) is a row of the provider the alias stands for, once
+/// the document names its providers by id.
+#[test]
+fn an_alias_spelled_row_prices_the_provider_it_stands_for() {
+    use litellm_app::catalog::lookup;
+    let doc = real_doc();
+    assert!(lookup(doc, "cohere", "command-r-08-2024").is_none());
+    let named = doc
+        .clone()
+        .with_provider_ids(&std::collections::BTreeMap::from([(
+            "cohere_chat".to_owned(),
+            "cohere".to_owned(),
+        )]));
+    assert_eq!(
+        lookup(&named, "cohere", "command-r-08-2024")
+            .and_then(|entry| entry.capabilities.provider.as_deref()),
+        Some("cohere")
+    );
+}

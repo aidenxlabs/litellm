@@ -41,7 +41,8 @@ async fn org_admin_grants_global_model_group_to_own_team_but_not_to_other_orgs()
                 NewGrant {
                     model_group: global,
                     grantee: Grantee::Team(rig.team_a)
-                }
+                },
+                None
             )
             .await,
         Err(TenancyError::Forbidden)
@@ -53,6 +54,7 @@ async fn org_admin_grants_global_model_group_to_own_team_but_not_to_other_orgs()
                 model_group: global,
                 grantee: Grantee::Team(rig.team_a),
             },
+            None,
         )
         .await
         .unwrap();
@@ -65,6 +67,7 @@ async fn org_admin_grants_global_model_group_to_own_team_but_not_to_other_orgs()
                 model_group: own,
                 grantee: Grantee::Team(rig.team_a),
             },
+            None,
         )
         .await
         .unwrap();
@@ -75,7 +78,8 @@ async fn org_admin_grants_global_model_group_to_own_team_but_not_to_other_orgs()
                 NewGrant {
                     model_group: own,
                     grantee: Grantee::Team(rig.team_b)
-                }
+                },
+                None
             )
             .await,
         Err(TenancyError::Forbidden)
@@ -89,7 +93,8 @@ async fn org_admin_grants_global_model_group_to_own_team_but_not_to_other_orgs()
                 NewGrant {
                     model_group: foreign,
                     grantee: Grantee::Team(rig.team_a)
-                }
+                },
+                None
             )
             .await,
         Err(TenancyError::Forbidden)
@@ -104,9 +109,13 @@ async fn duplicate_grant_is_conflict_and_list_is_scope_filtered_in_sql() {
         model_group: global,
         grantee: Grantee::Team(rig.team_a),
     };
-    let id = rig.grants.create_grant(&rig.root, grant).await.unwrap();
+    let id = rig
+        .grants
+        .create_grant(&rig.root, grant, None)
+        .await
+        .unwrap();
     assert!(matches!(
-        rig.grants.create_grant(&rig.root, grant).await,
+        rig.grants.create_grant(&rig.root, grant, None).await,
         Err(TenancyError::Conflict(_))
     ));
     rig.grants
@@ -116,6 +125,7 @@ async fn duplicate_grant_is_conflict_and_list_is_scope_filtered_in_sql() {
                 model_group: global,
                 grantee: Grantee::Team(rig.team_b),
             },
+            None,
         )
         .await
         .unwrap();
@@ -169,6 +179,39 @@ async fn duplicate_grant_is_conflict_and_list_is_scope_filtered_in_sql() {
     );
 }
 
+/// A retried access group create under its `Idempotency-Key` answers the first id and writes no
+/// second group; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn access_group_create_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = rig("access_groups_idempotent").await;
+    let first = rig
+        .grants
+        .create_access_group(&rig.root, None, "everyone".into(), None, Some("ag-1"))
+        .await
+        .unwrap();
+    let replay = rig
+        .grants
+        .create_access_group(&rig.root, None, "everyone".into(), None, Some("ag-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(
+        rig.grants
+            .create_access_group(&rig.root, None, "others".into(), None, Some("ag-1"))
+            .await,
+        Err(TenancyError::IdempotencyMismatch)
+    );
+    assert_eq!(
+        rig.grants
+            .list_access_groups(&rig.root, None, 10)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the replay wrote nothing"
+    );
+}
+
 #[tokio::test]
 async fn member_rules_for_global_and_private_groups() {
     let rig = rig("access_groups_members").await;
@@ -179,7 +222,7 @@ async fn member_rules_for_global_and_private_groups() {
     // A global access group holds global model groups only.
     let platform_group = rig
         .grants
-        .create_access_group(&rig.root, None, "everyone".into(), None)
+        .create_access_group(&rig.root, None, "everyone".into(), None, None)
         .await
         .unwrap();
     let version = rig
@@ -236,6 +279,7 @@ async fn member_rules_for_global_and_private_groups() {
             Some(rig.org_a),
             "team-a-models".into(),
             Some("d".into()),
+            None,
         )
         .await
         .unwrap();
@@ -283,6 +327,7 @@ async fn member_rules_for_global_and_private_groups() {
                 model_group: global_a,
                 grantee: Grantee::Org(rig.org_a),
             },
+            None,
         )
         .await
         .unwrap();
@@ -344,7 +389,7 @@ async fn access_group_referenced_by_a_grant_cannot_be_deleted() {
     let rig = rig("access_groups_delete").await;
     let group = rig
         .grants
-        .create_access_group(&rig.root, None, "everyone".into(), None)
+        .create_access_group(&rig.root, None, "everyone".into(), None, None)
         .await
         .unwrap();
     sqlx::query!(
@@ -435,7 +480,7 @@ async fn mcp_server_members_follow_the_owner_scope_and_the_approval_of_the_serve
     // A global group holds global servers only.
     let platform_group = rig
         .grants
-        .create_access_group(&rig.root, None, "all-servers".into(), None)
+        .create_access_group(&rig.root, None, "all-servers".into(), None, None)
         .await
         .unwrap();
     let v = rig
@@ -474,7 +519,7 @@ async fn mcp_server_members_follow_the_owner_scope_and_the_approval_of_the_serve
     );
     let group = rig
         .grants
-        .create_access_group(&boss, Some(rig.org_a), "team-a-servers".into(), None)
+        .create_access_group(&boss, Some(rig.org_a), "team-a-servers".into(), None, None)
         .await
         .unwrap();
     let v = rig
@@ -531,7 +576,7 @@ async fn setting_one_kind_of_member_leaves_the_other_kinds() {
     let server = mcp_server(&rig, None, "mixed_srv", "active").await;
     let group = rig
         .grants
-        .create_access_group(&rig.root, None, "mixed".into(), None)
+        .create_access_group(&rig.root, None, "mixed".into(), None, None)
         .await
         .unwrap();
     let v = rig
@@ -628,7 +673,7 @@ async fn plugin_members_follow_the_owner_scope_and_keep_the_other_member_kinds()
     // A global group holds global plugins only.
     let platform_group = rig
         .grants
-        .create_access_group(&rig.root, None, "all-plugins".into(), None)
+        .create_access_group(&rig.root, None, "all-plugins".into(), None, None)
         .await
         .unwrap();
     let v = rig
@@ -666,7 +711,7 @@ async fn plugin_members_follow_the_owner_scope_and_keep_the_other_member_kinds()
     );
     let group = rig
         .grants
-        .create_access_group(&boss, Some(rig.org_a), "team-a-plugins".into(), None)
+        .create_access_group(&boss, Some(rig.org_a), "team-a-plugins".into(), None, None)
         .await
         .unwrap();
     let gv = rig

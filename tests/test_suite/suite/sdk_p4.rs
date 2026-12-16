@@ -1,6 +1,6 @@
 //! The P4 endpoints as the official OpenAI Node SDK drives them (design §11, plan Task 28).
 //!
-//! Each case has the SDK half and runs only with `LITELLM_TEST_NETWORK=1`, `node` and `npm` (the
+//! Each case has the SDK half and runs only with `network = true`, `node` and `npm` (the
 //! locked packages install with `npm ci --ignore-scripts`; without them the case is skipped and
 //! recorded in `skipped.tsv`). The gateway's upstream is the local chat endpoint of
 //! `server::p3_wiring`, so what is asserted is what the gateway itself says: the errors it raises
@@ -10,7 +10,6 @@
 use litellm_test_suite::sdk;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
-use serial_test::serial;
 use url::Url;
 
 use crate::server::p3_wiring::{Live, Setup};
@@ -37,8 +36,8 @@ fn assert_not_found(outcome: &Value, what: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn responses_sdk_contract() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("sdk_p4_responses", Setup::default()).await;
     for id in [UNKNOWN_RESPONSE, LEGACY_RESPONSE] {
         let Some(missing) = report(
@@ -57,8 +56,8 @@ async fn responses_sdk_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn files_batches_sdk_contract() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("sdk_p4_files", Setup::default()).await;
     let Some(report) = report(
         "sdk_p4::files_batches_sdk_contract",
@@ -84,8 +83,8 @@ async fn files_batches_sdk_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn realtime_sdk_contract() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("sdk_p4_realtime", Setup::default()).await;
     let Some(report) = report(
         "sdk_p4::realtime_sdk_contract",

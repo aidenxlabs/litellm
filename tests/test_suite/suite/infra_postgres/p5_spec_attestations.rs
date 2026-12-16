@@ -9,6 +9,7 @@ use litellm_infra_postgres::spec_attestations::PgSpecAttestationRepo;
 use litellm_infra_providers_compat::quirks::builtin_registry;
 use litellm_infra_providers_compat::spec::{KnownIds, Trust};
 use litellm_infra_providers_compat::spec_loader::{LoadedSpecs, load};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::spec_attestation::{
     AttestationError, NewAttestation, SpecAttestationRepo, SpecDependents,
@@ -176,13 +177,18 @@ impl Harness {
 
     async fn attest(&self, spec_id: &str, hash: [u8; 32]) -> Result<(), AttestationError> {
         self.repo
-            .attest(NewAttestation {
-                spec_id: spec_id.to_owned(),
-                spec_hash: hash,
-                attested_by: self.user,
-                contract_evidence: Harness::evidence(),
-            })
+            .attest(self.attestation(spec_id, hash), None)
             .await
+            .map(|_| ())
+    }
+
+    fn attestation(&self, spec_id: &str, hash: [u8; 32]) -> NewAttestation {
+        NewAttestation {
+            spec_id: spec_id.to_owned(),
+            spec_hash: hash,
+            attested_by: self.user,
+            contract_evidence: Harness::evidence(),
+        }
     }
 
     async fn audit_actions(&self) -> Vec<String> {
@@ -234,6 +240,47 @@ async fn attestation_binds_to_the_exact_spec_hash() {
     .await;
 }
 
+/// A retried attestation under its `Idempotency-Key` writes nothing (no second audit row, no
+/// refreshed `attested_at`); another request under the key is a mismatch (design §8.11).
+#[tokio::test]
+async fn attestation_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("p5_attest_idempotent").await;
+        let key = |digest: u8| IdempotencyKey {
+            principal_id: format!("user:{}", h.user),
+            key: "att-1".to_owned(),
+            request_sha256: [digest; 32],
+        };
+        let hash = [7u8; 32];
+        assert_eq!(
+            h.repo
+                .attest(h.attestation("acme_ai", hash), Some(&key(1)))
+                .await,
+            Ok(Guarded::New(()))
+        );
+        assert_eq!(
+            h.repo
+                .attest(h.attestation("acme_ai", hash), Some(&key(1)))
+                .await,
+            Ok(Guarded::Replay(()))
+        );
+        assert_eq!(
+            h.repo
+                .attest(h.attestation("other_ai", hash), Some(&key(2)))
+                .await,
+            Ok(Guarded::Mismatch)
+        );
+        assert!(!h.repo.is_attested("other_ai", &hash).await.unwrap());
+        assert_eq!(
+            h.audit_actions().await,
+            ["provider_spec.attested"],
+            "the replay wrote nothing"
+        );
+        h.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn editing_an_attested_spec_drops_the_attestation() {
     bounded(async {
@@ -267,23 +314,29 @@ async fn an_attestation_needs_evidence_and_an_existing_user() {
         ] {
             let refused = h
                 .repo
-                .attest(NewAttestation {
-                    spec_id: "acme_ai".to_owned(),
-                    spec_hash: [1u8; 32],
-                    attested_by: h.user,
-                    contract_evidence: evidence,
-                })
+                .attest(
+                    NewAttestation {
+                        spec_id: "acme_ai".to_owned(),
+                        spec_hash: [1u8; 32],
+                        attested_by: h.user,
+                        contract_evidence: evidence,
+                    },
+                    None,
+                )
                 .await;
             assert_eq!(refused, Err(AttestationError::EvidenceMissing));
         }
         let stranger = h
             .repo
-            .attest(NewAttestation {
-                spec_id: "acme_ai".to_owned(),
-                spec_hash: [1u8; 32],
-                attested_by: UserId::new(Ulid::new()),
-                contract_evidence: Harness::evidence(),
-            })
+            .attest(
+                NewAttestation {
+                    spec_id: "acme_ai".to_owned(),
+                    spec_hash: [1u8; 32],
+                    attested_by: UserId::new(Ulid::new()),
+                    contract_evidence: Harness::evidence(),
+                },
+                None,
+            )
             .await;
         assert_eq!(stranger, Err(AttestationError::UnknownUser));
         assert!(!h.repo.is_attested("acme_ai", &[1u8; 32]).await.unwrap());

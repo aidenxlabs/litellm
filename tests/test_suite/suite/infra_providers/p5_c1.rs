@@ -4,8 +4,10 @@
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use litellm_domain::cost::bound::{Unboundable, UpperBound};
+use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable, UpperBound};
 use litellm_domain::cost::catalog::parse_document;
+use litellm_domain::cost::meter::{InputUnit, Meter};
+use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_infra_http::UrlPolicy;
@@ -13,9 +15,11 @@ use litellm_infra_providers_compat::BUILTIN_SPECS;
 use litellm_infra_providers_compat::adapter::{CompatAdapter, CompatDeps};
 use litellm_infra_providers_compat::quirks::builtin_registry;
 use litellm_infra_providers_compat::spec::{
-    KnownIds, ProviderSpec, ServerTools, SpecError, SpecProtocol, ValidatedSpec,
+    BaseUrlMissing, KnownIds, ProviderSpec, ServerTools, SpecError, SpecProtocol, StreamUsage,
+    ValidatedSpec,
 };
 use litellm_infra_providers_compat::validate::validate;
+use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     AudioProvider, ChatProvider, CompletionProvider, CostBoundProvider, EmbeddingsProvider,
     FrozenBody, ImagesProvider, MessagesProvider, ModelFlags, Outcome, Protocol, ProtocolSet,
@@ -29,7 +33,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::p5_services::{BASE, adapter, deps, frozen};
+use super::p5_services::{BASE, adapter, adapter_priced, adapter_with, deps, frozen};
 use super::wire::{SECRET, Target, call, price};
 
 const C1: [&str; 11] = [
@@ -227,6 +231,7 @@ const NOTHING_UNSUPPORTED: UnsupportedFlags = UnsupportedFlags {
     adaptive_thinking: false,
     function_calling: false,
     response_schema: false,
+    mid_conversation_system: false,
 };
 
 #[tokio::test]
@@ -294,21 +299,49 @@ fn ai21_chat_is_an_alias_not_a_second_spec() {
     assert!(spec.aliases.contains("ai21_chat"));
 }
 
+/// The model [`chat_bound`] prices.
+const CHAT_BOUND_MODEL: &str = "deepseek/deepseek-v3.2";
+
+/// The chat bound of `id` for a catalog-priced model, so a refusal is the spec's and not a missing
+/// price.
 fn chat_bound(id: &str) -> Result<UpperBound, Unboundable> {
-    let target = Target::new(id, "http://127.0.0.1:1/v1", "upstream-model");
-    adapter(spec_text(id)).bound(
+    priced_bound(id, FrozenBody::Chat(request(json!({"max_tokens": 16}))))
+}
+
+/// The bound of `body` on `id` for a catalog-priced model. A provider prices a model only from
+/// its own rows (ruling 228) and most of these specs have none: the catalog row `{id}/{model}` is
+/// the provider's own when the catalog has one, else the model's row filed under the provider.
+fn priced_bound(id: &str, body: FrozenBody) -> Result<UpperBound, Unboundable> {
+    static CATALOG: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let catalog = CATALOG.get_or_init(|| {
+        serde_json::from_slice(litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG).unwrap()
+    });
+    let key = format!("{id}/{CHAT_BOUND_MODEL}");
+    let row = catalog.get(&key).cloned().unwrap_or_else(|| {
+        let mut row = catalog[CHAT_BOUND_MODEL].clone();
+        row["litellm_provider"] = json!(id);
+        row
+    });
+    let prices = super::agent_platforms::prices(json!({ key: row }));
+    let target = Target::new(id, "http://127.0.0.1:1/v1", CHAT_BOUND_MODEL);
+    adapter_priced(spec_text(id), std::sync::Arc::new(prices)).bound(
         &target.view(),
-        &frozen(FrozenBody::Chat(request(json!({"max_tokens": 16})))),
+        &frozen(body),
         &price(),
     )
 }
+
+const OUTPUT_CAP_NOT_ENFORCED: Unboundable = Unboundable {
+    unit: "output_text",
+    reason: "output_cap_not_enforced",
+};
 
 #[test]
 fn a_hard_budget_refuses_a_provider_whose_output_cap_is_not_documented_as_enforced() {
     for id in batch_ids() {
         let spec = ProviderSpec::from_toml(spec_text(id)).unwrap();
-        if !spec.cost_bound.output_cap_enforced {
-            assert!(chat_bound(id).is_err(), "{id}");
+        if !chat_cap_enforced(&spec) {
+            assert_eq!(chat_bound(id).err(), Some(OUTPUT_CAP_NOT_ENFORCED), "{id}");
         }
     }
     assert!(
@@ -317,6 +350,417 @@ fn a_hard_budget_refuses_a_provider_whose_output_cap_is_not_documented_as_enforc
             .cost_bound
             .output_cap_enforced
     );
+}
+
+/// The specs whose vendor reference says generation stops at the chat output cap and that the cap
+/// the spec sends binds reasoning (ruling 252; the spec header quotes the page, read 2026-12-11).
+const DOCUMENTED_CAP_BINDING_REASONING: [&str; 1] = ["aiand"];
+
+/// The chat specs of the same review whose pages give no such text (each header lists the pages
+/// read, 2026-12-11), so a hard budget still refuses them.
+const UNDOCUMENTED_CAP: [&str; 17] = [
+    "abliteration",
+    "ai21",
+    "aihubmix",
+    "aiml",
+    "amazon_nova",
+    "anyscale",
+    "apertis",
+    "assemblyai",
+    "baseten",
+    "bedrock_mantle",
+    "bigmodel",
+    "bytez",
+    "charity_engine",
+    "chutes",
+    "clarifai",
+    "clf_ai_gateway",
+    "cloudflare",
+];
+
+/// The chat bound of `id` for a priced model the catalog does not mark as reasoning, so only the
+/// spec's output cap decides it.
+fn plain_chat_bound(id: &str) -> Result<UpperBound, Unboundable> {
+    plain_bound(spec_text(id), id, json!({"max_tokens": 16}))
+}
+
+/// The chat bound of `extra` on the spec `text` (id `id`) for a priced model the catalog does not
+/// mark as reasoning, so only the spec's cost-bound cells and the request decide it.
+fn plain_bound(text: &str, id: &str, extra: Value) -> Result<UpperBound, Unboundable> {
+    let key = format!("{id}/plain-model");
+    let prices = super::agent_platforms::prices(json!({ key: {
+        "litellm_provider": id, "mode": "chat", "max_input_tokens": 1000, "max_output_tokens": 100,
+        "input_cost_per_token": 0.000001, "output_cost_per_token": 0.000002,
+    }}));
+    let target = Target::new(id, "http://127.0.0.1:1/v1", "plain-model");
+    adapter_priced(text, std::sync::Arc::new(prices)).bound(
+        &target.view(),
+        &frozen(FrozenBody::Chat(request(extra))),
+        &price(),
+    )
+}
+
+#[test]
+fn a_hard_budget_bounds_a_chat_whose_output_cap_is_documented_and_refuses_the_rest() {
+    for id in DOCUMENTED_CAP_BINDING_REASONING {
+        let bound = plain_chat_bound(id);
+        assert!(bound.is_ok(), "{id}: {bound:?}");
+    }
+    for id in UNDOCUMENTED_CAP {
+        assert_eq!(
+            plain_chat_bound(id).err(),
+            Some(OUTPUT_CAP_NOT_ENFORCED),
+            "{id}"
+        );
+    }
+}
+
+/// The specs whose vendor page documents the output cap (cost-bound matrix lane
+/// gap-costmatrix-4, sources and excerpts in each spec header, checked 2026-12-11).
+const DOCUMENTED_CAP: [&str; 4] = ["nebius", "nvidia_nim", "openrouter", "reka"];
+
+#[test]
+fn a_documented_output_cap_bounds_chat_and_a_protocol_listed_as_unenforced_is_still_refused() {
+    for id in DOCUMENTED_CAP {
+        let bound = chat_bound(id);
+        assert!(
+            matches!(
+                bound,
+                Ok(_)
+                    | Err(Unboundable {
+                        reason: "reasoning_not_in_cap",
+                        ..
+                    })
+            ),
+            "{id}: {bound:?}"
+        );
+    }
+    let openrouter = ProviderSpec::from_toml(spec_text("openrouter")).unwrap();
+    assert!(
+        openrouter
+            .cost_bound
+            .output_cap_unenforced
+            .contains(&SpecProtocol::Responses)
+    );
+    let responses = priced_bound(
+        "openrouter",
+        FrozenBody::Responses(responses_request(json!({"max_output_tokens": 16}))),
+    );
+    assert_eq!(responses.err(), Some(OUTPUT_CAP_NOT_ENFORCED));
+}
+
+/// Ruling 252 recheck of the specs the evidence lanes did not cover (lane gap-costmatrix-recheck,
+/// pages read 2026-12-12 and quoted in each spec header): these chat pages say generation stops at
+/// the cap the spec sends.
+const RECHECKED_DOCUMENTED_CHAT_CAP: [&str; 4] =
+    ["deepseek", "fireworks_ai", "novita", "together_ai"];
+
+/// The specs of the same recheck whose cap has a definition or an enum only, so a hard budget now
+/// refuses them.
+const RECHECKED_UNDOCUMENTED_CHAT_CAP: [&str; 4] = ["cerebras", "groq", "mistral", "xai"];
+
+#[test]
+fn rechecked_specs_bound_only_the_caps_their_pages_say_generation_stops_at() {
+    for id in RECHECKED_DOCUMENTED_CHAT_CAP {
+        let bound = plain_chat_bound(id);
+        assert!(bound.is_ok(), "{id}: {bound:?}");
+    }
+    for id in RECHECKED_UNDOCUMENTED_CHAT_CAP {
+        assert_eq!(
+            plain_chat_bound(id).err(),
+            Some(OUTPUT_CAP_NOT_ENFORCED),
+            "{id}"
+        );
+    }
+    for id in ["fireworks_ai", "xai"] {
+        let responses = priced_bound(
+            id,
+            FrozenBody::Responses(responses_request(json!({"max_output_tokens": 16}))),
+        );
+        assert_eq!(responses.err(), Some(OUTPUT_CAP_NOT_ENFORCED), "{id}");
+    }
+    let prompt: completions::Request =
+        serde_json::from_value(json!({"model": "m", "prompt": "hi", "max_tokens": 16})).unwrap();
+    let together = priced_bound("together_ai", FrozenBody::Completions(prompt));
+    assert_eq!(together.err(), Some(OUTPUT_CAP_NOT_ENFORCED));
+}
+
+/// Every spec file of the workspace (`crates/*/specs/*.toml`) with its path: the compat specs and
+/// the specs native adapters build on (`azure_ai*`, `bedrock_responses`), which
+/// `BUILTIN_SPECS` does not list.
+fn every_spec_file() -> Vec<(String, String)> {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let mut files = Vec::new();
+    for krate in std::fs::read_dir(&crates).unwrap() {
+        let specs = krate.unwrap().path().join("specs");
+        if !specs.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&specs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "toml") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                files.push((path.display().to_string(), text));
+            }
+        }
+    }
+    files
+}
+
+/// A spec whose cost cells rest on vendor evidence names it in its header: an enforced output cap
+/// (user ruling 252) or a non-empty `proven_zero` (user ruling 260, 2026-12-12: each status is
+/// quoted from the vendor's page as a rejection before execution, or stated as not billed) needs a
+/// source URL and a checked date, and each status of `proven_zero` and `proven_zero_5xx` is named
+/// under ruling 260.
+#[test]
+fn a_spec_whose_cost_cells_rest_on_evidence_names_a_dated_source_in_its_header() {
+    let files = every_spec_file();
+    assert!(files.len() > BUILTIN_SPECS.len(), "{}", files.len());
+    for (path, text) in files {
+        let spec = ProviderSpec::from_toml(&text).unwrap();
+        let proven_zero: std::collections::BTreeSet<u16> = spec
+            .settlement
+            .proven_zero
+            .union(&spec.settlement.proven_zero_5xx)
+            .copied()
+            .collect();
+        if !spec.cost_bound.output_cap_enforced && proven_zero.is_empty() {
+            continue;
+        }
+        let header: Vec<&str> = text
+            .lines()
+            .take_while(|line| line.starts_with('#'))
+            .collect();
+        assert!(
+            header.iter().any(|line| line.contains("https://")),
+            "{path}: no source URL in the header"
+        );
+        assert!(
+            header.iter().any(|line| line
+                .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+                .any(|word| word.len() == 10 && word.chars().filter(|c| *c == '-').count() == 2)),
+            "{path}: no checked date in the header"
+        );
+        if proven_zero.is_empty() {
+            continue;
+        }
+        assert!(
+            header.iter().any(|line| line.contains("ruling 260")),
+            "{path}: proven_zero without its ruling 260 evidence"
+        );
+        for status in &proven_zero {
+            let named = status.to_string();
+            assert!(
+                header.iter().any(|line| line
+                    .split(|c: char| !c.is_ascii_digit())
+                    .any(|word| word == named)),
+                "{path}: proven_zero {status} is not named in the header"
+            );
+        }
+    }
+}
+
+/// The chat cap is enforced: the spec declares enforcement and does not exempt chat from it.
+fn chat_cap_enforced(spec: &ProviderSpec) -> bool {
+    spec.cost_bound.output_cap_enforced
+        && !spec
+            .cost_bound
+            .output_cap_unenforced
+            .contains(&SpecProtocol::Chat)
+}
+
+#[test]
+fn a_provider_whose_output_cap_is_documented_as_enforced_is_never_refused_for_the_cap() {
+    let enforced: Vec<&str> = batch_ids()
+        .filter(|id| chat_cap_enforced(&ProviderSpec::from_toml(spec_text(id)).unwrap()))
+        .collect();
+    assert!(enforced.contains(&"xiaomi_mimo"), "{enforced:?}");
+    for id in enforced {
+        assert_ne!(chat_bound(id).err(), Some(OUTPUT_CAP_NOT_ENFORCED), "{id}");
+    }
+}
+
+/// The chat output cap field each spec sends, as the vendor documents it (user ruling 252), with
+/// the evidence file that quotes the page. Changing a field without new evidence fails here.
+const DOCUMENTED_CAP_FIELD: [(&str, &str, &str); 16] = [
+    (
+        "cometapi",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "dashscope",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "empiriolabs",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "inception",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    ("minimax", "max_tokens", "gap-costmatrix-consolidate"),
+    (
+        "moonshot",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "nebius",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "nscale",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "ovhcloud",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "sail",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "synthetic",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "venice",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "wandb",
+        "max_completion_tokens",
+        "gap-costmatrix-consolidate",
+    ),
+    ("snowflake", "max_completion_tokens", "gap-costmatrix-5"),
+    ("streamlake", "max_tokens", "gap-costmatrix-5"),
+    ("xiaomi_mimo", "max_completion_tokens", "gap-costmatrix-5"),
+];
+
+/// The chat streamed usage each spec reads, as the vendor documents it (user ruling 252).
+const DOCUMENTED_STREAM_USAGE: [(&str, StreamUsage, &str); 5] = [
+    (
+        "baseten",
+        StreamUsage::StreamOptions,
+        "gap-costmatrix-consolidate",
+    ),
+    ("reka", StreamUsage::Always, "gap-costmatrix-consolidate"),
+    (
+        "sambanova",
+        StreamUsage::StreamOptions,
+        "gap-costmatrix-consolidate",
+    ),
+    (
+        "venice",
+        StreamUsage::StreamOptions,
+        "gap-costmatrix-consolidate",
+    ),
+    ("zai", StreamUsage::Always, "gap-costmatrix-consolidate"),
+];
+
+/// The cost-bound evidence file of `lane` (docs/parity/cost_bound_evidence).
+fn cost_bound_evidence(lane: &str) -> String {
+    std::fs::read_to_string(
+        litellm_test_suite::workspace_root()
+            .join(format!("docs/parity/cost_bound_evidence/{lane}.md")),
+    )
+    .unwrap()
+}
+
+/// A table row of `evidence` that names `id` and contains `needle`.
+fn evidence_row_names(evidence: &str, id: &str, needle: &str) -> bool {
+    evidence.lines().any(|line| {
+        line.starts_with('|')
+            && (line.contains(&format!("| {id} |")) || line.contains(&format!("`{id}`")))
+            && line.contains(needle)
+    })
+}
+
+/// The leading comment lines of a spec (its header).
+fn spec_header(id: &str) -> Vec<&'static str> {
+    spec_text(id)
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .collect()
+}
+
+#[test]
+fn each_spec_sends_the_chat_cap_field_its_vendor_documents() {
+    for (id, field, lane) in DOCUMENTED_CAP_FIELD {
+        assert_eq!(output_cap(id), field, "{id}");
+        assert!(
+            spec_header(id)
+                .iter()
+                .any(|line| line.contains("https://") && line.contains(field)),
+            "{id}: the header quotes no page for {field}"
+        );
+        assert!(
+            evidence_row_names(&cost_bound_evidence(lane), id, field),
+            "{id}: {lane}.md has no row for {field}"
+        );
+    }
+}
+
+#[test]
+fn each_spec_reads_the_streamed_chat_usage_its_vendor_documents() {
+    for (id, usage, lane) in DOCUMENTED_STREAM_USAGE {
+        let spec = ProviderSpec::from_toml(spec_text(id)).unwrap();
+        assert_eq!(
+            spec.protocols.stream_usage(SpecProtocol::Chat),
+            Some(usage),
+            "{id}"
+        );
+        let name = match usage {
+            StreamUsage::StreamOptions => "stream_options",
+            StreamUsage::Always => "always",
+            StreamUsage::None => "none",
+        };
+        assert!(
+            evidence_row_names(
+                &cost_bound_evidence(lane),
+                id,
+                &format!("stream_usage = \"{name}\"")
+            ),
+            "{id}: {lane}.md has no row for stream_usage {name}"
+        );
+    }
+}
+
+/// Heroku turns thinking on with `extended_thinking: {"enabled": true}` (its chat page, read
+/// 2026-12-12). Under an enforced cap that does not bound reasoning, a hard budget refuses such a
+/// request as reasoning outside the cap; the bound used to read only `thinking.type` and
+/// `reasoning.enabled` and bounded it at the cap.
+#[test]
+fn heroku_extended_thinking_turns_reasoning_on_for_the_bound() {
+    let enforced =
+        spec_text("heroku").replace("output_cap_enforced = false", "output_cap_enforced = true");
+    assert!(enforced.contains("reasoning_in_cap = false"));
+    let thinking = |enabled: bool| {
+        plain_bound(
+            &enforced,
+            "heroku",
+            json!({"max_tokens": 16, "extended_thinking": {"enabled": enabled, "budget_tokens": 1024}}),
+        )
+    };
+    let refused = thinking(true).unwrap_err();
+    assert_eq!(
+        (refused.unit, refused.reason),
+        ("output_reasoning", "reasoning_not_in_cap")
+    );
+    assert!(thinking(false).is_ok());
+    assert!(plain_bound(&enforced, "heroku", json!({"max_tokens": 16})).is_ok());
 }
 
 fn declared_base(id: &str) -> String {
@@ -873,6 +1317,71 @@ async fn send_completion(id: &str, extra: Value) -> (Result<(), UpstreamError>, 
     (result, server)
 }
 
+/// Matrix [O3], §7.4.5 ①: a text completion generates `best_of` candidates server-side for each
+/// prompt of an array prompt and returns `n` of them, so the output bound is the cap times the
+/// larger of the two times the prompts. `n` is the one the call pipeline freezes
+/// (`CompletionsEndpoint::n`, the client's). The catalog entry is inline.
+#[test]
+fn text_completion_bound_multiplies_the_cap_by_best_of_and_the_prompts() {
+    use litellm_app::inference::{CallEndpoint, CompletionsEndpoint};
+    use litellm_domain::cost::meter::Meter;
+
+    let text = BASE.replace(
+        "[params.chat]",
+        "[protocols.text_completion]\nstream = true\nstream_usage = \"stream_options\"\n\n[params.text_completion]\noutput_cap = \"max_tokens\"\nsupported = [\"max_tokens\", \"n\", \"best_of\", \"stream\", \"stream_options\"]\n\n[params.chat]",
+    );
+    let adapter = adapter_priced(
+        &text,
+        std::sync::Arc::new(super::agent_platforms::prices(json!({
+            "mistral/acme-instruct": {
+                "litellm_provider": "mistral", "mode": "completion",
+                "max_input_tokens": 4096, "max_output_tokens": 4096,
+                "input_cost_per_token": 0.000_001, "output_cost_per_token": 0.000_002
+            }
+        }))),
+    );
+    let target = Target::new("mistral", "https://api.acme.test/v1", "acme-instruct");
+    let view = target.view();
+    let output = |body: Value| -> Decimal {
+        let request: completions::Request = serde_json::from_value(body).unwrap();
+        let frozen_request = litellm_ports::provider::FrozenRequest {
+            n: <CompletionsEndpoint as CallEndpoint>::n(&request),
+            ..frozen(FrozenBody::Completions(request))
+        };
+        let bound = adapter.bound(&view, &frozen_request, &price()).unwrap();
+        bound
+            .units
+            .iter()
+            .filter(|(meter, _)| matches!(meter, Meter::Output(_)))
+            .map(|(_, quantity)| quantity.value())
+            .sum()
+    };
+    let body = |prompt: Value, extra: Value| {
+        let mut body = json!({"model": "group", "prompt": prompt, "max_tokens": 10});
+        if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        body
+    };
+    assert_eq!(output(body(json!("hi"), json!({}))), Decimal::from(10));
+    assert_eq!(
+        output(body(json!("hi"), json!({"best_of": 3}))),
+        Decimal::from(30)
+    );
+    assert_eq!(
+        output(body(json!(["a", "b"]), json!({}))),
+        Decimal::from(20)
+    );
+    assert_eq!(
+        output(body(json!(["a", "b"]), json!({"n": 2, "best_of": 3}))),
+        Decimal::from(60)
+    );
+    assert_eq!(
+        output(body(json!([[1, 2], [3], [4]]), json!({"n": 2}))),
+        Decimal::from(60)
+    );
+}
+
 #[tokio::test]
 async fn nebius_text_completion_has_its_own_path_and_refuses_best_of() {
     let (result, server) = send_completion("nebius", json!({"max_tokens": 5, "n": 2})).await;
@@ -885,6 +1394,151 @@ async fn nebius_text_completion_has_its_own_path_and_refuses_best_of() {
     let (result, server) = send_completion("nebius", json!({"best_of": 2})).await;
     assert_eq!(result.unwrap_err().class, UpstreamErrorClass::BadRequest);
     assert!(server.requests().is_empty());
+}
+
+/// Matrix [O3]: a text completion generates `best_of` candidates server-side and returns `n` of
+/// them, so where a spec declares `best_of` the output bound is the cap times the larger of the
+/// two; without `best_of` it is the cap times `n`. `n` is the one the call pipeline freezes
+/// (`CompletionsEndpoint::n`). A spec that does not declare `best_of` refuses it before sending
+/// (`nebius_text_completion_has_its_own_path_and_refuses_best_of`). The catalog entry is inline.
+#[test]
+fn text_completion_bound_multiplies_n_and_best_of_where_declared() {
+    use litellm_app::inference::{CallEndpoint, CompletionsEndpoint};
+    use litellm_domain::cost::meter::Meter;
+
+    let text = BASE.replace(
+        "[params.chat]",
+        "[protocols.text_completion]\nstream = true\nstream_usage = \"stream_options\"\n\n[params.text_completion]\noutput_cap = \"max_tokens\"\nsupported = [\"max_tokens\", \"n\", \"best_of\", \"stream\", \"stream_options\"]\n\n[params.chat]",
+    );
+    let adapter = adapter_priced(
+        &text,
+        std::sync::Arc::new(super::agent_platforms::prices(json!({
+            "mistral/acme-instruct": {
+                "litellm_provider": "mistral", "mode": "completion",
+                "max_input_tokens": 4096, "max_output_tokens": 4096,
+                "input_cost_per_token": 0.000_001, "output_cost_per_token": 0.000_002
+            }
+        }))),
+    );
+    let target = Target::new("mistral", "https://api.acme.test/v1", "acme-instruct");
+    let view = target.view();
+    let output = |extra: Value| -> Decimal {
+        let mut body = json!({"model": "group", "prompt": "hi", "max_tokens": 10});
+        if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        let request: completions::Request = serde_json::from_value(body).unwrap();
+        let frozen_request = litellm_ports::provider::FrozenRequest {
+            n: <CompletionsEndpoint as CallEndpoint>::n(&request),
+            ..frozen(FrozenBody::Completions(request))
+        };
+        let bound = adapter.bound(&view, &frozen_request, &price()).unwrap();
+        bound
+            .units
+            .iter()
+            .filter(|(meter, _)| matches!(meter, Meter::Output(_)))
+            .map(|(_, quantity)| quantity.value())
+            .sum()
+    };
+    assert_eq!(output(json!({})), Decimal::from(10));
+    assert_eq!(output(json!({"n": 2})), Decimal::from(20));
+    assert_eq!(output(json!({"best_of": 3})), Decimal::from(30));
+    assert_eq!(output(json!({"n": 2, "best_of": 5})), Decimal::from(50));
+    assert_eq!(output(json!({"n": 3, "best_of": 3})), Decimal::from(30));
+}
+
+/// The specs whose text completion [协调方按推荐裁定 2026-12-07：ruling 189] declares from the
+/// reference's `openai_text_completion_compatible_providers` (`nanogpt` is the alias of `nano-gpt`).
+const REFERENCE_TEXT_COMPLETION: [&str; 6] = [
+    "lambda_ai",
+    "llamafile",
+    "meta_llama",
+    "nano-gpt",
+    "v0",
+    "wandb",
+];
+
+#[tokio::test]
+async fn the_reference_text_completion_specs_post_the_prompt_at_their_completions_path_not_bridged_to_chat()
+ {
+    for id in REFERENCE_TEXT_COMPLETION {
+        let (result, server) = send_completion(id, json!({"stream": false})).await;
+        result.unwrap();
+        let sent = server.requests();
+        assert_eq!(sent[0].path, "/v1/completions", "{id}");
+        assert_eq!(
+            sent[0].header("authorization"),
+            Some(format!("Bearer {SECRET}").as_str()),
+            "{id}"
+        );
+        let body = sent[0].json();
+        assert_eq!(
+            (&body["model"], &body["prompt"]),
+            (&json!("upstream-model"), &json!("hi")),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_reference_text_completion_specs_take_the_shared_fields_and_refuse_the_rest_before_sending()
+ {
+    for id in REFERENCE_TEXT_COMPLETION
+        .into_iter()
+        .filter(|id| *id != "v0")
+    {
+        let (result, server) = send_completion(id, json!({"max_tokens": 5, "seed": 1})).await;
+        result.unwrap();
+        let body = server.requests()[0].json();
+        assert_eq!(
+            (&body["max_tokens"], &body["seed"]),
+            (&json!(5), &json!(1)),
+            "{id}"
+        );
+    }
+    let refused = REFERENCE_TEXT_COMPLETION
+        .into_iter()
+        .flat_map(|id| {
+            [
+                json!({"best_of": 2}),
+                json!({"echo": true}),
+                json!({"suffix": "x"}),
+            ]
+            .map(|extra| (id, extra))
+        })
+        .chain([("v0", json!({"max_tokens": 5})), ("v0", json!({"seed": 1}))]);
+    for (id, extra) in refused {
+        let (result, server) = send_completion(id, extra.clone()).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{id} {extra}"
+        );
+        assert!(server.requests().is_empty(), "{id} {extra}");
+    }
+}
+
+#[test]
+fn a_reference_text_completion_model_the_catalog_does_not_price_is_refused_at_admission() {
+    let request: completions::Request =
+        serde_json::from_value(json!({"model": "group", "prompt": "hi", "max_tokens": 5})).unwrap();
+    for id in REFERENCE_TEXT_COMPLETION {
+        let target = Target::new(id, "http://127.0.0.1:1/v1", "unpriced-completion-model");
+        let bound = adapter(spec_text(id)).bound(
+            &target.view(),
+            &frozen(FrozenBody::Completions(request.clone())),
+            &price(),
+        );
+        assert_eq!(
+            bound.err(),
+            Some(Unboundable {
+                unit: "cost",
+                reason: PRICE_MISSING
+            }),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1256,7 +1910,7 @@ fn hostinger_router_model_rules_select_the_endpoints_by_glob_and_the_last_match_
     );
 }
 
-async fn embed_once(id: &str) -> RecordingServer {
+async fn embed_with(id: &str, extra: Value) -> (Result<(), UpstreamError>, RecordingServer) {
     let server = RecordingServer::start().await.unwrap();
     server.queue(Reply::json(
         200,
@@ -1274,15 +1928,23 @@ async fn embed_once(id: &str) -> RecordingServer {
         .credentials_for(Some(SpecProtocol::Embeddings), &SecretValue::new(SECRET))
         .unwrap();
     let span = tracing::Span::none();
-    let request: embeddings::Request =
-        serde_json::from_value(json!({"model": "client-name", "input": "hi"})).unwrap();
-    adapter
+    let mut body = json!({"model": "client-name", "input": "hi"});
+    if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        target.extend(extra);
+    }
+    let request: embeddings::Request = serde_json::from_value(body).unwrap();
+    let result = adapter
         .embed(call(request, &view, &creds, &span))
         .await
-        .unwrap();
-    server
+        .map(|_| ());
+    (result, server)
 }
 
+async fn embed_once(id: &str) -> RecordingServer {
+    let (result, server) = embed_with(id, json!({})).await;
+    result.unwrap();
+    server
+}
 #[tokio::test]
 async fn novita_sends_its_attribution_header_on_chat_and_embeddings_and_no_other_spec_does() {
     let (result, server) = send("novita", json!({})).await;
@@ -1304,17 +1966,373 @@ async fn novita_sends_its_attribution_header_on_chat_and_embeddings_and_no_other
     assert!(server.requests()[0].header("x-novita-source").is_none());
 }
 
+/// The specs that serve embeddings by [协调方按推荐裁定 2026-12-07：ruling 189], each with the
+/// fields its reference passes (an empty list: the reference passes none).
+const REFERENCE_EMBEDDINGS: [(&str, &[&str]); 10] = [
+    ("cometapi", &["dimensions", "encoding_format", "user"]),
+    ("dashscope", &["dimensions", "encoding_format", "user"]),
+    (
+        "qwen_ai_platform",
+        &["dimensions", "encoding_format", "user"],
+    ),
+    ("qwencloud", &["dimensions", "encoding_format", "user"]),
+    ("edenai", &["dimensions", "encoding_format", "user"]),
+    ("nvidia_nim", &["dimensions", "encoding_format", "user"]),
+    ("openrouter", &["dimensions", "encoding_format", "user"]),
+    ("ovhcloud", &[]),
+    ("sambanova", &[]),
+    ("volcengine", &["encoding_format", "user"]),
+];
+
+#[tokio::test]
+async fn the_reference_embedding_specs_post_model_and_input_at_their_embeddings_path_with_the_bearer_key()
+ {
+    for (id, _) in REFERENCE_EMBEDDINGS {
+        let server = embed_once(id).await;
+        let sent = server.requests();
+        assert_eq!(sent[0].path, "/v1/embeddings", "{id}");
+        assert_eq!(
+            sent[0].header("authorization"),
+            Some(format!("Bearer {SECRET}").as_str()),
+            "{id}"
+        );
+        assert_eq!(
+            sent[0].json(),
+            json!({"model": "upstream-model", "input": "hi"}),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_reference_embedding_specs_forward_the_fields_their_reference_passes_and_refuse_the_rest()
+ {
+    let fields = [
+        ("dimensions", json!(256)),
+        ("encoding_format", json!("base64")),
+        ("user", json!("u")),
+    ];
+    for (id, passed) in REFERENCE_EMBEDDINGS {
+        for (field, value) in fields.clone() {
+            let (result, server) = embed_with(id, json!({ field: value.clone() })).await;
+            if passed.contains(&field) {
+                result.unwrap();
+                assert_eq!(server.requests()[0].json()[field], value, "{id} {field}");
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    (error.class, error.sent),
+                    (UpstreamErrorClass::BadRequest, false),
+                    "{id} {field}"
+                );
+                assert!(server.requests().is_empty(), "{id} {field}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn nvidia_nim_embeddings_send_input_type_and_truncate_as_body_fields_and_no_other_spec_takes_them()
+ {
+    let (result, server) = embed_with(
+        "nvidia_nim",
+        json!({"input_type": "query", "truncate": "END"}),
+    )
+    .await;
+    result.unwrap();
+    let body = server.requests()[0].json();
+    assert_eq!(
+        (&body["input_type"], &body["truncate"]),
+        (&json!("query"), &json!("END"))
+    );
+    for (id, extra) in [
+        ("nvidia_nim", json!({"input_type": 1})),
+        ("cometapi", json!({"input_type": "query"})),
+        ("volcengine", json!({"truncate": "END"})),
+    ] {
+        let (result, server) = embed_with(id, extra.clone()).await;
+        assert_eq!(
+            result.unwrap_err().class,
+            UpstreamErrorClass::BadRequest,
+            "{id} {extra}"
+        );
+        assert!(server.requests().is_empty(), "{id} {extra}");
+    }
+}
+
 #[test]
-fn only_the_c6_spec_that_documents_an_enforced_cap_is_bounded_under_a_hard_budget() {
-    let target = Target::new("novita", "http://127.0.0.1:1/v1", "deepseek/deepseek-v3.2");
-    let bound = adapter(spec_text("novita")).bound(
+fn a_reference_embedding_model_the_catalog_does_not_price_is_refused_at_admission() {
+    let request: embeddings::Request =
+        serde_json::from_value(json!({"model": "group", "input": "hi"})).unwrap();
+    let bound = |id: &str, model: &str| {
+        let target = Target::new(id, "http://127.0.0.1:1/v1", model);
+        adapter(spec_text(id)).bound(
+            &target.view(),
+            &frozen(FrozenBody::Embeddings(request.clone())),
+            &price(),
+        )
+    };
+    for (id, _) in REFERENCE_EMBEDDINGS {
+        assert_eq!(
+            bound(id, "unpriced-embedding-model").err(),
+            Some(Unboundable {
+                unit: "cost",
+                reason: PRICE_MISSING
+            }),
+            "{id}"
+        );
+    }
+    // The catalog states the Doubao embedding price as 0.0, so it is admitted and free.
+    assert_eq!(
+        bound("volcengine", "doubao-embedding")
+            .unwrap()
+            .amount
+            .amount(),
+        Decimal::ZERO
+    );
+}
+
+/// One Hugging Face embeddings call of two texts on a dedicated endpoint whose deployment names the
+/// provider parameters `params`, answered with `reply`.
+async fn huggingface_embed(
+    params: &[(&str, &str)],
+    extra: Value,
+    reply: Value,
+) -> (
+    Result<(embeddings::Response, Usage), UpstreamError>,
+    RecordingServer,
+) {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(200, &reply));
+    let base = format!("{}/endpoint", server.base_url());
+    let mut target = Target::new("huggingface", &base, "BAAI/bge-small-en-v1.5");
+    for (name, value) in params {
+        target
+            .row
+            .params
+            .provider
+            .insert((*name).to_owned(), (*value).to_owned());
+    }
+    let view = target.view();
+    let adapter = adapter(spec_text("huggingface"));
+    let creds = adapter
+        .credentials_for(Some(SpecProtocol::Embeddings), &SecretValue::new(SECRET))
+        .unwrap();
+    let span = tracing::Span::none();
+    let mut body = json!({"model": "client-name", "input": ["a", "b"]});
+    if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        target.extend(extra);
+    }
+    let request: embeddings::Request = serde_json::from_value(body).unwrap();
+    let result = adapter.embed(call(request, &view, &creds, &span)).await;
+    (result, server)
+}
+
+const FEATURE_EXTRACTION: [(&str, &str); 1] = [("task", "feature-extraction")];
+
+#[tokio::test]
+async fn huggingface_feature_extraction_posts_inputs_at_the_dedicated_base_and_lists_the_vectors() {
+    let (result, server) = huggingface_embed(
+        &FEATURE_EXTRACTION,
+        json!({}),
+        json!([[0.5, 0.25], [0.125, 1.0]]),
+    )
+    .await;
+    let (response, usage) = result.unwrap();
+    let sent = server.requests();
+    assert_eq!(
+        (sent[0].method.as_str(), sent[0].path.as_str()),
+        ("POST", "/endpoint")
+    );
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert_eq!(
+        sent[0].json(),
+        json!({"model": "BAAI/bge-small-en-v1.5", "inputs": ["a", "b"]})
+    );
+    let listed = serde_json::to_value(&response).unwrap();
+    assert_eq!(listed["data"][1]["index"], 1);
+    assert_eq!(listed["data"][1]["embedding"], json!([0.125, 1.0]));
+    // The answer has no count: the adapter reports none and the endpoint settles on the gateway's.
+    assert_eq!(
+        (usage.usage_source, usage.input_uncached),
+        (UsageSource::Estimated, 0)
+    );
+}
+
+#[tokio::test]
+async fn huggingface_embeddings_without_the_feature_extraction_task_are_refused_before_sending() {
+    for params in [
+        &[][..],
+        &[("task", "sentence-similarity")][..],
+        &[("task", "rerank")][..],
+    ] {
+        let (result, server) =
+            huggingface_embed(params, json!({}), json!([[0.5, 0.25], [0.125, 1.0]])).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::Server, false),
+            "{params:?}"
+        );
+        assert!(server.requests().is_empty(), "{params:?}");
+    }
+}
+
+#[tokio::test]
+async fn huggingface_embeddings_refuse_token_arrays_and_parameters_before_sending() {
+    for extra in [
+        json!({"input": [[1, 2], [3]]}),
+        json!({"input_type": "sentence-similarity"}),
+        json!({"dimensions": 8}),
+        json!({"encoding_format": "float"}),
+    ] {
+        let (result, server) =
+            huggingface_embed(&FEATURE_EXTRACTION, extra.clone(), json!([[0.5]])).await;
+        let error = result.unwrap_err();
+        assert!(!error.sent, "{extra}");
+        assert!(server.requests().is_empty(), "{extra}");
+    }
+}
+
+#[tokio::test]
+async fn huggingface_embedding_answers_that_are_not_one_vector_per_input_fail_as_sent() {
+    for reply in [
+        json!([[[0.5, 0.25]], [[0.125, 1.0]]]),
+        json!({"error": "Model is loading"}),
+        json!([]),
+        json!([0.5, "x"]),
+    ] {
+        let (result, server) =
+            huggingface_embed(&FEATURE_EXTRACTION, json!({}), reply.clone()).await;
+        let error = result.unwrap_err();
+        assert!(error.sent, "{reply}");
+        assert_eq!(server.requests().len(), 1, "{reply}");
+    }
+    let (result, _) = huggingface_embed(
+        &FEATURE_EXTRACTION,
+        json!({"input": "a"}),
+        json!([0.5, 0.25]),
+    )
+    .await;
+    let listed = serde_json::to_value(&result.unwrap().0).unwrap();
+    assert_eq!(listed["data"][0]["embedding"], json!([0.5, 0.25]));
+}
+
+#[test]
+fn huggingface_embeddings_on_the_router_host_go_to_the_feature_extraction_pipeline_of_the_model() {
+    let spec = validated("huggingface");
+    let hook = builtin_registry().get("huggingface").unwrap();
+    let cx = |protocol| litellm_infra_providers_compat::quirks::QuirkCx {
+        spec: &spec,
+        protocol,
+        model: "BAAI/bge-small-en-v1.5",
+        flags: PLAIN,
+    };
+    let endpoint = |base: &str| litellm_domain::router::policy::Endpoint::Url {
+        base_url: Url::parse(base).unwrap(),
+    };
+    assert_eq!(
+        hook.resolve_url(&cx(Protocol::Embeddings), &endpoint("https://router.huggingface.co/v1"))
+            .map(String::from),
+        Some(
+            "https://router.huggingface.co/hf-inference/pipeline/feature-extraction/BAAI/bge-small-en-v1.5"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        hook.resolve_url(
+            &cx(Protocol::Embeddings),
+            &endpoint("https://my-endpoint.example/embed")
+        )
+        .map(String::from),
+        Some("https://my-endpoint.example/embed".to_owned())
+    );
+    assert_eq!(
+        hook.resolve_url(
+            &cx(Protocol::Chat),
+            &endpoint("https://router.huggingface.co/v1")
+        ),
+        None
+    );
+}
+
+#[test]
+fn huggingface_embeddings_are_bounded_at_the_context_window_per_input_and_refused_unpriced() {
+    let text = spec_text("huggingface");
+    let request = |input: Value| -> embeddings::Request {
+        serde_json::from_value(json!({"model": "g", "input": input})).unwrap()
+    };
+    let target = Target::new("huggingface", "https://hf.example/endpoint", "hf-embed");
+    let unpriced = adapter(text).bound(
         &target.view(),
-        &frozen(FrozenBody::Chat(request(json!({"max_tokens": 16})))),
+        &frozen(FrozenBody::Embeddings(request(json!("a")))),
         &price(),
     );
-    assert!(bound.is_ok(), "{bound:?}");
+    assert_eq!(
+        unpriced.err(),
+        Some(Unboundable {
+            unit: "cost",
+            reason: PRICE_MISSING
+        })
+    );
+    let priced = adapter_priced(
+        text,
+        std::sync::Arc::new(super::agent_platforms::prices(json!({
+            "huggingface/hf-embed": {"litellm_provider": "huggingface", "mode": "embedding",
+                "input_cost_per_token": 0.000001, "output_cost_per_token": 0.0,
+                "max_input_tokens": 1000}
+        }))),
+    );
+    let bound = |input: Value| {
+        priced
+            .bound(
+                &target.view(),
+                &frozen(FrozenBody::Embeddings(request(input))),
+                &price(),
+            )
+            .unwrap()
+            .amount
+            .amount()
+    };
+    assert_eq!(bound(json!("a")), Decimal::new(1, 3));
+    assert_eq!(bound(json!(["a", "b", "c"])), Decimal::new(3, 3));
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 195] The embeddings endpoint settles an answer without a
+/// count on the gateway's count of the input, and leaves a counted answer as it is.
+#[test]
+fn embeddings_without_an_upstream_count_settle_on_the_gateway_count_of_the_input() {
+    use litellm_app::inference::{CallEndpoint, EmbeddingsEndpoint};
+    let settled = EmbeddingsEndpoint::gateway_counted(Usage::estimated(), 42);
+    assert_eq!(
+        (
+            settled.usage_source,
+            settled.input_uncached,
+            settled.requests
+        ),
+        (UsageSource::Estimated, 42, 1)
+    );
+    let counted = Usage {
+        input_uncached: 7,
+        requests: 1,
+        ..Usage::default()
+    };
+    let kept = EmbeddingsEndpoint::gateway_counted(counted.clone(), 42);
+    assert_eq!(
+        (kept.usage_source, kept.input_uncached),
+        (counted.usage_source, 7)
+    );
+}
+
+#[test]
+fn only_the_c6_spec_that_documents_an_enforced_cap_is_bounded_under_a_hard_budget() {
+    let novita = chat_bound("novita");
+    assert!(novita.is_ok(), "{novita:?}");
     for id in C6.into_iter().filter(|id| *id != "novita") {
-        assert!(chat_bound(id).is_err(), "{id}");
+        assert_eq!(chat_bound(id).err(), Some(OUTPUT_CAP_NOT_ENFORCED), "{id}");
     }
 }
 
@@ -2411,6 +3429,7 @@ fn lacking(flag: &str) -> ModelFlags {
             adaptive_thinking: flag == "adaptive_thinking",
             function_calling: flag == "function_calling",
             response_schema: flag == "response_schema",
+            mid_conversation_system: flag == "mid_conversation_system",
         },
         ..PLAIN
     }
@@ -2980,7 +3999,16 @@ async fn ragflow_does_not_take_an_http_200_business_error_for_a_chat_reply() {
     let result = adapter
         .chat(call(request(json!({})), &view, &creds, &span))
         .await;
-    assert!(result.is_err());
+    assert_eq!(
+        result.err(),
+        Some(UpstreamError {
+            class: UpstreamErrorClass::Server,
+            status: None,
+            provider_code: None,
+            retry_after: None,
+            sent: true,
+        })
+    );
 }
 
 #[test]
@@ -3116,8 +4144,24 @@ fn the_dashscope_brands_share_one_chat_surface_and_differ_in_their_default_host(
         let spec = ProviderSpec::from_toml(spec_text(id)).unwrap();
         (spec.params.chat, spec.endpoint.paths.chat, spec.usage)
     };
+    // Design §7.3.8: dashscope sends the chat cap as max_completion_tokens, read from its own page
+    // (gap-costmatrix-consolidate, ruling 252); the brands keep max_tokens (gap-costmatrix-4,
+    // 矩阵未核实). Apart from that cap field the three share one chat surface.
+    let with_dashscope_cap = |id: &str| {
+        let (table, path, usage) = surface(id);
+        let mut table = table.unwrap();
+        assert_eq!(table.output_cap.as_deref(), Some("max_tokens"), "{id}");
+        table.output_cap = Some("max_completion_tokens".to_owned());
+        assert!(table.supported.remove("max_tokens"), "{id}");
+        table.supported.insert("max_completion_tokens".to_owned());
+        table.renames = std::collections::BTreeMap::from([(
+            "max_tokens".to_owned(),
+            "max_completion_tokens".to_owned(),
+        )]);
+        (Some(table), path, usage)
+    };
     for id in ["qwen_ai_platform", "qwencloud"] {
-        assert_eq!(surface(id), surface("dashscope"), "{id}");
+        assert_eq!(with_dashscope_cap(id), surface("dashscope"), "{id}");
     }
     assert_ne!(
         declared_base("qwencloud"),
@@ -3178,8 +4222,8 @@ async fn minimax_takes_only_the_values_its_page_lists_and_strips_cache_control()
     .await;
     result.unwrap();
     let body = server.requests()[0].json();
-    assert_eq!(body["max_completion_tokens"], 9);
-    assert!(body.get("max_tokens").is_none());
+    assert_eq!(body["max_tokens"], 9);
+    assert!(body.get("max_completion_tokens").is_none());
     assert_eq!(
         (
             body["thinking"]["type"].as_str(),
@@ -3483,7 +4527,7 @@ async fn bytez_settles_on_an_estimate_whatever_usage_the_reply_carries() {
 
 #[test]
 fn bytez_declares_no_cap_enforcement_so_a_hard_budget_refuses() {
-    assert!(chat_bound("bytez").is_err());
+    assert_eq!(chat_bound("bytez").err(), Some(OUTPUT_CAP_NOT_ENFORCED));
     assert!(
         !ProviderSpec::from_toml(spec_text("bytez"))
             .unwrap()
@@ -3504,7 +4548,10 @@ async fn snowflake_posts_the_openai_form_under_the_account_base_with_a_bearer_to
         Some(format!("Bearer {SECRET}").as_str())
     );
     assert_eq!(sent.header("x-snowflake-authorization-token-type"), None);
-    assert_eq!(sent.json()["max_tokens"], 6);
+    // The Cortex REST API page (checked 2026-12-11) marks `max_tokens` "Error (deprecated)" for
+    // every model family, so the cap goes out as `max_completion_tokens`.
+    assert_eq!(sent.json()["max_completion_tokens"], 6);
+    assert!(sent.json().get("max_tokens").is_none());
 }
 
 #[tokio::test]
@@ -3704,15 +4751,16 @@ async fn gdc_sends_the_model_and_the_bearer_key_under_the_project_and_location_b
 }
 
 #[test]
-fn bedrock_mantle_serves_chat_only_and_needs_the_deployment_to_name_its_region_host() {
+fn bedrock_mantle_serves_chat_responses_and_messages_and_needs_the_deployment_to_name_its_region_host()
+ {
     let spec = ProviderSpec::from_toml(spec_text("bedrock_mantle")).unwrap();
     assert!(spec.endpoint.base_url.is_none());
-    assert!(spec.endpoint.paths.messages.is_none() && spec.endpoint.paths.responses.is_none());
-    assert!(spec.protocols.messages.is_none() && spec.protocols.responses.is_none());
-    assert!(
-        validated("bedrock_mantle")
-            .deployment_base_url(None)
-            .is_err()
+    assert_eq!(spec.endpoint.paths.messages.as_deref(), Some("/messages"));
+    assert_eq!(spec.endpoint.paths.responses.as_deref(), Some("/responses"));
+    assert!(spec.protocols.messages.is_some() && spec.protocols.responses.is_some());
+    assert_eq!(
+        validated("bedrock_mantle").deployment_base_url(None),
+        Err(BaseUrlMissing)
     );
 }
 
@@ -4058,7 +5106,7 @@ async fn databricks_refuses_what_the_reference_maps_and_this_spec_does_not_befor
 }
 
 #[tokio::test]
-async fn perplexity_serves_the_agent_api_only_and_fails_a_200_answer_whose_status_is_failed() {
+async fn perplexity_serves_no_chat_and_fails_a_200_responses_answer_whose_status_is_failed() {
     let spec = ProviderSpec::from_toml(spec_text("perplexity")).unwrap();
     assert!(spec.endpoint.paths.chat.is_none() && spec.protocols.chat.is_none());
     let server = send_responses(
@@ -5498,6 +6546,8 @@ async fn elevenlabs_transcription_fails_closed_on_an_unreadable_answer() {
     }
 }
 
+/// A gateway-wide deployment whose base is the fake server: the platform's endpoint override, sent
+/// as it is under the gateway-wide URL policy (ruling 262), so no Azure region is involved.
 struct AzureRig {
     server: RecordingServer,
     target: Target,
@@ -5665,6 +6715,52 @@ async fn azure_speech_refuses_what_its_wire_cannot_carry_before_sending() {
     }
 }
 
+/// The input the two billing cases speak: `<prosody rate='+0%'>a&amp;b 你好</prosody>` is the text of
+/// the voice element, 40 characters with two Han characters, which Azure bills as 42 (markup in the
+/// text field is billed, a Chinese character counts twice: learn.microsoft.com text-to-speech
+/// "Billable characters", read 2026-12-11). The input alone is 6 characters.
+const AZURE_BILLED_INPUT: &str = "a&b 你好";
+const AZURE_BILLED_CHARACTERS: u64 = 42;
+
+#[tokio::test]
+async fn azure_speech_reports_the_billed_ssml_characters_with_han_counted_twice() {
+    let rig = AzureRig::new().await;
+    rig.server.queue(Reply::bytes("audio/mpeg", b"ID3"));
+    let (_, usage) = rig
+        .speak(json!({"input": AZURE_BILLED_INPUT}))
+        .await
+        .unwrap();
+    assert_eq!(
+        usage.service.get(&ServiceUnit::TtsCharacters),
+        Some(&Quantity::from_u64(AZURE_BILLED_CHARACTERS))
+    );
+    assert_eq!(usage.usage_source, UsageSource::Estimated);
+}
+
+#[test]
+fn azure_speech_bounds_the_billed_ssml_characters_not_the_input_characters() {
+    let prices = super::agent_platforms::prices(json!({"azure_speech/neural": {
+        "litellm_provider": "azure_speech", "mode": "audio_speech",
+        "input_cost_per_character": 0.000015,
+    }}));
+    let target = Target::new("azure_speech", "http://127.0.0.1:1", "neural");
+    let request: audio::SpeechRequest = serde_json::from_value(
+        json!({"model": "neural", "input": AZURE_BILLED_INPUT, "voice": "alloy"}),
+    )
+    .unwrap();
+    let bound = adapter_priced(spec_text("azure_speech"), std::sync::Arc::new(prices))
+        .bound(
+            &target.view(),
+            &frozen(FrozenBody::Media(MediaBody::Speech(request))),
+            &price(),
+        )
+        .unwrap();
+    assert_eq!(
+        bound.units.get(&Meter::Input(InputUnit::Character)),
+        Some(&Quantity::from_u64(AZURE_BILLED_CHARACTERS))
+    );
+}
+
 #[tokio::test]
 async fn azure_speech_fails_closed_on_an_empty_answer() {
     let rig = AzureRig::new().await;
@@ -5674,6 +6770,173 @@ async fn azure_speech_fails_closed_on_an_empty_answer() {
         (error.class, error.sent),
         (UpstreamErrorClass::Server, true)
     );
+}
+
+/// Records every host name the outbound client is asked to resolve and resolves none, so a call
+/// shows where it would have gone without reaching any network.
+#[derive(Default)]
+struct NamesAsked(std::sync::Mutex<Vec<String>>);
+
+impl litellm_infra_http::NameResolver for NamesAsked {
+    fn lookup(&self, host: &str) -> litellm_infra_http::Lookup {
+        self.0.lock().unwrap().push(host.to_owned());
+        Box::pin(async { Err(std::io::Error::other("no network in this test")) })
+    }
+}
+
+/// One azure_speech call on a deployment of `base`, owned by an organization when `org`, with the
+/// `region` parameter when given, through a client whose resolver only records the names asked.
+async fn azure_speech_to(
+    base: &str,
+    org: bool,
+    region: Option<&str>,
+) -> (Result<Outcome<Bytes, Bytes>, UpstreamError>, Vec<String>) {
+    let names = std::sync::Arc::new(NamesAsked::default());
+    let http = litellm_infra_http::HttpClients::with_resolver(
+        litellm_infra_http::HttpConfig::default(),
+        names.clone(),
+    )
+    .unwrap();
+    let adapter = adapter_with(spec_text("azure_speech"), CompatDeps { http, ..deps() });
+    let creds = adapter
+        .credentials_for(None, &SecretValue::new(SECRET))
+        .unwrap();
+    let params = litellm_domain::router::policy::DeploymentParams {
+        provider: region
+            .map(|region| ("region".to_owned(), region.to_owned()))
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let owner = org.then(|| litellm_domain::ids::OrgId::new(ulid::Ulid::new()));
+    let target = Target::owned("azure_speech", base, "neural", owner, params);
+    let request: audio::SpeechRequest =
+        serde_json::from_value(json!({"model": "client", "input": "hello", "voice": "alloy"}))
+            .unwrap();
+    let span = tracing::Span::none();
+    let view = target.view();
+    let outcome = adapter.speech(call(request, &view, &creds, &span)).await;
+    let asked = names.0.lock().unwrap().clone();
+    (outcome, asked)
+}
+
+#[tokio::test]
+async fn azure_speech_host_is_derived_from_a_validated_region_only() {
+    for (base, org, region, host) in [
+        (
+            "https://westus.api.cognitive.microsoft.com",
+            true,
+            None,
+            "westus.tts.speech.microsoft.com",
+        ),
+        (
+            "https://WestUS.tts.speech.microsoft.com:8443/elsewhere?x=1",
+            true,
+            None,
+            "westus.tts.speech.microsoft.com",
+        ),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            false,
+            Some("westeurope"),
+            "westeurope.tts.speech.microsoft.com",
+        ),
+        (
+            "https://eastus.api.cognitive.microsoft.com",
+            true,
+            Some("eastus2"),
+            "eastus2.tts.speech.microsoft.com",
+        ),
+    ] {
+        let (outcome, asked) = azure_speech_to(base, org, region).await;
+        let Err(error) = outcome else {
+            panic!("{base}: no network, the call cannot succeed");
+        };
+        assert!(!error.sent, "{base}");
+        assert_eq!(asked, [host], "{base} {region:?}");
+    }
+    for (base, org, region) in [
+        ("https://eastus.tts.speech.microsoft.com", false, Some("")),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            true,
+            Some("East US"),
+        ),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            true,
+            Some("eastus.evil.test"),
+        ),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            false,
+            Some("../x"),
+        ),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            false,
+            Some("westus:443"),
+        ),
+        (
+            "https://eastus.tts.speech.microsoft.com",
+            false,
+            Some(&*"a".repeat(33)),
+        ),
+        ("https://127.0.0.1:1", false, Some("west_us")),
+        ("https://evil.test.tts.speech.microsoft.com", false, None),
+        ("https://evil-x.api.cognitive.microsoft.com", true, None),
+        ("https://tts.speech.microsoft.com", true, None),
+        ("https://speech.contoso.test", true, None),
+        ("https://speech.contoso.test", true, Some("westus")),
+        (
+            "https://eastus.tts.speech.microsoft.com.evil.test",
+            true,
+            None,
+        ),
+    ] {
+        let (outcome, asked) = azure_speech_to(base, org, region).await;
+        let Err(error) = outcome else {
+            panic!("{base}: refused before sending");
+        };
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::Server, false),
+            "{base} {region:?}"
+        );
+        assert!(asked.is_empty(), "{base} {region:?}: {asked:?}");
+    }
+}
+
+#[tokio::test]
+async fn azure_speech_platform_endpoint_override_is_sent_as_it_is() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::bytes("audio/mpeg", b"ID3"));
+    let adapter = adapter(spec_text("azure_speech"));
+    let creds = adapter
+        .credentials_for(None, &SecretValue::new(SECRET))
+        .unwrap();
+    let params = litellm_domain::router::policy::DeploymentParams {
+        provider: [("region".to_owned(), "westus".to_owned())].into(),
+        ..Default::default()
+    };
+    let target = Target::owned("azure_speech", &server.base_url(), "neural", None, params);
+    let request: audio::SpeechRequest =
+        serde_json::from_value(json!({"model": "client", "input": "hello", "voice": "alloy"}))
+            .unwrap();
+    let span = tracing::Span::none();
+    let view = target.view();
+    let Outcome::Complete(audio, _) = adapter
+        .speech(call(request, &view, &creds, &span))
+        .await
+        .unwrap()
+    else {
+        panic!("audio, not a stream");
+    };
+    assert_eq!(audio.as_ref(), b"ID3");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, "/cognitiveservices/v1");
+    assert_eq!(sent[0].header("ocp-apim-subscription-key"), Some(SECRET));
 }
 
 struct TopazRig {
@@ -6166,4 +7429,213 @@ async fn stability_generate_accepts_a_webp_answer_at_the_size_limit() {
         .await
         .unwrap();
     assert_eq!(response.data.len(), 1);
+}
+
+/// Plan P5 Task 31 (§8.4.1): a Hugging Face model that is a URL, a scheme-relative or absolute
+/// path or a path with `..` is refused before anything is sent, and on the router host it never
+/// becomes part of the URL; a model that names a host stays a path below the router host.
+#[tokio::test]
+async fn huggingface_model_as_url_is_refused() {
+    let spec = validated("huggingface");
+    let hook = builtin_registry().get("huggingface").unwrap();
+    let router = litellm_domain::router::policy::Endpoint::Url {
+        base_url: Url::parse("https://router.huggingface.co/v1").unwrap(),
+    };
+    for model in [
+        "https://collector.example/steal",
+        "http://169.254.169.254/latest/meta-data",
+        "//collector.example/steal",
+        "/collector.example/steal",
+        "BAAI/../../collector.example",
+        "BAAI/./bge",
+    ] {
+        let cx = litellm_infra_providers_compat::quirks::QuirkCx {
+            spec: &spec,
+            protocol: Protocol::Embeddings,
+            model,
+            flags: PLAIN,
+        };
+        assert_eq!(hook.resolve_url(&cx, &router), None, "{model}");
+
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(Reply::json(200, &json!([[0.5, 0.25]])));
+        let base = format!("{}/endpoint", server.base_url());
+        let mut target = Target::new("huggingface", &base, model);
+        target
+            .row
+            .params
+            .provider
+            .insert("task".to_owned(), "feature-extraction".to_owned());
+        let view = target.view();
+        let adapter = adapter(spec_text("huggingface"));
+        let creds = adapter
+            .credentials_for(Some(SpecProtocol::Embeddings), &SecretValue::new(SECRET))
+            .unwrap();
+        let span = tracing::Span::none();
+        let request: embeddings::Request =
+            serde_json::from_value(json!({"model": "client-name", "input": ["a"]})).unwrap();
+        let error = adapter
+            .embed(call(request, &view, &creds, &span))
+            .await
+            .unwrap_err();
+        assert!(!error.sent, "{model}");
+        assert!(server.requests().is_empty(), "{model}");
+    }
+    let cx = litellm_infra_providers_compat::quirks::QuirkCx {
+        spec: &spec,
+        protocol: Protocol::Embeddings,
+        model: "collector.example:443/steal",
+        flags: PLAIN,
+    };
+    let url = hook.resolve_url(&cx, &router).unwrap();
+    assert_eq!(url.host_str(), Some("router.huggingface.co"));
+    assert_eq!(
+        url.path(),
+        "/hf-inference/pipeline/feature-extraction/collector.example:443/steal"
+    );
+}
+
+/// Plan P5 Task 31: a Clarifai deployment names its upstream model by the model's page URL, which
+/// is sent as the `model` value to the deployment's own host and never fetched: the origin the URL
+/// names sees no request, and the key goes only to the deployment's base.
+#[tokio::test]
+async fn clarifai_model_url_is_not_followed_across_origins() {
+    let elsewhere = RecordingServer::start().await.unwrap();
+    elsewhere.queue(completion());
+    let model = format!("{}/user-1/app-1/models/model-1", elsewhere.base_url());
+    let (result, server) = send_to_model("clarifai", &model, json!({})).await;
+    result.unwrap();
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].method.as_str(), sent[0].path.as_str()),
+        ("POST", "/v1/chat/completions")
+    );
+    assert_eq!(sent[0].json()["model"], model);
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert!(elsewhere.requests().is_empty());
+}
+
+/// Plan P5 Task 32, reference `cometapi/chat/transformation.py`: `cache_control` markers of a
+/// message and of its parts never reach CometAPI, and one on a tool is not a key the gateway takes
+/// for it (refused before dispatch, user ruling 122); an `error` object inside the stream ends it
+/// as a failure after the send, after the chunks before it were relayed.
+#[tokio::test]
+async fn cometapi_quirk_cache_control_stripped_and_custom_stream_parse() {
+    let (result, server) = send(
+        "cometapi",
+        json!({"messages": [
+            {"role": "system", "content": "be brief", "cache_control": {"type": "ephemeral"}},
+            {"role": "user", "content": [
+                {"type": "text", "text": "ab", "cache_control": {"type": "ephemeral"}}
+            ]}
+        ]}),
+    )
+    .await;
+    result.unwrap();
+    let body = server.requests()[0].json();
+    assert!(
+        !body["messages"].to_string().contains("cache_control"),
+        "{body}"
+    );
+    assert_eq!(body["messages"][0]["content"], "be brief");
+    assert_eq!(body["messages"][1]["content"][0]["text"], "ab");
+    let target = Target::new("cometapi", "https://api.cometapi.com/v1", "upstream-model");
+    let accepted = validated("cometapi").accepted_extra(Protocol::Chat, &target.view());
+    assert!(accepted.contains("messages.content.cache_control"));
+    assert!(!accepted.contains("tools.cache_control"));
+
+    let server = RecordingServer::start().await.unwrap();
+    let fault = json!({"error": {"message": "CometAPI Error: upstream overloaded", "code": 500}})
+        .to_string();
+    server.queue(Reply::sse(&[
+        &delta_frame(json!({"role": "assistant", "content": "hi"})),
+        &fault,
+        "[DONE]",
+    ]));
+    let base = format!("{}/v1", server.base_url());
+    let target = Target::new("cometapi", &base, "upstream-model");
+    let view = target.view();
+    let adapter = adapter(spec_text("cometapi"));
+    let creds = adapter
+        .credentials_for(None, &SecretValue::new(SECRET))
+        .unwrap();
+    let span = tracing::Span::none();
+    let Outcome::Stream(stream) = adapter
+        .chat(call(request(json!({"stream": true})), &view, &creds, &span))
+        .await
+        .unwrap()
+    else {
+        panic!("a stream was expected");
+    };
+    let items: Vec<_> = futures_util::StreamExt::collect::<Vec<_>>(stream).await;
+    assert_eq!(items.len(), 2);
+    match &items[0] {
+        Ok(litellm_ports::provider::StreamItem::Event(chunk)) => assert_eq!(
+            chunk.choices[0].delta.content.value().map(String::as_str),
+            Some("hi")
+        ),
+        _ => panic!("the chunk before the error is relayed"),
+    }
+    match &items[1] {
+        Err(error) => assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::Server, true)
+        ),
+        Ok(_) => panic!("the error object fails the stream"),
+    }
+}
+
+/// Plan P5 Task 32, OD-15 (user ruling 2026-12-04): the cost Eden AI quotes, in the
+/// `x-edenai-cost` header or as `usage.cost`, never moves the settled amount: the usage a call
+/// settles on is the one its token counts give, whatever the quote says.
+#[tokio::test]
+async fn edenai_quirk_upstream_quote_header_is_recorded_not_settled() {
+    async fn usage_of(reply: Reply) -> Usage {
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(reply);
+        let base = format!("{}/v3", server.base_url());
+        let target = Target::new("edenai", &base, "openai/gpt-4o");
+        let view = target.view();
+        let adapter = adapter(spec_text("edenai"));
+        let creds = adapter
+            .credentials_for(None, &SecretValue::new(SECRET))
+            .unwrap();
+        let span = tracing::Span::none();
+        match adapter
+            .chat(call(request(json!({})), &view, &creds, &span))
+            .await
+            .unwrap()
+        {
+            Outcome::Complete(_, usage) => usage,
+            Outcome::Stream(_) => panic!("a complete response was expected"),
+        }
+    }
+    let answer = |usage: Value| {
+        json!({
+            "id": "c1", "object": "chat.completion", "created": 1, "model": "openai/gpt-4o",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": usage
+        })
+    };
+    let counts = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
+    let plain = usage_of(Reply::json(200, &answer(counts))).await;
+    assert_eq!(
+        (plain.input_uncached, plain.output_text, plain.usage_source),
+        (3, 2, UsageSource::Upstream)
+    );
+    let quoted = usage_of(
+        Reply::json(
+            200,
+            &answer(json!({
+                "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5, "cost": 99.5
+            })),
+        )
+        .with_header("x-edenai-cost", "123.45"),
+    )
+    .await;
+    assert_eq!(quoted, plain);
 }

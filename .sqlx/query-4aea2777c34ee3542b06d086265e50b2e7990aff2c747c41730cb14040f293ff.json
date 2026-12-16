@@ -6,42 +6,90 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "name"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "kind"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "config",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "config"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "default_target",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "default_target"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "tags!",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "tags"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "router_profiles",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

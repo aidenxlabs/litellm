@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use litellm_util::secret::SecretValue;
 use reqwest::Method;
 use url::Url;
@@ -17,6 +17,8 @@ const SESSION_HEADER: &str = "mcp-session-id";
 #[derive(Debug, Clone)]
 pub struct MtlsClient {
     inner: reqwest::Client,
+    /// The largest answer body read whole; a longer one is refused (`BodyTooLarge`).
+    max_body_bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -39,10 +41,13 @@ impl MtlsClient {
         ca_pem: &[u8],
         identity: &ClientIdentity,
         timeout: Duration,
+        max_body_bytes: usize,
     ) -> Result<MtlsClient, HttpError> {
         let ca = reqwest::Certificate::from_pem(ca_pem)
             .map_err(|e| HttpError::Tls(chain_message(&e.without_url())))?;
+        // `no_proxy`: an `HTTP(S)_PROXY` environment variable must not reroute runner traffic.
         let inner = reqwest::Client::builder()
+            .no_proxy()
             .use_rustls_tls()
             .tls_built_in_root_certs(false)
             .add_root_certificate(ca)
@@ -51,7 +56,10 @@ impl MtlsClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| HttpError::Build(chain_message(&e.without_url())))?;
-        Ok(MtlsClient { inner })
+        Ok(MtlsClient {
+            inner,
+            max_body_bytes,
+        })
     }
 
     pub async fn send(
@@ -89,7 +97,7 @@ impl MtlsClient {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let response = request.send().await.map_err(from_reqwest)?;
+        let mut response = request.send().await.map_err(from_reqwest)?;
         let status = response.status().as_u16();
         let retry_after_secs = response
             .headers()
@@ -101,7 +109,7 @@ impl MtlsClient {
             .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let body = response.bytes().await.map_err(from_reqwest)?;
+        let body = read_capped(&mut response, self.max_body_bytes).await?;
         Ok(MtlsResponse {
             status,
             retry_after_secs,
@@ -124,16 +132,29 @@ impl MtlsStream {
         self.response.chunk().await.map_err(from_reqwest)
     }
 
+    /// The whole remaining body; one past `max` bytes is refused (`BodyTooLarge`), never cut.
     pub async fn into_body(mut self, max: usize) -> Result<Bytes, HttpError> {
-        let mut out: Vec<u8> = Vec::new();
-        while let Some(chunk) = self.chunk().await? {
-            out.extend_from_slice(&chunk);
-            if out.len() > max {
-                break;
-            }
-        }
-        Ok(Bytes::from(out))
+        read_capped(&mut self.response, max).await
     }
+}
+
+/// Reads the rest of `response`, refusing a declared or arriving length past `max`.
+async fn read_capped(response: &mut reqwest::Response, max: usize) -> Result<Bytes, HttpError> {
+    let too_large = HttpError::BodyTooLarge { max };
+    if response
+        .content_length()
+        .is_some_and(|len| u64::try_from(max).is_ok_and(|max| len > max))
+    {
+        return Err(too_large);
+    }
+    let mut out = BytesMut::new();
+    while let Some(chunk) = response.chunk().await.map_err(from_reqwest)? {
+        if out.len().saturating_add(chunk.len()) > max {
+            return Err(too_large);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out.freeze())
 }
 
 impl MtlsClient {

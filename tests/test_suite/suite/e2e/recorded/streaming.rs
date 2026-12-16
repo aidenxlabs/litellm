@@ -364,13 +364,7 @@ async fn mid_stream_continuation_messages_is_seamless() {
 
 #[tokio::test]
 async fn mid_stream_continuation_disabled_ends_with_error() {
-    continuation(
-        &litellm_test_suite::test_id!(),
-        CHAT_STREAM,
-        DONE,
-        false,
-    )
-    .await;
+    continuation(&litellm_test_suite::test_id!(), CHAT_STREAM, DONE, false).await;
 }
 
 /// A chunk of the stream the client got that carries usage.

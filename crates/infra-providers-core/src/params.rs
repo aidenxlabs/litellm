@@ -14,13 +14,16 @@ use serde_json::{Number, Value};
 
 use crate::spec::{ClampWhen, ContentMode, ParamTable, SpecProtocol, ValidatedSpec};
 
-/// What `apply` changed; `renamed` is applied by [`to_upstream_json`].
+/// What `apply` changed; `renamed` and `omitted` are applied by [`to_upstream_json`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParamReport {
     pub renamed: Vec<(String, String)>,
     pub clamped: Vec<String>,
     pub fixed: Vec<String>,
     pub dropped: Vec<String>,
+    /// Top-level keys the upstream does not take, left out when the request is serialized (a
+    /// quirk hook's `wire_omissions`); a key is only removed, never added or changed.
+    pub omitted: Vec<String>,
 }
 
 /// A protocol request whose optional parameters `apply` reads and writes by name.
@@ -394,6 +397,7 @@ pub fn apply<R: ParamTarget>(
         clamped,
         fixed,
         dropped,
+        omitted: Vec::new(),
     })
 }
 
@@ -487,7 +491,7 @@ fn set_number<R: ParamTarget>(req: &mut R, name: &str, value: f64) -> bool {
 }
 
 /// The upstream request body: `req` serialized with `report.renamed` applied to its top-level
-/// keys, in one pass.
+/// keys and `report.omitted` left out, in one pass.
 pub fn to_upstream_json<R: Serialize>(
     req: &R,
     report: &ParamReport,
@@ -496,31 +500,41 @@ pub fn to_upstream_json<R: Serialize>(
     req.serialize(Renaming {
         inner: &mut serde_json::Serializer::new(&mut out),
         renames: &report.renamed,
+        omitted: &report.omitted,
     })?;
     Ok(out)
 }
 
-/// A serializer for a top-level object whose keys are renamed on the way out.
+/// A serializer for a top-level object whose keys are renamed or left out on the way out.
 struct Renaming<'r, S> {
     inner: S,
     renames: &'r [(String, String)],
+    omitted: &'r [String],
 }
 
 struct RenamingMap<'r, M> {
     inner: M,
     renames: &'r [(String, String)],
+    omitted: &'r [String],
+    /// The last key was left out, so its value is too.
+    skipping: bool,
 }
 
 impl<M: SerializeMap> RenamingMap<'_, M> {
-    fn key<T: Serialize + ?Sized>(&self, key: &T) -> Result<String, M::Error> {
+    /// The name `key` goes out under, `None` when it is left out.
+    fn key<T: Serialize + ?Sized>(&self, key: &T) -> Result<Option<String>, M::Error> {
         let name = serde_json::to_string(key)
             .and_then(|text| serde_json::from_str::<String>(&text))
             .map_err(M::Error::custom)?;
-        Ok(self
-            .renames
-            .iter()
-            .find(|(from, _)| *from == name)
-            .map_or(name, |(_, to)| to.clone()))
+        if self.omitted.contains(&name) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.renames
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| to.clone()),
+        ))
     }
 }
 
@@ -529,11 +543,19 @@ impl<M: SerializeMap> SerializeMap for RenamingMap<'_, M> {
     type Error = M::Error;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), M::Error> {
-        let name = self.key(key)?;
-        self.inner.serialize_key(&name)
+        match self.key(key)? {
+            Some(name) => self.inner.serialize_key(&name),
+            None => {
+                self.skipping = true;
+                Ok(())
+            }
+        }
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), M::Error> {
+        if std::mem::take(&mut self.skipping) {
+            return Ok(());
+        }
         self.inner.serialize_value(value)
     }
 
@@ -551,8 +573,10 @@ impl<M: SerializeMap> ser::SerializeStruct for RenamingMap<'_, M> {
         key: &'static str,
         value: &T,
     ) -> Result<(), M::Error> {
-        let name = self.key(key)?;
-        self.inner.serialize_entry(&name, value)
+        match self.key(key)? {
+            Some(name) => self.inner.serialize_entry(&name, value),
+            None => Ok(()),
+        }
     }
 
     fn end(self) -> Result<M::Ok, M::Error> {
@@ -579,6 +603,8 @@ impl<'r, S: Serializer> Serializer for Renaming<'r, S> {
         Ok(RenamingMap {
             inner: self.inner.serialize_map(len)?,
             renames: self.renames,
+            omitted: self.omitted,
+            skipping: false,
         })
     }
 

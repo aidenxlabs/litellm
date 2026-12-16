@@ -366,3 +366,451 @@ reason = "the docker and kubernetes sandbox backends are not offered in this lau
 proposer = "aidenpan"
 approver = "aidenpan"
 anchor = "design 8.10.13 ruling 95 paragraph; appendix A.3.9 row `sandbox docker 与 kubernetes 后端`; crates/sandbox-runner/src/server.rs backend_for; test sandbox_runner::backends::docker_and_kubernetes_backends_are_refused_at_start"
+
+[[waiver]]
+row = "A2-g12:GET /claude_code_gateway/managed/settings"
+reason = "the legacy route served a free-form Claude Code client settings blob from general_settings; the gateway keeps a fixed allowlist of /claude_code_gateway aliases and never stores or serves client settings, which the CLI writes on the user's machine (litellm configure, up/down), so the path is not registered (404). [协调方按推荐裁定 2026-12-07：ruling 141]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design 8.23.13 P9 Task 53 write-back; 8.27.1 configure/up/down; appendix A.2 g12 row; crates/api-http/src/claude_code_gateway.rs allowlist; test api_http::claude_code_gateway::managed_settings_route_and_unlisted_aliases_are_not_registered"
+
+[[waiver]]
+row = "A2-g49:OPTIONS /health/liveliness"
+reason = "an OPTIONS answer on a legacy probe name: the legacy name is not kept, and OPTIONS /health/live answers allow: get, options for the probe itself; the GET row maps to GET /health/live. [协调方按推荐裁定 2026-12-07：ruling 141]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.2 g49 rows; tests/test_suite/fixtures/admin/parity/g49-health.toml; test server::probe_and_unserved_routes::probe_routes_answer_get_and_options_and_the_legacy_names_do_not_exist"
+
+[[waiver]]
+row = "A2-g49:OPTIONS /health/liveness"
+reason = "an OPTIONS answer on a legacy probe name: the legacy name is not kept, and OPTIONS /health/live answers allow: get, options for the probe itself; the GET row maps to GET /health/live. [协调方按推荐裁定 2026-12-07：ruling 141]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.2 g49 rows; tests/test_suite/fixtures/admin/parity/g49-health.toml; test server::probe_and_unserved_routes::probe_routes_answer_get_and_options_and_the_legacy_names_do_not_exist"
+
+[[waiver]]
+row = "A2-g49:OPTIONS /health/readiness"
+reason = "an OPTIONS answer on a legacy probe name: the legacy name is not kept, and OPTIONS /health/ready answers allow: get, options for the probe itself; the GET row maps to GET /health/ready. [协调方按推荐裁定 2026-12-07：ruling 141]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.2 g49 rows; tests/test_suite/fixtures/admin/parity/g49-health.toml; test server::probe_and_unserved_routes::probe_routes_answer_get_and_options_and_the_legacy_names_do_not_exist"
+
+[[waiver]]
+row = "A3.14:config.enable_jwt_auth"
+reason = "旧系统自身就不读取顶层位置（只告警）；JWT 认证由 `identity_providers` 的 `jwt` kind 承接（见 `general_settings.enable_jwt_auth` 行） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `config.enable_jwt_auth`"
+
+[[waiver]]
+row = "A3.14:config.litellm_jwtauth"
+reason = "同上，承接见 `general_settings.litellm_jwtauth` 行 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `config.litellm_jwtauth`"
+
+[[waiver]]
+row = "A3.14:general_settings.allow_requests_on_db_unavailable"
+reason = "失败开放开关；Rust 恒为关闭行为：PG 不可用时 ready 失败，计费调用的准入事务无法提交即拒绝，没有放行模式 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.allow_requests_on_db_unavailable`; §4.1（design:141）；§8.2（design:1731）"
+
+[[waiver]]
+row = "A3.14:general_settings.allow_unmanaged_response_ids"
+reason = "失败开放开关；Rust 恒为关闭行为：`/v1/responses` 状态由网关自存，`previous_response_id` 只解析网关签发且在调用方可见范围内的 id，没有放行上游原始 id 的选项 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.allow_unmanaged_response_ids`; §8.15（design:3227）"
+
+[[waiver]]
+row = "A3.14:general_settings.allow_user_auth"
+reason = "失败开放开关；Rust 恒为关闭行为：不提供 `/user/auth` 免认证入口，所有管理路由经 §8.1 解析链（`crates/app/src/identity/api_auth.rs:328`） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.allow_user_auth`"
+
+[[waiver]]
+row = "A3.14:general_settings.always_include_stream_usage"
+reason = "网关为计费向上游注入 `include_usage`，但不改变客户端的线协议语义：客户端未请求时剥离 usage chunk，需要时按协议设 `stream_options.include_usage` [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.always_include_stream_usage`; §8.3 流式实现细节（design:1838）"
+
+[[waiver]]
+row = "A3.14:general_settings.claude_code_gateway_managed_settings"
+reason = "设计没有为 `managed/settings` 定义语义，路由按白名单不注册（与 A.2 该行的处理一致，复审 P10） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.claude_code_gateway_managed_settings`; `crates/api-http/src/claude_code_gateway.rs:11`"
+
+[[waiver]]
+row = "A3.14:general_settings.custom_auth_run_common_checks"
+reason = "失败开放开关；Rust 恒为关闭行为：webhook 选出的实体一律经同一套 DB 实体检查（状态、限额、模型权限，§8.21.8 design:5175），无跳过通用检查的模式 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.custom_auth_run_common_checks`; `crates/app/src/identity/api_auth.rs:328`"
+
+[[waiver]]
+row = "A3.14:general_settings.custom_key_generate"
+reason = "§2.4 不执行用户 Python；key 生成的约束由角色权限、授权特性（`key_route_acl`、`key_duration_policy`）与上级限额包含规则承担（§6.2、§8.17.4 design:3444），无外部钩子 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.custom_key_generate`; `crates/app/src/admin/keys.rs:794`"
+
+[[waiver]]
+row = "A3.14:general_settings.custom_key_policy"
+reason = "同 `custom_key_generate` [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.custom_key_policy`; `crates/app/src/admin/keys.rs:794`"
+
+[[waiver]]
+row = "A3.14:general_settings.custom_key_update"
+reason = "同 `custom_key_generate` [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.custom_key_update`; `crates/app/src/admin/keys.rs:794`"
+
+[[waiver]]
+row = "A3.14:general_settings.custom_team_metadata_validate"
+reason = "team 是类型化字段，没有自由格式元数据可校验（design 8.11.2，与 `GET /team/metadata_schema` 的不适用 waiver 同一理由，design:9180）；FeatureId `team_metadata_validation_hook` 仅存在于注册表 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.custom_team_metadata_validate`; `crates/domain/src/license/feature.rs:30`"
+
+[[waiver]]
+row = "A3.14:general_settings.dangerously_permit_weak_or_unset_master_key"
+reason = "失败开放开关；Rust 恒为关闭行为：master key 少于 `MASTER_KEY_MIN_CHARS` 字符时拒绝加载配置，未设置时不启用 bootstrap 与 break-glass [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.dangerously_permit_weak_or_unset_master_key`; `crates/server/src/config.rs:639`；`crates/app/src/auth/mod.rs:79`"
+
+[[waiver]]
+row = "A3.14:general_settings.database_disable_prepared_statements"
+reason = "Rust 只支持直连 PostgreSQL 或会话模式连接池（会话参数经 startup options 传递，事务模式 PgBouncer 拒绝），预编译语句在这两种连接下都可用 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.database_disable_prepared_statements`; `crates/infra-postgres/src/pools.rs:5`"
+
+[[waiver]]
+row = "A3.14:general_settings.database_max_idle_connection_lifetime"
+reason = "连接池按用途分池（`[postgres.pools]`），空闲回收使用驱动默认值，不作为可配置能力暴露；连接健康由 `[postgres.watchdog]` 监视（`config.rs:1028`） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.database_max_idle_connection_lifetime`; `crates/server/src/config.rs:1132`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_auto_add_proxy_admin_to_teams"
+reason = "Rust 从不自动加入成员；platform_admin 凭角色管理 team，不需要成员关系（§6.2 design:476），开关无对象 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_auto_add_proxy_admin_to_teams`; `crates/domain/src/authz.rs:373`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_batch_input_file_rate_limiting"
+reason = "失败开放开关；Rust 恒为关闭行为：作用域设置了 `enqueued_tokens` 即对每个 batch 计入（§8.18.6.4），不提供按全局开关跳过 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_batch_input_file_rate_limiting`; `crates/domain/src/limits/policy.rs:139`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_budget_reservation"
+reason = "失败开放开关；Rust 恒为关闭行为：每个可能产生费用的调用都在 PG 准入事务内持久化意图并预占预算，不提供关闭预占的配置 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_budget_reservation`; §2.3（design:55）；§8.2（design:1731）"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_custom_api_keys"
+reason = "失败开放开关的反面已是 Rust 恒定行为：key 值只由服务端随机生成，不接受调用方提供的 key 值 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_custom_api_keys`; `crates/app/src/admin/keys.rs:10`（key 由注入的 SecretRng 在服务端生成）；§8.1（design:1691）"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_env_credential_login"
+reason = "Rust 不读取环境变量凭证（§8.21.3 design:5065），环境变量登录路径不存在，开关无对象 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_env_credential_login`; `crates/app/src/auth/bootstrap.rs:53`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_master_key_return"
+reason = "失败开放开关的反面已是 Rust 恒定行为：master key 只存在于引导配置，不是 DB 中的 key 行，任何管理 API 都不会返回它（§8.1 design:1695） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_master_key_return`; `crates/server/src/config.rs:1533`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_prisma_schema_update"
+reason = "Rust 不用 Prisma；DDL 只在 `scripts/schema.sql`，运行时从不改 schema [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_prisma_schema_update`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_reset_budget"
+reason = "[设计方决定] `reset_budget` 被 UTC 日历周期取代（design:32），没有重置任务可关 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_reset_budget`; `crates/domain/src/limits/period.rs:1`"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_responses_id_security"
+reason = "失败开放开关；Rust 恒为关闭行为（同 `allow_unmanaged_response_ids`） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_responses_id_security`; §8.15（design:3227）"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_retry_on_max_parallel_request_limit_error"
+reason = "Rust 准入对并发上限直接拒绝（429），不排队重试，开关所关闭的行为不存在 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_retry_on_max_parallel_request_limit_error`; §8.2（design:1731）"
+
+[[waiver]]
+row = "A3.14:general_settings.disable_spend_updates"
+reason = "失败开放开关；Rust 恒为关闭行为：spend 账本是计费正确性的组成部分（§2.3 design:55-56），不提供停止记账的配置 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.disable_spend_updates`; §8.7（design:2019）"
+
+[[waiver]]
+row = "A3.14:general_settings.encryption_algorithm"
+reason = "Rust 的信封加密由 `[[kek]]` 与 DEK 固定算法实现（§8.13 design:3142），算法不是可选项，不存在旧格式数据需要兼容（§2.2 不迁移数据） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.encryption_algorithm`; `crates/server/src/config.rs:1472`"
+
+[[waiver]]
+row = "A3.14:general_settings.enforce_rbac"
+reason = "失败开放开关；Rust 恒为关闭行为：JWT principal 必须解析为作用域内存在且可用的 team，否则按 `unregistered_behavior`（默认 reject）处理 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.enforce_rbac`; §8.21.8（design:5157）"
+
+[[waiver]]
+row = "A3.14:general_settings.expose_fallback_errors_to_caller"
+reason = "失败开放开关；Rust 恒为关闭行为：不向调用方返回内部 fallback 各尝试的错误详情（可能泄露其他 deployment 的上游信息），没有请求参数可以打开 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.expose_fallback_errors_to_caller`; §8.3（design:1758）"
+
+[[waiver]]
+row = "A3.14:general_settings.forward_openai_org_id"
+reason = "失败开放开关；Rust 恒为关闭行为：`openai-organization` 在永不转发的头清单中，客户端头不能扩大 deployment 凭证下发往上游的内容 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.forward_openai_org_id`; `crates/domain/src/controls/mod.rs:332`"
+
+[[waiver]]
+row = "A3.14:general_settings.hide_default_credentials_hint"
+reason = "Rust 没有默认凭证（无 UI_USERNAME/UI_PASSWORD 默认值，master key 必须显式配置），控制台不显示此提示 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.hide_default_credentials_hint`"
+
+[[waiver]]
+row = "A3.14:general_settings.litellm_key_header_name"
+reason = "[设计方决定] 不移植：新系统按固定凭证头读取（`Authorization`、`x-api-key`、`x-litellm-api-key`），见 design:3568 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.litellm_key_header_name`; `crates/api-http/src/auth.rs:2`"
+
+[[waiver]]
+row = "A3.14:general_settings.missing_session_id"
+reason = "Rust 恒为 omit：无 session id 即视为没有会话；generate 生成的每请求 uuid 不携带任何分组信息，与已有的请求标识（§4.3 design:180）重复 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.missing_session_id`; §8.23（design:6108）"
+
+[[waiver]]
+row = "A3.14:general_settings.proxy_batch_write_at"
+reason = "Rust 不做内存累计后批量写：每次计费调用在 PG 准入与结算事务内同步落库（§2.3 design:55），没有批写间隔 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.proxy_batch_write_at`; §8.7（design:2019）"
+
+[[waiver]]
+row = "A3.14:general_settings.scheduled_job_stagger"
+reason = "Rust 的周期任务经选主只在一个实例运行（§8.16），不存在多副本同刻触发的突发 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.scheduled_job_stagger`; `crates/server/src/config.rs:5497`；§8.16（design:3256）"
+
+[[waiver]]
+row = "A3.14:general_settings.skip_batch_input_file_rate_limiting_for_models"
+reason = "同 `disable_batch_input_file_rate_limiting`；限额的范围由 `LimitPolicy` 按作用域表达，不设全局豁免名单 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.skip_batch_input_file_rate_limiting_for_models`; `crates/domain/src/limits/policy.rs:139`"
+
+[[waiver]]
+row = "A3.14:general_settings.skip_batch_input_file_rate_limiting_for_providers"
+reason = "同 `disable_batch_input_file_rate_limiting`：失败开放开关，限额范围由 LimitPolicy 按作用域表达，不设全局豁免名单 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.skip_batch_input_file_rate_limiting_for_providers`; `crates/domain/src/limits/policy.rs:139`"
+
+[[waiver]]
+row = "A3.14:general_settings.supported_db_objects"
+reason = "Rust 的业务配置以 DB 为唯一事实来源并整体进入配置快照，不存在\"部分对象来自 YAML\"的混合模式 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.supported_db_objects`; §8.12（design:3094）"
+
+[[waiver]]
+row = "A3.14:general_settings.team_metadata_schema"
+reason = "team 是类型化字段，没有自由格式元数据（design 8.11.2；`GET /team/metadata_schema` 已以同一理由不适用，design:9180） [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.team_metadata_schema`"
+
+[[waiver]]
+row = "A3.14:general_settings.team_metadata_validation_error_message"
+reason = "同 `team_metadata_schema` [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.team_metadata_validation_error_message`"
+
+[[waiver]]
+row = "A3.14:general_settings.team_metadata_validation_timeout"
+reason = "同 `team_metadata_schema` [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.team_metadata_validation_timeout`"
+
+[[waiver]]
+row = "A3.14:general_settings.track_unmanaged_batch_cost"
+reason = "Rust 中所有 batch 都经网关准入创建并记账（`enqueued_tokens` 与结算，§8.18.6.4），不存在\"未托管\"的 batch [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.track_unmanaged_batch_cost`; §8.18.6（design:3706）"
+
+[[waiver]]
+row = "A3.14:general_settings.use_redis_transaction_buffer"
+reason = "Rust 计费不经 Redis 缓冲：意图、预占与结算都在 PG 事务内（§2.3 design:55），没有缓冲可选 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.use_redis_transaction_buffer`; §8.7（design:2019）"
+
+[[waiver]]
+row = "A3.14:litellm_settings.enable_redis_auth_cache"
+reason = "Rust 的认证缓存是进程内缓存加 PG 失效通知（§8.1 design:1689、§8.12 design:3094），跨实例一致性不依赖共享缓存 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `litellm_settings.enable_redis_auth_cache`; `crates/server/src/config.rs:1525`"
+
+[[waiver]]
+row = "A3.14:litellm_settings.max_ui_session_budget"
+reason = "Rust 控制台用服务端会话调用管理 API，不为 UI 会话签发可推理的 key（会话 cookie 不能用于推理），没有可计费的 UI 会话 key [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `litellm_settings.max_ui_session_budget`; §8.21.10（design:5193）"
+
+[[waiver]]
+row = "A3.14:litellm_settings.suppress_startup_output"
+reason = "Rust 不打印横幅，只输出结构化 JSON 日志，没有可抑制的启动输出 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `litellm_settings.suppress_startup_output`; `crates/infra-telemetry/src/logging.rs:102`"
+
+[[waiver]]
+row = "A3.14:general_settings.public_routes"
+reason = "配置额外免认证路由只会打开路由，与失败关闭相悖；FeatureId `custom_public_routes` 已从注册表删除 [协调方按推荐裁定 2026-12-07：ruling 152] [用户裁定 2026-12-07：ruling 159，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.public_routes`; §8.17.4 表 C"
+
+[[waiver]]
+row = "A3.14:general_settings.control_plane_url"
+reason = "一个部署同时服务控制面与数据面，没有全局控制面 worker 登记；FeatureId `worker_registry` 已从注册表删除 [协调方按推荐裁定 2026-12-07：ruling 152] [用户裁定 2026-12-07：ruling 159，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.control_plane_url`; §8.17.4 表 C"
+
+[[waiver]]
+row = "A1.F:bedrock_mantle/passthrough"
+reason = "the reference sends these InvokeModel/Converse calls to bedrock-runtime, not the mantle host, which the closed-table /bedrock passthrough (ruling 45) already serves. [用户裁定 2026-12-07：ruling 156]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.1.F row `bedrock_mantle/passthrough`"
+
+[[waiver]]
+row = "A1.F:gigachat/passthrough"
+reason = "ruling 45: gigachat is not in the passthrough closed table; GigaChat models are served through the gigachat deployment's /v1/chat/completions. [用户裁定 2026-12-07：ruling 156]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.1.F row `gigachat/passthrough`"
+
+[[waiver]]
+row = "A1.F:chatgpt/chat"
+reason = "the reference sends the per-user ChatGPT token to an unrecorded /chat/completions route on the ChatGPT backend; per-user tokens are never sent to unverified routes (ruling 28). [用户裁定 2026-12-07：ruling 156]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.1.F row `chatgpt/chat`"
+
+[[waiver]]
+row = "A1.F:perplexity/chat"
+reason = "Sonar chat bills a per-request search-context fee and citation tokens that the chat usage mapping cannot carry and the gateway never settles on vendor-reported cost, so the call cannot be fully priced (ruling 118). [用户裁定 2026-12-07：ruling 156]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.1.F row `perplexity/chat`"
+
+[[waiver]]
+row = "A1.F:vllm/completion"
+reason = "the reference runs the vllm Python library in process; the gateway runs no Python and hosts no models (design 2.4); the HTTP side is implemented as hosted_vllm. [用户裁定 2026-12-07：ruling 156]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.1.F row `vllm/completion`"
+
+[[waiver]]
+row = "A3.14:general_settings.max_failed_login_attempts_per_source_overrides"
+reason = "a fail-open switch: login throttling uses one login_throttle for every source, adjustable but never disabled (§8.21.10, validate_throttle refuses 0); per-source exemptions or raises only widen it. [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.max_failed_login_attempts_per_source_overrides`"
+
+[[waiver]]
+row = "A3.14:general_settings.maximum_autorouter_session_retention_period"
+reason = "smart_router_session_rollups is kept permanently by design (§8.24.7, §8.16 platform_retention); observations and comparisons are deleted by [retention] autorouter_baseline_days; same as the reference when unset. [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.maximum_autorouter_session_retention_period`"
+
+[[waiver]]
+row = "A3.14:general_settings.maximum_daily_tag_spend_retention_period"
+reason = "tag aggregates are spend_rollups rows (scope_type = tag), a ledger aggregate kept permanently by design (§8.7); same as the reference when unset. [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `general_settings.maximum_daily_tag_spend_retention_period`"
+
+[[waiver]]
+row = "A3.14:litellm_settings.budget_exceeded_throttle_percentage"
+reason = "a fail-open switch: hard budgets reserve the upper bound inside the admission transaction and refuse with 402 budget_exceeded when it does not fit (§8.2); nothing is served past the budget. [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `litellm_settings.budget_exceeded_throttle_percentage`"
+
+[[waiver]]
+row = "A3.14:litellm_settings.budget_rollover"
+reason = "hard budgets reserve the upper bound at admission (settled + reserved + upper_bound <= hard_limit, §8.2), so a period never overspends and there is nothing to roll over; periods align to the UTC calendar. [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.3.14 row `litellm_settings.budget_rollover`"
+
+[[waiver]]
+row = "A2-g35:GET /config/block_requests_for_models_without_pricing"
+reason = "reads the unpriced-model switch; admission always refuses unpriced metered units (ruling 118, require_prices) and settings/pricing is removed (ruling 194). [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.2 g35 row `GET /config/block_requests_for_models_without_pricing`; tests/test_suite/fixtures/admin/parity/g35-pricing.toml"
+
+[[waiver]]
+row = "A2-g35:PATCH /config/block_requests_for_models_without_pricing"
+reason = "a fail-open switch; admission always refuses unpriced metered units (ruling 118) and there is no switch to turn off (settings/pricing removed, ruling 194). [用户裁定 2026-12-07：ruling 198，用户批准]"
+proposer = "aidenpan"
+approver = "aidenpan"
+anchor = "design appendix A.2 g35 row `PATCH /config/block_requests_for_models_without_pricing`; tests/test_suite/fixtures/admin/parity/g35-pricing.toml"

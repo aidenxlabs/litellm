@@ -87,8 +87,9 @@ audit_rows = 0
 
 # A manual health check calls the deployment now and answers 201 with the new check row. It writes
 # a `health_checks` row (source `manual`) and one audit row naming the deployment
-# (`HealthAdmin::manual_check`, crates/app/src/admin/health.rs; user ruling 2026-12-04). A refused
-# check (404, 429, 400) writes no audit row.
+# (`HealthAdmin::manual_check`, crates/app/src/admin/health.rs; user ruling 2026-12-04), which the
+# probe commits with the check's settlement (ruling 145 C3; the rig's probe has no ledger and writes
+# it directly). A refused check (404, 429, 400) writes no audit row.
 # The rig's probe requests the deployment's base address, `${upstream}`.
 [[step]]
 method = "POST"

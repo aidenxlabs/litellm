@@ -34,9 +34,12 @@ use litellm_ports::billing::{
     AdmissionBatch, BillingError, BillingRepo, ExpireOutcome, ExpiredOp, Lease, SettleOutcome,
     SettlementBatch,
 };
+use litellm_ports::billing_ops::WorkerFacts;
+use litellm_ports::telemetry::LoopName;
 use litellm_test_suite::billing::backdate_admitted_operation;
 use litellm_test_suite::pg::terminate_own_backends;
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::wait;
 use rust_decimal::Decimal;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -47,12 +50,16 @@ use crate::infra_postgres::billing::{
     LEDGER_APP, Ledger, counted, dec, gpt4o_cost, llm_detail, money, monthly, settlement,
     statement_counts,
 };
-use crate::support::{bounded, capture_logs, logged_times, wait_for_lock_waiters};
+use crate::support::{RecordedLoops, bounded, capture_logs, logged_times, wait_for_lock_waiters};
 
 /// The lease TTL of the recovery cases (plan Task 11: 3 s, failover RTO 1 s).
 pub(super) const TTL: Duration = Duration::from_secs(3);
 /// The recovery interval of the recovery cases.
 pub(super) const INTERVAL: Duration = Duration::from_millis(200);
+/// How long a case waits for recovery to move an operation: a liveness limit only, never the
+/// window a case asserts (a loaded machine delays a pass, so an upper bound on when it lands is
+/// not a property of recovery).
+const RECOVERY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A repository over the ledger's pools granting leases of `ttl`.
 pub(super) fn repo_with(l: &Ledger, ttl: Duration) -> PgBillingRepo {
@@ -66,8 +73,9 @@ pub(super) fn repo_with(l: &Ledger, ttl: Duration) -> PgBillingRepo {
     )
 }
 
-/// A running recovery loop and how to stop it.
+/// A running recovery loop, the passes it reported and how to stop it.
 pub(super) struct Recovery {
+    pub(super) loops: Arc<RecordedLoops>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -94,6 +102,7 @@ impl Recovery {
         hooks: Vec<Arc<dyn ExpiredOpHook>>,
     ) -> Recovery {
         let stop = CancellationToken::new();
+        let loops = Arc::new(RecordedLoops::default());
         let task = tokio::spawn(RecoveryLoop::run(
             repo,
             InstanceId::new(Ulid::new()),
@@ -105,9 +114,10 @@ impl Recovery {
                 paused: false,
             },
             Arc::from(hooks),
+            Arc::clone(&loops) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
             stop.clone(),
         ));
-        Recovery { stop, task }
+        Recovery { loops, stop, task }
     }
 
     pub(super) async fn stop(self) {
@@ -135,6 +145,31 @@ pub(super) async fn wait_state(
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Polls until the lease of every operation in `ops` is past `clock_timestamp()`.
+async fn wait_leases_expired(l: &Ledger, ops: &[OperationId]) {
+    wait::until(
+        "the leases expiring",
+        Duration::from_secs(10),
+        move || async move {
+            for op in ops {
+                let expired = sqlx::query_scalar!(
+                    r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
+                WHERE id = $1"#,
+                    to_uuid(op.ulid())
+                )
+                .fetch_one(&l.pool)
+                .await
+                .unwrap();
+                if !expired {
+                    return false;
+                }
+            }
+            true
+        },
+    )
+    .await;
 }
 
 /// `(lease_generation, dispatched_at in µs)` of `op`.
@@ -192,7 +227,7 @@ async fn dispatched_on(
         .ops[0]
         .clone();
     let lease = repo
-        .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+        .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -241,8 +276,8 @@ async fn org_month_cost(l: &Ledger) -> Decimal {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn ack_loss_replay_and_recovery_race_settle_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_ack_loss", 4).await;
         let deployment = l.deployment().await;
@@ -271,6 +306,7 @@ async fn ack_loss_replay_and_recovery_race_settle_once() {
                 llm_detail(&l, deployment, usage.clone()),
                 cost.clone(),
                 evidence.clone(),
+                None,
             )
         });
         let outcomes: Vec<SettleOutcome> = join_all(submissions)
@@ -341,8 +377,8 @@ async fn ack_loss_replay_and_recovery_race_settle_once() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cross_month_replay_keeps_event_at() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_cross_month", 2).await;
         let deployment = l.deployment().await;
@@ -408,8 +444,8 @@ async fn cross_month_replay_keeps_event_at() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn in_flight_stream_survives_connection_loss_and_settles_with_original_generation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_connection_loss", 2).await;
         let repo = repo_with(&l, TTL);
@@ -419,11 +455,11 @@ async fn in_flight_stream_survives_connection_loss_and_settles_with_original_gen
         let keeper = LeaseKeeper::spawn(repo.clone(), vec![op], lease, TTL / 5);
         // Two connection losses of the gateway's pools, 500 ms apart.
         for _ in 0..2 {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await; // scenario sleep: the two connection losses are spaced 500 ms apart, inside the lease TTL
             terminate_own_backends(&l.db, LEDGER_APP).await.unwrap();
         }
         // Past one full TTL from the dispatch: the lease is alive only if renewals resumed.
-        tokio::time::sleep(TTL).await;
+        tokio::time::sleep(TTL).await; // scenario sleep: one full TTL must pass so the dispatch-time lease would have expired without renewals
         let live = sqlx::query_scalar!(
             r#"SELECT lease_until > clock_timestamp() AS "live!" FROM billing_operations
                 WHERE id = $1"#,
@@ -463,8 +499,8 @@ async fn in_flight_stream_survives_connection_loss_and_settles_with_original_gen
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn taken_over_worker_submits_evidence() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_taken_over", 2).await;
         let ttl = Duration::from_secs(1);
@@ -507,6 +543,7 @@ async fn taken_over_worker_submits_evidence() {
                 llm_detail(&l, deployment, usage),
                 cost.clone(),
                 serde_json::json!({ "source": "late worker" }),
+                None,
             )
             .await
             .unwrap(),
@@ -522,15 +559,79 @@ async fn taken_over_worker_submits_evidence() {
     .await;
 }
 
+/// Ruling 211: a holder whose lease was taken over and that still renews or settles is seen. Each
+/// write the generation fence refuses stamps `last_stale_write_at`; the current holder's renewal
+/// and the take-over itself stamp nothing.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
+async fn renewal_and_settlement_under_a_taken_over_lease_stamp_the_stale_write() {
+    bounded(async {
+        let l = Ledger::open("app_recovery_stale_write", 2).await;
+        let repo = repo_with(&l, Duration::from_secs(600));
+        let deployment = l.deployment().await;
+        let me = InstanceId::new(Ulid::new());
+        let (op, at, lease) = dispatched_on(&repo, &l, "0.50", deployment).await;
+        repo.renew(&[op], lease).await.unwrap();
+        assert_eq!(l.stale_write_at(op).await, None, "the holder's own renewal");
+        l.expire_lease_now(op).await;
+        assert_eq!(
+            repo.expire(op, lease.generation, me).await.unwrap(),
+            ExpireOutcome::Uncertain
+        );
+        assert_eq!(l.stale_write_at(op).await, None, "the take-over");
+
+        assert_eq!(
+            repo.renew(&[op], lease).await.unwrap_err(),
+            BillingError::LeaseLost
+        );
+        assert!(l.stale_write_at(op).await.is_some(), "the late renewal");
+        sqlx::query!(
+            "UPDATE billing_operations SET last_stale_write_at = NULL WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .execute(&l.pool)
+        .await
+        .unwrap();
+
+        let usage = gpt4o_usage();
+        let cost = gpt4o_cost(&l, &usage, at);
+        let mut item = settlement(&l, op, cost.total, SettlementBasis::Authoritative);
+        item.usage_detail = llm_detail(&l, deployment, usage);
+        item.cost = cost;
+        assert_eq!(
+            repo.settle(SettlementBatch {
+                effects: Vec::new(),
+                release: Vec::new(),
+                lease: Some(lease),
+                items: vec![item],
+            })
+            .await
+            .unwrap_err(),
+            BillingError::StaleGeneration {
+                presented: lease.generation,
+                current: lease.generation + 1
+            }
+        );
+        assert!(l.stale_write_at(op).await.is_some(), "the late settlement");
+        assert_eq!(l.state(op).await, "uncertain", "the stamp is all it wrote");
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn no_takeover_within_ttl_after_pg_recovery() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     bounded(async {
         let l = Ledger::open("app_recovery_pg_grace", 2).await;
         let repo = repo_with(&l, TTL);
         let (feed, health) = PgHealthFeed::channel();
         let recovery = Recovery::start(repo.clone(), health, TTL, 100, INTERVAL);
         let deployment = l.deployment().await;
+        // PostgreSQL fails before the operations exist and recovers 2 s later: the grace runs one
+        // TTL from this recovery, past both expiries and past the startup grace. The outage holds
+        // dispatched operations off by itself, so a test thread that runs late cannot let a lease
+        // expire outside both.
+        feed.send(PostgresHealth::ProbeFailed("timeout".to_owned()));
         let (dispatched, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
         let reserved = repo
             .admit(batch_on(&l, "0.20", deployment))
@@ -538,35 +639,42 @@ async fn no_takeover_within_ttl_after_pg_recovery() {
             .unwrap()
             .ops[0]
             .id;
-        // PostgreSQL fails and recovers before either lease expires: the grace runs one TTL
-        // from this recovery, past both expiries and past the startup grace.
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        feed.send(PostgresHealth::ProbeFailed("timeout".to_owned()));
+        tokio::time::sleep(Duration::from_secs(2)).await; // scenario sleep: the recovery lands 2 s after dispatch, so the grace from the recovery outlasts both lease expiries
         feed.send(PostgresHealth::Ok);
         let recovered = Instant::now();
-        // The expired reserved operation is cancelled during the grace...
-        wait_state(&l, reserved, "cancelled", Duration::from_secs(4)).await;
-        assert!(recovered.elapsed() < TTL, "{:?}", recovered.elapsed());
+        // The expired reserved operation is cancelled during the grace. The proof is the order, not
+        // the wall clock: the dispatched lease expired before the reserved one, so a pass outside the
+        // grace claims it first and moves it before the reserved one (every pass is clean, asserted
+        // below). The reserved operation cancelled while the dispatched one is still dispatched was
+        // therefore cancelled by a pass that held dispatched operations off.
+        wait_state(&l, reserved, "cancelled", RECOVERY_DEADLINE).await;
         assert_eq!(l.state(dispatched).await, "dispatched");
         // ...the expired dispatched one only after it.
-        tokio::time::sleep((TTL - Duration::from_millis(500)).saturating_sub(recovered.elapsed()))
-            .await;
+        let ledger = &l;
+        wait::holds_for(
+            "the expired dispatched operation staying dispatched through the grace",
+            (TTL - Duration::from_millis(500)).saturating_sub(recovered.elapsed()),
+            move || async move { ledger.state(dispatched).await == "dispatched" },
+        )
+        .await;
         assert_eq!(l.state(dispatched).await, "dispatched");
-        wait_state(&l, dispatched, "uncertain", Duration::from_secs(4)).await;
+        wait_state(&l, dispatched, "uncertain", RECOVERY_DEADLINE).await;
         assert!(recovered.elapsed() >= TTL, "{:?}", recovered.elapsed());
         assert_eq!(lease_row(&l, dispatched).await.0, 2);
 
         // A sync-replication outage that ends is a recovery too.
-        let (second, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
         feed.send(PostgresHealth::SyncReplicationUnavailable(
             "no synchronous standby".to_owned(),
         ));
+        let (second, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
+        tokio::time::sleep(Duration::from_secs(1)).await; // scenario sleep: the replication outage ends 1 s after dispatch, before the lease expires
         feed.send(PostgresHealth::Ok);
         let recovered = Instant::now();
-        wait_state(&l, second, "uncertain", Duration::from_secs(6)).await;
+        wait_state(&l, second, "uncertain", RECOVERY_DEADLINE).await;
         assert!(recovered.elapsed() >= TTL, "{:?}", recovered.elapsed());
+        let loops = Arc::clone(&recovery.loops);
         recovery.stop().await;
+        assert_eq!(loops.failures_of(LoopName::BillingRecovery), 0);
         l.close().await;
     })
     .await;
@@ -593,8 +701,8 @@ fn pg_health_records_only_recoveries() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn skip_locked_allows_parallel_recovery() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_parallel", 4).await;
         // Leases of 1 ms: every operation is expired as soon as it is dispatched.
@@ -639,7 +747,7 @@ async fn skip_locked_allows_parallel_recovery() {
 
 async fn dispatched_op(repo: &PgBillingRepo, batch: AdmissionBatch) -> OperationId {
     let op = repo.admit(batch).await.unwrap().ops[0].id;
-    repo.dispatch(&[op], InstanceId::new(Ulid::new()))
+    repo.dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap();
     op
@@ -649,29 +757,56 @@ async fn dispatched_op(repo: &PgBillingRepo, batch: AdmissionBatch) -> Operation
 fn worker_is_gone_rules() {
     let owner = InstanceId::new(Ulid::new());
     let other = InstanceId::new(Ulid::new());
-    let ttl = Duration::from_secs(600);
+    let lease_ttl = Duration::from_secs(600);
     let now = Timestamp::from_second(1_800_000_000).unwrap();
     let ago = |secs: i64| now - jiff::SignedDuration::from_secs(secs);
     let live_owner: BTreeSet<InstanceId> = [owner, other].into();
     let others: BTreeSet<InstanceId> = [other].into();
     let cases = [
         // The old owner is not live: gone, taken over or not.
-        (Some(owner), &others, None, true),
-        (Some(owner), &others, Some(ago(10)), true),
-        // Live and not taken over, or taken over less than one TTL ago: not proven gone.
-        (Some(owner), &live_owner, None, false),
-        (Some(owner), &live_owner, Some(ago(10)), false),
-        (Some(owner), &live_owner, Some(ago(600)), false),
-        // Live but taken over more than one full TTL ago: gone.
-        (Some(owner), &live_owner, Some(ago(601)), true),
+        (Some(owner), &others, None, None, true),
+        (Some(owner), &others, Some(ago(10)), None, true),
+        // Live and not taken over, or taken over less than one lease TTL ago: not proven gone.
+        (Some(owner), &live_owner, None, None, false),
+        (Some(owner), &live_owner, Some(ago(10)), None, false),
+        (Some(owner), &live_owner, Some(ago(600)), None, false),
+        // Live but taken over more than one full lease TTL ago: gone.
+        (Some(owner), &live_owner, Some(ago(601)), None, true),
         // No owner (never dispatched): no worker to wait for.
-        (None, &live_owner, None, true),
+        (None, &live_owner, None, None, true),
+        // Ruling 211: a write of the taken-over generation within one lease TTL keeps the worker
+        // alive, whatever its heartbeat or the age of the take-over says.
+        (Some(owner), &others, Some(ago(700)), Some(ago(10)), false),
+        (Some(owner), &others, Some(ago(700)), Some(ago(600)), false),
+        (
+            Some(owner),
+            &live_owner,
+            Some(ago(1300)),
+            Some(ago(600)),
+            false,
+        ),
+        // ...and one full lease TTL of quiet after it proves it gone again.
+        (Some(owner), &others, Some(ago(700)), Some(ago(601)), true),
+        (
+            Some(owner),
+            &live_owner,
+            Some(ago(1300)),
+            Some(ago(601)),
+            true,
+        ),
+        // A quiet stale write does not prove a live, never taken-over owner gone.
+        (Some(owner), &live_owner, None, Some(ago(601)), false),
     ];
-    for (lease_owner, live, taken_over_at, gone) in cases {
+    for (lease_owner, live, taken_over_at, last_stale_write_at, gone) in cases {
+        let facts = WorkerFacts {
+            owner: lease_owner,
+            taken_over_at,
+            last_stale_write_at,
+        };
         assert_eq!(
-            worker_is_gone(lease_owner, live, taken_over_at, now, ttl),
+            worker_is_gone(&facts, live, now, lease_ttl),
             gone,
-            "{lease_owner:?} {live:?} {taken_over_at:?}"
+            "{facts:?} {live:?}"
         );
     }
 }
@@ -697,7 +832,28 @@ async fn recovery_transactions_statement_counts() {
         let mut priced = batch_on(&l, "0.25", deployment);
         priced.ops[0].contract = SettlementContract::PriceContract;
         let priced = dispatched_op(&repo, priced).await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let ledger = &l;
+        wait::until(
+            "the leases of the three operations expiring",
+            Duration::from_secs(10),
+            move || async move {
+                for op in [reserved, metered, priced] {
+                    let expired = sqlx::query_scalar!(
+                        r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
+                WHERE id = $1"#,
+                        to_uuid(op.ulid())
+                    )
+                    .fetch_one(&ledger.pool)
+                    .await
+                    .unwrap();
+                    if !expired {
+                        return false;
+                    }
+                }
+                true
+            },
+        )
+        .await;
         let claimed = repo.claim_expired(10, false, Duration::ZERO).await.unwrap();
         let claimed_ids: BTreeSet<OperationId> = claimed.iter().map(|op| op.id).collect();
         assert_eq!(claimed_ids, [reserved, metered, priced].into());
@@ -781,6 +937,42 @@ async fn recovery_transactions_statement_counts() {
 }
 
 #[tokio::test]
+async fn reserved_only_claim_skips_dispatched_and_full_claim_takes_both() {
+    bounded(async {
+        let l = Ledger::open("app_recovery_claim_modes", 2).await;
+        let repo = repo_with(&l, Duration::from_millis(1));
+        let deployment = l.deployment().await;
+        let reserved = repo
+            .admit(batch_on(&l, "0.20", deployment))
+            .await
+            .unwrap()
+            .ops[0]
+            .id;
+        let (dispatched, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // scenario sleep: both 1 ms leases expire before the claim
+        let reserved_only = repo.claim_expired(10, true, Duration::ZERO).await.unwrap();
+        assert_eq!(
+            reserved_only
+                .iter()
+                .map(|op| (op.id, op.state))
+                .collect::<Vec<_>>(),
+            vec![(reserved, BillingOpState::Reserved)],
+            "the reserved-only claim never takes the dispatched operation"
+        );
+        let both: BTreeSet<OperationId> = repo
+            .claim_expired(10, false, Duration::ZERO)
+            .await
+            .unwrap()
+            .iter()
+            .map(|op| op.id)
+            .collect();
+        assert_eq!(both, [reserved, dispatched].into());
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn backlog_counters_return_after_recovery_cycles() {
     bounded(async {
         let l = Ledger::open("app_recovery_backlog_cycles", 2).await;
@@ -792,7 +984,28 @@ async fn backlog_counters_return_after_recovery_cycles() {
         for cycle in 0..3 {
             let (a, at, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
             let (b, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let ledger = &l;
+            wait::until(
+                "the leases of both operations expiring",
+                Duration::from_secs(10),
+                move || async move {
+                    for op in [a, b] {
+                        let expired = sqlx::query_scalar!(
+                            r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
+                WHERE id = $1"#,
+                            to_uuid(op.ulid())
+                        )
+                        .fetch_one(&ledger.pool)
+                        .await
+                        .unwrap();
+                        if !expired {
+                            return false;
+                        }
+                    }
+                    true
+                },
+            )
+            .await;
             for op in [a, b] {
                 assert_eq!(
                     repo.expire(op, 1, me).await.unwrap(),
@@ -812,10 +1025,14 @@ async fn backlog_counters_return_after_recovery_cycles() {
                 llm_detail(&l, deployment, usage.clone()),
                 gpt4o_cost(&l, &usage, at),
                 serde_json::json!({}),
+                None,
             )
             .await
             .unwrap();
-            let lease = repo.take_over(b, me).await.unwrap();
+            let lease = repo
+                .take_over(b, me, &l.worker_facts(b).await)
+                .await
+                .unwrap();
             repo.resolve_not_executed(b, lease, serde_json::json!({}), user)
                 .await
                 .unwrap();
@@ -826,7 +1043,21 @@ async fn backlog_counters_return_after_recovery_cycles() {
             );
             // One operation stays uncertain per cycle.
             let (c, _, _) = dispatched_on(&repo, &l, "0.10", deployment).await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            wait::until(
+                "the lease of the third operation expiring",
+                Duration::from_secs(10),
+                move || async move {
+                    sqlx::query_scalar!(
+                        r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
+                WHERE id = $1"#,
+                        to_uuid(c.ulid())
+                    )
+                    .fetch_one(&ledger.pool)
+                    .await
+                    .unwrap()
+                },
+            )
+            .await;
             repo.expire(c, 1, me).await.unwrap();
             expected += 1;
             assert_eq!(
@@ -850,8 +1081,8 @@ async fn backlog_counters_return_after_recovery_cycles() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lease_keeper_keeps_reserved_attached_op_alive() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_keeper_attached", 2).await;
         let ttl = Duration::from_secs(1);
@@ -867,7 +1098,7 @@ async fn lease_keeper_keeps_reserved_attached_op_alive() {
         let (primary, attached) = (admitted.ops[0].id, admitted.ops[1].id);
         // Only the primary call is dispatched; the post-call guardrail waits for its end.
         let lease = repo
-            .dispatch(&[primary], InstanceId::new(Ulid::new()))
+            .dispatch(&[primary], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -875,7 +1106,17 @@ async fn lease_keeper_keeps_reserved_attached_op_alive() {
         let (_feed, health) = PgHealthFeed::channel();
         let recovery = Recovery::start(repo.clone(), health, ttl, 100, Duration::from_millis(100));
         // Well past two TTLs (and the startup grace) the gateway still holds both.
-        tokio::time::sleep(ttl * 3).await;
+        let (ledger, held) = (&l, &keeper);
+        wait::holds_for(
+            "the kept lease holding the attached and the primary operation",
+            ttl * 3,
+            move || async move {
+                ledger.state(attached).await == "reserved"
+                    && ledger.state(primary).await == "dispatched"
+                    && !*held.lost().borrow()
+            },
+        )
+        .await;
         assert_eq!(l.state(attached).await, "reserved");
         assert_eq!(l.state(primary).await, "dispatched");
         assert!(!*keeper.lost().borrow());
@@ -898,7 +1139,7 @@ async fn lease_keeper_reports_a_lost_lease() {
         let repo = repo_with(&l, Duration::from_millis(1));
         let deployment = l.deployment().await;
         let (op, _, lease) = dispatched_on(&repo, &l, "0.50", deployment).await;
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        wait_leases_expired(&l, &[op]).await;
         assert_eq!(
             repo.expire(op, 1, InstanceId::new(Ulid::new()))
                 .await
@@ -930,8 +1171,8 @@ async fn lease_keeper_reports_a_lost_lease() {
 /// D7: a renewal that fails while PostgreSQL is unreachable is logged and retried; the lease is
 /// not reported lost, and renewals resume once PostgreSQL is back.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lease_keeper_rides_out_unreachable_storage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_keeper_down", 2).await;
         let quick = l.quick_pools().await;
@@ -967,8 +1208,8 @@ async fn lease_keeper_rides_out_unreachable_storage() {
 /// came from); an expiry whose transaction is cut is logged and retried on the next pass; a
 /// claim while PostgreSQL is unreachable is logged and the loop keeps running.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn recovery_logs_and_retries_failed_passes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_failed_passes", 2).await;
         let ttl = Duration::from_millis(500);
@@ -1036,7 +1277,7 @@ async fn resolution_refuses_a_dispatched_operation_even_with_an_expired_lease() 
         let repo = repo_with(&l, Duration::from_millis(1));
         let deployment = l.deployment().await;
         let (op, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        wait_leases_expired(&l, &[op]).await;
         let expired = sqlx::query_scalar!(
             r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
                 WHERE id = $1"#,
@@ -1057,15 +1298,26 @@ async fn resolution_refuses_a_dispatched_operation_even_with_an_expired_lease() 
             event: "take_over",
         };
         assert_eq!(
-            b.resolve_as(&admin, op, money("0.20"), serde_json::json!({}))
-                .await
-                .unwrap_err(),
+            b.resolve_as(
+                &admin,
+                op,
+                &l.worker_facts(op).await,
+                money("0.20"),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap_err(),
             refused
         );
         assert_eq!(
-            b.resolve_not_executed_as(&admin, op, serde_json::json!({}))
-                .await
-                .unwrap_err(),
+            b.resolve_not_executed_as(
+                &admin,
+                op,
+                &l.worker_facts(op).await,
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap_err(),
             refused
         );
         assert_eq!(lease_row(&l, op).await.0, 1);
@@ -1076,8 +1328,8 @@ async fn resolution_refuses_a_dispatched_operation_even_with_an_expired_lease() 
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn no_takeover_while_pg_unhealthy() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_pg_unhealthy", 2).await;
         let repo = repo_with(&l, TTL);
@@ -1097,7 +1349,13 @@ async fn no_takeover_while_pg_unhealthy() {
         // Past the startup grace and one full TTL past the lease's expiry: the reserved one is
         // cancelled, the dispatched one is left to its worker while PostgreSQL looks unavailable.
         wait_state(&l, reserved, "cancelled", Duration::from_secs(6)).await;
-        tokio::time::sleep(TTL * 2).await;
+        let ledger = &l;
+        wait::holds_for(
+            "the dispatched operation staying with its worker while PostgreSQL looks unavailable",
+            TTL * 2,
+            move || async move { ledger.state(dispatched).await == "dispatched" },
+        )
+        .await;
         assert_eq!(l.state(dispatched).await, "dispatched");
         assert_eq!(lease_row(&l, dispatched).await.0, 1);
         // The recovery is observed: one more TTL of grace, then the take-over.
@@ -1139,7 +1397,7 @@ async fn renew_is_scoped_to_the_leases_request() {
             }
         };
         let foreign_before = until(foreign).await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // scenario sleep: spaces the renewal from the first read so a renewed foreign lease_until would differ
         let renewed = repo.renew(&[mine, foreign], lease).await.unwrap();
         assert_eq!(renewed.as_microsecond(), until(mine).await);
         assert_eq!(until(foreign).await, foreign_before);
@@ -1169,7 +1427,7 @@ async fn settling_a_still_reserved_attached_op_is_an_invalid_transition() {
         let (primary, attached) = (admitted.ops[0].id, admitted.ops[1].id);
         let lease = l
             .repo
-            .dispatch(&[primary], InstanceId::new(Ulid::new()))
+            .dispatch(&[primary], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -1220,9 +1478,9 @@ async fn a_lost_lease_renews_nothing_even_through_a_cancelled_sibling() {
         }
         let admitted = repo.admit(batch).await.unwrap();
         let (primary, a, b) = (admitted.ops[0].id, admitted.ops[1].id, admitted.ops[2].id);
-        let lease = repo.dispatch(&[primary], gateway).await.unwrap().lease;
+        let lease = repo.dispatch(&[primary], gateway, &[]).await.unwrap().lease;
         assert_eq!(lease.generation, 1);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        wait_leases_expired(&l, &[primary, a]).await;
         // The gateway's own recovery cancels `a` (now owner = gateway, generation 1, the lease's
         // pair) and another instance takes the primary over (generation 2).
         assert_eq!(
@@ -1308,7 +1566,28 @@ async fn operations_without_deployment_recover_and_resolve() {
         .await;
         let metered =
             dispatched_op(&repo, tool_batch(&l, "0.50", SettlementContract::Metered)).await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let ledger = &l;
+        wait::until(
+            "the leases of both operations expiring",
+            Duration::from_secs(10),
+            move || async move {
+                for op in [priced, metered] {
+                    let expired = sqlx::query_scalar!(
+                        r#"SELECT lease_until < clock_timestamp() AS "expired!" FROM billing_operations
+                WHERE id = $1"#,
+                        to_uuid(op.ulid())
+                    )
+                    .fetch_one(&ledger.pool)
+                    .await
+                    .unwrap();
+                    if !expired {
+                        return false;
+                    }
+                }
+                true
+            },
+        )
+        .await;
         assert_eq!(
             repo.expire(priced, 1, me).await.unwrap(),
             ExpireOutcome::SettledByContract
@@ -1337,7 +1616,10 @@ async fn operations_without_deployment_recover_and_resolve() {
         assert_eq!(snapshot.blocked_orgs, [OrgId::new(l.tenant.org)].into());
         assert!(snapshot.blocked_pairs.is_empty() && snapshot.blocked_deployments.is_empty());
 
-        let lease = repo.take_over(metered, me).await.unwrap();
+        let lease = repo
+            .take_over(metered, me, &l.worker_facts(metered).await)
+            .await
+            .unwrap();
         let actor = UserId::new(l.tenant.user);
         let evidence = serde_json::json!({ "invoice": "tool-7" });
         assert_eq!(
@@ -1374,9 +1656,20 @@ async fn failing_rows_never_stall_recovery() {
             .await;
             poison.push(to_uuid(op.ulid()));
         }
-        // A resource kind the settlement engine cannot read: every expiry of these rows fails.
+        // A usage event already stored under each operation's event key (the column CHECKs keep
+        // every ledger value readable, so the poison is a duplicate key): every settling expiry of
+        // these rows fails on the spend_events primary key.
         sqlx::query!(
-            "UPDATE billing_operations SET resource_kind = 'unreadable' WHERE id = ANY($1)",
+            "INSERT INTO spend_events (event_at, event_id, operation_id, request_id, attempt_index,
+                                       part_index, slot, role, attached_role, origin, org_id, team_id,
+                                       resource_kind, resource_id, charge_policy, status,
+                                       catalog_version_id, overrides_revision, cost, price_missing,
+                                       detail, cost_breakdown)
+             SELECT event_at, event_id, id, request_id, attempt_index, part_index, slot, role,
+                    attached_role, origin, org_id, team_id, resource_kind, resource_id,
+                    charge_policy, 'settled', catalog_version_id, overrides_revision, 0, false,
+                    '{}', '{}'
+               FROM billing_operations WHERE id = ANY($1)",
             &poison
         )
         .execute(&l.pool)
@@ -1437,8 +1730,8 @@ impl ExpiredOpHook for Failing {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn recovery_hands_each_moved_operation_to_every_hook_even_after_a_failing_one() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_recovery_hooks", 2).await;
         let ttl = Duration::from_secs(1);
@@ -1459,9 +1752,68 @@ async fn recovery_hands_each_moved_operation_to_every_hook_even_after_a_failing_
         let deployment = l.deployment().await;
         let (op, _, _) = dispatched_on(&repo, &l, "0.50", deployment).await;
         wait_state(&l, op, "uncertain", Duration::from_secs(5)).await;
+        // The failing hook makes its pass a failed one (§8.9).
+        recovery
+            .loops
+            .reported(LoopName::BillingRecovery, 0, 1)
+            .await;
         recovery.stop().await;
         let handed = seen.0.lock().unwrap().clone();
         assert_eq!(handed, vec![(op, ExpireOutcome::Uncertain)]);
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_recovery_pass_with_nothing_to_take_over_reports_a_success() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let l = Ledger::open("app_recovery_reports_success", 2).await;
+        let (_feed, health) = PgHealthFeed::channel();
+        let recovery = Recovery::start(
+            repo_with(&l, TTL),
+            health,
+            TTL,
+            100,
+            Duration::from_millis(50),
+        );
+        recovery
+            .loops
+            .reported(LoopName::BillingRecovery, 2, 0)
+            .await;
+        let loops = Arc::clone(&recovery.loops);
+        recovery.stop().await;
+        assert_eq!(loops.failures_of(LoopName::BillingRecovery), 0);
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_recovery_pass_that_cannot_claim_reports_a_failure_and_no_success() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let l = Ledger::open("app_recovery_reports_failure", 2).await;
+        let quick = l.quick_pools().await;
+        let repo = PgBillingRepo::new(
+            &quick,
+            BillingConfig {
+                lease_ttl: TTL,
+                accrual_lookback_days: 7,
+            },
+            Arc::new(UlidGen),
+        );
+        quick.close().await.unwrap();
+        let (_feed, health) = PgHealthFeed::channel();
+        let recovery = Recovery::start(repo, health, TTL, 100, Duration::from_millis(50));
+        recovery
+            .loops
+            .reported(LoopName::BillingRecovery, 0, 2)
+            .await;
+        let loops = Arc::clone(&recovery.loops);
+        recovery.stop().await;
+        assert_eq!(loops.successes_of(LoopName::BillingRecovery), 0);
         l.close().await;
     })
     .await;

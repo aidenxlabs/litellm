@@ -6,27 +6,57 @@
       {
         "ordinal": 0,
         "name": "kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_channels",
+            "name": "kind"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_channels",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "config",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "alert_channels",
+            "name": "config"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "credential_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_channels",
+            "name": "credential_id"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "status",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_channels",
+            "name": "status"
+          }
+        }
       }
     ],
     "parameters": {

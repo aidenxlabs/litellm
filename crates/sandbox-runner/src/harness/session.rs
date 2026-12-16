@@ -212,7 +212,14 @@ fn prepare_volume(
 }
 
 async fn read_persisted(dir: &Path) -> Option<Persisted> {
-    let bytes = tokio::fs::read(dir.join(STATE_FILE)).await.ok()?;
+    let bytes = match tokio::fs::read(dir.join(STATE_FILE)).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(%error, "harness session state could not be read");
+            return None;
+        }
+    };
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -491,7 +498,13 @@ impl HarnessSessions {
         let harness = session.harness;
         tokio::task::spawn_blocking(move || prepare_volume(&dir, &private, &files, harness))
             .await
-            .map_err(|_| HarnessError::Io("volume".to_owned()))?
+            .map_err(|e| {
+                crate::cause::unexpected(
+                    "harness_session",
+                    &e,
+                    HarnessError::Io("volume".to_owned()),
+                )
+            })?
             .map_err(|e| io_error(&e))
     }
 

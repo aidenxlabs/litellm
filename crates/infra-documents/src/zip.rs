@@ -196,7 +196,7 @@ impl ArchiveInspector for ZipInspector {
         Box::pin(async move {
             let bytes = collect_limited(body, limits.max_archive_bytes)
                 .await
-                .map_err(|_| ZipError::Source)?
+                .map_err(|e| litellm_ports::cause::transient("zip", &e, ZipError::Source))?
                 .ok_or(ZipError::ArchiveTooLarge)?;
             tokio::task::spawn_blocking(move || inspect(bytes, limits))
                 .await
@@ -216,7 +216,7 @@ impl ArchiveInspector for ZipInspector {
         Box::pin(async move {
             let bytes = collect_limited(body, limits.max_archive_bytes)
                 .await
-                .map_err(|_| ZipError::Source)?
+                .map_err(|e| litellm_ports::cause::transient("zip", &e, ZipError::Source))?
                 .ok_or(ZipError::ArchiveTooLarge)?;
             let path = path.to_owned();
             tokio::task::spawn_blocking(move || read_entry(bytes, &path, limits))
@@ -236,7 +236,7 @@ impl ArchiveInspector for ZipInspector {
         Box::pin(async move {
             let bytes = collect_limited(body, limits.max_archive_bytes)
                 .await
-                .map_err(|_| ZipError::Source)?
+                .map_err(|e| litellm_ports::cause::transient("zip", &e, ZipError::Source))?
                 .ok_or(ZipError::ArchiveTooLarge)?;
             tokio::task::spawn_blocking(move || list_files(bytes, limits))
                 .await

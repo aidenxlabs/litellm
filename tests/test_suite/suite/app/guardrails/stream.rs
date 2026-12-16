@@ -5,8 +5,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
+use litellm_api_http::refusal_codes;
 use litellm_app::guardrails::binder::NoModelCalls;
 use litellm_app::guardrails::chunk::{ChunkClass, ToolFragment, classify_chunk};
+use litellm_app::guardrails::resolver::GuardrailBindError;
 use litellm_app::guardrails::runner::{GuardrailInstance, GuardrailRunner, RequestModels};
 use litellm_app::guardrails::stream::{
     AbortCause, LATE_EDIT_REASON, StageSpec, StreamGuard, StreamGuardConfig, StreamGuardError,
@@ -73,6 +75,8 @@ enum Probe {
     BlockSecret(BlockStatus),
     BilledBlockSecret(BlockStatus),
     Gated(Arc<Semaphore>),
+    /// Every check fails as a driver error.
+    Fail,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +135,7 @@ impl GuardrailDriver for ProbeDriver {
                 });
             match &self.probe {
                 Probe::Observe => Ok(Verdict::Allow),
+                Probe::Fail => Err(DriverFailure::Error),
                 Probe::Gated(gate) => {
                     gate.acquire()
                         .await
@@ -558,6 +563,25 @@ async fn end_of_stream_only_cannot_retract_and_does_not_pretend_to() {
 
 fn rig_mask() -> Rig {
     rig(Probe::Mask)
+}
+
+/// Ruling 262: the bound of an `end_of_stream_only` check counts one check per lane end, so the
+/// end the upstream brings after the finish chunk, with no text since, must not check again.
+#[tokio::test]
+async fn end_of_stream_only_checks_the_message_once_when_the_upstream_ends_after_finishing() {
+    let rig = rig(Probe::Observe);
+    let Built { mut guard, .. } = guard_for(&rig, Protocol::Chat, StreamPolicy::EndOfStreamOnly);
+    let mut frames = guard.push(chat_text("alpha ")).await.unwrap();
+    frames.extend(guard.push(chat_text("beta")).await.unwrap());
+    frames.extend(guard.push(chat_end()).await.unwrap());
+    frames.extend(guard.finish().await.unwrap());
+    assert_eq!(delta_text(Protocol::Chat, &frames), "alpha beta");
+    let seen = rig.seen();
+    assert_eq!(
+        seen.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+        vec!["alpha beta"],
+        "one check of the whole message, not one more when the upstream ends"
+    );
 }
 
 #[tokio::test]
@@ -1465,6 +1489,15 @@ async fn invalid_stream_configuration_is_rejected() {
     )
     .err();
     assert!(matches!(unsupported, Some(StreamGuardError::Protocol(_))));
+    // The binder turns a rejected stream configuration into the bind error a request answers.
+    let refused = unsupported.map(GuardrailBindError::from);
+    assert_eq!(
+        refused.as_ref().map(|error| (error.status(), error.code())),
+        Some((
+            StreamGuardError::STATUS,
+            refusal_codes::GUARDRAIL_STREAM_UNSUPPORTED
+        ))
+    );
 }
 
 #[tokio::test]
@@ -1910,4 +1943,26 @@ async fn banned_keyword_split_across_chunks_stops_the_stream_without_leaking_it(
     assert!(!wire.contains("dden") && !wire.contains("forbi"), "{wire}");
     assert!(upstream.is_cancelled());
     assert_eq!(statuses(&guard), vec![GuardrailStatus::Intervened]);
+}
+
+#[tokio::test]
+async fn a_failing_driver_stops_a_buffered_stream_as_unavailable_before_anything_is_sent() {
+    let rig = rig(Probe::Fail);
+    let Built {
+        mut guard,
+        upstream,
+    } = guard_for(&rig, Protocol::Chat, StreamPolicy::BufferUntilModerated);
+    let abort = guard.push(chat_text("hello there")).await.unwrap_err();
+    assert!(!abort.emitted, "nothing reached the client yet");
+    assert!(upstream.is_cancelled());
+    let AbortCause::Unavailable(refusal) = abort.cause else {
+        panic!("expected a refusal, got {:?}", abort.cause);
+    };
+    assert_eq!(
+        refusal.error,
+        GuardrailUnavailable {
+            cause: DriverFailure::Error
+        }
+    );
+    assert_eq!(statuses(&guard), vec![GuardrailStatus::FailedClosed]);
 }

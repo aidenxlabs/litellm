@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT matcher, owner_org, owner_team,\n                          (extract(epoch FROM starts_at) * 1000000)::bigint AS \"starts!\",\n                          (extract(epoch FROM ends_at) * 1000000)::bigint AS \"ends!\"\n                     FROM alert_silences\n                    WHERE starts_at <= timestamptz 'epoch' + $1::bigint * interval '1 microsecond'\n                      AND ends_at > timestamptz 'epoch' + $1::bigint * interval '1 microsecond'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "matcher",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "alert_silences",
+            "name": "matcher"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_silences",
+            "name": "owner_org"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_team",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_silences",
+            "name": "owner_team"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "starts!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "ends!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "5435a287d9bc156134bb20af523481c73ede6cb4a6b1751afec8e54308db7fc1"
+}

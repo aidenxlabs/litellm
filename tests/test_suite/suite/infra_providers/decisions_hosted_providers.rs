@@ -3,8 +3,8 @@
 //! is read as, what each takes of a request, and the Databricks and Azure routing. The upstream
 //! is a recording server whose answers the tests write; the answer shape follows the reference
 //! source `litellm/llms/base_llm/decisions/transformation.py` (SystemOne form) and
-//! `litellm/llms/databricks/decisions/transformation.py`, not provider bytes. Real bytes are
-//! `live::decisions_hosted_providers`, skipped without credentials.
+//! `litellm/llms/databricks/decisions/transformation.py`, not provider bytes. Real bytes are the
+//! `live` cases below, skipped without credentials and owed in `docs/parity/live_debts.toml`.
 
 use std::sync::{Arc, OnceLock};
 
@@ -453,4 +453,208 @@ async fn azure_ai_serves_decisions_only_for_the_microsoft_decision_family() {
 fn azure_ai_ports_serve_decisions() {
     let ports = AzureAiAdapter::new(&deps()).unwrap().ports();
     assert!(ports.families.decisions.is_some());
+}
+
+/// The six providers against their real services (plan P9 live table, decisions provider
+/// credentials): one SystemOne question through the production adapter, over the production
+/// outbound client, at the base URL and model the variables name. Each answers a predicate and
+/// reports the input tokens it read. Without the variables a case is skipped and recorded in
+/// `skipped.tsv`; each is a debt in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use litellm_domain::router::Timeouts;
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    /// A real service answers within a minute; the suite's five-second bounds are for local peers.
+    fn timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            ttft: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            total_non_stream: Duration::from_secs(90),
+        }
+    }
+
+    async fn decide_for_real<P: DecisionsProvider>(
+        adapter: &P,
+        id: &str,
+        env: &BTreeMap<String, String>,
+        prefix: &str,
+        credentials: &ResolvedCredentials,
+    ) {
+        let target = Target::new(
+            id,
+            &env[&format!("{prefix}_API_BASE")],
+            &env[&format!("{prefix}_MODEL")],
+        );
+        let view = target.view();
+        let span = tracing::Span::none();
+        let mut decision = call(
+            DecisionsCall { request: request() },
+            &view,
+            credentials,
+            &span,
+        );
+        decision.timeouts = timeouts();
+        let (response, usage) = adapter.decide(decision).await.unwrap();
+        assert!(
+            matches!(response.answers[0], IrAnswer::Predicate { .. }),
+            "{id}: the noul question is answered as a predicate"
+        );
+        assert!(
+            usage.input_uncached > 0,
+            "{id}: the real service reports the tokens it read"
+        );
+    }
+
+    fn keyed(id: &str, key: &str) -> ResolvedCredentials {
+        provider(id)
+            .credentials_for(None, &SecretValue::new(key))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn openrouter_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_OPENROUTER_API_BASE",
+            "LITELLM_TEST_DECISIONS_OPENROUTER_API_KEY",
+            "LITELLM_TEST_DECISIONS_OPENROUTER_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let credentials = keyed("openrouter", &env[vars[1]]);
+        decide_for_real(
+            &provider("openrouter"),
+            "openrouter",
+            &env,
+            "LITELLM_TEST_DECISIONS_OPENROUTER",
+            &credentials,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn perplexity_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_PERPLEXITY_API_BASE",
+            "LITELLM_TEST_DECISIONS_PERPLEXITY_API_KEY",
+            "LITELLM_TEST_DECISIONS_PERPLEXITY_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let credentials = keyed("perplexity", &env[vars[1]]);
+        decide_for_real(
+            &provider("perplexity"),
+            "perplexity",
+            &env,
+            "LITELLM_TEST_DECISIONS_PERPLEXITY",
+            &credentials,
+        )
+        .await;
+    }
+
+    /// The workspace base and either `ai_decide` or a serving endpoint as the model.
+    #[tokio::test]
+    async fn databricks_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_DATABRICKS_API_BASE",
+            "LITELLM_TEST_DECISIONS_DATABRICKS_API_KEY",
+            "LITELLM_TEST_DECISIONS_DATABRICKS_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let credentials = keyed("databricks", &env[vars[1]]);
+        decide_for_real(
+            &provider("databricks"),
+            "databricks",
+            &env,
+            "LITELLM_TEST_DECISIONS_DATABRICKS",
+            &credentials,
+        )
+        .await;
+    }
+
+    /// A self-hosted server: the key is sent only when the operator set one.
+    #[tokio::test]
+    async fn hosted_vllm_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_HOSTED_VLLM_API_BASE",
+            "LITELLM_TEST_DECISIONS_HOSTED_VLLM_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let credentials = live::optional("LITELLM_TEST_DECISIONS_HOSTED_VLLM_API_KEY")
+            .unwrap()
+            .map_or(ResolvedCredentials::None, |key| keyed("hosted_vllm", &key));
+        decide_for_real(
+            &provider("hosted_vllm"),
+            "hosted_vllm",
+            &env,
+            "LITELLM_TEST_DECISIONS_HOSTED_VLLM",
+            &credentials,
+        )
+        .await;
+    }
+
+    /// A self-hosted server: the key is sent only when the operator set one.
+    #[tokio::test]
+    async fn lm_studio_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_LM_STUDIO_API_BASE",
+            "LITELLM_TEST_DECISIONS_LM_STUDIO_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let credentials = live::optional("LITELLM_TEST_DECISIONS_LM_STUDIO_API_KEY")
+            .unwrap()
+            .map_or(ResolvedCredentials::None, |key| keyed("lm_studio", &key));
+        decide_for_real(
+            &provider("lm_studio"),
+            "lm_studio",
+            &env,
+            "LITELLM_TEST_DECISIONS_LM_STUDIO",
+            &credentials,
+        )
+        .await;
+    }
+
+    /// An Azure AI Foundry resource and a `Microsoft-Decision` model.
+    #[tokio::test]
+    async fn azure_ai_answers_a_real_decision() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_DECISIONS_AZURE_AI_API_BASE",
+            "LITELLM_TEST_DECISIONS_AZURE_AI_API_KEY",
+            "LITELLM_TEST_DECISIONS_AZURE_AI_MODEL",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let adapter = AzureAiAdapter::new(&deps()).unwrap();
+        let credentials = adapter
+            .credentials_for(&SecretValue::new(env[vars[1]].clone()))
+            .unwrap();
+        decide_for_real(
+            &adapter,
+            "azure_ai",
+            &env,
+            "LITELLM_TEST_DECISIONS_AZURE_AI",
+            &credentials,
+        )
+        .await;
+    }
 }

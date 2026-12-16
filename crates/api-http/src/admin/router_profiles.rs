@@ -343,7 +343,7 @@ async fn create<Au: AdminAuthority, S: RouterProfileFlows>(
         .await?
     {
         Created::New(row) => Ok(with_etag(created(&profile_json(&row)), row.version)),
-        Created::Replay(original) => Ok(ok(&original)),
+        Created::Replay(row) => Ok(with_etag(ok(&profile_json(&row)), row.version)),
     }
 }
 

@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use litellm_app::admission::AdmissionFailure;
 use litellm_app::auth::Principal;
@@ -19,7 +20,7 @@ use litellm_app::guardrails::binder::BoundGuardrails;
 use litellm_app::inference::rag::{RagAttached, RagQueryLimits};
 use litellm_app::inference::{
     AttachedCall, AttachedDraft, AttachedFailure, AttachedItem, AttachedPlan, AttachedReject,
-    AttachedRun, AttachedRuntime, NoAttached, Phase,
+    AttachedRun, AttachedRuntime, NoAttached, Phase, ResponseBody,
 };
 use litellm_app::resources::vector_store_api::VectorStoreResources;
 use litellm_app::resources::vector_stores::{
@@ -43,7 +44,8 @@ use ulid::Ulid;
 use super::{Vs, locked, vs_world_with_plugins};
 use crate::app::inference::attached::{call, events, ops};
 use crate::app::inference::images::{RERANK_MODEL, media_group};
-use crate::app::inference::rig::{Api, STUB, closed_base};
+use crate::app::inference::rig::{Api, STUB, STUB_RESPONSES, closed_base};
+use crate::app::inference::success::expected_cost;
 use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
@@ -115,7 +117,12 @@ async fn rag_world_with(
         .await;
     v.w.rig.publish().await;
     v.w.rig
-        .publish_price_override("gpt-4o", "input_cost_per_query", json!(0.01))
+        .publish_price_override(
+            STUB_RESPONSES,
+            "gpt-4o",
+            "input_cost_per_query",
+            json!(0.01),
+        )
         .await;
     let owner = v.w.owner().await;
     let file = v.file(&owner, "a").await;
@@ -247,6 +254,88 @@ async fn search_cost_is_part_of_the_total_and_equals_the_sum_of_events_by_reques
 }
 
 #[tokio::test]
+async fn streaming_query_total_equals_the_sum_of_events_by_request_id() {
+    bounded(async {
+        let w = rag_world("rag_stream_total", Arc::new(NoAttached)).await;
+        let rig = &w.v.w.rig;
+        let (request, outcome) = call(rig, query(&w.store.id, json!({"stream": true}))).await;
+        let response = outcome.unwrap();
+        assert_eq!(
+            response.headers.response_cost, None,
+            "the cost of a stream is not known at its start"
+        );
+        let ResponseBody::Stream(mut body) = response.body else {
+            panic!("a stream was expected");
+        };
+        let mut frames = Vec::new();
+        while let Some(frame) = tokio::time::timeout(Duration::from_secs(20), body.next())
+            .await
+            .expect("the stream stalled")
+        {
+            frames.push(String::from_utf8_lossy(&frame).into_owned());
+        }
+        assert_eq!(
+            frames.last().map(String::as_str),
+            Some("data: [DONE]\n\n"),
+            "the stream ran to its end"
+        );
+        let mut recorded = events(rig, request).await;
+        for _ in 0..250 {
+            if recorded.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            recorded = events(rig, request).await;
+        }
+        assert_eq!(
+            recorded.len(),
+            2,
+            "one event for the completion, one for the search, under one request id"
+        );
+        let completion = recorded
+            .iter()
+            .find(|row| row.1 == "primary")
+            .map(|row| row.6)
+            .expect("the completion has its event");
+        let search = recorded
+            .iter()
+            .find(|row| row.2.as_deref() == Some("rag_vector_search"))
+            .map(|row| row.6)
+            .expect("the search has its event");
+        assert_eq!(
+            completion,
+            expected_cost(rig).amount(),
+            "the completion's event holds the completion alone, the search is not merged into it"
+        );
+        assert!(search > Decimal::ZERO, "the search is priced");
+        let operations = sqlx::query!(
+            "SELECT state, settled_amount FROM billing_operations WHERE request_id = $1",
+            to_uuid(request.ulid())
+        )
+        .fetch_all(rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(operations.len(), 2, "the completion and the search");
+        assert!(
+            operations.iter().all(|op| op.state == "settled"),
+            "both operations of the stream are settled"
+        );
+        let total: Decimal = operations
+            .iter()
+            .map(|op| op.settled_amount.unwrap_or(Decimal::ZERO))
+            .sum();
+        let sum: Decimal = recorded.iter().map(|row| row.6).sum();
+        assert_eq!(
+            total, sum,
+            "the total the streamed request settled for is the sum of its events"
+        );
+        assert_eq!(sum, completion + search);
+        w.v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn hard_budget_denial_blocks_the_whole_query_before_any_search() {
     bounded(async {
         let mut w = rag_world("rag_budget", Arc::new(NoAttached)).await;
@@ -319,6 +408,7 @@ pub(super) fn call_of<'a>(
         price: rig.stack.price,
         priced_at: jiff::Timestamp::now(),
         max_output: 16,
+        choices: 1,
         carried: &[],
     }
 }
@@ -532,6 +622,108 @@ async fn rerank_failure_degrades_to_the_unranked_top_n_and_the_query_still_answe
             3,
             "the rerank is still settled"
         );
+        w.v.close().await;
+    })
+    .await;
+}
+
+/// A failure of the upstream after the gateway sent its request, with `status`.
+pub(super) fn sent_failure(status: Option<u16>) -> litellm_ports::provider::UpstreamError {
+    litellm_ports::provider::UpstreamError {
+        class: litellm_domain::router::UpstreamErrorClass::Server,
+        status,
+        provider_code: None,
+        retry_after: None,
+        sent: true,
+    }
+}
+
+/// The operation of `request` in the attached `role`.
+pub(super) async fn attached_row(
+    rig: &crate::app::inference::rig::Rig,
+    request: litellm_domain::ids::RequestId,
+    role: &str,
+) -> crate::app::inference::attached::OpRow {
+    ops(rig, request)
+        .await
+        .into_iter()
+        .find(|row| row.2.as_deref() == Some(role))
+        .expect("the attached operation was admitted")
+}
+
+/// User ruling 254: a store whose upstream failed with a 5xx before any answer ends the query
+/// with the error, and the search settles on the queries it was admitted for, never uncertain; a
+/// store answer the gateway could not read (no status) still leaves the search uncertain.
+#[tokio::test]
+async fn a_search_whose_store_failed_before_answering_settles_on_its_admitted_estimate() {
+    bounded(async {
+        let w = rag_world("rag_search_unanswered", Arc::new(NoAttached)).await;
+        let rig = &w.v.w.rig;
+        *locked(&w.v.stub.fail_search) = Some(sent_failure(Some(503)));
+        let (request, outcome) = call(rig, query(&w.store.id, json!({}))).await;
+        assert!(
+            matches!(outcome, Err(AppError::Upstream(_))),
+            "{:?}",
+            outcome.err()
+        );
+        let search = attached_row(rig, request, "rag_vector_search").await;
+        assert_eq!(search.4, "settled", "{:?}", search.5);
+        assert_eq!(search.5.as_deref(), Some("partial_evidence"));
+        assert_eq!(
+            search.12.as_ref().unwrap()["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert!(
+            search.10.is_some_and(|amount| amount > Decimal::ZERO),
+            "the admitted query is billed: {:?}",
+            search.10
+        );
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
+
+        *locked(&w.v.stub.fail_search) = Some(sent_failure(None));
+        let (request, outcome) = call(rig, query(&w.store.id, json!({}))).await;
+        assert!(outcome.is_err());
+        let search = attached_row(rig, request, "rag_vector_search").await;
+        assert_eq!(search.4, "uncertain", "{:?}", search.5);
+        w.v.close().await;
+    })
+    .await;
+}
+
+/// User ruling 254: a rerank whose upstream failed with a 5xx before any answer still leaves the
+/// unranked top n, and settles on the estimate of what it sent, never uncertain; a rerank that
+/// answered (ranking nothing) settles on its answer as before.
+#[tokio::test]
+async fn a_rerank_whose_upstream_failed_before_answering_settles_on_what_it_sent() {
+    bounded(async {
+        let w = reranking_world("rag_rerank_unanswered").await;
+        let rig = &w.v.w.rig;
+        *locked(&rig.stub_media.rerank_failure) = Some(sent_failure(Some(500)));
+        let (request, outcome) = call(rig, query(&w.store.id, rerank_ask(2))).await;
+        outcome.unwrap();
+        let context = upstream_messages(rig)[0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(context.contains("fact one") && context.contains("fact two"));
+        assert!(!context.contains("fact three"), "{context}");
+        let rerank = attached_row(rig, request, "rag_rerank").await;
+        assert_eq!(rerank.4, "settled", "{:?}", rerank.5);
+        assert_eq!(rerank.5.as_deref(), Some("partial_evidence"));
+        assert_eq!(
+            rerank.12.as_ref().unwrap()["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
+
+        *locked(&rig.stub_media.rerank_failure) = None;
+        *locked(&rig.stub_media.rerank_response) = Some(json!({"results": []}));
+        let (request, outcome) = call(rig, query(&w.store.id, rerank_ask(2))).await;
+        outcome.unwrap();
+        let rerank = attached_row(rig, request, "rag_rerank").await;
+        assert_eq!(rerank.4, "settled", "{:?}", rerank.5);
+        assert_ne!(rerank.5.as_deref(), Some("partial_evidence"));
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
         w.v.close().await;
     })
     .await;
@@ -1106,3 +1298,5 @@ async fn the_concurrency_permit_of_a_rag_query_is_released_on_success_cancel_and
     })
     .await;
 }
+
+mod query_edges;

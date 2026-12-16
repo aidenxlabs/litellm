@@ -80,6 +80,11 @@ pub struct CachePolicy {
     /// Place the default breakpoints (the system prompt and the last message) when no points are
     /// configured and the request carries no breakpoint of its own.
     pub auto_cache_control: bool,
+    /// Move the instruction messages (`system`, `developer`) before every other message of a chat
+    /// request that goes to an `openai` or `azure` deployment, each kind keeping its order, so an
+    /// instruction sent mid-conversation does not break the provider's cached prefix (old
+    /// `litellm_settings.openai_system_messages_first`, ruling 186).
+    pub system_messages_first: bool,
 }
 
 impl Default for CachePolicy {
@@ -90,6 +95,7 @@ impl Default for CachePolicy {
             semantic: None,
             cache_control_injection_points: Vec::new(),
             auto_cache_control: false,
+            system_messages_first: false,
         }
     }
 }
@@ -335,6 +341,31 @@ fn message_marks(message: &Value) -> usize {
 
 fn request_marks(messages: &[Value], system: Option<&Value>) -> usize {
     messages.iter().map(message_marks).sum::<usize>() + blocks_with_breakpoint(system)
+}
+
+/// The roles [`CachePolicy::system_messages_first`] moves to the front.
+const INSTRUCTION_ROLES: [&str; 2] = ["system", "developer"];
+
+fn is_instruction(message: &Value) -> bool {
+    message
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| INSTRUCTION_ROLES.contains(&role))
+}
+
+/// Moves the instruction messages before every other message, the instructions and the others
+/// each keeping their relative order; whether any message moved.
+pub fn instruction_messages_first(messages: &mut [Value]) -> bool {
+    let Some(first_other) = messages.iter().position(|message| !is_instruction(message)) else {
+        return false;
+    };
+    let late = messages
+        .get(first_other..)
+        .is_some_and(|rest| rest.iter().any(is_instruction));
+    if late {
+        messages.sort_by_key(|message| !is_instruction(message));
+    }
+    late
 }
 
 /// The request a group's breakpoints are placed on.

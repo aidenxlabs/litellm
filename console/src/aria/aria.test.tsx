@@ -122,8 +122,8 @@ function wire(licensed: boolean): void {
 }
 
 async function openAssistant(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByRole('navigation');
-  fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
+  // A click, not Ctrl+J: the key listener is a passive effect that may run after the button shows.
+  await user.click(await screen.findByRole('button', { name: 'Open the assistant' }));
   await screen.findByRole('complementary', { name: 'Assistant' });
   await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue('model-a'));
   return user;
@@ -298,7 +298,7 @@ describe('aria', () => {
     expect(screen.getByRole('complementary', { name: 'Assistant' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'j', metaKey: true });
     expect(screen.queryByRole('complementary', { name: 'Assistant' })).toBeNull();
-    fireEvent.keyDown(window, { key: 'j', metaKey: true });
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
     await user.click(await screen.findByRole('button', { name: 'Turn the assistant off for me' }));
     const keys = Object.keys(window.localStorage).filter((key) => key.includes('aria.disabled.'));
     expect(keys).toHaveLength(1);

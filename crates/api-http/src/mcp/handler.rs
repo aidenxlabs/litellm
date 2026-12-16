@@ -5,7 +5,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use litellm_app::mcp::call::{CallSource, McpCallError, RequestMeta, ToolCallRequest, ToolResume};
+use litellm_app::mcp::call::{
+    CallSource, McpCallError, Reauthorize, RequestMeta, ToolCallRequest, ToolResume,
+};
 use litellm_app::mcp::catalog::CatalogError;
 use litellm_app::mcp::features::{
     ListenCtx, PeerLease, PeerRegistry, SessionCtx, SessionFeatureError, SessionFlows,
@@ -254,7 +256,7 @@ fn session_error(error: &SessionFeatureError) -> ErrorData {
             error_with(-32000, "the session holds as many subscriptions as it may")
         }
         SessionFeatureError::Subscribe(SubscribeError::Refused(failure)) => {
-            call_error(&McpCallError::Admission(failure.clone()))
+            call_error(&McpCallError::Admission(failure.clone()), None)
         }
         SessionFeatureError::Logging(_) => invalid_params("the log level is not valid"),
         SessionFeatureError::Subscribe(SubscribeError::Unavailable)
@@ -262,9 +264,27 @@ fn session_error(error: &SessionFeatureError) -> ErrorData {
     }
 }
 
-fn call_error(error: &McpCallError) -> ErrorData {
+/// The JSON-RPC error of a failed call. A 401 `authorization_required` names in `data` where the
+/// caller authorizes: `authorization_url` for a grant of the user's own, `www_authenticate` (the
+/// route's protected resource metadata challenge, `challenge`) for a token the client brings
+/// (design §8.10.19, ruling 226). Nothing else of the inside is named.
+fn call_error(error: &McpCallError, challenge: Option<&http::HeaderValue>) -> ErrorData {
     let mapping = error.mapping();
-    self::error(mapping.rpc_code, mapping.kind)
+    let code = i32::try_from(mapping.rpc_code).unwrap_or(ErrorCode::INTERNAL_ERROR.0);
+    let data = match error {
+        McpCallError::Unauthorized {
+            reauthorize: Reauthorize::At(url),
+            ..
+        } => Some(json!({ "authorization_url": url.to_string() })),
+        McpCallError::Unauthorized {
+            reauthorize: Reauthorize::Challenge,
+            ..
+        } => challenge
+            .and_then(|value| value.to_str().ok())
+            .map(|value| json!({ "www_authenticate": value })),
+        _ => None,
+    };
+    ErrorData::new(ErrorCode(code), mapping.kind, data)
 }
 
 fn from_value<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ErrorData> {
@@ -430,7 +450,7 @@ impl<F: McpFlows> ServerHandler for GatewayHandler<F> {
                 let result: CallToolResult = from_value(result)?;
                 Ok(result.into())
             }
-            ToolReply::Failed(failure) => Err(call_error(&failure)),
+            ToolReply::Failed(failure) => Err(call_error(&failure, Some(&caller.challenge))),
             ToolReply::InvalidArguments => {
                 Err(invalid_params("the arguments do not match the schema"))
             }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE spend_events SET price_missing = true, cost_breakdown = $2\n          WHERE operation_id = ANY($1) AND kind = 'usage' AND NOT price_missing AND cost = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1fcc97045a8811d54d615ffac1b35d81acb0b6d18d6a5e9d5f8afbebd7edd740"
+}

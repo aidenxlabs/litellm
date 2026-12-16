@@ -19,7 +19,7 @@ use super::{Cited, assert_cited};
 use crate::server::p3_wiring::{Gateway, Upstream, post_request, send};
 use crate::server::p6_wiring::{ADMIN_EMAIL, MASTER, http};
 use crate::server::p9_wiring::raw;
-use crate::server::set;
+use crate::server::{case_secret_ref, set};
 
 const LABELS: [&str; 5] = [
     "upstream_credential",
@@ -129,8 +129,8 @@ async fn wait_for_request_log(pool: &sqlx::PgPool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn no_canary_appears_in_any_sink_after_the_full_p9_flow() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let canaries = CanarySet::new(&LABELS);
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_seeded_configured(
@@ -138,7 +138,11 @@ async fn no_canary_appears_in_any_sink_after_the_full_p9_flow() {
         &seed(&upstream.base, canaries.value("upstream_credential")),
         None,
         |_, config| {
-            set(config, "auth.master_key", MASTER.into());
+            set(
+                config,
+                "auth.master_key",
+                case_secret_ref("p9_canary_flow", "master_key", MASTER).into(),
+            );
             set(config, "auth.break_glass", true.into());
         },
     )
@@ -253,7 +257,7 @@ async fn no_canary_appears_in_any_sink_after_the_full_p9_flow() {
 
     // the sinks
     wait_for_request_log(gateway.pool()).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await; // scenario sleep: lets the child gateway's asynchronous sinks flush before the absence sweep over output, metrics and rows
     let metrics = gateway
         .server()
         .get_metrics("/metrics", &[])

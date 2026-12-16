@@ -1,0 +1,92 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.alert_type, d.dedup_key, d.channel_id, d.template, d.result,\n                          (extract(epoch FROM d.attempted_at) * 1000000)::bigint AS \"at!\",\n                          COALESCE(s.count, 0) AS \"count!\"\n                     FROM alert_deliveries d\n                     LEFT JOIN alert_channels c ON c.id = d.channel_id\n                     LEFT JOIN alert_state s\n                       ON s.alert_type = d.alert_type AND s.dedup_key = d.dedup_key\n                    WHERE $1 OR c.owner_org = ANY($2)\n                    ORDER BY d.attempted_at DESC, d.id\n                    LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alert_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_deliveries",
+            "name": "alert_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "dedup_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_deliveries",
+            "name": "dedup_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_deliveries",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "template",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_deliveries",
+            "name": "template"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "result",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_deliveries",
+            "name": "result"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "0b2e87cc770b1713d05c5fef087ba3390be4714087d5c0322e0dea948cdd3da1"
+}

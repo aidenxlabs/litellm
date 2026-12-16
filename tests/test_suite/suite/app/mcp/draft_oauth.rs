@@ -200,7 +200,7 @@ pub(crate) struct UpstreamState {
     minted: AtomicU32,
     states: AtomicU32,
     with_secret: Mutex<bool>,
-    register_fault: Mutex<Option<RelayFault>>,
+    pub(crate) register_fault: Mutex<Option<RelayFault>>,
     redeem_fault: Mutex<Option<RelayFault>>,
     register_delay: Mutex<Duration>,
 }
@@ -571,6 +571,7 @@ async fn a_registered_client_is_attached_to_the_draft_and_its_secret_never_shown
                 token_endpoint_auth_method: Some("client_secret_basic".to_owned()),
                 application_type: Some("web".to_owned()),
             },
+            None,
         )
         .await
         .unwrap();
@@ -632,6 +633,7 @@ async fn a_registration_the_authorization_server_refuses_attaches_nothing() {
             &id,
             &definition(None),
             ClientRequest::default(),
+            None,
         )
         .await;
     assert_eq!(
@@ -655,6 +657,7 @@ async fn a_registration_the_authorization_server_refuses_attaches_nothing() {
                     token_endpoint_auth_method: method.map(str::to_owned),
                     application_type: application_type.map(str::to_owned),
                 },
+                None,
             )
             .await;
         assert!(
@@ -677,7 +680,7 @@ async fn another_user_cannot_use_a_drafts_relay() {
     let intruder = actor_of(w.other);
     assert_eq!(
         w.service
-            .register(&intruder, &id, &def, ClientRequest::default())
+            .register(&intruder, &id, &def, ClientRequest::default(), None)
             .await
             .unwrap_err(),
         DraftOAuthError::NotFound
@@ -1032,7 +1035,7 @@ async fn a_saved_servers_client_is_registered_and_stored_like_a_promoted_drafts(
     let server = w.drafts.save_server(w.creator, Some(w.org));
     let view = w
         .service
-        .register_saved(&actor_of(w.creator), server, ClientRequest::default())
+        .register_saved(&actor_of(w.creator), server, ClientRequest::default(), None)
         .await
         .unwrap();
     assert!(view.has_secret);
@@ -1059,7 +1062,7 @@ async fn nothing_is_registered_upstream_for_a_server_the_caller_cannot_write_or_
     let server = w.drafts.save_server(w.creator, None);
     let refused = w
         .service
-        .register_saved(&actor_of(w.other), server, ClientRequest::default())
+        .register_saved(&actor_of(w.other), server, ClientRequest::default(), None)
         .await;
     assert_eq!(refused.unwrap_err(), DraftOAuthError::Forbidden);
     let missing = w
@@ -1068,18 +1071,19 @@ async fn nothing_is_registered_upstream_for_a_server_the_caller_cannot_write_or_
             &actor_of(w.creator),
             McpServerId::new(Ulid::new()),
             ClientRequest::default(),
+            None,
         )
         .await;
     assert_eq!(missing.unwrap_err(), DraftOAuthError::NotFound);
     assert!(w.upstream.0.registrations.lock().unwrap().is_empty());
 
     w.service
-        .register_saved(&actor_of(w.creator), server, ClientRequest::default())
+        .register_saved(&actor_of(w.creator), server, ClientRequest::default(), None)
         .await
         .unwrap();
     let again = w
         .service
-        .register_saved(&actor_of(w.creator), server, ClientRequest::default())
+        .register_saved(&actor_of(w.creator), server, ClientRequest::default(), None)
         .await;
     assert_eq!(again.unwrap_err(), DraftOAuthError::AlreadyRegistered);
     assert_eq!(
@@ -1098,7 +1102,7 @@ async fn each_relay_step_that_succeeds_writes_one_audit_row_and_a_refused_one_wr
     let intruder = actor_of(w.other);
     assert!(
         w.service
-            .register(&intruder, &id, &def, ClientRequest::default())
+            .register(&intruder, &id, &def, ClientRequest::default(), None)
             .await
             .is_err()
     );
@@ -1112,7 +1116,7 @@ async fn each_relay_step_that_succeeds_writes_one_audit_row_and_a_refused_one_wr
 
     let creator = actor_of(w.creator);
     w.service
-        .register(&creator, &id, &def, ClientRequest::default())
+        .register(&creator, &id, &def, ClientRequest::default(), None)
         .await
         .unwrap();
     w.service
@@ -1199,7 +1203,7 @@ async fn without_a_served_console_a_draft_authorization_or_registration_is_refus
     }
     assert_eq!(
         w.service
-            .register(&actor, &id, &def, ClientRequest::default())
+            .register(&actor, &id, &def, ClientRequest::default(), None)
             .await
             .unwrap_err(),
         DraftOAuthError::NoConsoleCallback
@@ -1212,7 +1216,7 @@ async fn without_a_served_console_a_draft_authorization_or_registration_is_refus
     // callback.
     let server = w.drafts.save_server(w.creator, Some(w.org));
     w.service
-        .register_saved(&actor, server, ClientRequest::default())
+        .register_saved(&actor, server, ClientRequest::default(), None)
         .await
         .unwrap();
     assert_eq!(

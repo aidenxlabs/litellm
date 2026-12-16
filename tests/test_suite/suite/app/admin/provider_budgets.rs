@@ -14,6 +14,7 @@ use litellm_ports::budget_window::{
     NewProviderBudget, ProviderBudgetRepo, ProviderBudgetRepoError, ProviderBudgetSettings,
     StoredProviderBudget,
 };
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::tenancy::{Actor, AuditEntry};
 use rust_decimal::Decimal;
 use ulid::Ulid;
@@ -26,7 +27,8 @@ impl ProviderBudgetRepo for MemRepo {
         &self,
         _: &AuditEntry,
         new: &NewProviderBudget,
-    ) -> Result<StoredProviderBudget, ProviderBudgetRepoError> {
+        _: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredProviderBudget>, ProviderBudgetRepoError> {
         let mut rows = self.0.lock().unwrap();
         if rows
             .iter()
@@ -45,7 +47,7 @@ impl ProviderBudgetRepo for MemRepo {
             version: 1,
         };
         rows.push(stored.clone());
-        Ok(stored)
+        Ok(Guarded::New(stored))
     }
 
     async fn get(
@@ -154,11 +156,12 @@ async fn provider_budget_admin_requires_platform_admin_for_global_scope() {
     let org = OrgId::new(Ulid::new());
     // An organization administrator cannot create, change or delete the platform budget.
     assert_eq!(
-        svc.create(&org_admin(org), request(None, "openai")).await,
+        svc.create(&org_admin(org), request(None, "openai"), None)
+            .await,
         Err(ProviderBudgetError::Forbidden)
     );
     let global = svc
-        .create(&platform_admin(), request(None, "openai"))
+        .create(&platform_admin(), request(None, "openai"), None)
         .await
         .unwrap();
     let update = || ProviderBudgetUpdate {
@@ -196,18 +199,18 @@ async fn org_admin_manages_only_own_org_budgets_and_sees_nothing_else() {
     let svc = service();
     let (mine, other) = (OrgId::new(Ulid::new()), OrgId::new(Ulid::new()));
     let own = svc
-        .create(&org_admin(mine), request(Some(mine), "openai"))
+        .create(&org_admin(mine), request(Some(mine), "openai"), None)
         .await
         .unwrap();
     assert_eq!(
-        svc.create(&org_admin(mine), request(Some(other), "openai"))
+        svc.create(&org_admin(mine), request(Some(other), "openai"), None)
             .await,
         Err(ProviderBudgetError::Forbidden)
     );
-    svc.create(&platform_admin(), request(Some(other), "openai"))
+    svc.create(&platform_admin(), request(Some(other), "openai"), None)
         .await
         .unwrap();
-    svc.create(&platform_admin(), request(None, "anthropic"))
+    svc.create(&platform_admin(), request(None, "anthropic"), None)
         .await
         .unwrap();
 
@@ -222,7 +225,7 @@ async fn org_admin_manages_only_own_org_budgets_and_sees_nothing_else() {
         RoleScope::Team(litellm_domain::ids::TeamId::new(Ulid::new())),
     );
     assert_eq!(
-        svc.create(&member, request(Some(mine), "x")).await,
+        svc.create(&member, request(Some(mine), "x"), None).await,
         Err(ProviderBudgetError::Forbidden)
     );
     assert!(svc.list(&member).await.unwrap().is_empty());
@@ -234,7 +237,7 @@ async fn invalid_scope_provider_limit_and_period_are_refused() {
     let root = platform_admin();
     let bad_provider = request(None, "has space");
     assert_eq!(
-        svc.create(&root, bad_provider).await,
+        svc.create(&root, bad_provider, None).await,
         Err(ProviderBudgetError::InvalidProvider)
     );
     let zero = CreateProviderBudget {
@@ -242,7 +245,7 @@ async fn invalid_scope_provider_limit_and_period_are_refused() {
         ..request(None, "openai")
     };
     assert_eq!(
-        svc.create(&root, zero).await,
+        svc.create(&root, zero, None).await,
         Err(ProviderBudgetError::InvalidLimit)
     );
     let bad_period = CreateProviderBudget {
@@ -250,12 +253,14 @@ async fn invalid_scope_provider_limit_and_period_are_refused() {
         ..request(None, "openai")
     };
     assert_eq!(
-        svc.create(&root, bad_period).await,
+        svc.create(&root, bad_period, None).await,
         Err(ProviderBudgetError::InvalidPeriod)
     );
-    svc.create(&root, request(None, "openai")).await.unwrap();
+    svc.create(&root, request(None, "openai"), None)
+        .await
+        .unwrap();
     assert_eq!(
-        svc.create(&root, request(None, "openai")).await,
+        svc.create(&root, request(None, "openai"), None).await,
         Err(ProviderBudgetError::Duplicate)
     );
 }

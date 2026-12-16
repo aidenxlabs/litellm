@@ -38,6 +38,7 @@ use super::{
     Ledger, Table, bounded, counted, dec, gpt4o_cost, llm_detail, money, monthly, settlement,
     statement_counts,
 };
+use crate::support::wait_for_lock_waiters;
 
 /// Admits a one-operation batch of a new request and returns its operation.
 async fn admit_one(l: &Ledger, budgets: Vec<BudgetScope>, bound: &str) -> AdmittedOp {
@@ -47,7 +48,7 @@ async fn admit_one(l: &Ledger, budgets: Vec<BudgetScope>, bound: &str) -> Admitt
 
 async fn dispatch(l: &Ledger, op: OperationId) -> Lease {
     l.repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease
@@ -354,7 +355,7 @@ async fn settle_not_invoked_for_attached() {
         let ids = [admitted.ops[0].id, admitted.ops[1].id];
         let lease = l
             .repo
-            .dispatch(&ids, InstanceId::new(Ulid::new()))
+            .dispatch(&ids, InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -455,6 +456,7 @@ async fn uncertain_keeps_reservation_and_counts_backlog() {
                 llm_detail(&l, deployment, usage),
                 cost,
                 serde_json::json!({"upstream_request_id": "req-1"}),
+                None,
             )
             .await
             .unwrap();
@@ -503,7 +505,7 @@ async fn resolve_writes_resolution_and_releases() {
             uncertain_op(&l, team_budget(&l, "1.00"), "0.50", deployment).await;
         let lease = l
             .repo
-            .take_over(op, InstanceId::new(Ulid::new()))
+            .take_over(op, InstanceId::new(Ulid::new()), &l.worker_facts(op).await)
             .await
             .unwrap();
         assert_eq!(lease.generation, dispatch_lease.generation + 1);
@@ -518,6 +520,9 @@ async fn resolve_writes_resolution_and_releases() {
                 current: lease.generation
             }
         );
+        // The refused write of the taken-over generation is stamped after the rollback (ruling 211,
+        // design §8.7 D8: `settle::record_stale_write`).
+        assert!(l.stale_write_at(op).await.is_some());
         assert!(matches!(
             l.repo
                 .resolve(op, lease, money("-0.01"), evidence.clone(), actor)
@@ -583,7 +588,11 @@ async fn resolve_writes_resolution_and_releases() {
         let (other, _) = uncertain_op(&l, team_budget(&l, "1.00"), "0.30", deployment).await;
         let lease = l
             .repo
-            .take_over(other, InstanceId::new(Ulid::new()))
+            .take_over(
+                other,
+                InstanceId::new(Ulid::new()),
+                &l.worker_facts(other).await,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -614,11 +623,11 @@ async fn resolve_writes_resolution_and_releases() {
         );
         assert_eq!(backlog(&l, deployment).await, Some(0));
         assert_eq!(l.count(Table::SpendEvents).await, 1);
-        // Stale and negative attempts stop after S1; then the settled and the not-executed
-        // resolutions.
+        // Stale and negative attempts stop after S1, the stale one then stamps its operations
+        // (`record_stale_write`, ruling 211); then the settled and the not-executed resolutions.
         assert_eq!(
             statement_counts(&cap, "billing.resolve_txn"),
-            vec![counted(2, 0), counted(2, 0), counted(5, 2), counted(4, 1)]
+            vec![counted(3, 0), counted(2, 0), counted(5, 2), counted(4, 1)]
         );
         assert_eq!(
             statement_counts(&cap, "billing.take_over_txn"),
@@ -823,8 +832,9 @@ async fn lowering_hard_limit_blocks_new_admissions_but_keeps_reservations() {
         assert_eq!(updated, 1);
         let admissions =
             join_all((0..16).map(|_| l.repo.admit(l.batch(team_budget(&l, "1.00"), "0.01"))));
+        // Commits once an admission is queued on the account row the lowered limit locks.
         let commit = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            wait_for_lock_waiters(&l.pool, 1).await;
             tx.commit().await.unwrap();
         };
         let (results, ()) = tokio::join!(admissions, commit);
@@ -1055,6 +1065,14 @@ async fn contract_overage_is_recorded_alerted_and_pauses_deployment() {
             rows[0].metadata["meters"],
             serde_json::to_value(vec![output]).unwrap()
         );
+        // The row is the `contract_overage` alert of a billable operation that paused (ruling 261).
+        assert_eq!(rows[0].metadata["alert_type"], "contract_overage");
+        assert_eq!(
+            rows[0].metadata["dedup_key"],
+            format!("contract_overage:{deployment}")
+        );
+        assert_eq!(rows[0].metadata["charge_policy"], "billable");
+        assert_eq!(rows[0].metadata["paused"], true);
         let paused = sqlx::query_scalar!(
             "SELECT operation_id FROM deployment_contract_pauses WHERE deployment_id = $1",
             to_uuid(deployment.ulid())
@@ -1079,7 +1097,7 @@ async fn contract_overage_is_recorded_alerted_and_pauses_deployment() {
         );
 
         l.repo
-            .clear_contract_pause(deployment, UserId::new(l.tenant.user))
+            .clear_contract_pause(deployment, UserId::new(l.tenant.user), None)
             .await
             .unwrap();
         assert!(l.repo.contract_pauses().await.unwrap().is_empty());
@@ -1098,6 +1116,104 @@ async fn contract_overage_is_recorded_alerted_and_pauses_deployment() {
         .await
         .unwrap();
         assert_eq!(audit_events, 1);
+        l.close().await;
+    })
+    .await;
+}
+
+/// User ruling 261 (2026-12-12): a `MeteredOnly` operation (a subscription-covered deployment, a
+/// guardrail outside spend) that settles beyond its contract bound is charged as reported, keeps
+/// the overage evidence and raises the `contract_overage` alert, but pauses no hard-budget
+/// admission of its deployment: it reaches no budget account. The billable counterpart is
+/// `contract_overage_is_recorded_alerted_and_pauses_deployment`.
+#[tokio::test]
+async fn metered_only_contract_overage_is_recorded_and_alerted_without_pausing_the_deployment() {
+    bounded(async {
+        let cap = SpanCapture::install();
+        let l = Ledger::open("billing_metered_only_overage", 2).await;
+        let deployment = l.deployment().await;
+        let output = Meter::Output(OutputUnit::Token(TokenKind::Text));
+        let bound_usage = Usage {
+            input_uncached: 1000,
+            output_text: 256,
+            ..Usage::default()
+        };
+        let bound = UpperBound {
+            amount: gpt4o_cost(&l, &bound_usage, Timestamp::now()).total,
+            units: BTreeMap::from([
+                (Meter::TEXT_INPUT, Quantity::from_u64(1000)),
+                (output.clone(), Quantity::from_u64(256)),
+            ]),
+            price_version: l.price,
+        };
+        let mut batch = l.batch(team_budget(&l, "10.00"), "0");
+        batch.ops[0].deployment = Some(deployment);
+        batch.ops[0].bound = bound.clone();
+        batch.ops[0].charge = ChargePolicy::MeteredOnly;
+        let op = l.repo.admit(batch).await.unwrap().ops[0].id;
+        let lease = dispatch(&l, op).await;
+        let usage = Usage {
+            input_uncached: 1000,
+            output_text: 400,
+            ..Usage::default()
+        };
+        let mut item = settlement(&l, op, Money::ZERO, SettlementBasis::Authoritative);
+        item.cost = gpt4o_cost(&l, &usage, Timestamp::now());
+        item.usage_detail = llm_detail(&l, deployment, usage);
+        let actual = item.cost.total;
+        assert!(actual > bound.amount);
+        settle_one(&l, Some(lease), item).await;
+        // BEGIN + S1 + S3 + S4: no account is locked and S4 stays one statement.
+        assert_eq!(
+            statement_counts(&cap, "billing.settle_txn"),
+            vec![counted(4, 0)]
+        );
+        let cost = sqlx::query_scalar!(
+            "SELECT cost FROM spend_events WHERE operation_id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cost,
+            actual.amount(),
+            "charged as reported, not cut to the bound"
+        );
+        let rows = sqlx::query!(
+            "SELECT dedup_key, metadata FROM event_outbox WHERE kind = 'contract_overage'"
+        )
+        .fetch_all(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1, "the overage evidence is recorded");
+        assert_eq!(
+            rows[0].dedup_key,
+            Some(format!("contract_overage:{deployment}:{op}"))
+        );
+        let metadata = &rows[0].metadata;
+        assert_eq!(metadata["alert_type"], "contract_overage");
+        assert_eq!(
+            metadata["dedup_key"],
+            format!("contract_overage:{deployment}")
+        );
+        assert_eq!(metadata["charge_policy"], "metered_only");
+        assert_eq!(metadata["paused"], false);
+        assert_eq!(metadata["operation_id"], op.to_string());
+        assert_eq!(metadata["deployment_id"], deployment.to_string());
+        assert_eq!(
+            metadata["meters"],
+            serde_json::to_value(vec![output]).unwrap()
+        );
+        let paused = sqlx::query_scalar!(
+            "SELECT operation_id FROM deployment_contract_pauses WHERE deployment_id = $1",
+            to_uuid(deployment.ulid())
+        )
+        .fetch_all(&l.pool)
+        .await
+        .unwrap();
+        assert!(paused.is_empty(), "a metered-only overage pauses nothing");
+        assert!(l.repo.contract_pauses().await.unwrap().is_empty());
         l.close().await;
     })
     .await;
@@ -1172,6 +1288,7 @@ async fn evidence_needs_an_uncertain_operation_and_estimates_need_estimated_usag
                     item.usage_detail.clone(),
                     item.cost.clone(),
                     serde_json::json!({}),
+                    None,
                 )
                 .await
                 .unwrap_err(),
@@ -1212,7 +1329,11 @@ async fn evidence_needs_an_uncertain_operation_and_estimates_need_estimated_usag
         let unknown = OperationId::new(Ulid::new());
         assert_eq!(
             l.repo
-                .take_over(unknown, InstanceId::new(Ulid::new()))
+                .take_over(
+                    unknown,
+                    InstanceId::new(Ulid::new()),
+                    &l.worker_facts(unknown).await,
+                )
                 .await
                 .unwrap_err(),
             BillingError::NotFound(unknown)
@@ -1221,7 +1342,11 @@ async fn evidence_needs_an_uncertain_operation_and_estimates_need_estimated_usag
         let reserved = admit_one(&l, team_budget(&l, "1.00"), "0.10").await;
         assert_eq!(
             l.repo
-                .take_over(reserved.id, InstanceId::new(Ulid::new()))
+                .take_over(
+                    reserved.id,
+                    InstanceId::new(Ulid::new()),
+                    &l.worker_facts(reserved.id).await,
+                )
                 .await
                 .unwrap_err(),
             BillingError::InvalidTransition {
@@ -1232,7 +1357,11 @@ async fn evidence_needs_an_uncertain_operation_and_estimates_need_estimated_usag
         // A dispatched call stays with its gateway: the refusal bumps no generation.
         assert_eq!(
             l.repo
-                .take_over(op.id, InstanceId::new(Ulid::new()))
+                .take_over(
+                    op.id,
+                    InstanceId::new(Ulid::new()),
+                    &l.worker_facts(op.id).await,
+                )
                 .await
                 .unwrap_err(),
             BillingError::InvalidTransition {
@@ -1329,8 +1458,9 @@ async fn racing_accrual_of_one_key_is_a_retryable_conflict() {
         .execute(&mut *rival)
         .await
         .unwrap();
+        // Commits once the accrual is queued behind the rival's uncommitted operation.
         let commit = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            wait_for_lock_waiters(&l.pool, 1).await;
             rival.commit().await.unwrap();
         };
         let (result, ()) = tokio::join!(l.repo.accrue(accrual), commit);
@@ -1393,7 +1523,7 @@ async fn a_settlement_waits_for_a_hot_account_lock_past_the_admission_timeout() 
             .await
             .unwrap();
         let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            tokio::time::sleep(Duration::from_millis(1_200)).await; // scenario sleep: holds the account lock past the 400 ms admission timeout
             holder.commit().await.unwrap();
         });
         let item = settlement(&l, op.id, money("0.40"), SettlementBasis::Authoritative);
@@ -1452,12 +1582,15 @@ async fn contract_overage_pauses_hard_budget_admission_and_flags_the_attestation
         let attestations = PgSpecAttestationRepo::new(&l.pools);
         let hash = [9u8; 32];
         attestations
-            .attest(NewAttestation {
-                spec_id: "acme_ai".to_owned(),
-                spec_hash: hash,
-                attested_by: UserId::new(l.tenant.user),
-                contract_evidence: serde_json::json!([{ "url": "https://docs.acme.test" }]),
-            })
+            .attest(
+                NewAttestation {
+                    spec_id: "acme_ai".to_owned(),
+                    spec_hash: hash,
+                    attested_by: UserId::new(l.tenant.user),
+                    contract_evidence: serde_json::json!([{ "url": "https://docs.acme.test" }]),
+                },
+                None,
+            )
             .await
             .unwrap();
         let mut running =
@@ -1715,6 +1848,126 @@ async fn a_proven_zero_item_asking_for_the_reservation_is_refused() {
             matches!(refused, BillingError::InvalidBatch(_)),
             "{refused:?}"
         );
+        l.close().await;
+    })
+    .await;
+}
+
+/// Audit B3 (user rulings 39/42): late evidence whose usage could not all be read settles the
+/// uncertain operation at its reservation, through the same ledger path as a timely settlement,
+/// never at the partial sum of what could be read; the bill line says why.
+#[tokio::test]
+async fn late_evidence_with_unreadable_usage_settles_at_the_reservation_not_the_partial_sum() {
+    bounded(async {
+        let l = Ledger::open("billing_late_unreadable_reserved", 2).await;
+        let deployment = l.deployment().await;
+        let (op, _) = uncertain_op(&l, team_budget(&l, "1.00"), "0.50", deployment).await;
+        let partial = settlement(&l, op, money("0.10"), SettlementBasis::PartialEvidence);
+        let outcome = l
+            .repo
+            .submit_evidence(
+                op,
+                SettlementBasis::PartialEvidence,
+                llm_detail(&l, deployment, Usage::default()),
+                partial.cost,
+                serde_json::json!({"source": "late_poll"}),
+                Some(ReservationReason::UnreadableUsage),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            SettleOutcome::Applied {
+                state: BillingOpState::Settled,
+                amount: money("0.50")
+            },
+            "the readable part alone would settle 0.10"
+        );
+        assert_eq!(
+            spend_event_of(&l, op).await,
+            (
+                dec("0.50"),
+                false,
+                Some("unreadable_usage_reserved".to_owned())
+            )
+        );
+        assert_eq!(backlog(&l, deployment).await, Some(0));
+        l.close().await;
+    })
+    .await;
+}
+
+/// Audit B5 (user ruling 2026-12-06): the ledger itself refuses to settle an operation reserved
+/// at zero at its reservation, for an unreadable usage and for an unpriced meter alike; the
+/// refusal writes nothing and the operation stays dispatched for recovery.
+#[tokio::test]
+async fn a_dispatched_operation_reserved_at_zero_is_refused_a_settlement_at_its_reservation() {
+    bounded(async {
+        let l = Ledger::open("billing_zero_reserved_refused", 2).await;
+        for (case, unreadable) in [("unreadable usage", true), ("unpriced meter", false)] {
+            let op = admit_one(&l, Vec::new(), "0").await;
+            let lease = dispatch(&l, op.id).await;
+            let mut item = settlement(&l, op.id, Money::ZERO, SettlementBasis::Authoritative);
+            if unreadable {
+                item.settle_at_reservation = Some(ReservationReason::UnreadableUsage);
+            } else {
+                item.cost.price_missing.insert(Meter::TEXT_INPUT);
+            }
+            let refused = l
+                .repo
+                .settle(SettlementBatch {
+                    effects: Vec::new(),
+                    release: Vec::new(),
+                    lease: Some(lease),
+                    items: vec![item],
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused,
+                BillingError::InvalidBatch(
+                    "an operation reserved at zero cannot settle at its reservation"
+                ),
+                "{case}"
+            );
+            assert_eq!(l.state(op.id).await, "dispatched", "{case}");
+        }
+        assert_eq!(l.count(Table::SpendEvents).await, 0);
+        l.close().await;
+    })
+    .await;
+}
+
+/// Audit B3 with B5: late evidence asking for the reservation of an uncertain operation reserved
+/// at zero is refused; the operation stays uncertain for a manual resolution, never settled at 0.
+#[tokio::test]
+async fn late_evidence_on_a_zero_reservation_asking_for_the_reservation_is_refused() {
+    bounded(async {
+        let l = Ledger::open("billing_late_zero_reserved", 2).await;
+        let deployment = l.deployment().await;
+        let (op, _) = uncertain_op(&l, Vec::new(), "0", deployment).await;
+        let partial = settlement(&l, op, Money::ZERO, SettlementBasis::PartialEvidence);
+        let refused = l
+            .repo
+            .submit_evidence(
+                op,
+                SettlementBasis::PartialEvidence,
+                llm_detail(&l, deployment, Usage::default()),
+                partial.cost,
+                serde_json::json!({"source": "late_poll"}),
+                Some(ReservationReason::UnreadableUsage),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            BillingError::InvalidBatch(
+                "an operation reserved at zero cannot settle at its reservation"
+            )
+        );
+        assert_eq!(l.state(op).await, "uncertain");
+        assert_eq!(backlog(&l, deployment).await, Some(1));
+        assert_eq!(l.count(Table::SpendEvents).await, 0);
         l.close().await;
     })
     .await;

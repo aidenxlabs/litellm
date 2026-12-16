@@ -1,7 +1,7 @@
 //! Gateway error contracts as the official Node SDKs parse them (design §11, plan Task 29).
 //!
 //! Each contract has two tests. `*_wire` reads the error off the wire and needs no Node. `*_sdk`
-//! has the official SDK parse the same failure and is skipped without `LITELLM_TEST_NETWORK=1`
+//! has the official SDK parse the same failure and is skipped without `network = true`
 //! (it installs the locked packages with `npm ci --ignore-scripts`). The gateway has no
 //! upstream: each error here is raised before a call would leave it.
 
@@ -14,7 +14,6 @@ use litellm_test_suite::sdk;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use serial_test::serial;
 use std::time::Duration;
 use url::Url;
 
@@ -26,10 +25,11 @@ use crate::server::p3_wiring::{Gateway, Reply, UPSTREAM_KEY, post_request, send,
 const NO_UPSTREAM: &str = "http://127.0.0.1:9/v1";
 const MODEL: &str = "chat-main";
 const REASONING_MODEL: &str = "mistral-small-latest";
-const NON_REASONING_MODEL: &str = "ministral-3-3b-2512";
+/// A non-reasoning model of together_ai, whose chat cap is enforced (design §7.3.8).
+const BOUNDED_MODEL: &str = "deepseek-ai/DeepSeek-V3";
 const BOGUS_CONTROL: &str = "x-litellm-bogus-control";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const UNBOUNDED_MESSAGE: &str = "reasoning_not_in_cap";
+const UNBOUNDED_MESSAGE: &str = "output_cap_not_enforced";
 const BUDGET_MESSAGE: &str = "budget";
 
 fn chat_body() -> String {
@@ -67,21 +67,36 @@ async fn open(case: &str, model: &str, policy: Option<LimitPolicy>) -> Gateway {
     Gateway::open_with_policy(case, NO_UPSTREAM, model, policy, |_| {}).await
 }
 
-/// The reasoning model's cost bound cannot cover its reasoning tokens, so any hard budget is
-/// refused as `cost_unbounded` (design: an unboundable request is refused with 402).
+/// mistral's chat cap has no stop text (ruling 252 recheck 2026-12-12, design §7.3.8), so no
+/// output bound exists and any hard budget is refused as `cost_unbounded` (design: an
+/// unboundable request is refused with 402).
 async fn cost_unbounded_gateway(case: &str) -> Gateway {
     open(case, REASONING_MODEL, Some(hard_budget(Decimal::ZERO))).await
 }
 
-/// The bound of one request to the non-reasoning model is its whole context window at the input
-/// price, far above this limit, so the reservation cannot fit the budget.
+/// The bound of one request to the non-reasoning model of a spec whose cap is enforced is its
+/// whole context window at the input price, far above this limit, so the reservation cannot fit
+/// the budget.
 async fn budget_exceeded_gateway(case: &str) -> Gateway {
-    open(
-        case,
-        NON_REASONING_MODEL,
-        Some(hard_budget(Decimal::new(1, 3))),
-    )
-    .await
+    let seed = format!(
+        r#"
+[[credentials]]
+name = "together-main"
+kind = "api_key"
+payload = {{ api_key = "{UPSTREAM_KEY}" }}
+
+[[model_groups]]
+name = "{MODEL}"
+
+[[deployments]]
+model_group = "{MODEL}"
+provider = "together_ai"
+endpoint = {{ kind = "url", base_url = "{NO_UPSTREAM}" }}
+upstream_model = "{BOUNDED_MODEL}"
+credential = "together-main"
+"#
+    );
+    Gateway::open_seeded(case, &seed, Some(hard_budget(Decimal::new(1, 3))), |_| {}).await
 }
 
 async fn rate_limited_gateway(case: &str) -> Gateway {
@@ -188,8 +203,8 @@ fn assert_anthropic_report(report: &Value, class: &str, status: u16, error_type:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_rate_limit_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = rate_limited_gateway("sdk_openai_rate_limit_wire").await;
     let wire = openai_wire(&gateway, gateway.key(), &[]).await;
     assert_openai_wire(&wire, 429, "rate_limit_error", "rate_limited");
@@ -197,8 +212,8 @@ async fn errors_openai_rate_limit_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_rate_limit_parsed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = rate_limited_gateway("sdk_openai_rate_limit").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -221,8 +236,8 @@ async fn errors_openai_rate_limit_parsed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_cost_unbounded_402_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = cost_unbounded_gateway("sdk_openai_unbounded_wire").await;
     let wire = openai_wire(&gateway, gateway.key(), &[]).await;
     assert_openai_wire(&wire, 402, "insufficient_quota", "cost_unbounded");
@@ -230,8 +245,8 @@ async fn errors_openai_cost_unbounded_402_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_cost_unbounded_402() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = cost_unbounded_gateway("sdk_openai_unbounded").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -256,8 +271,8 @@ async fn errors_openai_cost_unbounded_402() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_budget_exceeded_402_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = budget_exceeded_gateway("sdk_openai_budget_wire").await;
     let wire = openai_wire(&gateway, gateway.key(), &[]).await;
     assert_openai_wire(&wire, 402, "insufficient_quota", "budget_exceeded");
@@ -265,8 +280,8 @@ async fn errors_openai_budget_exceeded_402_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_budget_exceeded_402() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = budget_exceeded_gateway("sdk_openai_budget").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -291,16 +306,16 @@ async fn errors_openai_budget_exceeded_402() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_auth_401_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = open("sdk_openai_auth_wire", REASONING_MODEL, None).await;
     let wire = openai_wire(&gateway, &test_key(), &[]).await;
     assert_openai_wire(&wire, 401, "authentication_error", "unauthenticated");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_openai_auth_401() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = open("sdk_openai_auth", REASONING_MODEL, None).await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -322,8 +337,8 @@ async fn errors_openai_auth_401() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_rate_limit_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = rate_limited_gateway("sdk_anthropic_rate_limit_wire").await;
     let wire = anthropic_wire(&gateway, gateway.key(), &[]).await;
     assert_anthropic_wire(&wire, 429, "rate_limit_error");
@@ -331,8 +346,8 @@ async fn errors_anthropic_rate_limit_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_rate_limit_parsed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = rate_limited_gateway("sdk_anthropic_rate_limit").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -349,8 +364,8 @@ async fn errors_anthropic_rate_limit_parsed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_billing_cost_unbounded_402_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = cost_unbounded_gateway("sdk_anthropic_unbounded_wire").await;
     let wire = anthropic_wire(&gateway, gateway.key(), &[]).await;
     assert_anthropic_wire(&wire, 402, "billing_error");
@@ -358,8 +373,8 @@ async fn errors_anthropic_billing_cost_unbounded_402_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_billing_cost_unbounded_402() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = cost_unbounded_gateway("sdk_anthropic_unbounded").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -377,8 +392,8 @@ async fn errors_anthropic_billing_cost_unbounded_402() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_billing_budget_exceeded_402_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = budget_exceeded_gateway("sdk_anthropic_budget_wire").await;
     let wire = anthropic_wire(&gateway, gateway.key(), &[]).await;
     assert_anthropic_wire(&wire, 402, "billing_error");
@@ -386,8 +401,8 @@ async fn errors_anthropic_billing_budget_exceeded_402_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_anthropic_billing_budget_exceeded_402() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = budget_exceeded_gateway("sdk_anthropic_budget").await;
     let args = model_args();
     let Some(report) = sdk_report(
@@ -406,8 +421,8 @@ async fn errors_anthropic_billing_budget_exceeded_402() {
 
 /// The Anthropic error envelope has no `param`, so only its message names the control.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_invalid_control_400_names_param_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = open("sdk_invalid_control_wire", REASONING_MODEL, None).await;
     let extra = [(BOGUS_CONTROL, "1")];
     let wire = openai_wire(&gateway, gateway.key(), &extra).await;
@@ -419,8 +434,8 @@ async fn errors_invalid_control_400_names_param_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn errors_invalid_control_400_names_param() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = open("sdk_invalid_control", REASONING_MODEL, None).await;
     let args = json!({"model": MODEL, "headers": {BOGUS_CONTROL: "1"}});
     let Some(openai) = sdk_report(
@@ -456,6 +471,9 @@ async fn errors_invalid_control_400_names_param() {
 const STREAM_CHAT: &str = "/v1/chat/completions";
 const STREAM_GROUP: &str = "local";
 const CUT_AFTER_FRAMES: u32 = 3;
+/// `documented_stream` sends one event per chunk: message_start, content_block_start, ping, then
+/// the first text delta, so the fourth chunk is the first content the client receives.
+const ANTHROPIC_CUT_AFTER_EVENTS: u32 = 4;
 
 fn cut_script() -> Behavior {
     Behavior::Stream(vec![
@@ -517,8 +535,8 @@ fn stream_args() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_openai_wire_parses_chunks_and_usage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(quick_stream()).await.unwrap();
     let gateway = stream_gateway("sdk_stream_openai_wire", &upstream.base_url()).await;
     let reply = stream_openai_wire(&gateway).await;
@@ -552,8 +570,8 @@ async fn stream_openai_wire_parses_chunks_and_usage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_openai_parses_chunks_and_usage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(quick_stream()).await.unwrap();
     let gateway = stream_gateway("sdk_stream_openai", &upstream.base_url()).await;
     let Some(report) = stream_report(
@@ -574,8 +592,8 @@ async fn stream_openai_parses_chunks_and_usage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_post_commit_error_openai_wire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, _upstream, _proxy) = cut_gateway("sdk_stream_error_openai_wire").await;
     let reply = stream_openai_wire(&gateway).await;
     assert_eq!(
@@ -597,8 +615,8 @@ async fn stream_post_commit_error_openai_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_post_commit_error_openai() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, _upstream, _proxy) = cut_gateway("sdk_stream_error_openai").await;
     let Some(report) = stream_report(
         "sdk::stream_post_commit_error_openai",
@@ -623,8 +641,8 @@ async fn stream_post_commit_error_openai() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cancel_mid_stream_settles_partial() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeOllama::start(Behavior::Stream(vec![
         frame("first "),
         Step::Pause(Duration::from_millis(100)),
@@ -664,7 +682,7 @@ name = "{MODEL}"
 model_group = "{MODEL}"
 provider = "anthropic"
 endpoint = {{ kind = "url", base_url = "{upstream}" }}
-upstream_model = "claude-sonnet-4-20250514"
+upstream_model = "claude-sonnet-4-5"
 credential = "anthropic-main"
 "#
     )
@@ -692,8 +710,8 @@ fn anthropic_report(test: &str, gateway: &Gateway) -> Option<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_anthropic_parses_events() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeAnthropic::start(documented_stream(11, 3))
         .await
         .unwrap();
@@ -716,16 +734,19 @@ async fn stream_anthropic_parses_events() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn stream_post_commit_error_anthropic() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = FakeAnthropic::start(documented_stream(11, 3))
         .await
         .unwrap();
     // The cut passes the response head and the first events, so the client has content and the
     // stream is past its commit point when the connection is reset.
-    let proxy = FaultProxy::start(upstream.addr(), Fault::CutAfterFrames(CUT_AFTER_FRAMES))
-        .await
-        .unwrap();
+    let proxy = FaultProxy::start(
+        upstream.addr(),
+        Fault::CutAfterFrames(ANTHROPIC_CUT_AFTER_EVENTS),
+    )
+    .await
+    .unwrap();
     let gateway = anthropic_gateway(
         "sdk_stream_error_anthropic",
         &format!("http://{}", proxy.addr()),
@@ -746,5 +767,7 @@ async fn stream_post_commit_error_anthropic() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
+    assert_eq!(events.first().copied(), Some("message_start"), "{report}");
+    assert_eq!(report["text"], "Hello", "{report}");
     assert!(!events.contains(&"message_stop"), "{report}");
 }

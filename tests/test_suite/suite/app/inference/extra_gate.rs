@@ -103,16 +103,23 @@ fn responses_and_completions_unknown_keys_are_named() {
     }));
     assert_eq!(
         responses,
-        ["x_top", "input.x_item", "tools.search_context_size", "reasoning.x_reasoning"]
-            .map(str::to_owned)
-            .to_vec()
+        [
+            "x_top",
+            "input.x_item",
+            "tools.search_context_size",
+            "reasoning.x_reasoning"
+        ]
+        .map(str::to_owned)
+        .to_vec()
     );
     let completions = keys::<CompletionsEndpoint>(json!({
         "model": "m", "prompt": "p", "x_top": 1, "stream_options": {"x_options": 1}
     }));
     assert_eq!(
         completions,
-        ["x_top", "stream_options.x_options"].map(str::to_owned).to_vec()
+        ["x_top", "stream_options.x_options"]
+            .map(str::to_owned)
+            .to_vec()
     );
 }
 
@@ -152,7 +159,10 @@ fn a_listed_key_and_a_bracketed_form_key_under_a_wildcard_pass() {
         "context[general][][key".to_owned(),
     ];
     let listed = accepted(&["tools.max_uses", "context[*"]);
-    assert_eq!(screen(&found, &listed, UnsupportedPolicy::Reject).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        screen(&found, &listed, UnsupportedPolicy::Reject).unwrap(),
+        Vec::<String>::new()
+    );
     let other = vec!["translation[x]".to_owned()];
     assert!(screen(&other, &listed, UnsupportedPolicy::Reject).is_err());
 }

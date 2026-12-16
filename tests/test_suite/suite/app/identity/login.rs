@@ -33,8 +33,9 @@ use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_redis::{KeySpace, RedisSessionStore};
 use litellm_license_signer::sign_license;
 use litellm_ports::identity::{
-    IdentityRepo, IdpError, MappingRow, NewProvider, ProviderDraft, ProviderMode, ProviderRow,
-    SsoWebhookClient,
+    AppliedPlan, IdentityRepo, IdentityRepoError, IdpError, LocalCredential, LoginApplied,
+    LoginLookup, LoginRepo, LoginRepoError, MappingRow, NewProvider, ProviderDraft, ProviderMode,
+    ProviderRow, SessionSubject, SsoWebhookClient,
 };
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::license_keys::TestKeys;
@@ -44,6 +45,7 @@ use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ulid::Ulid;
+use url::Url;
 
 use super::faults::{FlakyLogin, LoginSwitches};
 use crate::app::keys::{Fx, TestClock, fixture};
@@ -75,6 +77,7 @@ pub(super) fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -2068,6 +2071,243 @@ async fn repository_failures_during_a_login_are_unavailable_and_create_nobody() 
         );
         LoginSwitches::set(&switches.session_subject, false);
         assert!(login.complete(fay(), &ctx()).await.is_ok());
+    })
+    .await;
+}
+
+/// The real login store, except that a user is disabled just before a session is issued for
+/// them, as when an administrator disables the account while the login is being decided.
+struct DisabledBeforeIssue {
+    inner: PgLoginRepo,
+    pool: sqlx::PgPool,
+}
+
+impl LoginRepo for DisabledBeforeIssue {
+    async fn password_hash(&self, user: UserId) -> Result<Option<String>, IdentityRepoError> {
+        self.inner.password_hash(user).await
+    }
+
+    async fn local_credentials(
+        &self,
+        login_name: &str,
+    ) -> Result<Option<LocalCredential>, IdentityRepoError> {
+        self.inner.local_credentials(login_name).await
+    }
+
+    async fn set_password(
+        &self,
+        audit: &AuditEntry,
+        user: UserId,
+        phc: &str,
+    ) -> Result<(), IdentityRepoError> {
+        self.inner.set_password(audit, user, phc).await
+    }
+
+    async fn upgrade_password_hash(
+        &self,
+        user: UserId,
+        current_phc: &str,
+        new_phc: &str,
+    ) -> Result<bool, IdentityRepoError> {
+        self.inner
+            .upgrade_password_hash(user, current_phc, new_phc)
+            .await
+    }
+
+    async fn session_subject(
+        &self,
+        user: UserId,
+    ) -> Result<Option<SessionSubject>, IdentityRepoError> {
+        sqlx::query!(
+            "UPDATE users SET status = $2 WHERE id = $1",
+            to_uuid(user.ulid()),
+            "disabled"
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        self.inner.session_subject(user).await
+    }
+
+    async fn held_roles(
+        &self,
+        user: UserId,
+    ) -> Result<Option<Vec<(RoleGrant, Option<OrgId>)>>, IdentityRepoError> {
+        self.inner.held_roles(user).await
+    }
+
+    async fn login_facts(
+        &self,
+        provider: IdentityProviderId,
+        subject: &str,
+        email: Option<&str>,
+    ) -> Result<LoginLookup, IdentityRepoError> {
+        self.inner.login_facts(provider, subject, email).await
+    }
+
+    async fn apply_login(
+        &self,
+        audit: &AuditEntry,
+        plan: &AppliedPlan,
+    ) -> Result<LoginApplied, LoginRepoError> {
+        self.inner.apply_login(audit, plan).await
+    }
+}
+
+#[tokio::test]
+async fn an_account_disabled_while_the_login_is_decided_gets_no_session() {
+    bounded(async {
+        let rig = rig("login_disabled_before_issue").await;
+        let provider = rig.platform_oidc().await;
+        let sessions = Arc::new(Sessions::new(
+            Arc::new(DisabledBeforeIssue {
+                inner: PgLoginRepo::new(&rig.fx.h.pools),
+                pool: rig.fx.h.pool.clone(),
+            }),
+            RedisSessionStore::new(
+                connect(&rig._redis).await,
+                KeySpace::new(rig._redis.prefix()),
+            ),
+            rig.directory.clone(),
+            rig.fx.clock.clone(),
+            Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(
+                &rig.fx.h.pools,
+            )),
+        ));
+        let login = LoginOrchestrator::new(sessions, rig.license.clone(), UlidGen, NoSsoWebhook);
+
+        assert_eq!(
+            login
+                .complete(
+                    assertion(provider, "sub-gus", "gus@example.test", true, &[]),
+                    &ctx()
+                )
+                .await
+                .map(drop),
+            Err(denied(LoginDenied::Disabled))
+        );
+        let gus = rig.user_id("gus@example.test").await;
+        let status = sqlx::query_scalar!(
+            "SELECT status FROM users WHERE id = $1",
+            to_uuid(gus.ulid())
+        )
+        .fetch_one(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "disabled");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_assertion_of_a_provider_that_is_no_login_provider_is_not_provisioned() {
+    bounded(async {
+        let rig = rig("login_not_a_login_provider").await;
+        let scim = rig
+            .provider(None, ProviderKind::Scim, json!({}), Role::Member)
+            .await;
+        let users = rig.users().await;
+
+        assert_eq!(
+            rig.complete(assertion(scim, "s1", "ivy@example.test", true, &[]))
+                .await
+                .map(drop),
+            Err(denied(LoginDenied::NotProvisioned))
+        );
+        assert_eq!(rig.users().await, users);
+        assert_eq!(rig.identities().await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_unregistered_sso_webhook_client_refuses_to_enrich() {
+    bounded(async {
+        let rig = rig("login_webhook_unregistered_enrich").await;
+        let hook = rig
+            .provider(
+                None,
+                ProviderKind::CustomSsoWebhook,
+                json!({"url": "https://hook.example.test/sso"}),
+                Role::Member,
+            )
+            .await;
+        let row = rig.repo.get_provider(hook).await.unwrap();
+        let config = SsoWebhookConfig {
+            url: Url::parse("https://hook.example.test/sso").unwrap(),
+            timeout_ms: 1_000,
+        };
+
+        let enriched = NoSsoWebhook
+            .enrich(
+                &row,
+                &config,
+                &SecretValue::new("webhook-signing-key"),
+                &assertion(hook, "s1", "kim@example.test", true, &[]),
+            )
+            .await;
+
+        assert!(
+            matches!(enriched, Err(IdpError::Unavailable)),
+            "{enriched:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sso_webhook_ignores_claim_value_mappings_when_choosing_groups() {
+    bounded(async {
+        let rig = Rig::new(
+            "login_webhook_claim_mapping",
+            Groups(vec!["admins".to_owned()]),
+        )
+        .await;
+        rig.grant(&["custom_sso_webhook"], json!({})).await;
+        rig.provider(
+            None,
+            ProviderKind::CustomSsoWebhook,
+            json!({"url": "https://hook.example.test/sso"}),
+            Role::Member,
+        )
+        .await;
+        let provider = rig.platform_oidc().await;
+        rig.map(
+            provider,
+            "admins",
+            MappingTarget::Org(rig.org(), Role::OrgAdmin),
+            false,
+        )
+        .await;
+        rig.repo
+            .create_mapping(
+                &audit(),
+                &MappingRow {
+                    id: RoleMappingId::new(Ulid::new()),
+                    provider_id: provider,
+                    match_: MappingMatch::ClaimValue {
+                        claim: "department".to_owned(),
+                        value: "finance".to_owned(),
+                    },
+                    target: MappingTarget::Team(rig.org(), rig.team(), Role::Member),
+                    confirm_platform_role: false,
+                    created_by_user: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        rig.directory.reload().await.unwrap();
+
+        rig.ok(assertion(provider, "s1", "lena@example.test", true, &[]))
+            .await;
+
+        let lena = rig.user_id("lena@example.test").await;
+        assert_eq!(
+            rig.memberships(lena).await,
+            vec![("org_admin".to_owned(), None, true)],
+            "the group from the webhook applies; the unmatched claim mapping does not"
+        );
     })
     .await;
 }

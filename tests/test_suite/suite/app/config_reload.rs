@@ -26,6 +26,7 @@ use litellm_ports::config::{
 use litellm_ports::end_users::{self, EndUserRow};
 use litellm_test_suite::pg::{TestDb, terminate_own_backends, test_pool_sizes};
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
@@ -226,8 +227,8 @@ async fn recv_event(rx: &mut broadcast::Receiver<ReloaderEvent>) -> ReloaderEven
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn revision_increment_and_rollback_converge() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_converge").await;
         let a = e.insert_org("a").await;
@@ -266,8 +267,8 @@ async fn revision_increment_and_rollback_converge() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn listen_reconnect_resubscribes_then_full_reloads() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_reconnect").await;
         let a = e.insert_org("a").await;
@@ -338,8 +339,8 @@ async fn listen_reconnect_resubscribes_then_full_reloads() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn run_loop_reports_lost_when_listener_is_terminated() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_run_lost").await;
         let (mut reloader, _handle) = e.reloader_without_check();
@@ -364,8 +365,8 @@ async fn run_loop_reports_lost_when_listener_is_terminated() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn startup_steps_are_ordered_and_guarded() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_startup_steps").await;
         let a = e.insert_org("a").await;
@@ -398,8 +399,8 @@ async fn startup_steps_are_ordered_and_guarded() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn change_committed_right_after_resubscribe_is_never_missed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_after_resubscribe").await;
         let a = e.insert_org("a").await;
@@ -436,8 +437,8 @@ async fn change_committed_right_after_resubscribe_is_never_missed() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn partial_reload_does_not_skip_other_orgs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_partial_skips").await;
         let a = e.insert_org("a").await;
@@ -464,8 +465,8 @@ async fn partial_reload_does_not_skip_other_orgs() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn consecutive_org_notification_reloads_only_that_org() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_partial_only").await;
         let a = e.insert_org("a").await;
@@ -508,8 +509,8 @@ async fn consecutive_org_notification_reloads_only_that_org() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn gap_or_global_notification_triggers_full_reload() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_gap_global").await;
         let a = e.insert_org("a").await;
@@ -550,8 +551,8 @@ async fn gap_or_global_notification_triggers_full_reload() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn failed_reload_does_not_advance_applied_revision() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_failed").await;
         let a = e.insert_org("a").await;
@@ -612,8 +613,8 @@ async fn failed_reload_does_not_advance_applied_revision() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn periodic_check_recovers_a_lost_notification() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_periodic").await;
         let a = e.insert_org("a").await;
@@ -646,7 +647,13 @@ async fn periodic_check_recovers_a_lost_notification() {
         else {
             panic!("expected Synced after the reload");
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // The next confirmation must read a later instant of the system clock.
+        wait::until(
+            "the system clock to pass the first confirmation",
+            Duration::from_secs(10),
+            || std::future::ready(jiff::Timestamp::now() > first),
+        )
+        .await;
         assert_eq!(
             reloader.periodic_check().await.unwrap(),
             ReloadOutcome::Ignored
@@ -665,8 +672,8 @@ async fn periodic_check_recovers_a_lost_notification() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn startup_load_converges_under_concurrent_updates() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_concurrent_startup").await;
         let a = e.insert_org("a").await;
@@ -709,8 +716,8 @@ async fn startup_load_converges_under_concurrent_updates() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn snapshot_carries_active_catalog_document() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_catalog_carried").await;
         let active = e.upsert_catalog(EMBEDDED_PRICE_CATALOG).await;
@@ -740,8 +747,8 @@ async fn snapshot_carries_active_catalog_document() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn reload_after_catalog_activation_loads_the_new_document() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_catalog_activated").await;
         let v1 = e.upsert_catalog(EMBEDDED_PRICE_CATALOG).await;
@@ -776,8 +783,8 @@ async fn reload_after_catalog_activation_loads_the_new_document() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn catalog_load_failure_keeps_the_previous_snapshot_stale() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_catalog_corrupt").await;
         let v1 = e.upsert_catalog(EMBEDDED_PRICE_CATALOG).await;
@@ -875,8 +882,8 @@ async fn wait_for_miss(
 /// R5: an end-user notification evicts one EndUser cache entry and never reloads; configuration
 /// notifications still reload; losing LISTEN clears the EndUser cache and reloads everything.
 #[tokio::test(flavor = "current_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn end_user_notify_does_not_reload() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_end_user_notify").await;
         let a = e.insert_org("a").await;
@@ -954,8 +961,8 @@ async fn end_user_notify_does_not_reload() {
 /// snapshot stale and is retried after the initial backoff with a full reload (the
 /// subscription is kept), which applies the change the failed reload missed.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn run_loop_retries_a_failed_reload_with_a_full_reload() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("reload_run_retries").await;
         let a = e.insert_org("a").await;
@@ -975,21 +982,20 @@ async fn run_loop_retries_a_failed_reload_with_a_full_reload() {
         wait_for_lock_waiters(&e.pool, 1).await;
         terminate_own_backends(&e.db, RELOAD_POOLS).await.unwrap();
         holder.rollback().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !matches!(
-            handle.sync_state(),
-            SyncState::Stale {
-                reason: StaleReason::ReloadFailed(_),
-                ..
-            }
-        ) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "{:?}",
-                handle.sync_state()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait::until(
+            "the failed reload to mark the snapshot stale",
+            Duration::from_secs(5),
+            || {
+                std::future::ready(matches!(
+                    handle.sync_state(),
+                    SyncState::Stale {
+                        reason: StaleReason::ReloadFailed(_),
+                        ..
+                    }
+                ))
+            },
+        )
+        .await;
         loop {
             let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
                 .await

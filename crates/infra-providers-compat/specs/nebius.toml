@@ -1,5 +1,8 @@
 # Nebius Token Factory (plan P5 Task 28, batch C5). Evidence: https://docs.tokenfactory.nebius.com/api-reference/inference/create-chat-completion.md, create-completion.md and create-embeddings.md (checked 2026-11-14, doc, not recorded) for the base URL, the paths, Bearer auth, the parameter tables and the usage fields. The reference's max_completion_tokens to max_tokens rename is kept.
 # The pages list no seed and no best_of, so neither is declared. Both text completion and chat take stream_options.include_usage. The embeddings page states no maximum input count, so no max_batch is declared.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11, design §7.3.8 matrix columns): N1 = https://docs.tokenfactory.nebius.com/api-reference/inference/create-chat-completion.md, finish_reason: "The reason the model stopped generating tokens. This will be `stop` if the model hit a natural stop point or a provided stop sequence, `length` if the maximum number of tokens specified in the request was reached"; max_tokens: "The maximum number of tokens that can be generated in the completion." The chat cap is enforced [N1].
+# N2 = https://docs.tokenfactory.nebius.com/api-reference/inference/create-completion.md says only "Max completion token count" for text completion, so text_completion is in output_cap_unenforced. The spec renames max_completion_tokens to max_tokens and N1 does not say max_tokens bounds reasoning (only max_completion_tokens is "including visible output tokens and reasoning tokens"), so reasoning_in_cap stays false and a reasoning model or request is refused under a hard budget. Other cells stay conservative (no evidence).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): N1 = https://docs.tokenfactory.nebius.com/api-reference/inference/create-chat-completion.md, max_completion_tokens: "An upper bound for the number of tokens that can be generated for a completion, including visible output tokens and reasoning tokens." and finish_reason: "`length` if the maximum number of tokens specified in the request was reached". The chat cap is sent as max_completion_tokens, so the enforced chat cap bounds reasoning: reasoning_in_cap is true (text completion stays in output_cap_unenforced).
 schema_version = 1
 id = "nebius"
 display_name = "Nebius Token Factory"
@@ -34,13 +37,13 @@ dimensions = true
 encoding_formats = ["float", "base64"]
 
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "response_format", "user", "logprobs", "top_logprobs", "logit_bias", "presence_penalty",
   "frequency_penalty", "reasoning_effort", "service_tier",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [params.text_completion]
 output_cap = "max_tokens"
@@ -63,14 +66,15 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# The output cap is enforced: see the cost-bound matrix lines in the header (checked 2026-12-11).
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
+output_cap_unenforced = ["text_completion"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
-reasoning_in_cap = false
+reasoning_in_cap = true
 server_tools = "unbounded"
 file_input = "unbounded"
 

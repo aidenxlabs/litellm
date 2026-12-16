@@ -33,6 +33,7 @@ use litellm_ports::mcp::{
     PermissionSubject, ToolIdentity, ToolUsageEmitter, ToolUsageError,
 };
 use litellm_ports::mcp_catalog::ToolPolicy;
+use litellm_ports::telemetry::PlatformMetrics;
 use serde::Deserialize;
 use sqlx::{PgConnection, PgPool};
 use url::Url;
@@ -41,6 +42,7 @@ use uuid::Uuid;
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::revision::{self, RevisionError};
+use crate::snapshot::isolate_failed;
 
 const OWNER_NAME_INDEX: &str = "mcp_servers_owner_name_live";
 const SHORT_PREFIX_INDEX: &str = "mcp_servers_short_prefix_live";
@@ -289,18 +291,13 @@ fn linked_client_ready(row: McpServerRow) -> Result<McpServerRow, SnapshotError>
     }
 }
 
-/// Drops an entry that does not decode, so that one bad row leaves its server unavailable
-/// instead of stopping the whole snapshot.
-fn isolate<T>(kind: &'static str, entry: Result<T, SnapshotError>) -> Option<T> {
-    entry
-        .inspect_err(|error| tracing::error!(%error, kind, "config_entry_isolated"))
-        .ok()
-}
-
+/// The live MCP servers; one that does not decode is isolated (`isolate_failed`), so that one bad
+/// row leaves its server unavailable instead of stopping the whole snapshot.
 async fn fetch_servers(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[Uuid],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<Vec<McpServerRow>, SnapshotError> {
     let rows = sqlx::query_as!(
         ServerRecord,
@@ -331,7 +328,13 @@ async fn fetch_servers(
     .map_err(snapshot_db)?;
     Ok(rows
         .into_iter()
-        .filter_map(|r| isolate("mcp_server", server_row(r).and_then(linked_client_ready)))
+        .filter_map(|r| {
+            isolate_failed(
+                metrics,
+                "mcp_server",
+                server_row(r).and_then(linked_client_ready),
+            )
+        })
         .collect())
 }
 
@@ -674,9 +677,10 @@ pub(crate) async fn fetch_mcp(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[OrgId],
+    metrics: &dyn PlatformMetrics,
 ) -> Result<McpSections, SnapshotError> {
     let uuids: Vec<Uuid> = org_ids.iter().map(|o| to_uuid(o.ulid())).collect();
-    let servers = fetch_servers(conn, want_global, &uuids).await?;
+    let servers = fetch_servers(conn, want_global, &uuids, metrics).await?;
     let toolsets = fetch_toolsets(conn, want_global, &uuids).await?;
     let prices = fetch_prices(conn, want_global, &uuids).await?;
     let policies = fetch_tool_policies(conn, want_global, &uuids).await?;

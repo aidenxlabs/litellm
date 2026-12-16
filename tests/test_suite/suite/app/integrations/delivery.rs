@@ -54,6 +54,7 @@ use litellm_test_suite::fake_destination::{
 };
 use litellm_test_suite::pg::TestDb;
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -248,6 +249,26 @@ impl IntegrationSecrets for FixedToken {
     ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
         let value = SecretValue::new(self.0);
         Box::pin(async move { Ok(BTreeMap::from([("token".to_owned(), value)])) })
+    }
+}
+
+/// Secrets whose opening always fails with the one error.
+struct FailingSecrets(SecretOpenError);
+
+impl IntegrationSecrets for FailingSecrets {
+    fn authorize<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<(), SecretOpenError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
+        let error = self.0;
+        Box::pin(async move { Err(error) })
     }
 }
 
@@ -770,7 +791,12 @@ async fn permanent_batch_pauses_destination_and_raises_misconfigured() {
         assert_eq!(row.cursor_seq, 0);
         assert!(row.last_error.is_some());
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        wait::holds_for(
+            "no retry of the paused destination",
+            Duration::from_millis(400),
+            || std::future::ready(fake.received().len() == 1),
+        )
+        .await;
         assert_eq!(
             fake.received().len(),
             1,
@@ -785,6 +811,104 @@ async fn permanent_batch_pauses_destination_and_raises_misconfigured() {
         assert_eq!(alerts, vec!["integration_misconfigured".to_owned()]);
         assert_eq!(metrics.outcomes(), vec![DeliveryOutcome::PermanentBatch]);
         running.stop().await;
+        env.close().await;
+    })
+    .await;
+}
+
+/// The reasons of the misconfigured alerts the worker raised.
+async fn misconfigured_reasons(env: &Env) -> Vec<String> {
+    env.outbox_ops_text()
+        .await
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|alert| alert["alert_type"] == "integration_misconfigured")
+        .map(|alert| alert["detail"]["reason"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_credential_that_cannot_be_opened_pauses_the_destination_with_the_reason() {
+    bounded(async {
+        for (case, error, reason) in [
+            (
+                "delivery_cred_origin",
+                SecretOpenError::OriginNotAllowed,
+                "credential_origin_refused",
+            ),
+            (
+                "delivery_cred_missing",
+                SecretOpenError::NotFound,
+                "credential_unusable",
+            ),
+            (
+                "delivery_cred_invalid",
+                SecretOpenError::Invalid,
+                "credential_unusable",
+            ),
+            (
+                "delivery_cred_reference",
+                SecretOpenError::ReferenceNotAllowed,
+                "credential_unusable",
+            ),
+        ] {
+            let env = setup(case).await;
+            let fake = FakeDestination::start().await.unwrap();
+            let id = env
+                .add("dest", IntegrationScope::Global, &fake.endpoint())
+                .await;
+            env.log_events(1, 2, None, false, false).await;
+            let running =
+                start(env.worker(Rig::new(WIDE).secrets(Arc::new(FailingSecrets(error)))));
+            eventually("the destination to be paused", || async {
+                env.cursor(id).await.state == "misconfigured"
+            })
+            .await;
+            running.stop().await;
+            let row = env.cursor(id).await;
+            assert_eq!(row.cursor_seq, 0, "{case}");
+            assert_eq!(
+                row.last_error.as_deref(),
+                Some(format!("permanent batch failure: {reason}").as_str()),
+                "{case}"
+            );
+            assert_eq!(misconfigured_reasons(&env).await, vec![reason.to_owned()]);
+            assert!(fake.received().is_empty(), "{case}: nothing was sent");
+            env.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_internal_destination_without_a_consumer_pauses_as_no_driver() {
+    bounded(async {
+        let env = setup("delivery_no_driver").await;
+        let id = env
+            .add_kind(
+                "orphan",
+                IntegrationKind::Internal,
+                IntegrationScope::Global,
+                "http://127.0.0.1:9/unused",
+            )
+            .await;
+        env.log_events(1, 2, None, false, false).await;
+        let running = start(env.worker(Rig::new(WIDE)));
+        eventually("the destination to be paused", || async {
+            env.cursor(id).await.state == "misconfigured"
+        })
+        .await;
+        running.stop().await;
+        let row = env.cursor(id).await;
+        assert_eq!(row.cursor_seq, 0);
+        assert_eq!(
+            row.last_error.as_deref(),
+            Some("permanent batch failure: no_driver")
+        );
+        assert_eq!(
+            misconfigured_reasons(&env).await,
+            vec!["no_driver".to_owned()]
+        );
         env.close().await;
     })
     .await;
@@ -806,6 +930,11 @@ async fn breaker_opens_after_ten_failures_and_isolates_other_destinations() {
         env.log_events(1, 3, None, false, false).await;
         let clock = ManualClock::new();
         let running = start(env.worker(Rig::new(WIDE).clock(clock.clone())));
+        // The healthy destination delivers while the broken one fails. Its round ends before the
+        // model clock first jumps: a lease runs `LEASE_TTL` (60 s) of model time, so a 600 s jump
+        // under a round still in flight lets the next claim take the lease over and send the
+        // batch again (at-least-once on take-over).
+        env.wait_cursor(y, 3).await;
 
         for failures in 1..=10 {
             env.wait_failures(x, failures).await;
@@ -820,8 +949,12 @@ async fn breaker_opens_after_ten_failures_and_isolates_other_destinations() {
             micros(clock.now()) + 60_000_000,
             "an open breaker keeps the destination idle until the open period ends"
         );
-        env.wait_cursor(y, 3).await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        wait::holds_for(
+            "no send to the destination behind the open breaker",
+            Duration::from_millis(400),
+            || std::future::ready(broken.received().len() == 10),
+        )
+        .await;
         assert_eq!(broken.received().len(), 10);
         assert_eq!(healthy.delivered_ids().len(), 3);
 
@@ -1178,7 +1311,20 @@ async fn lost_lease_aborts_without_advancing() {
         .unwrap();
 
         eventually("the send to be abandoned", || async { active.load(Ordering::SeqCst) == 0 }).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (rig_env, recorded) = (&env, &metrics);
+        wait::holds_for(
+            "the abandoned send leaves the cursor and the outcomes untouched",
+            Duration::from_millis(300),
+            move || async move {
+                let row = rig_env.cursor(id).await;
+                row.cursor_seq == 0
+                    && row.lease_epoch == before + 1
+                    && row.consecutive_failures == 0
+                    && row.last_error.is_none()
+                    && recorded.outcomes().is_empty()
+            },
+        )
+        .await;
         let row = env.cursor(id).await;
         assert_eq!(row.cursor_seq, 0);
         assert_eq!(row.lease_epoch, before + 1);
@@ -1349,7 +1495,13 @@ async fn partial_batch_waits_max_linger_and_coalesces_late_events() {
             ..WIDE
         };
         let running = start(env.worker(Rig::new(lingering)));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The partial batch lingers: nothing is sent while the late events are still to come.
+        wait::holds_for(
+            "no batch sent within the linger window",
+            Duration::from_millis(300),
+            || std::future::ready(fake.received().is_empty()),
+        )
+        .await;
         env.log_events(3, 4, None, false, false).await;
         env.wait_cursor(id, 4).await;
         running.stop().await;

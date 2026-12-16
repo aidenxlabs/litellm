@@ -5,7 +5,7 @@
 //! plugin.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -37,9 +37,12 @@ use tracing::Instrument;
 
 use super::attempt::{AttemptEnd, Produced, Served};
 use super::continuation::{Carried, Continued, Cutoff, Identity, Join, Seam};
-use super::pipeline::{CallPipeline, Frozen, Observed, plugin_error};
+use super::pipeline::{
+    CallPipeline, Frozen, Observed, Spent as PipelineSpent, plugin_aborted, plugin_error,
+};
 use super::settle::{
-    Admitted, extra_tokens, failed_item, llm_detail, settle_with_retries, tokens_of,
+    Admitted, evidence_usage, extra_tokens, failed_before_commit, failed_item, llm_detail,
+    settle_with_retries, tokens_of,
 };
 use super::{CallEndpoint, CallResponse, ResponseBody};
 use crate::admission::Ticket;
@@ -337,12 +340,22 @@ impl ErrorFields {
                     ..ErrorFields::upstream(error)
                 }
             }
+            AppError::Plugin(crate::plugins::PluginRejection::Failed { refusal, .. }) => {
+                ErrorFields::server(refusal.code, refusal.message)
+            }
+            AppError::Plugin(crate::plugins::PluginRejection::Unfinished { .. }) => {
+                ErrorFields::server("plugin_aborted", &AppError::PluginAborted.to_string())
+            }
             AppError::Plugin(rejection) => ErrorFields {
                 kind: "invalid_request_error",
                 messages_kind: "invalid_request_error",
                 code: match rejection {
-                    crate::plugins::PluginRejection::Rejected { code, .. } => code.clone(),
-                    crate::plugins::PluginRejection::RequiresReauthorization { .. } => {
+                    crate::plugins::PluginRejection::Rejected { code, .. } => {
+                        litellm_domain::state::plugin::plugin_code(code)
+                    }
+                    crate::plugins::PluginRejection::RequiresReauthorization { .. }
+                    | crate::plugins::PluginRejection::Failed { .. }
+                    | crate::plugins::PluginRejection::Unfinished { .. } => {
                         "plugin_rejected".to_owned()
                     }
                 },
@@ -403,8 +416,10 @@ impl ErrorFields {
             | AppError::PdfTooLargeForInlineExtraction { .. }
             | AppError::BodyTimeout
             | AppError::EdgeRateLimited { .. }
+            | AppError::FileUseLimited { .. }
             | AppError::LimiterUnavailable
             | AppError::ShuttingDown
+            | AppError::ContextManagementUnavailable
             | AppError::GuardrailProtocolUnsupported(_)
             | AppError::GuardrailModificationForbidden
             | AppError::GuardrailBind(_)
@@ -664,10 +679,10 @@ fn state_guard_settlements<E: CallEndpoint>(f: &Frozen<E>, guard: Option<&Stream
 
 /// The error of a call whose upstream a blocking plugin stopped: that plugin's rejection.
 pub(super) async fn stopped_by_plugin(chain: &PluginChain) -> AppError {
-    chain
-        .await_during()
-        .await
-        .map_or_else(plugin_error, |()| AppError::PluginAborted)
+    chain.await_during().await.map_or_else(
+        |rejection| plugin_error(Hook::DuringCall, rejection),
+        |()| plugin_aborted(),
+    )
 }
 
 /// How many frames may wait for a slow client before the upstream is no longer read.
@@ -1020,7 +1035,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         } else {
             drop(in_flight);
         }
-        if let Err(error) = self
+        match self
             .settle_ending(
                 f,
                 target,
@@ -1030,7 +1045,14 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             )
             .await
         {
-            tracing::error!(event = "attempt_settlement_failed", %error);
+            // Only an attempt that failed before the commit point is billed without serving the
+            // call (ruling 262); a hedge loser or a client that left is neither a request nor a
+            // failure (E-T22c-1), so its settlement never reaches the request's spend.
+            Ok(billed) if failure.is_some() => {
+                PipelineSpent::add(&f.spent, billed.cost, &billed.usage);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::error!(event = "attempt_settlement_failed", %error),
         }
         match outcome {
             StreamOutcome::Rejected { error } => Err(Unopened::Rejected {
@@ -1219,7 +1241,9 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                     }
                     return match run.f.chain.await_during().await {
                         Ok(()) => End::Upstream,
-                        Err(rejection) => End::Cut(Cut::Stopped(plugin_error(rejection))),
+                        Err(rejection) => {
+                            End::Cut(Cut::Stopped(plugin_error(Hook::DuringCall, rejection)))
+                        }
                     };
                 }
                 Step::Failed(error) => return End::Cut(Cut::Failed(error)),
@@ -1460,7 +1484,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 .chain
                 .on_chunk(&run.f.view, view)
                 .await
-                .map_err(plugin_error)?;
+                .map_err(|rejection| plugin_error(Hook::StreamChunk, rejection))?;
             data = String::from_utf8(out.data.to_vec())
                 .map_err(|_| AppError::Internal("a plugin produced an invalid chunk"))?;
         }
@@ -1800,6 +1824,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             }
         }
         let usage = billed.map(|billed| billed.usage).unwrap_or_default();
+        let spent = f.spent.lock().unwrap_or_else(PoisonError::into_inner);
         let status_class = if ended.completed && settled {
             StatusClass::Success
         } else if ended.client_left {
@@ -1821,13 +1846,17 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 tokens_in: usage
                     .input_uncached
                     .saturating_add(usage.cache_read)
-                    .saturating_add(ended.carried.prompt),
+                    .saturating_add(ended.carried.prompt)
+                    .saturating_add(spent.tokens_in),
                 tokens_out: usage
                     .output_text
                     .saturating_add(usage.output_reasoning)
-                    .saturating_add(ended.carried.output),
-                cost: ended.cost,
-                extra_tokens: extra_tokens(&usage).plus(ended.carried.extra_tokens),
+                    .saturating_add(ended.carried.output)
+                    .saturating_add(spent.tokens_out),
+                cost: ended.cost.checked_add(spent.cost).unwrap_or(Decimal::MAX),
+                extra_tokens: extra_tokens(&usage)
+                    .plus(ended.carried.extra_tokens)
+                    .plus(spent.extra_tokens),
             },
         );
     }
@@ -1987,8 +2016,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                         captured,
                         Usage::default(),
                     );
-                    let mut item =
-                        failed_item(part.op, error, &proven_zero, detail, &pricing.view())?;
+                    let mut item = failed_item(
+                        part.op,
+                        failed_before_commit(error, &proven_zero),
+                        detail,
+                        &pricing.view(),
+                        |evidence| {
+                            partial_usage(evidence, f.input.uncached.div_ceil(share))
+                                .map_err(|_| AppError::Internal("the partial evidence overflows"))
+                        },
+                    )?;
                     item.meta = self.event_meta(f, deployment, target.group, *part, fallback);
                     item.meta.error = Some(ErrorClass::Upstream(error.class));
                     item
@@ -2113,11 +2150,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 usage.clone(),
             ),
             Ending::Partial(evidence) => {
-                let usage = match E::partial_usage(&f.req, evidence, f.input.uncached) {
-                    Some(usage) => usage,
-                    None => partial_usage(evidence, f.input.uncached)
-                        .map_err(|_| AppError::Internal("the partial evidence overflows"))?,
-                };
+                let usage = evidence_usage::<E>(&f.req, evidence, f.input.uncached)?;
                 let item = settle_item_partial_usage(
                     admitted.op,
                     *evidence,
@@ -2132,10 +2165,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 let proven_zero = self.proven_zero(deployment, captured);
                 let item = failed_item(
                     admitted.op,
-                    error,
-                    &proven_zero,
+                    failed_before_commit(error, &proven_zero),
                     detail(Usage::default()),
                     &pricing.view(),
+                    |evidence| evidence_usage::<E>(&f.req, evidence, f.input.uncached),
                 )?;
                 (item, Usage::default())
             }

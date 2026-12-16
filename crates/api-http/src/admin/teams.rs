@@ -3,14 +3,17 @@
 //! delete, the team's limit policy and the read-only permission set of a plain member.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::Response;
 use axum::routing::{get, post, put};
+use litellm_app::admin::failure::{AdminFailure, FieldError};
 use litellm_app::admin::scope::failure as to_failure;
 use litellm_app::admin::tenancy::{ListedTeam as TeamRow, TenancyFlows};
 use litellm_app::admin::types::{CascadeMode, LimitTarget, NewTeam, TeamDetail, TeamPatch};
+use litellm_domain::admission::end_user::EndUserSource;
 use litellm_domain::ids::{AgentId, GuardrailId, OrgId, TeamId};
 use litellm_domain::limits::LimitPolicy;
 use litellm_domain::responses::StorePolicy;
@@ -27,7 +30,7 @@ use super::openapi::{JoinReply, TeamView};
 use super::paging::{decode_cursor, encode_cursor, paged};
 use super::{
     LimitPolicyBody, count, created, id_reply, ok, page_reply, parsed, path_id, query_param, shape,
-    tenancy_error, version_reply,
+    tenancy_error, vector_store_list, version_reply,
 };
 use crate::session::PublicEdge;
 
@@ -129,7 +132,7 @@ async fn list<Au: AdminAuthority, T: TenancyFlows>(
     )))
 }
 
-#[utoipa::path(post, path = "/admin/v1/teams/{id}/join", tag = "teams", params(("id" = String, Path)), responses((status = 201, body = crate::admin::openapi::JoinReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/teams/{id}/join", tag = "teams", params(("id" = String, Path)), responses((status = 201, body = crate::admin::openapi::JoinReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn join<Au: AdminAuthority, T: TenancyFlows>(
     State(st): State<Group<Au, T>>,
     caller: AdminCaller,
@@ -161,6 +164,8 @@ fn detail_json(detail: &TeamDetail) -> Value {
         allowed_tags: detail.allowed_tags.clone(),
         default_tags: detail.default_tags.clone(),
         end_user_sources: detail.end_user_sources.clone(),
+        end_user_required: detail.end_user_required,
+        enforced_params: detail.enforced_params.clone(),
         priority_class: detail.priority_class.clone(),
         ptu_share: detail.ptu_share.clone(),
         store_policy: detail.store_policy.clone(),
@@ -181,6 +186,8 @@ fn detail_json(detail: &TeamDetail) -> Value {
             .allowed_agents
             .as_ref()
             .map(|ids| ids.iter().map(ToString::to_string).collect()),
+        allowed_vector_stores: detail.allowed_vector_stores.clone(),
+        member_key_max_duration_seconds: detail.member_key_max_duration.map(|cap| cap.as_secs()),
     })
 }
 
@@ -242,6 +249,8 @@ pub(crate) struct PatchBody {
     allowed_tags: Option<Vec<String>>,
     default_tags: Option<Vec<String>>,
     end_user_sources: Option<Vec<String>>,
+    end_user_required: Option<bool>,
+    enforced_params: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>)]
     priority_class: Option<Option<String>>,
@@ -265,6 +274,35 @@ pub(crate) struct PatchBody {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<Vec<String>>)]
     allowed_agents: Option<Option<Vec<String>>>,
+    /// Absent: unchanged; null: no restriction; a list of vector store ids: the stores the team's
+    /// callers may address.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<Vec<String>>)]
+    allowed_vector_stores: Option<Option<Vec<String>>>,
+    /// Absent: unchanged; null: no team cap; a positive number of seconds: the longest lifetime a
+    /// member's key of the team may have (ruling 262). Alone in a patch it needs `keys:write` at
+    /// the team, so a team admin may set it; setting or raising it needs `key_duration_policy`.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<u64>)]
+    member_key_max_duration_seconds: Option<Option<u64>>,
+}
+
+/// Every name of `end_user_sources` as the source it names; an unknown name is 422 naming the
+/// field (ruling 157), so the snapshot load never meets a name it cannot parse.
+fn end_user_sources_of(names: &[String]) -> Result<Vec<EndUserSource>, AdminError> {
+    names
+        .iter()
+        .map(|name| {
+            name.parse::<EndUserSource>().map_err(|_| {
+                AdminError::from(AdminFailure::Validation {
+                    fields: vec![FieldError {
+                        path: "end_user_sources".to_owned(),
+                        reason: "names an unknown end-user source".to_owned(),
+                    }],
+                })
+            })
+        })
+        .collect()
 }
 
 impl TryFrom<PatchBody> for TeamPatch {
@@ -280,6 +318,11 @@ impl TryFrom<PatchBody> for TeamPatch {
                     .collect::<Result<Vec<_>, _>>()?,
             )),
         };
+        let end_user_sources = body
+            .end_user_sources
+            .as_deref()
+            .map(end_user_sources_of)
+            .transpose()?;
         Ok(TeamPatch {
             name: body.name,
             allowed_models: body.allowed_models,
@@ -287,7 +330,9 @@ impl TryFrom<PatchBody> for TeamPatch {
             blocked: body.blocked,
             allowed_tags: body.allowed_tags,
             default_tags: body.default_tags,
-            end_user_sources: body.end_user_sources,
+            end_user_sources,
+            end_user_required: body.end_user_required,
+            enforced_params: body.enforced_params,
             priority_class: body.priority_class,
             ptu_share: body.ptu_share,
             store_policy: body.store_policy,
@@ -301,6 +346,10 @@ impl TryFrom<PatchBody> for TeamPatch {
             disable_global_guardrails: body.disable_global_guardrails,
             opted_out_global_guardrails: body.opted_out_global_guardrails,
             allowed_agents,
+            allowed_vector_stores: vector_store_list(body.allowed_vector_stores)?,
+            member_key_max_duration: body
+                .member_key_max_duration_seconds
+                .map(|cap| cap.map(Duration::from_secs)),
         })
     }
 }
@@ -439,6 +488,10 @@ pub struct TeamDetailView {
     pub allowed_tags: Vec<String>,
     pub default_tags: Vec<String>,
     pub end_user_sources: Vec<String>,
+    /// A request must carry an end user through one of the sources (ruling 152).
+    pub end_user_required: bool,
+    /// Body parameters every inference request must carry (ruling 152).
+    pub enforced_params: Vec<String>,
     pub priority_class: Option<String>,
     pub ptu_share: Option<String>,
     #[schema(value_type = Option<Object>)]
@@ -454,6 +507,11 @@ pub struct TeamDetailView {
     pub opted_out_global_guardrails: Vec<String>,
     /// The agents the team's keys may reach; null is unrestricted.
     pub allowed_agents: Option<Vec<String>>,
+    /// The vector stores the team's callers may address; null is unrestricted.
+    pub allowed_vector_stores: Option<Vec<String>>,
+    /// The longest lifetime a member's key of the team may have, in seconds; null is no team cap
+    /// (ruling 262).
+    pub member_key_max_duration_seconds: Option<u64>,
 }
 
 /// The permissions a plain member of the team holds.

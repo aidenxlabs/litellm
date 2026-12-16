@@ -22,10 +22,12 @@ use litellm_domain::jobs::bounds::{
     BatchLine, BoundError, BoundsAggregate, GroupBound, ModelCaps, is_stored_line_custom_id,
     line_bound,
 };
+use litellm_domain::ratelimit::LimitCheck;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::state::managed_resource::{MinBindings, ResourceState};
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
+use litellm_ports::limits::{FixedWindowScope, LimiterError, RateLimiter};
 use litellm_ports::provider::{
     Call, Created, DeleteOutcome, DeploymentView, ProviderRegistry, ProviderResourceRef,
     ResolvedCredentials, Upload as ProviderUpload, UploadPart, UpstreamError, upstream_model_of,
@@ -84,6 +86,52 @@ pub struct FilesConfig {
     pub tokenizer: Option<Arc<dyn Tokenizer>>,
     pub provider_timeouts: Timeouts,
     pub provider_budget: Duration,
+    /// Per-caller limits on batch uploads and content downloads (`[uploads]`, ruling 182).
+    pub uses: FileUseLimits,
+}
+
+/// The per-caller file use limits (old `max_batch_file_uploads_per_day` and
+/// `max_file_downloads_per_minute`, design §8.18.3 C files, ruling 182); `None` is no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileUseLimits {
+    /// `purpose=batch` uploads per caller per UTC day.
+    pub batch_uploads_per_day: Option<NonZeroU64>,
+    /// Content downloads per caller per file per minute.
+    pub downloads_per_minute: Option<NonZeroU64>,
+}
+
+/// Counts file uses against their limits; the object-safe face of a [`RateLimiter`].
+pub trait FileUseCounter: Send + Sync {
+    fn hit<'a>(
+        &'a self,
+        scope: &'a FixedWindowScope,
+        limit: u64,
+    ) -> BoxFuture<'a, Result<LimitCheck, LimiterError>>;
+}
+
+impl<L: RateLimiter + 'static> FileUseCounter for L {
+    fn hit<'a>(
+        &'a self,
+        scope: &'a FixedWindowScope,
+        limit: u64,
+    ) -> BoxFuture<'a, Result<LimitCheck, LimiterError>> {
+        Box::pin(self.hit_fixed_window(scope, limit))
+    }
+}
+
+/// Whose counter a file use is counted on: the key, else the user, else the service account, else
+/// the team (the old system counted per key, else per user).
+fn use_caller(principal: &Principal) -> String {
+    if let Some(key) = &principal.key {
+        return format!("key:{key}");
+    }
+    if let Some(user) = &principal.user {
+        return format!("user:{user}");
+    }
+    if let Some(account) = &principal.service_account {
+        return format!("service_account:{account}");
+    }
+    format!("team:{}", principal.team)
 }
 
 impl Default for FilesConfig {
@@ -97,6 +145,7 @@ impl Default for FilesConfig {
             tokenizer: None,
             provider_timeouts: Timeouts::default(),
             provider_budget: Duration::from_secs(3600),
+            uses: FileUseLimits::default(),
         }
     }
 }
@@ -207,6 +256,7 @@ pub(crate) fn view_of<'a>(row: &'a DeploymentRow, base: &'a url::Url) -> Deploym
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     }
@@ -525,6 +575,8 @@ pub struct FilesService {
     clock: Arc<dyn Clock>,
     cfg: FilesConfig,
     slots: Arc<Semaphore>,
+    /// Where the file use limits are counted; a limit without a counter refuses (fail closed).
+    uses: Option<Arc<dyn FileUseCounter>>,
 }
 
 impl FilesService {
@@ -544,6 +596,45 @@ impl FilesService {
             snapshot,
             clock,
             cfg,
+            uses: None,
+        }
+    }
+
+    /// Counts the file use limits of `cfg.uses` on `counter`.
+    pub fn with_use_counter(mut self, counter: Arc<dyn FileUseCounter>) -> FilesService {
+        self.uses = Some(counter);
+        self
+    }
+
+    /// Counts one use of `scope` against `limit`, if one is set: over the limit is 429 until the
+    /// window ends, and a counter that does not answer refuses (fail closed, 503).
+    async fn count_use(
+        &self,
+        setting: &'static str,
+        limit: Option<NonZeroU64>,
+        scope: FixedWindowScope,
+    ) -> Result<(), AppError> {
+        let Some(limit) = limit else {
+            return Ok(());
+        };
+        let counter = self.uses.as_ref().ok_or(AppError::LimiterUnavailable)?;
+        let window = Duration::from_millis(scope.window().length_ms);
+        match counter.hit(&scope, limit.get()).await {
+            Ok(LimitCheck::Admit) => Ok(()),
+            Ok(LimitCheck::Rejected { retry_after_ms }) => Err(AppError::FileUseLimited {
+                setting,
+                limit: limit.get(),
+                retry_after: retry_after_ms.map_or(window, Duration::from_millis),
+            }),
+            Ok(LimitCheck::LimitIsZero) => Err(AppError::FileUseLimited {
+                setting,
+                limit: limit.get(),
+                retry_after: window,
+            }),
+            Err(error) => {
+                tracing::warn!(event = "file_use_counter_unavailable", %error, setting);
+                Err(AppError::LimiterUnavailable)
+            }
         }
     }
 
@@ -565,6 +656,17 @@ impl FilesService {
         let mut source = self.parser.parse(up.headers, up.body, limits).await?;
         let fields = source.next_text_fields(TEXT_FIELDS_BYTES).await?;
         let plan = self.plan(&up.principal, &fields)?;
+        if plan.purpose == "batch" {
+            let scope = FixedWindowScope::BatchFileUploads {
+                caller: use_caller(&up.principal),
+            };
+            self.count_use(
+                "max_batch_file_uploads_per_day",
+                self.cfg.uses.batch_uploads_per_day,
+                scope,
+            )
+            .await?;
+        }
         let part = source
             .next_file_part()
             .await?
@@ -661,7 +763,7 @@ impl FilesService {
         part: FilePart,
         opts: StoreOpts<'_>,
     ) -> Result<Stored, AppError> {
-        let check = FileCheck::of(
+        let check = self.cfg.limits.check_file(
             plan.route,
             part.filename.as_deref(),
             part.content_type.as_deref(),
@@ -931,6 +1033,27 @@ impl FilesService {
         })
     }
 
+    /// The bytes of the file for its caller (`GET /v1/files/{id}/content`): the file must be the
+    /// caller's, and the download counts against `max_file_downloads_per_minute`.
+    pub async fn download(
+        &self,
+        raw: &str,
+        principal: &Principal,
+    ) -> Result<BoxStream<'static, Result<Bytes, AppError>>, AppError> {
+        let row = self.file_row(raw, principal).await?;
+        let scope = FixedWindowScope::FileDownloads {
+            caller: use_caller(principal),
+            file: row.id.to_string(),
+        };
+        self.count_use(
+            "max_file_downloads_per_minute",
+            self.cfg.uses.downloads_per_minute,
+            scope,
+        )
+        .await?;
+        self.content(raw, principal).await
+    }
+
     /// The bytes of the file, read from the first active binding that answers.
     pub async fn content(
         &self,
@@ -1107,6 +1230,7 @@ impl JsonlTap {
         let text = line.text();
         tokio::task::spawn_blocking(move || tokenizer.count(&text).ok())
             .await
+            .inspect_err(|error| tracing::error!(%error, "batch line token count task failed"))
             .ok()
             .flatten()
     }

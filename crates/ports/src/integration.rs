@@ -332,6 +332,20 @@ pub trait CursorRepo: Send + Sync {
         kinds: &'a [IntegrationKind],
         now: Timestamp,
     ) -> BoxFuture<'a, Result<u64, CursorError>>;
+
+    /// Pauses a destination that is not delivered under a cursor lease, a scheduled export
+    /// (§8.19.1 FinOps, [协调方按推荐裁定 2026-12-08：ruling 214] G6): the state becomes
+    /// `misconfigured` with `error` as the last error, the state a `fail` with `pause` leaves, so
+    /// the same `resume` and the same hourly `integration_misconfigured` replay apply. `true`
+    /// when the destination was not `misconfigured` before, so the caller alerts once per pause.
+    fn pause<'a>(
+        &'a self,
+        integration: IntegrationId,
+        error: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CursorError>>;
+
+    /// The state of a destination's cursor; `NotFound` when it has none.
+    fn state(&self, integration: IntegrationId) -> BoxFuture<'_, Result<CursorState, CursorError>>;
 }
 
 /// Whether the license lets a destination use `feature` right now. The adapter over the license
@@ -380,6 +394,10 @@ pub enum RepoError {
     NotFound,
     #[error("conflict")]
     Conflict,
+    /// The name is held by another destination of the same scope (a unique-name violation), on a
+    /// create or a rename; `Conflict` stays the version race.
+    #[error("the name is taken")]
+    NameTaken,
     #[error("config field {path} holds a secret value, store it as a credential")]
     SecretInConfig { path: String },
     #[error("the idempotency key was used with a different request")]

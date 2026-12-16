@@ -6,17 +6,25 @@
       {
         "ordinal": 0,
         "name": "seq",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "spend_export_chunks",
+            "name": "seq"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "size!",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": "Expression"
       },
       {
         "ordinal": 2,
         "name": "magic!",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": "Expression"
       }
     ],
     "parameters": {

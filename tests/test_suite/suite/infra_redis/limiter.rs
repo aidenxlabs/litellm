@@ -16,17 +16,18 @@ use litellm_domain::ratelimit::{
 use litellm_domain::resource::ResourceRef;
 use litellm_infra_redis::keys::hash_tag;
 use litellm_infra_redis::limiter::keys::{
-    ScopeKeys, auth_failure_key, iterations_key, pressure_key,
+    ScopeKeys, auth_failure_key, fixed_window_key, iterations_key, pressure_key,
 };
 use litellm_infra_redis::{
     KeySpace, RedisClient, RedisConfig, RedisLimiter, RedisMode, RedisStatus,
 };
 use litellm_ports::limits::{
-    AdmitOutcome, AdmitRequest, AuthFailureScope, ConcurrencyLimiter, LimitKind, LimiterError,
-    PriorityCheck, RateLimiter, ScopeGrant, ScopeRequest,
+    AdmitOutcome, AdmitRequest, AuthFailureScope, ConcurrencyLimiter, FixedWindowScope, IpBucket,
+    LimitKind, LimiterError, PriorityCheck, RateLimiter, ScopeGrant, ScopeRequest,
 };
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::redis::{TestRedis, kill_client};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use redis::aio::MultiplexedConnection;
 use rust_decimal::Decimal;
@@ -421,7 +422,17 @@ async fn permit_ttl_and_token_checked_renew() {
     assert!(after > before, "renew did not extend: {before} -> {after}");
 
     // r2 is never renewed: once its TTL passes, its slot frees up for r3.
-    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    let r2_expires = score(&held, &r2.request_token).unwrap();
+    let conn = raw.clone();
+    wait::until(
+        "the permit of r2 to pass its TTL on the Redis clock",
+        Duration::from_secs(10),
+        move || {
+            let mut conn = conn.clone();
+            async move { redis_now_ms(&mut conn).await as f64 > r2_expires }
+        },
+    )
+    .await;
     assert!(granted(limiter.admit(&r3).await.unwrap())[0].permit);
 
     limiter.release(&scopes, &r1.request_token).await.unwrap();
@@ -692,8 +703,21 @@ async fn keys_share_one_slot_per_scope() {
     );
     let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
     assert_eq!(
-        auth_failure_key(&ks, &AuthFailureScope::Ip(ip)),
+        auth_failure_key(&ks, &AuthFailureScope::Ip(IpBucket::of(ip))),
         format!("{p}authfail:{{ip:10.0.0.7}}")
+    );
+    let v6 = |text: &str| IpBucket::of(text.parse::<IpAddr>().unwrap());
+    assert_eq!(
+        auth_failure_key(&ks, &AuthFailureScope::OAuthIp(v6("2001:db8:1:2:aaaa::1"))),
+        format!("{p}oauthanon:{{ip:2001:db8:1:2::/64}}")
+    );
+    assert_eq!(
+        auth_failure_key(
+            &ks,
+            &AuthFailureScope::OAuthRegisterIp(v6("::ffff:10.0.0.7"))
+        ),
+        format!("{p}oauthdcr:{{ip:10.0.0.7}}"),
+        "an IPv4-mapped address counts as its IPv4 address"
     );
     let prefix = KeyPrefix::parse("Ab12Cd34").unwrap();
     assert_eq!(
@@ -761,7 +785,10 @@ async fn fail_open_uses_domain_share() {
 
     let mut admitted = 0;
     let rejected = loop {
-        match local.admit(&request(vec![scope_req(key_scope("k1"), limits, 0, false)])) {
+        match local.admit(
+            &request(vec![scope_req(key_scope("k1"), limits, 0, false)]),
+            jiff::Timestamp::now(),
+        ) {
             AdmitOutcome::Admitted(grants) => {
                 assert!(
                     !grants[0].permit,
@@ -835,6 +862,55 @@ async fn on_upstream_pressure_counts_without_enforcing() {
 }
 
 #[tokio::test]
+async fn ipv6_addresses_in_one_slash64_share_a_window() {
+    let t = TestRedis::new("limiter_ipv6_bucket").unwrap();
+    let limiter = limiter(&t, PERMIT_TTL).await;
+    let mut raw = t.connection().await.unwrap();
+    away_from_window_end(&mut raw).await;
+    let scope =
+        |text: &str| AuthFailureScope::OAuthIp(IpBucket::of(text.parse::<IpAddr>().unwrap()));
+
+    assert_eq!(
+        limiter
+            .hit_counter(&scope("2001:db8:7:9::1"), 1)
+            .await
+            .unwrap(),
+        LimitCheck::Admit
+    );
+    assert!(
+        matches!(
+            limiter
+                .hit_counter(&scope("2001:db8:7:9:ffff:ffff:ffff:fffe"), 1)
+                .await
+                .unwrap(),
+            LimitCheck::Rejected { .. }
+        ),
+        "another address of the same /64 shares the spent window"
+    );
+    assert_eq!(
+        limiter
+            .hit_counter(&scope("2001:db8:7:a::1"), 1)
+            .await
+            .unwrap(),
+        LimitCheck::Admit,
+        "the next /64 has a window of its own"
+    );
+    assert_eq!(
+        limiter
+            .hit_counter(
+                &AuthFailureScope::OAuthRegisterIp(IpBucket::of(
+                    "2001:db8:7:9::1".parse().unwrap()
+                )),
+                1
+            )
+            .await
+            .unwrap(),
+        LimitCheck::Admit,
+        "registration counts in a budget of its own"
+    );
+}
+
+#[tokio::test]
 async fn auth_failures_and_iterations_use_their_own_counters() {
     let t = TestRedis::new("limiter_counters").unwrap();
     let limiter = limiter(&t, PERMIT_TTL).await;
@@ -842,7 +918,7 @@ async fn auth_failures_and_iterations_use_their_own_counters() {
     let ks = KeySpace::new(t.prefix());
     away_from_window_end(&mut raw).await;
 
-    let ip = AuthFailureScope::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let ip = AuthFailureScope::Ip(IpBucket::of(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     assert_eq!(
         limiter.hit_counter(&ip, 2).await.unwrap(),
         LimitCheck::Admit
@@ -884,6 +960,82 @@ async fn auth_failures_and_iterations_use_their_own_counters() {
     assert_eq!(
         get_u64(&mut raw, &iterations_key(&ks, a, "s1")).await,
         Some(3)
+    );
+}
+
+#[tokio::test]
+async fn fixed_windows_count_per_scope_and_refuse_until_the_window_ends() {
+    let t = TestRedis::new("limiter_fixed_windows").unwrap();
+    let limiter = limiter(&t, PERMIT_TTL).await;
+    let mut raw = t.connection().await.unwrap();
+    let ks = KeySpace::new(t.prefix());
+    away_from_window_end(&mut raw).await;
+
+    let downloads = |file: &str| FixedWindowScope::FileDownloads {
+        caller: "key:a".to_owned(),
+        file: file.to_owned(),
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            limiter.hit_fixed_window(&downloads("f1"), 2).await.unwrap(),
+            LimitCheck::Admit
+        );
+    }
+    match limiter.hit_fixed_window(&downloads("f1"), 2).await.unwrap() {
+        LimitCheck::Rejected {
+            retry_after_ms: Some(ms),
+        } => assert!((1..=WINDOW_MS).contains(&ms), "{ms}"),
+        other => panic!("{other:?}"),
+    }
+    let (minute, _) = ratelimit::fixed_window(MINUTE, redis_now_ms(&mut raw).await);
+    assert_eq!(
+        get_u64(&mut raw, &fixed_window_key(&ks, &downloads("f1"), minute)).await,
+        Some(2),
+        "a refused use is not counted"
+    );
+    assert_eq!(
+        limiter.hit_fixed_window(&downloads("f2"), 2).await.unwrap(),
+        LimitCheck::Admit,
+        "another file counts apart"
+    );
+
+    let uploads = |caller: &str| FixedWindowScope::BatchFileUploads {
+        caller: caller.to_owned(),
+    };
+    assert_eq!(
+        limiter
+            .hit_fixed_window(&uploads("key:a"), 1)
+            .await
+            .unwrap(),
+        LimitCheck::Admit
+    );
+    match limiter
+        .hit_fixed_window(&uploads("key:a"), 1)
+        .await
+        .unwrap()
+    {
+        LimitCheck::Rejected {
+            retry_after_ms: Some(ms),
+        } => assert!((1..=WindowSpec::DAY.length_ms).contains(&ms), "{ms}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        limiter
+            .hit_fixed_window(&uploads("key:b"), 1)
+            .await
+            .unwrap(),
+        LimitCheck::Admit,
+        "another caller counts apart"
+    );
+    let (day, left_ms) = ratelimit::fixed_window(WindowSpec::DAY, redis_now_ms(&mut raw).await);
+    let ttl: i64 = redis::cmd("PTTL")
+        .arg(fixed_window_key(&ks, &uploads("key:a"), day))
+        .query_async(&mut raw)
+        .await
+        .unwrap();
+    assert!(
+        ttl > 0 && ttl.unsigned_abs() <= left_ms + 1_000,
+        "the count lives until the UTC day ends: {ttl} {left_ms}"
     );
 }
 
@@ -1063,6 +1215,42 @@ async fn an_errored_scope_rolls_back_the_others_and_releases_its_permit() {
     assert!(permits(&mut raw, &bad.conc).await.is_empty());
 }
 
+/// Ruling 225: when the rollback after an errored scope fails too, the failure surfaces as
+/// `Uncompensated` around the scope's own error; it is never dropped.
+#[tokio::test]
+async fn a_failed_rollback_after_an_errored_scope_surfaces_as_uncompensated() {
+    let t = TestRedis::new("limiter_uncompensated").unwrap();
+    let limiter = limiter(&t, PERMIT_TTL).await;
+    let mut raw = t.connection().await.unwrap();
+    let bad = ScopeKeys::new(&KeySpace::new(t.prefix()), &key_scope("k2"));
+    let limits = rates(Some(100), Some(10_000), Some(100_000), Some(5));
+    // k2's counter and permit set are of the wrong type: its admission and the release of its
+    // permit both fail (WRONGTYPE) while k1 is admitted.
+    for key in [&bad.rpm, &bad.conc] {
+        redis::cmd("SET")
+            .arg(key)
+            .arg("not a hash")
+            .query_async::<()>(&mut raw)
+            .await
+            .unwrap();
+    }
+
+    let failed = limiter
+        .admit(&request(vec![
+            scope_req(key_scope("k1"), limits, 10, true),
+            scope_req(key_scope("k2"), limits, 10, true),
+        ]))
+        .await;
+
+    assert!(
+        matches!(
+            &failed,
+            Err(LimiterError::Uncompensated(cause)) if matches!(**cause, LimiterError::Command(_))
+        ),
+        "{failed:?}"
+    );
+}
+
 #[tokio::test]
 async fn out_of_range_costs_are_refused_before_anything_is_written() {
     let t = TestRedis::new("limiter_invalid").unwrap();
@@ -1099,37 +1287,42 @@ async fn out_of_range_costs_are_refused_before_anything_is_written() {
 }
 
 #[tokio::test]
-async fn degraded_admission_rejects_permits_and_compensates() {
+async fn degraded_admission_never_grants_a_permit_and_compensates() {
     let (_live, instances) = watch::channel(4_u32);
     let local = LocalLimiter::new(instances);
-    let permits = local.admit(&request(vec![scope_req(
-        key_scope("k1"),
-        rates(Some(10), None, None, Some(2)),
-        0,
-        true,
-    )]));
-    assert_eq!(
-        permits,
-        AdmitOutcome::Rejected {
-            scope: key_scope("k1"),
-            kind: LimitKind::Concurrency,
-            retry_after: None,
-            limit_is_zero: false,
-            compensated: true,
-        }
+    // One instant for every call: the windows turn only with the clock the caller injects.
+    let now = jiff::Timestamp::now();
+    // A permit scope never reaches this limiter: the admission service refuses it first with 503
+    // `concurrency_unavailable` (`app::admission::tool_call_fails_closed_when_redis_is_down`,
+    // audit A4). The limiter itself never grants a permit.
+    let permits = granted(local.admit(
+        &request(vec![scope_req(
+            key_scope("k1"),
+            rates(Some(10), None, None, Some(2)),
+            0,
+            true,
+        )]),
+        now,
+    ));
+    assert!(
+        !permits[0].permit,
+        "degraded admission never grants a permit"
     );
 
     // share ceil(10 / 4) = 3: the third admission is rolled back, so a third fits again.
     let limits = rates(Some(10), Some(10_000), Some(100_000), None);
     let one = || request(vec![scope_req(key_scope("k2"), limits, 100, false)]);
-    granted(local.admit(&one()));
-    granted(local.admit(&one()));
-    let third = granted(local.admit(&one()));
-    assert!(matches!(local.admit(&one()), AdmitOutcome::Rejected { .. }));
-    local.compensate(&third);
-    granted(local.admit(&one()));
+    granted(local.admit(&one(), now));
+    granted(local.admit(&one(), now));
+    let third = granted(local.admit(&one(), now));
     assert!(matches!(
-        local.admit(&one()),
+        local.admit(&one(), now),
+        AdmitOutcome::Rejected { .. }
+    ));
+    local.compensate(&third);
+    granted(local.admit(&one(), now));
+    assert!(matches!(
+        local.admit(&one(), now),
         AdmitOutcome::Rejected {
             kind: LimitKind::Requests,
             ..

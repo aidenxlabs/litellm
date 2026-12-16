@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use ulid::Ulid;
 
 use crate::catalog::{CatalogOrigin, DocKind, StoredSpec};
+use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::tenancy::AuditEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -74,7 +75,9 @@ pub trait PriceOverrideRepo: Send + Sync {
 
     /// Publishes the next revision with `change` applied to the entry `key` of `org` (the
     /// gateway-wide entries when `None`), and returns it. The merge happens under the lock on the
-    /// newest content, so two writers of different keys both land in the final document.
+    /// newest content, so two writers of different keys both land in the final document. With
+    /// `idem` the claim, the revision and the completed record are one transaction: a retry of the
+    /// same request answers the revision the first attempt published and writes nothing (§8.11).
     fn change_entry(
         &self,
         audit: &AuditEntry,
@@ -82,7 +85,8 @@ pub trait PriceOverrideRepo: Send + Sync {
         key: &str,
         change: EntryChange,
         check: EntryCheck<'_>,
-    ) -> impl Future<Output = Result<u64, PricingAdminError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Guarded<u64>, PricingAdminError>> + Send;
 
     /// Whether `org` has a live private deployment the entry `key` prices: one whose upstream
     /// model is `key`, or `<provider>/<upstream model>` is.
@@ -171,12 +175,15 @@ pub trait CostAdjustmentRepo: Send + Sync {
         id: Ulid,
     ) -> impl Future<Output = Result<Option<CostAdjustment>, PricingAdminError>> + Send;
 
-    /// Fails with `Invalid` when the interval overlaps a live adjustment of the same target.
+    /// Fails with `Invalid` when the interval overlaps a live adjustment of the same target. With
+    /// `idem` the claim, the row and the completed record are one transaction: a retry of the same
+    /// request reads the first adjustment again and writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         new: &NewCostAdjustment,
-    ) -> impl Future<Output = Result<CostAdjustment, PricingAdminError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Guarded<CostAdjustment>, PricingAdminError>> + Send;
 
     fn update(
         &self,

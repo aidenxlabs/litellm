@@ -9,6 +9,7 @@ use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::revision::{ensure_org_scope, read_all};
 use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::models::{DiscoveryError, DiscoveryRepo};
+use litellm_test_suite::SupportError;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
 use litellm_util::secret::SecretValue;
@@ -143,7 +144,7 @@ async fn record_then_discovered_roundtrip() {
         let (first, last) = h.seen(a, "llama3").await;
         assert_eq!(first, last);
 
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await; // scenario sleep: spaces the two records so last_seen_at advances by at least one microsecond
         h.repo
             .record(&leader, a, &names(&["llama3", "phi4"]))
             .await
@@ -277,9 +278,10 @@ async fn new_models_bump_the_owner_revision() {
 async fn fixture_deployment_of_a_missing_group_fails() {
     bounded(async {
         let h = harness("discovery_fixture_missing_group").await;
+        let group = ModelGroupId::new(Ulid::new());
         let missing = ModelFixture::deployment(
             &h.pool,
-            ModelGroupId::new(Ulid::new()),
+            group,
             "openai",
             &Endpoint::Url {
                 base_url: Url::parse("https://api.example.com").unwrap(),
@@ -288,7 +290,15 @@ async fn fixture_deployment_of_a_missing_group_fails() {
             &DeploymentParams::default(),
         )
         .await;
-        assert!(missing.is_err());
+        let err = missing.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SupportError::Fixture(message)
+                    if *message == format!("model group {group} does not exist")
+            ),
+            "{err:?}"
+        );
         h.close().await;
     })
     .await;

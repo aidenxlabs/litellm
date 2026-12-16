@@ -16,6 +16,7 @@ use litellm_domain::smart_routing::shadow::{
     DEFAULT_JUDGE_MODEL, Direction, JobIssue, JobRequest, validate_job,
 };
 use litellm_ports::clock::{Clock, IdGen};
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::shadow_evals::{
     AttemptCell, JobVisibility, LegFunnel, LegRow, NewJob, NewLeg, ShadowEvalAdminRepo,
     ShadowEvalStoreError, Target, TargetKind,
@@ -26,6 +27,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::admin::failure::{AdminFailure, FieldError};
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::platform::allowed;
 
@@ -333,11 +335,37 @@ where
         Self { repo, ids, clock }
     }
 
-    /// Starts a job: one leg per target, each with its own budget and stop state.
-    pub async fn start(&self, actor: &Actor, spec: StartSpec) -> Result<Value, AdminFailure> {
+    /// Starts a job: one leg per target, each with its own budget and stop state. With `idem_key`
+    /// a retry of the same request answers the first job and starts nothing (§8.11).
+    pub async fn start(
+        &self,
+        actor: &Actor,
+        spec: StartSpec,
+        idem_key: Option<&str>,
+    ) -> Result<Value, AdminFailure> {
         if !allowed(actor, Action::Write(AdminResource::ShadowEvals), spec.org) {
             return Err(AdminFailure::Forbidden);
         }
+        let idem = create_key(
+            actor,
+            "shadow-evals-create",
+            idem_key,
+            &json!({
+                "org_id": spec.org.map(|org| org.to_string()),
+                "key_ids": spec.key_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "team_ids": spec.team_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "user_ids": spec.user_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "reverse": spec.reverse,
+                "router_names": spec.router_names,
+                "baseline_model": spec.baseline_model,
+                "judge_model": spec.judge_model,
+                "shadow_percentage": spec.shadow_percentage.to_string(),
+                "duration_days": spec.duration_days,
+                "max_budget": spec.max_budget.map(|budget| budget.to_string()),
+                "models": spec.models,
+                "max_turns_given": spec.max_turns_given,
+            }),
+        )?;
         let routers = self
             .repo
             .routers(spec.org, &spec.router_names)
@@ -448,8 +476,16 @@ where
                 .collect(),
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        self.repo.start(&audit, &job).await.map_err(store)?;
-        self.get(actor, group_id).await
+        let started = match self
+            .repo
+            .start(&audit, &job, idem.as_ref())
+            .await
+            .map_err(store)?
+        {
+            Guarded::New(group) | Guarded::Replay(group) => group,
+            Guarded::Mismatch => return Err(AdminFailure::IdempotencyMismatch),
+        };
+        self.get(actor, started).await
     }
 
     /// The jobs the caller may read, ordered by id after `after`.
@@ -534,6 +570,7 @@ pub trait ShadowEvalFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         spec: StartSpec,
+        idem_key: Option<&str>,
     ) -> impl std::future::Future<Output = Result<Value, AdminFailure>> + Send;
 
     fn list(
@@ -562,8 +599,13 @@ where
     G: IdGen + 'static,
     C: Clock + 'static,
 {
-    async fn start(&self, actor: &Actor, spec: StartSpec) -> Result<Value, AdminFailure> {
-        ShadowEvalAdmin::start(self, actor, spec).await
+    async fn start(
+        &self,
+        actor: &Actor,
+        spec: StartSpec,
+        idem_key: Option<&str>,
+    ) -> Result<Value, AdminFailure> {
+        ShadowEvalAdmin::start(self, actor, spec, idem_key).await
     }
 
     async fn list(

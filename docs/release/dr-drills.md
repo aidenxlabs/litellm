@@ -4,7 +4,8 @@ This document is the runbook of the drills of design section 13.1 and ADR-029. T
 `tests/test_suite/suite/e2e/drills/`, the measuring tool is `drill_probe`
 (`tests/test_suite/bin/drill_probe.rs`) and the pure rules (target policy, RTO from a timeline) are
 `xtask::drill`. A drill result is evidence of kind `drill` only when it was produced with
-`LITELLM_TEST_MODE=release` on a source tree whose source tip is valid (decision D10 of the P12 plan).
+`mode = "release"` (the test settings file `tests/test_suite/test-env.toml`, or the run settings `xtask
+release-gate` writes) on a source tree whose source tip is valid (decision D10 of the P12 plan).
 
 ## Common conventions
 
@@ -23,9 +24,10 @@ Prerequisites (user input U4): a disposable environment per drill. Never the sha
 
   `database` must equal the name in the URL, `disposable` must be `true`, unknown keys are refused.
 - The confirmation is the same database name, passed again in `LITELLM_TEST_DRILL_CONFIRM`.
-- Variables of the live drills (all files hold one value, secrets are never passed inline):
+- `[live]` settings of the live drills, in `tests/test_suite/test-env.toml` (ruling 248; all files hold one value,
+  secrets are never passed inline):
 
-  | Variable | Meaning |
+  | `[live]` name | Meaning |
   |---|---|
   | `LITELLM_TEST_DRILL_GATEWAY_URL` | Base URL of the drill gateway, for example `http://10.0.0.5:4000/`. |
   | `LITELLM_TEST_DRILL_CANARY_BODY` | File with the JSON body of the billed canary request. |
@@ -62,7 +64,7 @@ list as expected.
 
 ## PostgreSQL failover under load
 
-Case: `e2e::drills::pg_failover::pg_failover_under_load_meets_the_frozen_rto_and_rpo`. Extra variables:
+Case: `e2e::drills::pg_failover::pg_failover_under_load_meets_the_frozen_rto_and_rpo`. Extra `[live]` settings:
 `LITELLM_TEST_PG_FAILOVER_CMD` (the switch of the disposable primary and synchronous standby) and
 `LITELLM_TEST_PG_FAILOVER_ADMIN_URL` (passed to the hook).
 
@@ -83,7 +85,7 @@ It closes the case database of a running gateway and terminates its sessions, th
 
 Cases: `e2e::drills::redis_loss::redis_total_loss_degrades_per_section_13_1` (local, on a Redis server the case starts
 itself, skipped and recorded when `redis-server` is not on `PATH`) and
-`e2e::drills::redis_loss::redis_cluster_failover_meets_the_frozen_rto_with_the_ledger_untouched` (live, extra variables
+`e2e::drills::redis_loss::redis_cluster_failover_meets_the_frozen_rto_with_the_ledger_untouched` (live, extra `[live]` settings
 `LITELLM_TEST_REDIS_CLUSTER_URLS` and `LITELLM_TEST_REDIS_FAILOVER_CMD`).
 
 Expected after losing every key: readiness stays 200 (Redis never gates readiness), a rate-limited call
@@ -107,7 +109,7 @@ The other connection classes of design section 13 have their own cases (see "Rol
 
 ## Rollback inside the Rust system
 
-Cases: `e2e::drills::binary_swap_within_one_schema_version_keeps_the_ledger_consistent` (variable
+Cases: `e2e::drills::binary_swap_within_one_schema_version_keeps_the_ledger_consistent` (`[live]` setting
 `LITELLM_TEST_PREVIOUS_SERVER_BIN`, the absolute path of the previous release binary) and
 `e2e::drills::disabling_one_capability_affects_only_that_capability`.
 
@@ -169,11 +171,12 @@ The design asks that a new capability can be switched off alone in the bootstrap
 | Capability | Key | What an off switch does |
 |---|---|---|
 | endpoint family | `[endpoints] disabled = ["chat", "embeddings", ...]`, closed set: chat, completions, messages, embeddings, responses, realtime, files, batches, fine_tuning, images, audio, videos, moderations, rerank, ocr, assistants, search, vector_stores, containers, evals, skills, gemini (the `/v1beta` routes), a2a (agent card, message routes, `/v1/agents`), passthrough (registered endpoints and built-in provider routes, refused inside the passthrough layer because their paths are operator data) | 503 `capability_disabled` before authentication and admission, nothing reserved or billed, no upstream call |
+| platform capability (ruling 246, audit G3-04) | the same `[endpoints] disabled` set: mcp (`/mcp*`, `/{server}/mcp`, `/toolset/{name}/mcp`, `/mcp-rest/*`), decisions, memory, traces (read API, `POST /v1/traces`, `/v1/logs`), workflows, harness, sessions (session summary), claude_code_gateway, compliance, ui_plugins (`/api/plugins*`, `/plugin-proxy/*`), public_catalog (`/public/*` except the MCP hub, `/claude-code/marketplace.json`), rag | 503 `capability_disabled` before authentication on every route of the capability; the gate stands in front of the whole router, so the hosted admin MCP and the Claude Code aliases meet the switch of the canonical path too. mcp also refuses a chat or Responses request that names gateway MCP tools (503 `capability_disabled`) and a stored agent definition that offers MCP servers (409 `agent_backend_unavailable`), and with harness its leader-elected jobs are not registered (WARN `capability_job_not_started`). With harness off the sandboxes of existing sessions are not reaped until it is on again |
 | provider family | `[providers] disabled = ["mistral", ...]` (a provider id or an alias; an unknown name exits with code 2, `providers_disabled_unknown`) | its deployments are left out of the configuration snapshot, a call to a group only it serves is refused before dispatch and nothing is billed |
 | guardrails | `[guardrails] enabled = false` | guardrail instances and mounts are left out of the snapshot, calls run without guardrail evaluation. A policy that requires a guardrail is refused 503 `policy_unresolvable` (design 8.23: a guardrail missing from the snapshot never means a silent skip), so detach such policies first if their traffic must flow unguarded |
 | smart routing | `[routing] smart_enabled = false` | router profiles are left out of the snapshot; a request that names a smart router group is answered 503 `model_unavailable` as with the switch on, never served by another group |
 
-Cases: `api_http::capability_switch::*` (path to family map, closed set, gate before handler, the served-table coverage test, one refusal test per family added later, `api_http::passthrough_routes::switching_passthrough_off_refuses_registered_and_provider_routes_before_any_upstream_call`), `app::providers::p5_aliases` (the snapshot effects, both load paths and scopes), `e2e::drills::switching_one_endpoint_family_off_refuses_it_before_admission_and_leaves_the_others`, `switching_a_provider_family_off_refuses_its_calls_and_an_unknown_name_refuses_the_start`, `guardrails_switched_off_let_a_request_through_that_the_guardrail_blocks`, `smart_routing_switched_off_refuses_a_request_that_names_a_router_profile`, `app::policy::resolver::{guardrails_switched_off_bind_no_guardrail_to_a_request_that_names_no_policy, guardrails_switched_off_refuse_a_policy_that_requires_a_guardrail, a_pipeline_step_whose_guardrail_is_gone_fails_closed}`, `disabling_one_capability_affects_only_that_capability` (request log). Switches that already existed: `request_log.enabled`, `console.enabled`, `mcp.public_registry.enabled`, `providers.model_info_refresh`, `catalog.refresh_enabled`.
+Cases: `api_http::capability_switch::*` (path to family map, closed set, gate before handler, the served-table coverage test, one refusal test per family added later, `api_http::passthrough_routes::switching_passthrough_off_refuses_registered_and_provider_routes_before_any_upstream_call`), `app::providers::p5_aliases` (the snapshot effects, both load paths and scopes), `e2e::drills::switching_one_endpoint_family_off_refuses_it_before_admission_and_leaves_the_others`, `switching_a_provider_family_off_refuses_its_calls_and_an_unknown_name_refuses_the_start`, `guardrails_switched_off_let_a_request_through_that_the_guardrail_blocks`, `smart_routing_switched_off_refuses_a_request_that_names_a_router_profile`, `app::policy::resolver::{guardrails_switched_off_bind_no_guardrail_to_a_request_that_names_no_policy, guardrails_switched_off_refuse_a_policy_that_requires_a_guardrail, a_pipeline_step_whose_guardrail_is_gone_fails_closed}`, `disabling_one_capability_affects_only_that_capability` (request log), `api_http::capability_switch::each_platform_capability_switched_off_refuses_exactly_its_routes_and_serves_them_when_on`, `api_http::tool_loop_routes::mcp_switched_off_refuses_the_tool_loop_and_serves_plain_chat`, `app::agents::call::definition_with_mcp_tools_fails_closed_when_the_mcp_family_is_switched_off`, `e2e::drills::switching_the_platform_capabilities_off_refuses_each_entry_and_starts_no_mcp_job`. Switches that already existed: `request_log.enabled`, `console.enabled`, `mcp.public_registry.enabled`, `providers.model_info_refresh`, `catalog.refresh_enabled`.
 
 ## Restore gate record types
 

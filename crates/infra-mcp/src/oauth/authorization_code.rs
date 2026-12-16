@@ -356,7 +356,9 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
                 self.cfg.state_ttl,
             )
             .await
-            .map_err(|_| ExchangeError::StoreUnavailable)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_oauth", &e, ExchangeError::StoreUnavailable)
+            })?;
         {
             let mut query = url.query_pairs_mut();
             query
@@ -514,16 +516,56 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
             .await
     }
 
+    /// The user's token after the upstream refused `rejected` (design §8.10.19): a stored token
+    /// that is no longer `rejected` and still fresh is another caller's refresh and is handed out;
+    /// otherwise the grant is refreshed now, whatever its expiry, through the single-flight lock.
     pub async fn refresh(
         &self,
         up: &UpstreamOAuth<'_>,
         user: &GatewayUser,
+        rejected: &SecretValue,
     ) -> Result<UserToken, ExchangeError> {
         let params = Params::of(up.server)?;
         let stored = self.load(up, user).await?;
         self.recheck(up, user, &params, &stored)?;
+        if !holds(&stored, rejected) && self.is_fresh(&stored) {
+            return stored_token(&stored);
+        }
         self.refresh_single_flight(up, user, &params, stored.version)
             .await
+    }
+
+    /// Deletes the user's credential for `server` after the upstream refused even its refreshed
+    /// token (design §8.10.19), as the system: only while the stored access token is still
+    /// `rejected` or cannot be read, and only the row as it was read (ruling 226), so an
+    /// authorization the user completed meanwhile is kept. A credential that is gone already is
+    /// done.
+    pub async fn discard(
+        &self,
+        server: McpServerId,
+        user: &GatewayUser,
+        rejected: &SecretValue,
+    ) -> Result<(), ExchangeError> {
+        let stored = self
+            .store
+            .get(user.id, server, UserCredentialKind::OAuth)
+            .await
+            .map_err(store_error)?;
+        let Some(stored) = stored else {
+            return Ok(());
+        };
+        if unpack(&stored).is_ok() && !holds(&stored, rejected) {
+            return Ok(());
+        }
+        let deleted = self
+            .store
+            .delete_if_unchanged(&stored, &self.audit(AuditActorKind::System, user.id))
+            .await
+            .map_err(store_error)?;
+        if !deleted {
+            tracing::info!(server = %server, "mcp_user_credential_changed_before_discard");
+        }
+        Ok(())
     }
 
     async fn metadata(&self, up: &UpstreamOAuth<'_>) -> Result<AsMetadata, ExchangeError> {
@@ -546,6 +588,7 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
             id: EventId::new(self.ids.ulid()),
             actor_kind,
             actor_id: user.to_string(),
+            jwt_subject: None,
         }
     }
 
@@ -565,7 +608,9 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
             .flows
             .take(FlowKind::McpUpstreamState, state)
             .await
-            .map_err(|_| ExchangeError::StoreUnavailable)?
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_oauth", &e, ExchangeError::StoreUnavailable)
+            })?
             .map(Zeroizing::new)
             .ok_or(ExchangeError::InvalidState)?;
         let record: FlowRecord =
@@ -749,7 +794,9 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
                 self.clock.now(),
             )
             .await
-            .map_err(|_| ExchangeError::IdentityUnverified)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_oauth", &e, ExchangeError::IdentityUnverified)
+            })?;
         let email_unverified = binding.require_email_verified
             && binding.principal_claim == "email"
             && claims.email_verified != Some(true);
@@ -829,7 +876,10 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
         let deadline = tokio::time::Instant::now() + self.http.limits().timeout;
         loop {
             match self.lock.try_acquire(&name, self.cfg.lock_ttl).await {
-                Err(_) => return Err(ExchangeError::StoreUnavailable),
+                Err(error) => {
+                    tracing::warn!(%error, "user token refresh lock could not be taken");
+                    return Err(ExchangeError::StoreUnavailable);
+                }
                 Ok(Some(holder)) => {
                     let outcome = self.rotate(up, user, params, observed).await;
                     if self.lock.release(&name, &holder).await.is_err() {
@@ -876,15 +926,16 @@ impl<F: FlowStore, V: IdTokenVerifier, S: UpstreamCredentialStore, L: TokenLock>
         form.push("refresh_token", refresh.expose());
         let body = match self.token_request(up, &metadata.token_endpoint, form).await {
             Err(ExchangeError::Rejected { error: Some(code) }) if code == "invalid_grant" => {
-                self.store
-                    .delete(
-                        user.id,
-                        up.id,
-                        UserCredentialKind::OAuth,
-                        &self.audit(AuditActorKind::System, user.id),
-                    )
+                // Only the row whose refresh token was refused: one the user authorized again
+                // meanwhile is kept (ruling 226).
+                let deleted = self
+                    .store
+                    .delete_if_unchanged(&current, &self.audit(AuditActorKind::System, user.id))
                     .await
                     .map_err(store_error)?;
+                if !deleted {
+                    tracing::info!(server = %up.id, "mcp_user_credential_changed_before_delete");
+                }
                 return Err(ExchangeError::ReauthorizationRequired);
             }
             other => other?,
@@ -962,6 +1013,11 @@ struct Retained {
 
 fn unpack(stored: &StoredUserCredential) -> Result<Packed, ExchangeError> {
     serde_json::from_str(stored.secret.expose()).map_err(|_| ExchangeError::ReauthorizationRequired)
+}
+
+/// Whether the stored access token is `token`.
+fn holds(stored: &StoredUserCredential, token: &SecretValue) -> bool {
+    unpack(stored).is_ok_and(|packed| SecretValue::new(packed.access_token) == *token)
 }
 
 fn stored_token(stored: &StoredUserCredential) -> Result<UserToken, ExchangeError> {

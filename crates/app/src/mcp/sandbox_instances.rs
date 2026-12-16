@@ -35,10 +35,14 @@ pub enum SandboxInstanceError {
 }
 
 pub trait SandboxInstanceFlows: Send + Sync + 'static {
+    /// At most `want` instances with an id above `after`, in id order (a keyset page, ruling 144
+    /// C1); `org` narrows to one organization.
     fn list(
         &self,
         actor: &Actor,
         org: Option<OrgId>,
+        after: Option<InstanceId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<InstanceViewRow>, SandboxInstanceError>> + Send;
 
     fn recycle(
@@ -95,9 +99,11 @@ where
         &self,
         actor: &Actor,
         org: Option<OrgId>,
+        after: Option<InstanceId>,
+        want: u32,
     ) -> Result<Vec<InstanceViewRow>, SandboxInstanceError> {
         permit(actor, Action::Read(AdminResource::SandboxInstances))?;
-        self.view.list(org).await.map_err(|error| {
+        self.view.list(org, after, want).await.map_err(|error| {
             tracing::error!(event = "sandbox_instances_view_failed", %error);
             SandboxInstanceError::Unavailable
         })
@@ -105,13 +111,14 @@ where
 
     async fn recycle(&self, actor: &Actor, id: InstanceId) -> Result<(), SandboxInstanceError> {
         permit(actor, Action::Write(AdminResource::SandboxInstances))?;
-        let rows = self.view.list(None).await.map_err(|error| {
-            tracing::error!(event = "sandbox_instances_view_failed", %error);
-            SandboxInstanceError::Unavailable
-        })?;
-        let row = rows
-            .into_iter()
-            .find(|row| row.instance_id == id)
+        let row = self
+            .view
+            .get(id)
+            .await
+            .map_err(|error| {
+                tracing::error!(event = "sandbox_instances_view_failed", %error);
+                SandboxInstanceError::Unavailable
+            })?
             .ok_or(SandboxInstanceError::NotFound)?;
         let org = row.org.ok_or(SandboxInstanceError::Rejected)?;
         let live = self
@@ -131,6 +138,7 @@ where
             id: base.id,
             actor_kind: base.actor_kind,
             actor_id: base.actor_id,
+            jwt_subject: base.jwt_subject,
             action: "sandbox_instance.recycle",
             target_kind: "sandbox_instance",
             target_id: id.to_string(),
@@ -168,8 +176,8 @@ const INSTANCE_STATES: [InstanceState; 5] = [
 impl<V: SandboxInstanceView + 'static> ScrapeSource for SandboxInstanceSource<V> {
     fn collect(&self) -> futures_util::future::BoxFuture<'_, Vec<GaugeSample>> {
         Box::pin(async move {
-            let rows = match self.view.list(None).await {
-                Ok(rows) => rows,
+            let counts = match self.view.count_by_state().await {
+                Ok(counts) => counts,
                 Err(error) => {
                     tracing::warn!(event = "sandbox_instances_scrape_failed", %error);
                     return Vec::new();
@@ -180,7 +188,10 @@ impl<V: SandboxInstanceView + 'static> ScrapeSource for SandboxInstanceSource<V>
                 .map(|state| GaugeSample {
                     name: "litellm_sandbox_instances",
                     labels: vec![("state", state.name().to_owned())],
-                    value: rows.iter().filter(|row| row.state == *state).count() as f64,
+                    value: counts
+                        .iter()
+                        .find(|(counted, _)| counted == state)
+                        .map_or(0.0, |(_, count)| *count as f64),
                 })
                 .collect()
         })

@@ -127,7 +127,9 @@ fn reject_unknown_generation_config(config: Option<&GenerationConfig>) -> Result
         .keys()
         .find(|key| !GENERATION_CONFIG_FIELDS.contains(&key.as_str()))
     {
-        return Err(format!("the request field `generationConfig.{key}` is not accepted"));
+        return Err(format!(
+            "the request field `generationConfig.{key}` is not accepted"
+        ));
     }
     if let Some(key) = config
         .thinking_config

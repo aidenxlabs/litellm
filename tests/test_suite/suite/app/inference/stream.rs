@@ -38,8 +38,10 @@ use litellm_ports::provider::{Protocol, UpstreamError};
 use litellm_ports::tokenizer::Tokenizer;
 use litellm_protocol::{chat, completions, messages};
 use litellm_test_suite::tenant::GroupPolicy;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 
+use super::metrics::{close, series_labels, value_of, wait_for_series};
 use super::rig::{Rig, STUB, STUB_MESSAGES, Scripted, closed_base, delta, finish, usage_chunk};
 use super::success::{PRICED_MODEL, expected_cost};
 use crate::app::admission::e2e::Setup;
@@ -606,7 +608,7 @@ async fn a_client_that_leaves_before_the_commit_point_is_charged_the_input_only(
             while stub.calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: the client leaves while the upstream stalls before the commit point
             cancel.cancel();
         };
         let (result, ()) = tokio::join!(rig.pipe.run(inbound), leaver);
@@ -625,6 +627,36 @@ async fn a_client_that_leaves_before_the_commit_point_is_charged_the_input_only(
             rig.stub.dropped.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Ruling 262: the attempt that failed before the commit point was billed its estimate (ruling
+/// 245), so the request's spend metric counts it with the attempt that served the stream.
+#[tokio::test]
+async fn a_pre_commit_failure_that_was_retried_counts_in_the_spend_metric() {
+    bounded(async {
+        let mut rig = Rig::open("stream_retry_spend", Setup::default()).await;
+        stubbed_with(&mut rig, "retried", quick(|_| {}), 2).await;
+        rig.stub
+            .scripts
+            .lock()
+            .unwrap()
+            .push_back(vec![Scripted::Fail(overloaded())]);
+        let response = rig.call(streamed("retried"), &[]).await.unwrap();
+        all_frames(body_of(response)).await;
+        let items = written(&rig);
+        assert_eq!(items.len(), 2, "the failed attempt and the served one");
+        let billed: f64 = items
+            .iter()
+            .map(|item| item.cost.total.amount().to_f64().unwrap())
+            .sum();
+        assert!(items[0].cost.total.amount() > rust_decimal::Decimal::ZERO);
+        let series = format!("litellm_spend_total{}", series_labels("retried"));
+        let text = wait_for_series(&rig, &series).await;
+        let spent = value_of(&text, &series);
+        assert!(close(spent, billed), "{spent} != {billed}: {text}");
         rig.close().await;
     })
     .await;
@@ -656,9 +688,13 @@ async fn pre_commit_failure_is_retried_and_the_client_sees_only_the_second_attem
         assert_eq!(items.len(), 2, "the failed attempt and the served one");
         assert_eq!(
             basis_of(&items[0]),
-            SettlementBasis::Unknown,
-            "a 529 after the send cannot prove that nothing was generated"
+            SettlementBasis::PartialEvidence,
+            "a 529 before the first content settles on the admitted input (user ruling 245)"
         );
+        let evidence = evidence_of(&items[0]);
+        assert_eq!(evidence.reason, PartialReason::UpstreamFailedBeforeAnswer);
+        assert_eq!(evidence.forwarded_output, 0);
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
         assert_eq!(basis_of(&items[1]), SettlementBasis::Authoritative);
         rig.close().await;
     })
@@ -832,7 +868,7 @@ async fn no_keepalive_lines_unless_the_client_asked() {
         frame(&mut body).await.unwrap();
         let silence = tokio::time::timeout(Duration::from_millis(1500), body.next()).await;
         assert!(
-            silence.is_err(),
+            matches!(silence, Err(tokio::time::error::Elapsed { .. })),
             "nothing is sent to a client that did not ask: {silence:?}"
         );
         drop(body);
@@ -1162,17 +1198,40 @@ fn error_endings_follow_the_class_of_the_failure() {
     let rejected = AppError::Plugin(litellm_app::plugins::PluginRejection::Rejected {
         plugin_id: "p".to_owned(),
         status: 451,
-        code: "blocked".to_owned(),
+        code: "dlp_blocked".to_owned(),
         message: "never shown".to_owned(),
         detail: None,
     });
     let shown = payload(Protocol::Chat, &rejected);
-    assert_eq!(shown["error"]["code"], "blocked");
+    assert_eq!(shown["error"]["code"], "dlp_blocked");
     assert!(!shown.to_string().contains("never shown"));
     let internal = AppError::Internal("a detail of the gateway");
     let hidden = payload(Protocol::Chat, &internal);
     assert_eq!(hidden["error"]["code"], "internal_error");
     assert!(!hidden.to_string().contains("detail"));
+}
+
+/// Ruling 227: a plugin that rejects mid-stream with a gateway code cannot pose as the gateway in
+/// the error frame either; the frame carries `plugin_rejected`, as the error body does (the
+/// Messages error event carries no code).
+#[test]
+fn a_mid_stream_plugin_rejection_with_a_gateway_code_is_framed_as_plugin_rejected() {
+    let rejected = AppError::Plugin(litellm_app::plugins::PluginRejection::Rejected {
+        plugin_id: "p".to_owned(),
+        status: 429,
+        code: "rate_limited".to_owned(),
+        message: "slow down".to_owned(),
+        detail: None,
+    });
+    for protocol in [Protocol::Chat, Protocol::Responses] {
+        let frames = post_commit_error_frames(protocol, &rejected);
+        let frame = text(&frames[0]);
+        assert!(
+            frame.contains("\"plugin_rejected\""),
+            "{protocol:?}: {frame}"
+        );
+        assert!(!frame.contains("rate_limited"), "{protocol:?}: {frame}");
+    }
 }
 
 #[tokio::test]
@@ -1214,17 +1273,25 @@ async fn a_stream_without_content_still_delivers_its_metadata_and_ends() {
 }
 
 #[tokio::test]
-async fn a_stream_whose_settlement_is_not_confirmed_ends_in_an_error_and_not_in_done() {
+async fn a_stream_whose_settlement_is_confirmed_only_after_several_retries_ends_in_done() {
     bounded(async {
         let mut rig = Rig::open("stream_unconfirmed", Setup::default()).await;
         stubbed(&mut rig, "unconfirmed").await;
+        // Ruling 145: more unconfirmed attempts than `settle_retries` (3 in the rig); the
+        // dispatched stream keeps retrying and ends once the ledger confirms.
         rig.settle_retries
-            .store(10, std::sync::atomic::Ordering::SeqCst);
+            .store(5, std::sync::atomic::Ordering::SeqCst);
         let response = rig.call(streamed("unconfirmed"), &[]).await.unwrap();
         let frames = all_frames(body_of(response)).await;
         assert!(frames.iter().any(|frame| frame.contains("hello")));
-        assert!(!frames.iter().any(|frame| frame == DONE), "{frames:?}");
-        assert!(frames.last().unwrap().contains("settlement_unavailable"));
+        assert_eq!(frames.last().map(String::as_str), Some(DONE), "{frames:?}");
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| frame.contains("settlement_unavailable")),
+            "{frames:?}"
+        );
+        assert_eq!(rig.stack.in_state("settled").await, 1);
         rig.close().await;
     })
     .await;
@@ -1383,7 +1450,7 @@ async fn the_upstream_is_dropped_before_the_settlement_begins() {
             while stub.calls.load(std::sync::atomic::Ordering::SeqCst) < 4 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: the client leaves while the upstream stalls before the commit point
             cancel.cancel();
         };
         let (left, ()) = tokio::join!(rig.pipe.run(inbound), leaver);
@@ -1649,9 +1716,13 @@ async fn an_in_band_error_before_the_commit_point_is_a_retryable_failure() {
         assert_eq!(items.len(), 2, "the failed attempt and the served one");
         assert_eq!(
             basis_of(&items[0]),
-            SettlementBasis::Unknown,
-            "the failed attempt is a failure, not a stream that ended"
+            SettlementBasis::PartialEvidence,
+            "an error event before any content is a failure before any answer (user ruling 245)"
         );
+        let evidence = evidence_of(&items[0]);
+        assert_eq!(evidence.reason, PartialReason::UpstreamFailedBeforeAnswer);
+        assert_eq!(evidence.forwarded_output, 0);
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
         assert_ne!(basis_of(&items[1]), SettlementBasis::PartialEvidence);
         rig.close().await;
     })

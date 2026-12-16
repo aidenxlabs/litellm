@@ -120,3 +120,42 @@ fn a_caller_with_no_layers_is_refused_under_deny_by_default_and_by_deny_all() {
     assert!(!SearchToolAllowance::from_layers(Vec::<Vec<String>>::new(), true).permits("web"));
     assert!(!SearchToolAllowance::deny_all().permits("web"));
 }
+
+#[test]
+fn nested_lists_count_toward_the_depth_bound() {
+    // "filters" sits at depth 2, so its eighth nested list is at depth 9.
+    assert_eq!(
+        validate_params(&params(json!({"filters": [[[[[[[["news"]]]]]]]]}))),
+        Err(ParamsInvalid::TooDeep)
+    );
+    assert_eq!(
+        validate_params(&params(json!({"filters": [[[[[[["news"]]]]]]]}))),
+        Ok(())
+    );
+}
+
+#[test]
+fn fallbacks_that_share_a_fallback_are_followed_once_and_a_way_back_is_a_cycle() {
+    use std::collections::BTreeMap;
+
+    use litellm_domain::platform::search::{FallbacksInvalid, check_fallback_graph};
+
+    let diamond: BTreeMap<String, Vec<String>> = BTreeMap::from([
+        ("bing".to_owned(), names(&["brave"])),
+        ("tavily".to_owned(), names(&["brave"])),
+        ("brave".to_owned(), Vec::new()),
+    ]);
+    assert_eq!(
+        check_fallback_graph("exa", &names(&["bing", "tavily"]), &diamond),
+        Ok(())
+    );
+    let looping = BTreeMap::from([
+        ("bing".to_owned(), names(&["brave"])),
+        ("tavily".to_owned(), names(&["brave"])),
+        ("brave".to_owned(), names(&["exa"])),
+    ]);
+    assert_eq!(
+        check_fallback_graph("exa", &names(&["bing", "tavily"]), &looping),
+        Err(FallbacksInvalid::Cycle)
+    );
+}

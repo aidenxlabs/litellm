@@ -62,8 +62,9 @@ pub enum McpDenied {
 /// What an MCP request presents to authorization besides the principal. `headers` are the
 /// downstream headers: only `x-mcp-servers` and the configured client header are read, and the
 /// toolset scope comes from the route alone. `jwt_client_id` is the client id claim of a JWT
-/// caller, which never takes the client from a header.
-#[derive(Debug, Clone, Copy)]
+/// caller, which never takes the client from a header. `Debug` shows header names only: the raw
+/// headers carry gateway keys and upstream tokens (security re-audit C1-5).
+#[derive(Clone, Copy)]
 pub struct McpRequest<'a> {
     pub ctx: &'a RequestContext,
     pub scope: &'a RouteScope,
@@ -71,6 +72,26 @@ pub struct McpRequest<'a> {
     pub agent: Option<AgentId>,
     pub end_user: Option<EndUserId>,
     pub jwt_client_id: Option<&'a str>,
+}
+
+impl std::fmt::Debug for McpRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpRequest")
+            .field("ctx", self.ctx)
+            .field("scope", self.scope)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .keys()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("agent", &self.agent)
+            .field("end_user", &self.end_user)
+            .field("jwt_client_id", &self.jwt_client_id)
+            .finish()
+    }
 }
 
 /// A call to a `true_passthrough` server without a gateway credential: nobody to bill, so the

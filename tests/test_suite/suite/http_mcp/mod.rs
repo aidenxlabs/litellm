@@ -19,7 +19,7 @@ use litellm_api_http::mcp::{HostOriginPolicy, McpHttpConfig, McpLimits, Protocol
 use litellm_app::auth::{ApiCredentials, AuthError, RequestContext};
 use litellm_app::mcp::McpPrincipal;
 use litellm_app::mcp::authz::McpDenied;
-use litellm_app::mcp::call::{McpCallError, ToolCallRequest};
+use litellm_app::mcp::call::{McpCallError, Reauthorize, ToolCallRequest};
 use litellm_app::mcp::catalog::{CatalogPage, ItemPage};
 use litellm_app::mcp::session::{ListedTools, McpAccessError, McpFlowError, McpFlows, ToolReply};
 use litellm_domain::ids::{ApiKeyId, McpServerId, OrgId, TeamId};
@@ -29,6 +29,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use serde_json::{Value, json};
 use sha2::Digest;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt;
 use tower::layer::util::Identity;
 use ulid::Ulid;
@@ -137,6 +138,17 @@ impl McpFlows for StubFlows {
                 .as_ref()
                 .map(|c| c.token().expose().to_owned())
                 .ok_or(AuthError::Unauthenticated)?;
+            // Fixed authentication failures by token, for the status of each (reaudit S13).
+            match token.as_str() {
+                "auth-conflict" => return Err(AuthError::Conflict.into()),
+                "auth-invalid" => {
+                    return Err(AuthError::Validation("bad input".to_owned()).into());
+                }
+                "auth-store-down" => {
+                    return Err(AuthError::Persistence("connection refused".to_owned()).into());
+                }
+                _ => {}
+            }
             if !token.starts_with("good-") {
                 return Err(AuthError::Unauthenticated.into());
             }
@@ -266,7 +278,18 @@ impl McpFlows for StubFlows {
                     json!({"content": [{"type": "text", "text": scope.tag()}], "isError": false}),
                 ),
                 "fail-setup" => ToolReply::Failed(McpCallError::SetupRequired { server }),
-                "fail-auth" => ToolReply::Failed(McpCallError::Unauthorized { server }),
+                "fail-auth" => ToolReply::Failed(McpCallError::Unauthorized {
+                    server,
+                    reauthorize: Reauthorize::Unstated,
+                }),
+                "fail-authorize" => ToolReply::Failed(McpCallError::Unauthorized {
+                    server,
+                    reauthorize: Reauthorize::At(authorize_link()),
+                }),
+                "fail-delegated" => ToolReply::Failed(McpCallError::Unauthorized {
+                    server,
+                    reauthorize: Reauthorize::Challenge,
+                }),
                 "slow" => {
                     tokio::select! {
                         () = self.release.notified() => {
@@ -323,6 +346,13 @@ impl McpFlows for StubFlows {
     }
 }
 
+/// The link a fake tool's 401 names, where the user authorizes the server again.
+pub(super) const AUTHORIZE_LINK: &str = "https://gateway.test/ui/mcp/authorize?server=one";
+
+pub(super) fn authorize_link() -> url::Url {
+    url::Url::parse(AUTHORIZE_LINK).unwrap()
+}
+
 pub(super) fn config() -> McpHttpConfig {
     McpHttpConfig {
         host_origin: HostOriginPolicy {
@@ -349,6 +379,7 @@ pub(super) fn config() -> McpHttpConfig {
         relay: None,
         peers: None,
         sessions: None,
+        calls: TaskTracker::new(),
     }
 }
 

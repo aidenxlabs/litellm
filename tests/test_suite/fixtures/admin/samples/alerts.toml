@@ -1,5 +1,6 @@
 # Alert channels, routes, silences and detector settings (design §8.22.6). The administrator of
-# the fixture organization owns a Slack channel (no license feature), routes and silences the
+# the fixture organization owns a Slack channel (no license feature), whose incoming webhook URL is a
+# `webhook_url` credential (ruling 147), routes and silences the
 # budget alerts of the organization to it and sets the organization's budget thresholds; the
 # platform administrator sets a platform detector. Every write is one audit row. A channel test
 # goes through a stand-in for the Slack delivery and is one audit row (`alert_channel.test`)
@@ -7,8 +8,16 @@
 
 [[step]]
 method = "POST"
+path = "/admin/v1/credentials"
+body = { owner_org_id = "${org}", name = "alerts-slack-webhook", kind = "webhook_url", payload = { url = "https://hooks.slack.com/services/T0SAMPLE/B0SAMPLE/samplepath" }, allowed_origins = ["https://hooks.slack.com"] }
+status = 201
+audit_rows = 1
+capture = { alerts_webhook = "id" }
+
+[[step]]
+method = "POST"
 path = "/admin/v1/alert-channels"
-body = { kind = "slack", owner_org = "${org}", config = { webhook = "credential" } }
+body = { kind = "slack", owner_org = "${org}", config = {}, credential_id = "${alerts_webhook}" }
 status = 201
 audit_rows = 1
 capture = { alerts_channel = "id" }

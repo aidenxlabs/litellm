@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "lines_enc",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_input_lines",
+            "name": "lines_enc"
+          }
+        }
       }
     ],
     "parameters": {

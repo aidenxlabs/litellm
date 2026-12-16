@@ -21,6 +21,7 @@ use litellm_domain::ids::{OrgId, UserId};
 use litellm_domain::platform::policy::templates::{Template, TestAction, builtin};
 use litellm_ports::tenancy::Actor;
 use serde_json::{Value, json};
+use tokio_util::task::TaskTracker;
 use ulid::Ulid;
 
 use super::{Req, body_bytes, body_json, ctx, edge, header};
@@ -143,7 +144,12 @@ pub(super) fn rig_routes<Au: litellm_api_http::admin::extract::AdminAuthority>(
             std::time::Duration::from_secs(5),
         ),
     ));
-    policy_templates::router(auth, service, edge, std::time::Duration::from_secs(15))
+    policy_templates::router(
+        auth,
+        service,
+        edge,
+        (std::time::Duration::from_secs(15), TaskTracker::new()),
+    )
 }
 
 fn text(text: &str) -> Result<AssistReply, AssistFailure> {
@@ -165,6 +171,17 @@ fn timed_router(
     delay: Duration,
     keepalive: Duration,
 ) -> (axum::Router, Arc<AtomicUsize>) {
+    let (router, calls, _) = tracked_router(role, replies, delay, keepalive);
+    (router, calls)
+}
+
+/// [`timed_router`] with the tracker the streamed enrichments run on.
+fn tracked_router(
+    role: Role,
+    replies: Replies,
+    delay: Duration,
+    keepalive: Duration,
+) -> (axum::Router, Arc<AtomicUsize>, TaskTracker) {
     let user = UserId::new(Ulid::new());
     let actor = Actor {
         subject: Subject {
@@ -183,9 +200,16 @@ fn timed_router(
         delay,
     };
     let service = Arc::new(PolicyTemplates::new(model, Tester));
+    let tasks = TaskTracker::new();
     (
-        policy_templates::router(Fixed(actor), service, edge(&[], false, None), keepalive),
+        policy_templates::router(
+            Fixed(actor),
+            service,
+            edge(&[], false, None),
+            (keepalive, tasks.clone()),
+        ),
         calls,
+        tasks,
     )
 }
 
@@ -491,6 +515,87 @@ async fn enrich_stream_sends_keepalive_comments_while_the_model_is_waited_for() 
         "a keepalive comment while the discovery is waited for: {names:?}"
     );
     assert_eq!(names.last(), Some(&"done"), "{names:?}");
+}
+
+/// Waits until every streamed enrichment of `tasks` has ended.
+async fn enrichments_end(tasks: &TaskTracker) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !tasks.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the enrichment task ends");
+}
+
+/// A reader that takes nothing while the enrichment announces more events than the bounded
+/// backlog holds: the events that find it full are refused, not buffered, so the reader finds at
+/// most the backlog and no `done`.
+#[tokio::test]
+async fn enrich_stream_refuses_the_events_that_find_the_backlog_full() {
+    use litellm_app::policy::templates::ENRICH_BACKLOG;
+    let names: Vec<String> = (0..ENRICH_BACKLOG * 2)
+        .map(|n| format!("Rival {n}"))
+        .collect();
+    let (router, calls, tasks) = tracked_router(
+        Role::OrgAdmin,
+        vec![text(&names.join("\n")), text("")],
+        Duration::ZERO,
+        Duration::from_secs(15),
+    );
+    let reply = Req::post(ENRICH_STREAM)
+        .json(&enrich_body("Acme"))
+        .send(&router)
+        .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    enrichments_end(&tasks).await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the enrichment ran to its end"
+    );
+    let frames = sse_frames(&body_bytes(reply).await);
+    let names = event_names(&frames);
+    assert!(
+        names.iter().filter(|name| **name != ":").count() <= ENRICH_BACKLOG,
+        "at most the backlog reaches the reader: {names:?}"
+    );
+    assert!(
+        !names.contains(&"done"),
+        "the outcome found the backlog full: {names:?}"
+    );
+}
+
+/// A reader that leaves stops the enrichment on the tracker at once: no further model call is
+/// made after the one in flight.
+#[tokio::test]
+async fn enrich_stream_whose_reader_left_stops_the_enrichment_and_its_model_calls() {
+    let (router, calls, tasks) = tracked_router(
+        Role::OrgAdmin,
+        vec![text("Rival A"), text("")],
+        Duration::from_secs(30),
+        Duration::from_secs(15),
+    );
+    let reply = Req::post(ENRICH_STREAM)
+        .json(&enrich_body("Acme"))
+        .send(&router)
+        .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the discovery call started");
+    assert_eq!(tasks.len(), 1, "the enrichment runs on the tracker");
+    drop(reply);
+    enrichments_end(&tasks).await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the variations call is never made"
+    );
 }
 
 /// Design §8.23.2 (enrich: unknown template 404, no `llm_enrichment` 400, over 100 names or no

@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "hard_limit",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "hard_limit"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "policy_version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "policy_version"
+          }
+        }
       }
     ],
     "parameters": {

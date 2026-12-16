@@ -7,6 +7,14 @@
 //! whether `outputs` repeats the prompt, the text is returned as the upstream gave it. The
 //! in-process library mode of the reference does not exist here, only an HTTP server the
 //! deployment names is called.
+//!
+//! Cost bound evidence (re-read 2026-12-11,
+//! https://raw.githubusercontent.com/petals-infra/chat.petals.dev/main/README.md, the project's own
+//! README): "**max_length** (int) - Max length of generated text (including prefix) in tokens." and
+//! "**max_new_tokens** (int) - Max number of newly generated tokens (excluding prefix)."; that
+//! describes the parameter, not that generation stops at it (no hard-ceiling or finish-reason
+//! statement), so under the coordinator's evidence standard of 2026-12-11 the cap is not treated as
+//! enforced (matrix unverified).
 
 use std::sync::Arc;
 
@@ -101,7 +109,7 @@ impl Backend for Petals {
     }
 
     fn enforces_cap(&self) -> bool {
-        true
+        false
     }
 
     fn generate<'a>(

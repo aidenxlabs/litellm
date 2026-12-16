@@ -16,16 +16,18 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use litellm_app::agents::identity::{ManagedIdentityVerifier, TrustedProviders};
 use litellm_app::agents::managed_auth::ManagedAuth;
-use litellm_app::auth::{ApiCredentials, AuthError, Credentials, Principal, RequestContext};
-use litellm_app::identity::api_auth::{ApiAuthentication, McpAuthenticated};
+use litellm_app::auth::{
+    ApiCredentials, AuthError, Credentials, Principal, RequestContext, Selected, Selection,
+};
+use litellm_app::identity::api_auth::{ApiAuthentication, GrantedMcp, McpAuthenticated};
 use litellm_app::identity::directory::LoadedProvider;
-use litellm_domain::authz::{KeyScope, Role};
+use litellm_domain::authz::{AuthMethod, KeyScope, Role};
 use litellm_domain::identity::jwt::JwtRejection;
 use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::provider::{
     JwtClaimMap, JwtConfig, ProviderConfig, ProviderKind, ProviderMode, Unregistered,
 };
-use litellm_domain::ids::{AgentId, IdentityProviderId, OrgId};
+use litellm_domain::ids::{AgentId, ApiKeyId, IdentityProviderId, OrgId};
 use litellm_domain::platform::agent::identity::IdentityBinding;
 use litellm_domain::platform::agent::record::ExecutionMode;
 use litellm_ports::agent_identity::{AgentIdentityError, AgentIdentityRepo, ManagedAgentRow};
@@ -58,7 +60,8 @@ impl TrustedProviders for Providers {
     }
 }
 
-/// Hands back the claims of the token it is given.
+/// Hands back the claims of the token it is given; a token that claims `jwks_down` meets a key
+/// set that cannot be fetched.
 struct Claims;
 
 impl JwksSource for Claims {
@@ -79,6 +82,9 @@ impl JwksSource for Claims {
     ) -> Result<VerifiedJwt, JwtRejection> {
         let claims =
             litellm_util::jws::unverified_payload(token.expose()).ok_or(JwtRejection::Malformed)?;
+        if claims.get("jwks_down").is_some() {
+            return Err(JwtRejection::JwksUnavailable);
+        }
         Ok(VerifiedJwt {
             provider: p.id,
             subject: SP.to_owned(),
@@ -137,6 +143,9 @@ struct Inner {
     inference: AtomicU32,
     admin: AtomicU32,
     mcp: AtomicU32,
+    granted: AtomicU32,
+    ip_checks: AtomicU32,
+    ip_failures: AtomicU32,
 }
 
 impl ApiAuthentication for Inner {
@@ -165,6 +174,24 @@ impl ApiAuthentication for Inner {
     ) -> Result<McpAuthenticated, AuthError> {
         self.mcp.fetch_add(1, Ordering::SeqCst);
         Err(AuthError::Unauthenticated)
+    }
+
+    async fn authenticate_granted_mcp(
+        &self,
+        _: GrantedMcp,
+        _: &RequestContext,
+    ) -> Result<McpAuthenticated, AuthError> {
+        self.granted.fetch_add(1, Ordering::SeqCst);
+        Err(AuthError::Unauthenticated)
+    }
+
+    async fn check_ip_refused(&self, _: IpAddr) -> Result<(), AuthError> {
+        self.ip_checks.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn count_ip_failure(&self, _: IpAddr, _: &'static str) {
+        self.ip_failures.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -262,13 +289,25 @@ struct Chain {
 }
 
 async fn chain(case: &str, global: bool) -> Chain {
+    chain_with(case, global, true).await
+}
+
+/// `loaded_owner`: the agent's owner is the rig's organization, which the snapshot holds; otherwise
+/// it is an organization the gateway has not loaded.
+async fn chain_with(case: &str, global: bool, loaded_owner: bool) -> Chain {
     let rig = Rig::open(case, Setup::default()).await;
     let org = rig.org();
     crate::app::subcall::mark_system(&rig, org).await;
     rig.bump_org(org).await;
     let mut rig = rig;
     rig.publish().await;
-    let owner = (!global).then_some(org);
+    let owner = (!global).then(|| {
+        if loaded_owner {
+            org
+        } else {
+            OrgId::new(Ulid::new())
+        }
+    });
     let repo = Arc::new(Repo {
         row: Mutex::new(row(owner)),
     });
@@ -440,6 +479,95 @@ async fn an_agent_keys_principal_carries_its_agent_and_an_ordinary_keys_does_not
         assert_eq!(ordinary.agent, None);
         assert_ne!(ordinary.key, keyed.key);
         rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn credentials_other_than_a_bearer_token_and_the_ip_throttle_are_the_inner_chains() {
+    bounded(async {
+        let c = chain("managed_inner_chain", false).await;
+        assert!(Arc::ptr_eq(c.auth.inner(), &c.inner));
+        let key = Credentials::XApiKey(SecretValue::new("sk-not-a-managed-token"));
+        assert_eq!(
+            c.auth
+                .authenticate_inference(Some(&key), &ctx("/v1/chat/completions"))
+                .await
+                .unwrap_err(),
+            AuthError::Unauthenticated
+        );
+        assert_eq!(
+            c.auth
+                .authenticate_admin(Some(&key), &ctx("/admin/v1/keys"))
+                .await
+                .unwrap_err(),
+            AuthError::Unauthenticated
+        );
+        assert_eq!(c.inner.inference.load(Ordering::SeqCst), 1);
+        assert_eq!(c.inner.admin.load(Ordering::SeqCst), 1);
+
+        let granted = GrantedMcp {
+            selection: Selection::inference(
+                AuthMethod::VirtualKey,
+                Selected::Key {
+                    key: ApiKeyId::new(Ulid::new()),
+                    jwt_subject: None,
+                },
+            ),
+            client_id: None,
+            upstream_credential: None,
+            consumed: Default::default(),
+        };
+        assert_eq!(
+            c.auth
+                .authenticate_granted_mcp(granted, &ctx("/mcp"))
+                .await
+                .unwrap_err(),
+            AuthError::Unauthenticated
+        );
+        let ip = IpAddr::from([10, 0, 0, 9]);
+        assert_eq!(c.auth.check_ip_refused(ip).await, Ok(()));
+        c.auth.count_ip_failure(ip, "managed_edges").await;
+        assert_eq!(c.inner.granted.load(Ordering::SeqCst), 1);
+        assert_eq!(c.inner.ip_checks.load(Ordering::SeqCst), 1);
+        assert_eq!(c.inner.ip_failures.load(Ordering::SeqCst), 1);
+        c.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreachable_key_set_is_unavailable_and_never_handed_on() {
+    bounded(async {
+        let c = chain("managed_jwks_down", false).await;
+        let mut down = claims(CLIENT);
+        down["jwks_down"] = json!(true);
+        assert_eq!(
+            c.auth
+                .authenticate_inference(Some(&token(down)), &ctx("/v1/chat/completions"))
+                .await
+                .unwrap_err(),
+            AuthError::Unavailable
+        );
+        assert_eq!(c.inner.inference.load(Ordering::SeqCst), 0);
+        c.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_owner_organization_the_gateway_has_not_loaded_is_not_ready() {
+    bounded(async {
+        let c = chain_with("managed_unloaded_owner", false, false).await;
+        assert_eq!(
+            c.auth
+                .authenticate_inference(Some(&token(claims(CLIENT))), &ctx("/v1/chat/completions"))
+                .await
+                .unwrap_err(),
+            AuthError::NotReady
+        );
+        assert_eq!(c.inner.inference.load(Ordering::SeqCst), 0);
+        c.rig.close().await;
     })
     .await;
 }

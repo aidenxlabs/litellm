@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use ::xtask::XtaskError;
 use ::xtask::replay_gate::manifest::{ReconciliationStatus, load};
 use ::xtask::replay_gate::o2::{O2Outcome, cost_within, estimated_usage_within, usage_within};
 use litellm_test_suite::dist_dir;
@@ -41,13 +42,28 @@ fn manifest_skeleton_with_empty_windows_is_not_a_ready_batch() {
     let skeleton = MANIFEST
         .replace("2026-11-01T10:00:00Z", "")
         .replace("2026-11-01T11:00:00Z", "");
-    assert!(load(&place("replay_gate_manifest_skeleton", &skeleton)).is_err());
+    let path = place("replay_gate_manifest_skeleton", &skeleton);
+    let err = load(&path).unwrap_err();
+    let prefix = format!("manifest {}: window_start ``: ", path.display());
+    assert!(
+        matches!(&err, XtaskError::Replay(message) if message.starts_with(&prefix)),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn manifest_refuses_a_non_positive_discount_factor() {
     let body = format!("discount_factor = 0.0\n{MANIFEST}");
-    assert!(load(&place("replay_gate_manifest_discount", &body)).is_err());
+    let path = place("replay_gate_manifest_discount", &body);
+    let err = load(&path).unwrap_err();
+    let expected = format!(
+        "manifest {}: discount_factor must be a positive number",
+        path.display()
+    );
+    assert!(
+        matches!(&err, XtaskError::Replay(message) if *message == expected),
+        "{err:?}"
+    );
 }
 
 #[test]

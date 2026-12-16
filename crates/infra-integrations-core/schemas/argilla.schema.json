@@ -26,6 +26,8 @@
       "type": "object"
     },
     "sampling_rate": {
+      "maximum": 1.0,
+      "minimum": 0.0,
       "type": "number"
     }
   },

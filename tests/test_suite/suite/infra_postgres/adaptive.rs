@@ -26,7 +26,7 @@ use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::smart_insight::{RollupPrincipal, SmartInsightRepo};
 use litellm_ports::smart_rollups::{RollupTurn, SmartRollupStore, TurnOutcome};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
-use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
+use litellm_test_suite::tenant::{FixtureIds, ModelFixture, TenantFixture};
 use litellm_util::secret::SecretValue;
 use serde_json::json;
 use sqlx::PgPool;
@@ -138,6 +138,65 @@ async fn an_update_past_the_sample_cap_is_dropped_and_counted() {
     let cells = store.cells(h.profile).await.unwrap();
     assert!((cells[0].alpha_delta - room).abs() < 1e-9, "{cells:?}");
     assert!(cells[0].beta_delta.abs() < 1e-9, "{cells:?}");
+    h.close().await;
+}
+
+/// Design §8.24.4 ([设计方决定] several adaptive profiles may coexist): each profile keeps its own
+/// cells, so the same model and request type learn separately per profile, and the sample cap of
+/// one profile's cell never drops another profile's update.
+#[tokio::test]
+async fn multiple_adaptive_profiles_keep_separate_cells() {
+    let h = harness("adaptive_separate_profiles").await;
+    let store = PgAdaptiveStore::new(&h.pools);
+    let other = ModelFixture::router_profile(
+        &h.pool,
+        None,
+        "adaptive-other",
+        "adaptive",
+        json!({"available_models": ["fast", "strong"]}),
+    )
+    .await
+    .unwrap();
+    let other_delta = |alpha: f64, beta: f64| CellDelta {
+        profile: other,
+        ..h.delta("fast", alpha, beta)
+    };
+    let room = SAMPLE_CAP - COLD_START_MASS;
+
+    let report = store
+        .flush_cells(&[
+            h.delta("fast", room, 0.0),
+            other_delta(0.0, 3.0),
+            h.delta("fast", 1.0, 0.0),
+            other_delta(2.0, 0.0),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(report.applied, 3, "{report:?}");
+    assert_eq!(
+        report.dropped_over_cap, 1,
+        "only the full cell of the first profile drops: {report:?}"
+    );
+
+    let first = store.cells(h.profile).await.unwrap();
+    let [first] = first.as_slice() else {
+        panic!("one cell expected: {first:?}");
+    };
+    assert_eq!(first.model, "fast");
+    assert!((first.alpha_delta - room).abs() < 1e-9, "{first:?}");
+    assert!(first.beta_delta.abs() < 1e-9, "{first:?}");
+    assert_eq!(first.total_samples, 1);
+    let second = store.cells(other).await.unwrap();
+    let [second] = second.as_slice() else {
+        panic!("one cell expected: {second:?}");
+    };
+    assert_eq!(
+        (second.model.as_str(), second.request_type),
+        ("fast", RequestType::CodeGeneration)
+    );
+    assert!((second.alpha_delta - 2.0).abs() < 1e-9, "{second:?}");
+    assert!((second.beta_delta - 3.0).abs() < 1e-9, "{second:?}");
+    assert_eq!(second.total_samples, 2);
     h.close().await;
 }
 

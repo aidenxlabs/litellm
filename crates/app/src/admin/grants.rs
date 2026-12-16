@@ -17,7 +17,8 @@ use litellm_ports::tenancy::{
     MemberSet, NewGrant, TenancyError, TenancyRepo,
 };
 
-use super::tenancy::{Tenancy, hide_missing, permit, require_name};
+use super::idempotent::create_key;
+use super::tenancy::{Tenancy, hide_missing, key_refused, permit, require_name};
 
 /// The longest access group name.
 const NAME_MAX: usize = 128;
@@ -51,15 +52,15 @@ where
         self.admin.list_grants(&scope, &filter, after, limit).await
     }
 
-    /// A grant whose grantee the caller may read; anything else is `NotFound`.
+    /// A grant whose grantee the caller may read; a missing or invisible grantee is `NotFound`,
+    /// a store failure passes through (ruling 146 C3).
     pub async fn get_grant(&self, actor: &Actor, id: GrantId) -> Result<GrantRow, TenancyError> {
         let row = self.admin.get_grant(id).await?;
         let target = self
             .tenancy
             .repo
             .load_target(LimitTarget::from(row.grantee))
-            .await
-            .map_err(|_| TenancyError::NotFound)?;
+            .await?;
         match authorize(
             &actor.subject,
             &Action::Read(AdminResource::Grants),
@@ -74,8 +75,9 @@ where
         &self,
         actor: &Actor,
         grant: NewGrant,
+        idem_key: Option<&str>,
     ) -> Result<GrantId, TenancyError> {
-        self.tenancy.grant(actor, grant).await
+        self.tenancy.grant(actor, grant, idem_key).await
     }
 
     pub async fn revoke_grant(&self, actor: &Actor, id: GrantId) -> Result<(), TenancyError> {
@@ -105,6 +107,7 @@ where
         owner_org: Option<OrgId>,
         name: String,
         description: Option<String>,
+        idem_key: Option<&str>,
     ) -> Result<AccessGroupId, TenancyError> {
         Self::check_name(&name)?;
         match owner_org {
@@ -115,6 +118,17 @@ where
             }
             None => permit(actor, AdminResource::AccessGroups, &Target::default())?,
         }
+        let idem = create_key(
+            actor,
+            "access-groups-create",
+            idem_key,
+            &serde_json::json!({
+                "owner_org_id": owner_org,
+                "name": name,
+                "description": description,
+            }),
+        )
+        .map_err(key_refused)?;
         let id = AccessGroupId::new(self.tenancy.next_ulid());
         self.admin
             .create_access_group(
@@ -123,9 +137,9 @@ where
                 owner_org,
                 &name,
                 description.as_deref(),
+                idem.as_ref(),
             )
-            .await?;
-        Ok(id)
+            .await
     }
 
     /// A group the caller may read: global ones by any reader of access groups, an organization's
@@ -376,9 +390,9 @@ flows! {
     where [] {
         fn list_grants(&self, actor: &Actor, filter: GrantFilter, after: Option<GrantId>, limit: u32) -> Result<Vec<GrantRow>, TenancyError>;
         fn get_grant(&self, actor: &Actor, id: GrantId) -> Result<GrantRow, TenancyError>;
-        fn create_grant(&self, actor: &Actor, grant: NewGrant) -> Result<GrantId, TenancyError>;
+        fn create_grant(&self, actor: &Actor, grant: NewGrant, idem_key: Option<&str>) -> Result<GrantId, TenancyError>;
         fn revoke_grant(&self, actor: &Actor, id: GrantId) -> Result<(), TenancyError>;
-        fn create_access_group(&self, actor: &Actor, owner_org: Option<OrgId>, name: String, description: Option<String>) -> Result<AccessGroupId, TenancyError>;
+        fn create_access_group(&self, actor: &Actor, owner_org: Option<OrgId>, name: String, description: Option<String>, idem_key: Option<&str>) -> Result<AccessGroupId, TenancyError>;
         fn get_access_group(&self, actor: &Actor, id: AccessGroupId) -> Result<AccessGroupRow, TenancyError>;
         fn list_access_groups(&self, actor: &Actor, after: Option<AccessGroupId>, limit: u32) -> Result<Vec<AccessGroupRow>, TenancyError>;
         fn update_access_group(&self, actor: &Actor, id: AccessGroupId, expected_version: u64, name: Option<String>, description: Option<Option<String>>) -> Result<u64, TenancyError>;

@@ -32,16 +32,21 @@ pub struct PrincipalSummary {
     pub org_id: Option<OrgId>,
 }
 
-/// The call as visible to plugins. `principal`, `group`, `model` and `tags` determine
-/// authorization, so a plugin cannot change them without a new authorization round. A change
-/// to `request` (history, parameters) is reported to the caller, which recomputes the
-/// admission bound before the call continues.
+/// The call as visible to plugins. `principal`, `group`, `model`, `tags` and `providers`
+/// determine authorization and placement, so a plugin cannot change them without a new
+/// authorization round. A change to `request` (history, parameters) is reported to the caller,
+/// which recomputes the admission bound before the call continues.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallContextView {
     pub principal: PrincipalSummary,
     pub group: String,
     pub model: String,
     pub tags: Vec<String>,
+    /// The providers of the deployments of `group` the caller may be served by, sorted and
+    /// without repeats (design §8.23.9, ruling 262). The router picks one of them after
+    /// `pre_call`, so a plugin that acts for some providers only acts when every candidate is
+    /// one of them. Empty when the gateway places the call later (a router group).
+    pub providers: Vec<String>,
     pub request: serde_json::Value,
 }
 
@@ -52,6 +57,7 @@ impl CallContextView {
             || self.group != other.group
             || self.model != other.model
             || self.tags != other.tags
+            || self.providers != other.providers
     }
 }
 
@@ -172,6 +178,15 @@ pub enum PluginError {
     Internal,
 }
 
+impl PluginError {
+    /// A dependency failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`PluginError::Unavailable`]; the error itself still carries no detail.
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> PluginError {
+        crate::cause::report("plugin", crate::cause::Severity::Transient, cause);
+        PluginError::Unavailable
+    }
+}
+
 pub type PluginResult = Result<PluginOutcome, PluginError>;
 
 fn proceed<'a>() -> BoxFuture<'a, PluginResult> {
@@ -269,12 +284,17 @@ pub trait PluginAdminRepo: Send + Sync {
         limit: u32,
     ) -> impl std::future::Future<Output = Result<Vec<PluginRow>, PluginStoreError>> + Send;
 
+    /// Creates the plugin under the caller's idempotency key: the claim, the row and the completed
+    /// record are one transaction; a retry of the same request reads the first row again.
     fn create(
         &self,
         audit: &crate::tenancy::AuditEntry,
         id: litellm_domain::ids::PluginId,
         draft: &PluginDraft,
-    ) -> impl std::future::Future<Output = Result<PluginRow, PluginStoreError>> + Send;
+        idem: &crate::idempotency::IdempotencyKey,
+    ) -> impl std::future::Future<
+        Output = Result<crate::idempotency::Guarded<PluginRow>, PluginStoreError>,
+    > + Send;
 
     /// Replaces the plugin while it is at `expected_version`; the owner never changes.
     fn update(

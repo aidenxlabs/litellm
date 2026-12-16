@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT detector, org_id, settings FROM alert_detector_settings\n                  WHERE $1 OR org_id = ANY($2)\n                  ORDER BY detector, org_id NULLS FIRST",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "detector",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_detector_settings",
+            "name": "detector"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_detector_settings",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "settings",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "alert_detector_settings",
+            "name": "settings"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "bad3ddb3e39bec7ff106f6ee6f02a0aca285c24b6e56ba1436b8b5df081b94de"
+}

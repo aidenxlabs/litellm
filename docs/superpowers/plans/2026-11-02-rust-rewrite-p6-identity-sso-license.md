@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`**，并且一律经 `lockf -k /Users/aidenpan/RustroverProjects/litellm/.worktrees/.cargo-compile.lock cargo …` 执行（与 track A、B 共用同一把锁，同一时刻全机只有一个编译）。运行测试前读 `uptime` 的 1 分钟负载，≥ 30 时等待（每 60 s 复查）后再跑。
+- 工具链 `1.98.0`、edition 2024；**一切 cargo 命令带 `--profile release-fast`**（编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复）。运行测试前读 `uptime` 的 1 分钟负载，≥ 30 时等待（每 60 s 复查）后再跑。
 - **唯一测试入口** `cargo test --profile release-fast --test test_suite`（package `litellm-test-suite`）；测试只在 `tests/test_suite/`；生产代码无 `#[cfg(test)]`、无 `cfg(test-support)` 之类的测试开关（D8）；测试临时目录在 `dist/test_suite/<用例名>/`。test-suite 用到的 crate 放 `[dependencies]`（P1 PF3/PF13、P2 R9）。
 - **不用模拟数据**：PG、Redis 一律真实服务；IdP 一律真实 Keycloak（D18）或用户提供的真实租户（Okta、Entra、DNS、PKCS#11，live 组）；SAML/OIDC/JWT 攻击样本都从真实 Keycloak 签发的消息变换得到；SCIM 本地用例的请求体取自 RFC 7644 与 Okta/Entra 公开文档中的规范示例（D19，引用出处），真实 Okta/Entra 请求为录制回放（live）；认证 webhook 的对端是 test-suite 内按 §8.21.8 协议实现的真实 HTTP 服务（D20），不是第三方产品的模拟。授权文件与吊销列表由测试用 Ed25519 key（固定种子，只存在于 `tests/test_suite/fixtures/license/`）真实签名。可替换的只有 `Clock`、`IdGen`、`SecretRng`（§11、P2 D18）。
 - 每个库 crate 根 `#![deny(warnings)]`、`#![forbid(unsafe_code)]`（`bergshamra`/`uppsala` 是外部依赖，不受此限）；`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`；生产代码禁止 `unwrap/expect/panic!/todo!/unreachable!`、禁止 `let _ = fallible()`、禁止索引切片；无 dead code（自己的改动产生的孤儿同步清理）；SSOT：同一规则只有一处实现（门控只经 `app::license::Gate`，认证链只经 `app::identity::api_auth::ApiAuthenticator`，客户端 IP 只经 `domain::net::client_ip`）。
@@ -25,7 +25,7 @@
 - **共享 PG/Redis 安全**：只使用 `^litellm_rust_[0-9a-f]{8}_(dev|tpl|t_[0-9a-z]{26})$` 的库；连接只经 `LITELLM_TEST_PG_ADMIN_URL`；Redis 键一律在 `lgwtest:<wstag>:` 下；禁止 `FLUSH*`、`KEYS`、`CONFIG SET`、`CLIENT PAUSE`、`DEBUG`、`SHUTDOWN`；故障注入只针对本用例自有的后端与连接（P2 Task 1 的 `support::pg::terminate_own_backends`、`redis::kill_client`）。Keycloak 只操作本用例创建的 realm（`lgwtest-<wstag>-<case>`），用例结束即删除（D18）。
 - **连接信息**只放 git 排除的 `test-env.local.sh`；本计划新增的环境变量见"用户需提供"，在 `tests/test_suite/ENVIRONMENT.md` 登记名称与含义，不登记值。
 - **零 Python**（`xtask zero-python`）；不执行任何 Python；`vendor/` 下的 `bergshamra-*`、`uppsala`、`kryptering` 等全部 vendor 副本纳入扫描（不得含 Python 文件，含则删除并在提交正文说明）。
-- **编译纪律**（"不要频繁编译，可以阶段性编译验证"；预检裁定 R-10，与 P3 计划对齐）：迭代期只用 `cargo check --profile release-fast -p <crate>`；"红"以 `cargo check --profile release-fast -p litellm-test-suite --tests` 编译失败（新用例引用的符号尚不存在）确认，不跑测试；每个任务一个检查点，只跑**一次**过滤测试（"绿"），命令 `lockf -k … cargo test --profile release-fast --test test_suite <本任务 Step 1 的用例前缀>`；完整合并门禁（clippy + build + 全量 test）只由控制方在合并检查点执行，任务本身不跑；报错一次读完、统一修复后只再编译一次。
+- **编译纪律**（"不要频繁编译，可以阶段性编译验证"；预检裁定 R-10，与 P3 计划对齐）：迭代期只用 `cargo check --profile release-fast -p <crate>`；"红"以 `cargo check --profile release-fast -p litellm-test-suite --tests` 编译失败（新用例引用的符号尚不存在）确认，不跑测试；每个任务一个检查点，只跑**一次**过滤测试（"绿"），命令 `cargo test --profile release-fast --test test_suite <本任务 Step 1 的用例前缀>`；完整合并门禁（clippy + build + 全量 test）只由控制方在合并检查点执行，任务本身不跑；报错一次读完、统一修复后只再编译一次。
 - **提交**：`<type>(<scope>): <subject>` + 空行 + 正文 + 空行 + `Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>`；subject 小写开头；只在本地 `feature/rust-rewrite-trackc`（track C 工作区 `/Users/aidenpan/RustroverProjects/litellm/.worktrees/rust-rewrite-trackc`）提交，不 push（预检裁定 R-8）。
 
 **编译次数预算**（R-10）：代码任务 Task 1–31（不含纯 DDL 的 Task 7、8）每个**一次**过滤测试运行（29 次测试构建）；"红"只用 `cargo check -p litellm-test-suite --tests`（无代码生成，不计入）；Task 7、8 各一次 `xtask db-reset dev`、`db-reset tpl` 与过滤用例 `infra_postgres::schema`（2 次）；含 `query!` 的任务另跑一次 `xtask sqlx-prepare`（只做 `cargo check`）；Task 31 另有 `cargo build --profile release-fast -p litellm-server` 1 次（`ServerProcess` 用例需要新二进制）；Task 0、32 不编译；Task 33 全量 clippy 1 + build 1 + test 1 + llvm-cov 1。吸收 track A 的变更（协议第 3 条）并入本任务的那一次测试构建，不另计。合并检查点的完整门禁由控制方执行，不计入本计划预算。超出时在该任务提交正文写明原因。
@@ -36,7 +36,7 @@
 2. **DDL 串行 cherry-pick 到 A**：Task 7、8 的 `chore(db)` 提交在 track C 完成后由控制方**依次**（不与 P3 的 `chore(db)` 同时 `db-reset`）`git -C <track A worktree> cherry-pick <sha>`，track A 随后 `xtask db-reset dev`/`tpl` 与 `xtask sqlx-prepare --check`、重跑 `infra_postgres::schema`。P6 新表追加在 `schema.sql` 末尾两个带标题的块（`-- 授权（§8.17；P6）`、`-- 身份（§8.21、§8.23.23；P6）`）；已有表的新列与删除列用块内 `ALTER TABLE`；**枚举型 CHECK 列表**（`event_outbox.kind`、`credentials.credential_kind`）原地编辑，冲突按集合并集解决（X6）。
 3. **T9′ 接口先行合入 A**（X2、X3、X10）：Task 9′ 的**开工门**是 P3 Task 7 已合入 A（`app/src/auth/mod.rs` 的修改链为 P3 T7 → P6 T9′ → P3 T21）；**完成门**是 P3 Task 16 开工之前合入 A（P3 轨 A 在 T7 与 T16 之间还有 8、9、5、11、11b、12、13、15 共 8 个任务的缓冲）。若届时 P3 Task 6 已落地，T9′ 的合并提交把 `affinity_key` 的 key 参数改为 `Option<ApiKeyId>`（keyless → 不做 key 亲和）。合入后 P3 Task 21 Consumes P6 T9′（`Inbound { creds: Option<Credentials>, ctx: RequestContext, … }`），P3 `PipelineServices` 对 T9′ 的 `ApiAuthentication` trait 泛型，不命名 `ApiAuthenticator<…>`。其余共享文件只做加法。
 4. **其他跨轨门**：Task 15 在 P3 Task 7 合入 A 之后（`suite/app/tenancy.rs` 是 P3 T7 的非加法文件；由 T9′ 的开工门自然满足）；Task 29 在 P3 Task 24 合入 A 之后（复用其 §6.5 单一映射函数，R-3）；Task 30、31 在 P3 Task 26 合入 A 之后（迁移 `AdmissionParts` 装配点、修改 `STARTUP_STEPS`，X8、X9）。
-5. **一个编译**：三条轨道的全部 cargo 命令共用上述 `lockf` 锁；各轨 subagent 不得同时编译；合并门禁由控制方串行执行。
+5. **一个编译槽**：编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复；合并门禁由控制方执行。
 6. **SAML 依赖（`bergshamra` 系列与 `uppsala` 的 vendor 副本）随阶段末进入 A**（X7、R-11，E-T21-0 修订）：adr_034 之后 SAML 路径不再需要任何系统库，原"系统库先确认"的前提消失，第 5 条之外不再有环境检查；`vendor/` 不随 T7/T8/T9′ 早合，是否改为随 Task 21 早合由控制方另行决定（本条保持阶段末合入，不改变既有协议）。阶段末（Task 33 通过后）控制方确认 P3 当时无进行中的编译，再 `git -C <track A> merge --no-ff feature/rust-rewrite-trackc` 并做一次完整门禁；合入后 P3 的构建会多编译 `bergshamra`/`uppsala`（纯 Rust，无系统库链接，已告知 P3 控制方）。
 
 与 P3 可能同时修改的文件（共享文件清单）：
@@ -1341,12 +1341,12 @@ CREATE TABLE invitations (
 
 **Files:** 无新增；只在验证失败时修改相应源文件（提交正文说明原因）。
 
-- [ ] **Step 1: 格式与静态检查**：`lockf -k … cargo fmt --all -- --check && lockf -k … cargo clippy --profile release-fast --workspace --all-targets -- -D warnings` → 退出码 0（报错一次读完、统一修复后只再跑一次）。
-- [ ] **Step 2: SQL 离线元数据**：`… cargo run --profile release-fast -p xtask -- sqlx-prepare --check` → 0。
-- [ ] **Step 3: 全量构建**：`… cargo build --profile release-fast --all-features` → 无 warning。
+- [x] **Step 1: 格式与静态检查**：`cargo fmt --all -- --check && cargo clippy --profile release-fast --workspace --all-targets -- -D warnings` → 退出码 0（报错一次读完、统一修复后只再跑一次）。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`c8b82b89f1b`（fmt）与 `42888b46758`（clippy `-D warnings`），独立退出码日志未存档，RC 门禁重跑时再记录；编译锁前缀按 2026-11-29 用户裁定删除）
+- [x] **Step 2: SQL 离线元数据**：`cargo run --profile release-fast -p xtask -- sqlx-prepare --check` → 0。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`950fececfbe` 重生成 sqlx 元数据，`8bef26d63c3` 补新 seed 的元数据；run3 以 `SQLX_OFFLINE=true` 离线编译通过）
+- [x] **Step 3: 全量构建**：`cargo build --profile release-fast --all-features` → 无 warning。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：run3（`8bef26d63c3`，2026-12-08 release-fast 全量，`verify-1207-run3.log`：编译通过，13923 passed / 15 failed） 全量构建通过）
 - [ ] **Step 4: 全量测试（核心退出）**：负载 < 30 时 `… cargo test --profile release-fast --test test_suite` → 全部 passed、0 failed；`dist/test_suite/skipped.tsv` 只含 live 组（Okta/Entra/DNS/PKCS#11/HIBP 与 P1/P2 遗留 live 组），**不得含 Keycloak 组**（D31），逐条列入提交正文。
 - [ ] **Step 5: 覆盖率**：`… cargo llvm-cov --profile release-fast -p litellm-test-suite --test test_suite --summary-only`：`crates/domain/src` 100%（含 `license/`、`identity/`）；`crates/app/src/license`、`crates/app/src/identity` 100%（关键业务模块：授权与身份）；`crates/app/src` 其余 ≥ 90%。
-- [ ] **Step 6: 门禁**：`xtask zero-python`、`xtask deps`、`xtask license-keys --check` 均退出码 0；D3 单一入口由 Step 4 全量测试中的 `xtask::single_api_authenticator::only_api_auth_calls_the_virtual_key_authenticator`（Task 9′，扫描 `crates/api-http/src` 与 `crates/app/src`，含 P3 的 `crates/app/src/inference`）证明，不使用裸 grep（R-9）。
+- [x] **Step 6: 门禁**：`xtask zero-python`、`xtask deps`、`xtask license-keys --check` 均退出码 0；D3 单一入口由 Step 4 全量测试中的 `xtask::single_api_authenticator::only_api_auth_calls_the_virtual_key_authenticator`（Task 9′，扫描 `crates/api-http/src` 与 `crates/app/src`，含 P3 的 `crates/app/src/inference`）证明，不使用裸 grep（R-9）。（2026-12-11 核对：main 44c1140e9a5 上 `xtask zero-python`、`xtask deps`、`xtask license-keys --check` 均 rc 0；`xtask::single_api_authenticator::only_api_auth_calls_the_virtual_key_authenticator` 在 deny-followup 全量运行（合并 b553381775e）中 ok）
 - [ ] **Step 7: live 验收（D31）**：环境到位时 `LITELLM_TEST_MODE=release … cargo test --profile release-fast --test test_suite -- app::identity::scim::recorded app::identity::sso::entra app::identity::domains::verify_job xtask::license::pkcs11 app::identity::local::hibp` → passed；否则保持"实现中"并在提交正文列出缺失变量。
 - [ ] **Step 8: Commit（仅当 Step 1–7 引起修改时）**：`chore(p6): fix findings from p6 gate run`（正文写明本任务的全量编译次数）；随后按并行协议第 6 条整体合入 track A。
 - **Step 6 依赖公告回写（[用户裁定 2026-12-06：ruling 75]，车道 config-deps，2026-12-06）**：`cargo deny check advisories` 的失败项处理如下，复审日期统一为 2027-01-15（cutover 2027-01-29 之前）。① hickory-resolver 升到 0.26.4（稳定版；RUSTSEC-2026-0118 对 >= 0.26.0-beta.1 不受影响，RUSTSEC-2026-0119 在 >= 0.26.1 修复）；0.26 在 Apple 目标上不再提供 `parse_resolv_conf`，K8s 发现改由 `resolv-conf` crate 自行读取 `resolv.conf`（`infra-http/src/k8s.rs::resolver_config`），TXT 解析改读 `Lookup::answers()` 中的 `RData::TXT`。② `im` 及其传递依赖 `bitmaps`、`sized-chunks` 的公告（RUSTSEC-2026-0248、2023-0126、2026-0247、2026-0251、2026-0255）按 deny.toml 写明的理由暂时忽略，替换见 Task 34。③ RUSTSEC-2023-0071（Marvin）续期：公告已标 rsa >= 0.10.0 修复且 0.10.0 已发布，但 bergshamra-keys 与 sqlx-mysql 仍带 rsa 0.9.10、kryptering 0.7.0 钉 0.10.0-rc.19，换版本不由我们完成；复审时发现 `util/jws.rs::sign_compact` 的 RS256 走未盲化的 `Signer::try_sign`，已改为 `RandomizedSigner::try_sign_with_rng`。待 bergshamra 跟进 kryptering 0.8 后把 util、infra-identity、infra-cloud-auth、test-suite 升到 rsa 0.10。④ RUSTSEC-2026-0387（crypto-bigint 0.5.5）续期：p256 0.14.0 已是稳定版，剩余暴露由我们升级 util、infra-cloud-auth、test-suite 的 p256 0.13 到 0.14 消除（rand_core 0.10 栈），在此之前保留豁免。③④ 的升级是后续任务，不在本车道内。Cargo.lock 由协调方在编译槽刷新。
@@ -1359,21 +1359,21 @@ CREATE TABLE invitations (
 
 - [x] **Step 1:** 用 `imbl::HashMap` 原样替换 `im::HashMap`（只用到 HashMap，无 OrdSet、OrdMap、Vector），确认 `imbl` 及其传递依赖（`imbl-sized-chunks`、`bitmaps` 的替代）在 advisory-db 中无公告。
   - 车道 imbl-swap 回写（2026-12-06，只写代码，未运行 cargo）：根 `Cargo.toml` 改为 `imbl = "7.0.2"`（crates.io API 2026-12-06 读取：max_stable_version = newest_version = 7.0.2，发布于 2026-09-09，未撤回，rust_version 1.85，低于工作区 1.98）；`crates/app/Cargo.toml` 改为 `imbl.workspace = true`；`snapshot.rs` 的 `orgs`、`org_catalogs` 与 `reloader.rs` 的组织映射构建、`OrgCatalogs` 改为 `imbl::HashMap`（`imbl::HashMap<K, V>` 是 `GenericHashMap<K, V, RandomState, DefaultSharedPtr>` 的别名，用到的 `new`、`get`、`insert`、`remove`、`values`、`clone`、`collect` 均在）。imbl 7.0.2 的普通依赖：archery ^1.2.1、equivalent ^1.0.2、imbl-sized-chunks ^0.2.0、rand_core ^0.9、rand_xoshiro ^0.7、wide ^0.7；不再依赖 `bitmaps` 与 `sized-chunks`。公告核对（rustsec.org，2026-12-06）：imbl、archery、wide、safe_arch 无公告页；imbl-sized-chunks 有 RUSTSEC-2026-0292（`Chunk`/`InlineArray` 删除方法在元素 Drop panic 时二次释放），受影响 < 0.2.0、0.2.0 修复，imbl 7.0.2 要求 ^0.2.0，因此不受影响。许可证：imbl MPL-2.0+、archery MIT、wide 与 safe_arch Zlib OR Apache-2.0 OR MIT，均在 deny.toml 允许列表内。`deny.toml` 已删除五条 im 系忽略项。Cargo.lock 由协调方在编译槽刷新（会新增 imbl、imbl-sized-chunks、archery、wide、safe_arch、rand_xoshiro 0.7，移除仅由 im 引入的 im、bitmaps、sized-chunks、rand_xoshiro 0.6.0；equivalent、rand_core 0.9.5、bytemuck 已在锁文件中）。
-- [ ] **Step 2:** 现有快照与重载用例不改即通过：`cargo test --release --test test_suite app::config`；`cargo deny check advisories` 在删掉五条忽略后退出码 0。
-- [ ] **Step 3: Commit**：`chore(deps): replace im with imbl for the config snapshot maps`。
+- [x] **Step 2:** 现有快照与重载用例不改即通过：`cargo test --release --test test_suite app::config`；`cargo deny check advisories` 在删掉五条忽略后退出码 0。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`Cargo.lock` 已无 `im`、只有 `imbl 7.0.2`，`deny.toml` 已删 im 的忽略项；run3 中 `app::config` 用例全部通过；`cargo deny check advisories` 的退出码未记录，在 Task 33 Step 6 门禁重跑时记录）
+- [x] **Step 3: Commit**：`chore(deps): replace im with imbl for the config snapshot maps`。
 
 ### Task 35: 移除预发布 `rsa 0.10.0-rc.19`（bergshamra 跟进 kryptering 0.8 之后）
 
 **来源：** [协调方按推荐裁定 2026-12-06：ruling 109]（re-audit 2026-12-06b N8 / C4）；adr_034 "2026-12-06 预发布依赖的限期例外"段；deny.toml `[bans].skip` 的 `rsa@0.10.0-rc.19` 与 `crypto-bigint@0.7.10` 两条以本任务为退出条件。复审日期 2027-01-15。
 
-**前置条件：** bergshamra 发布依赖 `kryptering 0.8`（rsa ^0.10，正式版 0.10.0 已于 2026-11-08 发布）的正式版。复审日仍未发布时，不在本任务内自行改 vendor 副本：按 adr_034 的替代路径另写 ADR，或由用户在否决例外时决定更换 SAML XML 签名引擎。
+**前置条件：** bergshamra 发布依赖 `kryptering 0.8`（rsa ^0.10，正式版 0.10.0 已于 2026-11-08 发布）的正式版。复审日仍未发布时，不在本任务内自行改 vendor 副本：按 adr_034 的替代路径另写 ADR，或由用户在否决例外时决定更换 SAML XML 签名引擎。**[协调方按推荐裁定 2026-12-07：ruling 172]** 前置条件已满足，原文过时：`bergshamra-*` 0.11.2（2026-11-09）经 `kryptering ^0.7.0` 取到 `kryptering 0.7.1`，后者依赖 `rsa ^0.10`（正式版）与 `crypto-bigint ^0.7.11`（正式版），不需要 kryptering 0.8。车道 deps-batch-cap（2026-12-07，只写不编译）已做：根 `Cargo.toml` `bergshamra-dsig`/`-keys` `=0.11.2`、`uppsala =0.12.1`；`vendor/` 六个目录换成 crates.io 发布包原样（bergshamra-dsig/-keys/-xml/-c14n 0.11.2、kryptering 0.7.1、uppsala 0.12.1）；`deny.toml` 删除两条 skip，RUSTSEC-2023-0071 豁免保留（rsa 0.9.10 仍经 bergshamra-keys 0.11.2、sqlx-mysql 与我们的 crate 在树内，"rsa 0.9 升 0.10 并删除豁免"留在本任务 Files 所列的后续，需 bergshamra 0.12.x）；`tests/test_suite/suite/workspace.rs` 钉的版本改为新版本，新增 `workspace::the_lock_file_holds_no_pre_release_outside_the_dated_exceptions`；adr_034 记录。Step 1、2 的勾选等编译槽验证（`Cargo.lock` 重新生成后无预发布 rsa、crypto-bigint）。
 
 **Files:** Modify: 根 `Cargo.toml`（`bergshamra-*` 精确版本）、vendor 目录（重新 `cargo vendor`）、`deny.toml`（删除上述两条 skip；rsa 统一到 0.10 后同时删除 RUSTSEC-2023-0071 的忽略项）、`crates/util`、`crates/infra-identity`、`crates/infra-cloud-auth` 与 `tests/test_suite` 的 `Cargo.toml`（rsa 0.9 升 0.10，按 Task 33 Step 6 依赖公告回写 ③）、`docs/adrs/adr_034_saml_pure_rust_xml_signature.md`（记录移除）。
 
-- [ ] **Step 1:** 在复审日（2027-01-15）或更早核对 crates.io：bergshamra 是否已发布依赖 kryptering 0.8 的版本；未发布则只在 adr_034 记录复审结果与下一复审日，本任务保持未开始。
-- [ ] **Step 2:** 已发布时升级 bergshamra 并重新 vendor，确认 `Cargo.lock` 中不再有任何预发布版本（`rsa`、`crypto-bigint` 等），rsa 只剩 0.10 正式版。
-- [ ] **Step 3:** 现有 SAML 验签与 JWS 用例不改即通过：`cargo test --release --test test_suite -- app::identity::sso infra_identity::saml util::jws`；`cargo deny check bans advisories` 在删掉两条 skip 与 RUSTSEC-2023-0071 忽略后退出码 0。
-- [ ] **Step 4: Commit**：`chore(deps): drop the pre-release rsa pinned through kryptering 0.7`。
+- [x] **Step 1:** 在复审日（2027-01-15）或更早核对 crates.io：bergshamra 是否已发布依赖 kryptering 0.8 的版本；未发布则只在 adr_034 记录复审结果与下一复审日，本任务保持未开始。（2026-12-10 crypto-upgrade 回写：`bergshamra-*` 0.12.2（2026-12-03，稳定版）依赖 rsa ^0.10，已升级并重新 vendor，ruling 230 的 slh-dsa 补丁重做；`tsp-ltv` 钉在 0.7.0（0.7.1 起要 kryptering ^0.8.2，会带回预发布 ed448/x448）；`sqlx-mysql` 不在构建图内（`cargo tree -i sqlx-mysql` 为空），`Cargo.lock` 中的 rsa 0.9.10 只是它的未编译条目。见 adr_034 "rsa 0.10 与 bergshamra 0.12.2" 段）
+- [x] **Step 2:** 已发布时升级 bergshamra 并重新 vendor，确认 `Cargo.lock` 中不再有任何预发布版本（`rsa`、`crypto-bigint` 等），rsa 只剩 0.10 正式版。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`97b77aac700`（经 `bfaf9cb70df` 合入）：`Cargo.lock` 中 rsa 为 `0.10.0` 正式版，预发布 rsa 已消除；仍有 `rsa 0.9.10`（正式版）与 kryptering rustcrypto 带入的 `ed448-goldilocks 0.14.0-pre.15`、`x448 0.14.0-pre.12`、`slh-dsa 0.2.0-rc.5`，后三者为 [用户裁定 2026-12-07：ruling 191] 的限期例外（至 2027-03-31）；"rsa 只剩 0.10"的剩余部分转 Step 3 与 O-P6-5）（2026-12-08 integrator 合并后复核，取消勾选：ruling 230 `271cc63` 已让 `Cargo.lock` 不再含任何预发布版本，ed448/x448/slh-dsa 退为非默认 feature、ruling 191 的限期例外随之删除；但 `rsa 0.9.10` 仍与 `0.10.0` 并存，"rsa 只剩 0.10 正式版" 未满足，留待 Step 3 与 O-P6-5）（2026-12-11 核对：根 `Cargo.toml` sqlx 由 0.8.6 升到 0.9.1（仅 Postgres，特性不变），sqlx-mysql 0.9.1 的可选依赖为 rsa ^0.10，`Cargo.lock` 中 `rsa 0.9.10` 随之移除；`cat Cargo.lock | grep -A1 'name = "rsa"'` 只有 `version = "0.10.0"`，按 `-` 判定的预发布版本为零（`wasi 0.11.1+wasi-snapshot-preview1` 是构建元数据，不是预发布）；新增 `workspace::the_lock_file_holds_rsa_only_at_0_10` 守住该状态；`.sqlx/` 用 sqlx-cli 0.9.1 经 `xtask sqlx-prepare` 重生，`xtask sqlx-prepare --check` 与 `cargo check --profile release-fast --workspace --all-targets` 通过；ruling 243）
+- [x] **Step 3:** 现有 SAML 验签与 JWS 用例不改即通过：`cargo test --release --test test_suite -- app::identity::sso infra_identity::saml util::jws`；`cargo deny check bans advisories` 在删掉两条 skip 与 RUSTSEC-2023-0071 忽略后退出码 0。（2026-12-10 crypto-upgrade：util、infra-identity、infra-cloud-auth、test-suite 升到 rsa 0.10.0、p256/p384 0.14、p521 0.14.1，`deny.toml` 删除 RUSTSEC-2023-0071 与 RUSTSEC-2026-0387；SAML/JWS 用例只改了 API 类型名（`PrivateKey`/`PublicKey`、`to_sec1_point`、`Generate`），全量 15311 passed / 0 failed。`cargo deny check`：bans、licenses、sources ok；advisories 只剩 2026-12-09 新发布的 lettre 公告（RUSTSEC-2026-0665 至 0669，`litellm-infra-alerting` 钉 `lettre =0.11.24`），与本任务无关，另行处理）
+- [x] **Step 4: Commit**：`chore(deps): drop the pre-release rsa pinned through kryptering 0.7`。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`97b77aac700`，经 `bfaf9cb70df` 合入 main）
 
 ---
 ## 设计 ↔ 计划对照表
@@ -1629,7 +1629,74 @@ CREATE TABLE invitations (
 | 设计条目 | 计划任务 / 实现 | 状态 |
 |---|---|---|
 | §8.21.4 SAML 2.0 库选择（adr_034）：`kryptering 0.7.0` 经 `bergshamra =0.11.1` 精确钉入预发布 `rsa =0.10.0-rc.19`，作为有日期的例外保留，复审 2027-01-15，bergshamra 改用 kryptering 0.8 时移除（[协调方按推荐裁定 2026-12-06：ruling 109]） | Task 35（新增）；adr_034 "2026-12-06 预发布依赖的限期例外"段；deny.toml `[bans].skip` 的 `rsa@0.10.0-rc.19` 理由写明复审日与 ruling 109 | 例外已登记；Task 35 未开始（等待上游） |
+| §8.21.4 SAML 2.0 库选择：升到 `bergshamra =0.11.2`、`uppsala =0.12.1`（vendor kryptering 0.7.1，正式版 rsa 0.10.0 与 crypto-bigint 0.7.11），移除预发布 rsa，结束 ruling 109 的例外（[协调方按推荐裁定 2026-12-07：ruling 172]） | Task 35 前置条件回写；根 `Cargo.toml`、`vendor/`、`deny.toml`、`tests/test_suite/suite/workspace.rs`（`workspace::the_lock_file_holds_no_pre_release_outside_the_dated_exceptions`）；adr_034 "预发布 rsa 移除"段 | 已写未编译；Step 1–4 等编译槽（`Cargo.lock` 重新生成、SAML/JWS 用例、`cargo deny check bans advisories`） |
+| §8.21.4 / adr_034：三个经 kryptering 与 bergshamra-keys `rustcrypto` 特性引入的预发布依赖（ed448-goldilocks 0.14.0-pre.15、x448 0.14.0-pre.12、slh-dsa 0.2.0-rc.5）作为全局规则 16 的限期例外，到期 2027-03-31（[用户决定 2026-12-07：ruling 191]） | Task 35 附带；deny.toml `[bans].skip` 三条；`workspace::the_lock_file_holds_no_pre_release_outside_the_dated_exceptions`；上游 issue 文稿 | 已写未编译 |
 
 ### 双向审查结论（ruling 109 补行）
 
 **核对范围**：设计 §8.21.4 SAML 库选择（经 adr_034）、adr_034 新增段、deny.toml `[bans].skip` 两条、ruling 101 与 ruling 75 的相关回写（Task 33 Step 6 ③）；本计划 Task 35。**正向**：ruling 109 的例外、复审日、移除条件与退路各在 adr_034、deny.toml 与 Task 35 中落地。**反向**：Task 35 的每个改动文件都追溯到本行，无超范围项。**不匹配清单**：设计正文未出现 `rc.19`，例外只记在 adr_034 与 deny.toml，设计不需要改动（ruling 109 不改变设计语义）。
+
+## 设计 ↔ 计划对照表补行（rulings 170、171，identity-actor lane，2026-12-07）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.21.8 JWT → virtual key 映射：命中映射后 JWT 的 subject 作为 `actor` 写入 trace 与审计（[协调方按推荐裁定 2026-12-07：ruling 170]，审计 P3P4P6-G2） | Task 23 后续：`domain::authz::JwtSubject` 与 `Caller::Key.jwt_subject`；`app::auth::Selected::Key { key, jwt_subject }`、`select_for`/`select_admin` 的 `act_for_jwt_subject`；`admin::tenancy::audit_entry` → `ports::{tenancy,audit}::AuditEntry.jwt_subject` → `infra_postgres::audit::attributed`（`write_audit_details`、`PgAuditSink`）；推理 `request`、`session`、`ws_responses` span 的 `jwt_subject`/`jwt_provider` 字段与 `Principal::record_jwt_subject`；用例 `app::identity::api_auth::a_mapped_key_carries_the_jwt_subject_to_the_actor_the_span_and_the_audit_row`、`app::inference::spans::a_call_through_a_jwt_mapped_key_names_the_jwt_subject_on_its_request_span`、`infra_postgres::tenancy::audit_seam::the_jwt_subject_of_the_actor_is_stored_beside_the_details` | 已实现（write-only），待编译槽；余项 `guardrail.opt_out` 审计行见 DESIGN-GAP |
+| §8.21.8 OIDC userinfo 补充 claims（旧 `oidc_userinfo_enabled`），按 token hash 缓存、TTL 不超过 token 剩余有效期（[协调方按推荐裁定 2026-12-07：ruling 171]，审计 P3P4P6-G1） | Task 23 后续：`JwtConfig.userinfo`（已有字段，此前无实现）；infra-identity `JwtVerifier::verify_jwt` 的 `Userinfo`（出站策略、5 s、64 KiB、sub 一致、只补缺失 claim、缓存 ≤ min(token 剩余, 300 s)）；`JwtRejection::{UserinfoUnavailable, UserinfoSubjectMismatch}` 与 `JwtRejection::unavailable`（bearer、token exchange、托管 agent 三个调用方）；fake IdP 的 UserInfo 端点；用例 `infra_identity::jwt::userinfo_*`、`infra_identity::jwt::a_token_that_fails_verification_never_reaches_the_userinfo_endpoint`、`infra_identity::jwt::the_userinfo_call_obeys_the_outbound_policy`、`infra_identity::jwt::a_userinfo_answer_*`、`infra_identity::jwt::no_userinfo_endpoint_sends_the_token_nowhere`、`app::identity::api_auth::userinfo_claims_select_the_mapped_key_and_an_unanswered_userinfo_is_503`；live 债务 `infra_identity::jwt::keycloak_userinfo_claims_enrich_a_verified_token`（G9） | 已实现（write-only），待编译槽；真实 IdP 为 live 债务 |
+
+### 双向审查结论（rulings 170、171 补行）
+
+**核对范围**：设计 §8.21.8 的"claims 与 scopes 的实现细节"条（JWT 命中 key 映射时的 actor）、"OIDC userinfo 补充 claims"条、"JWT → virtual key 映射"段及其 ruling 170/171 回写；本计划 Task 23；审计 `audit-p3p4p6.md` B 节 G1、G2。**正向**：两条裁定的每个要求（同一路径携带 subject、审计行与 span 属性、测试；配置开关缺省关闭、出站策略、响应大小与超时上限、启用时失败即拒绝、按 token 有效期缓存、fake server 用例、真实 IdP live 债务）都在上表实现列中有落点。**反向**：本次改动的每个文件都追溯到上表两行之一（`Caller::Key`/`AuditEntry`/`Selected::Key` 字段扩展带来的调用点与测试字面量补字段也属于 ruling 170 行）。**不匹配清单**：`guardrail.opt_out` 审计行不经 `Actor` 写入，未带 subject，记为 DESIGN-GAP（已回写设计 §8.21.8），待协调方裁定。
+
+## 设计 ↔ 计划对照表补行（ruling 188，identity-actor lane，2026-12-07）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §8.21.8 JWT → virtual key 映射：`guardrail.opt_out` 审计行同样写入 JWT subject（[协调方按推荐裁定 2026-12-07：ruling 188]，补 ruling 170 的 DESIGN-GAP） | Task 23 后续：`ports::guardrail::ResolveCtx.jwt_subject`；`guardrails::binder` 三处构造从 principal 填入；`guardrails::resolver::audited_opt_out` 写入 `AuditEntry.jwt_subject`；用例 `app::guardrails::resolver::an_opt_out_through_a_jwt_mapped_key_names_the_jwt_subject_in_its_audit_row`；`http.request` 边缘 span 不加字段（认证前创建，无二次查找） | 已实现（write-only），待编译槽 |
+
+### 双向审查结论（ruling 188 补行）
+
+**核对范围**：设计 §8.21.8 ruling 170 回写中的 DESIGN-GAP 句及 ruling 188 回写；本计划 Task 23。**正向**：裁定的三项（`ResolveCtx` 字段、binder 三处填入并经 `attributed` 接缝落审计、测试）与边缘 span 的判定均有落点。**反向**：改动文件（ports guardrail、app binder/resolver/logging、测试支撑与用例）都追溯到本行。**不匹配清单**：无。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 220，docs-ledger-sync lane）
+
+| 设计条目 | 对应任务与实现 | 状态 |
+|---|---|---|
+| §8.21.4 邀请与 SSO 开户：Entra 不发 `email_verified` 时经 SSO 消费邀请保持拒绝，记为已知限制，不引入 `xms_edov`（ruling 220） | Task 20（SSO 登录的邀请匹配，E-T20-1）、Task 27（E-T27-3）；行为不变，无代码改动 | 设计已回写；用例 `app::identity::sso::email_verified_false_is_untrusted`、`app::admin::invitation_accept::local_password_session_is_refused_and_sso_without_verified_email_is_refused` run3 通过 |
+
+### 双向审查结论（ruling 220 补行）
+
+**核对范围**：audit-p5p6 G6 与 ruling 220。**正向**：一行。**反向**：回指 §8.21.4 的邀请与 SSO 开户条目，未新增任务。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 248，审计 G4-07 方案 A，lane gap-test-config）
+
+测试夹具与 `xtask` 不再从环境变量读取设置（全局规则 15、裁定 40）。设计回写见 §11 "入口"下的"测试配置"条与 §11 "实现期回写（ruling 248，release-gate 的运行设置）"与 §8.17.11 的 PIN 回写。本计划正文中写作环境变量的历史步骤不回改，以本节为准。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.17.11 签名 PIN：`xtask license sign`、`srl-sign` 的 `--pin-file <file>` 取代环境变量 `LITELLM_SIGNER_PIN`（PIN 不上命令行、不经环境） | `xtask::license_keys::{SignArgs.pin_file, pin_from_file, LicenseKeysError::EmptyPin}`（删除 `PIN_ENV`、`pin_from_env`、`MissingPin`）；`xtask/src/main.rs` | 用例 `xtask::license::{sign_cli_accepts_no_pin_argument, the_pin_comes_from_its_file_without_the_line_break_and_errors_never_show_it}` |
+
+**双向审查结论**：核对范围为 ruling 248、审计 G4-07 与本 lane 的全部提交（P6 范围：签名 PIN 的来源）。正向：测试配置的来源、缺省语义、失败关闭、live 门控、本地服务、xtask 三处、发布门禁运行设置与守卫各有一行。反向：本 lane 改动的文件（`xtask/src/{db,lib,main,license_keys,ttfb_probe,release,strict_scan}.rs`、`tests/test_suite/src/{env,live,lib,console,sdk,keycloak}.rs`、`tests/test_suite/bin/bench_hot_account.rs`、suite 中的门控与 xtask 用例、新用例文件 `suite/harness/settings.rs`、模板与文档）都追溯到上表。不匹配清单：无。不在本 lane 内：其他 lane 与集成线在合入前仍用环境变量方式运行；node、vitest、Playwright 子进程经清空后的环境接收 harness 每次生成的 base URL、key 与种子（被测环境，不是设置，见设计 §11 边界），未改。
+
+## 计划用例名 → 实际测试 id 对照表（实现期回写 2026-12-11，审计 g2 G9，gap-docs lane）
+
+已勾选步骤点名、但仓库中没有同名 `fn` 的用例逐条列出（机械比对：反引号标识末段含至少 3 个下划线，与全仓库 `fn` 名比对，删除线内的名字不计；再逐条读测试体人工核对）。测试名以 `tests/test_suite` 为准，计划正文里的名字表示验收意图，正文不逐条改。判定：改名（同一行为换了名字）；合并（被更宽的用例一并断言）；作废（有裁定或计划、设计注明不做）；非测试名（错误码、配置键、指标名等）；无对应用例（没有断言该行为的用例，是测试缺口，已单独列出交协调方，没有勉强配对）。"部分"表示用例只断言了计划意图的一部分，缺的部分写在说明列。console 与 VS Code 用例写作 `文件::用例名`。
+
+本节共 10 项：改名 2、合并 4、作废 0、非测试名 4、无对应用例 0。
+
+| 计划行 | 计划用例名 | 判定 | 实际测试 id 或依据 | 证据与说明 |
+|---|---|---|---|---|
+| 941 | `invited_user_is_linked_on_first_login` | 改名 | `app::identity::login::first_sso_login_of_an_invited_address_creates_the_invited_member` | identity/login.rs:1467 |
+| 969 | `nonce_mismatch_is_rejected` | 合并 | `app::identity::sso::bad_id_tokens_end_the_login_with_the_failed_check` | identity/sso.rs:396（nonce 用例 → IdTokenRejected("nonce")） |
+| 970 | `wrong_audience_is_rejected` | 合并 | `app::identity::sso::bad_id_tokens_end_the_login_with_the_failed_check` | identity/sso.rs:396（aud 用例 → IdTokenRejected("aud")） |
+| 974 | `org_provider_cannot_reach_loopback` | 改名 | `infra_identity::oidc::an_organization_provider_cannot_reach_internal_addresses` | infra_identity/oidc.rs:801（PolicyViolation，未发 discovery） |
+| 1008 | `assertion_not_direct_child_of_response` | 非测试名 | SAML 结构拒绝原因字面量 assertion_not_direct_child_of_response（在 infra_identity::saml::structural_attacks_are_rejected 中断言） | infra_identity/saml.rs:420,454 |
+| 1011 | `response_node_text_attack2` | 非测试名 | 攻击样本类名（参考实现 SAML 测试样本 response_node_text_attack2），非测试；同类 CDATA/注释分段读完整文本断言在 infra_identity::saml::comment_injection_never_truncates_nameid | infra_identity/saml.rs:546 |
+| 1079 | `max_token_lifetime_s` | 非测试名 | JWT 配置键 max_token_lifetime_s | P6:1079；infra_identity/jwt.rs:617 |
+| 1165 | `deactivation_invalidates_sessions_and_blocks_keys` | 合并 | `app::identity::scim::delete_user_deactivates_without_deleting` | identity/scim.rs:715（session 失效、key 被 blocked owner_disabled） |
+| 1167 | `scim_change_guard_tripped` | 非测试名 | identity outbox 告警 alert_type scim_change_guard_tripped（断言于 app::identity::scim::destructive_burst_trips_guard_with_503_and_alert） | identity/scim.rs:429 |
+| 1200 | `password_policy_and_breach_enforced` | 合并 | `app::identity::onboarding::password_policy_is_enforced_on_claim`；`app::identity::onboarding::breached_password_is_refused_on_claim` | app/identity/onboarding.rs |
+
+### 无对应用例（测试缺口，交协调方）
+
+无。

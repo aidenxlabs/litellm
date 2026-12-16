@@ -365,14 +365,27 @@ mod sessions {
     async fn an_org_admin_lists_its_sessions_without_org_id_and_never_another_orgs() {
         let w = world("http_mcp_sessions_default_org").await;
         let a = w.open(w.org_a).await;
-        let b = w.open(w.org_b).await;
+        // Another prefix than `S`: two session ids minted in the same few seconds share their
+        // first eight characters (ULID time), so the shown prefix could not tell them apart.
+        let b = litellm_domain::mcp::session::SessionId::new(format!("Z{}", ulid::Ulid::new()))
+            .unwrap();
+        w.store
+            .create(&b, &record("key_1", Some(w.org_b), now_ms()), b"{}")
+            .await
+            .unwrap();
         let org_admin = format!("org:{}", w.org_a);
         let (status, body) = w.call("GET", "", &org_admin).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "only the one organization it reads: {body}");
-        assert!(a.as_str().starts_with(items[0]["session_id_prefix"].as_str().unwrap()));
-        assert!(!b.as_str().starts_with(items[0]["session_id_prefix"].as_str().unwrap()));
+        assert!(
+            a.as_str()
+                .starts_with(items[0]["session_id_prefix"].as_str().unwrap())
+        );
+        assert!(
+            !b.as_str()
+                .starts_with(items[0]["session_id_prefix"].as_str().unwrap())
+        );
         // A platform reader reaches every organization, so it still names one.
         let (status, _) = w.call("GET", "", "platform").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -419,7 +432,7 @@ mod sessions {
         assert_eq!(status, StatusCode::BAD_REQUEST, "prefix too short");
         // The two ids share their time part, so a short prefix fits both: nothing is ended.
         let shared: String = first.as_str().chars().take(8).collect();
-        let (status, _) = w
+        let (status, body) = w
             .call(
                 "DELETE",
                 &format!("org_id={org}&session_id_prefix={shared}"),
@@ -427,6 +440,7 @@ mod sessions {
             )
             .await;
         assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "ambiguous_selector");
         assert!(w.store.load(&first).await.unwrap().is_some());
         assert!(w.store.load(&second).await.unwrap().is_some());
         // A prefix that fits one ends exactly that one; the tombstone answers 404 afterwards.

@@ -5,14 +5,16 @@
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
-use litellm_domain::ids::{ApiKeyId, DeploymentId, ModelGroupId, OrgId, TeamId};
+use litellm_domain::ids::{ApiKeyId, DeploymentId, ModelGroupId, OrgId, TeamId, UserId};
 use litellm_domain::jobs::bounds::GroupBound;
 use litellm_domain::managed::ManagedId;
+use litellm_domain::managed::ownership::VectorStoreGrants;
 use litellm_domain::responses::Owner;
 use litellm_domain::state::managed_resource::{BindingState, MinBindings, ResourceState};
 use serde_json::Value;
 use ulid::Ulid;
 
+use crate::audit::AuditEntry;
 use crate::responses::SealedBytes;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -24,6 +26,27 @@ pub enum ResourceStoreError {
     /// A vector store file of the same file is already attached to the store.
     #[error("the file is already attached to the vector store")]
     Duplicate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VectorStoreGrantError {
+    #[error("the key, team or user of the caller does not exist")]
+    Unknown,
+    #[error("a stored vector store grant is not a vector store id: {0}")]
+    Corrupt(String),
+    #[error("database error: {0}")]
+    Db(String),
+}
+
+/// Reads the vector store grants of a caller's key, team (with its organization's
+/// `vector_store_deny_by_default`) and user at request time (design §8.18.7.4, ruling 157).
+pub trait VectorStoreGrantReader: Send + Sync {
+    fn facts(
+        &self,
+        key: Option<ApiKeyId>,
+        team: TeamId,
+        user: Option<UserId>,
+    ) -> BoxFuture<'_, Result<VectorStoreGrants, VectorStoreGrantError>>;
 }
 
 /// A resource as it is created: `creating`, version 1, no bindings yet.
@@ -234,6 +257,19 @@ pub trait ResourceRepo: Send + Sync {
         from: ResourceState,
         to: ResourceState,
         version: u64,
+    ) -> BoxFuture<'a, Result<bool, ResourceStoreError>>;
+
+    /// As `transition`, and in the same transaction writes `audit` and its `admin_audit` outbox
+    /// event under the owner's `team` (design §8.7: 管理写操作审计也写入各自业务事务). A lost
+    /// version race writes nothing.
+    fn transition_audited<'a>(
+        &'a self,
+        id: &'a ManagedId,
+        from: ResourceState,
+        to: ResourceState,
+        version: u64,
+        team: TeamId,
+        audit: &'a AuditEntry,
     ) -> BoxFuture<'a, Result<bool, ResourceStoreError>>;
 
     /// Applies the patch when the version still is `version`, false otherwise.

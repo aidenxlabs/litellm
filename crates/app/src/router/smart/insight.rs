@@ -448,9 +448,10 @@ where
         }))
     }
 
-    /// How many routers may still use each gated capability. A caller who may write profiles at
-    /// `query.org` asks; the capabilities of the saved profile count as held by this router, and
-    /// the configuration about to be saved is checked against what is left.
+    /// How many routers may still use each gated capability, from the `auto_router:<capability>`
+    /// counters the profile writes keep (§8.17.9). A caller who may write profiles at `query.org`
+    /// asks; the capabilities of the saved profile count as held by this router, and the
+    /// configuration about to be saved is checked against what is left.
     pub async fn availability(
         &self,
         actor: &Actor,
@@ -486,6 +487,11 @@ where
             }
         };
         let published = self.license.published();
+        let usage = self
+            .profiles
+            .capability_usage()
+            .await
+            .map_err(store_failure)?;
         let entitled_now = matches!(
             entitled(&published.evaluation, FeatureId::AutoRouter),
             Entitlement::Entitled
@@ -495,7 +501,7 @@ where
         for capability in GATED_CAPABILITIES {
             let counter = LimitCounter::AutoRouter(capability.to_owned());
             let limit = counter_cap(&counter, None, entitled_now);
-            let held = published.usage.get(&counter.name()).copied().unwrap_or(0);
+            let held = usage.get(capability).copied().unwrap_or(0);
             let mine = owned.contains(capability);
             let available = mine || limit.is_none_or(|cap| held < cap);
             if claimed.contains(capability) && !mine && !available && denied.is_none() {

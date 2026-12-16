@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use litellm_ports::telemetry::McpMetrics;
 use prometheus::{CounterVec, Gauge, HistogramOpts, HistogramVec, Opts, Registry};
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 
 use crate::metrics::MetricsRegistry;
 
@@ -14,11 +16,13 @@ const LATENCY_BUCKETS: [f64; 12] = [
 
 pub(crate) struct McpFamilies {
     tool_calls: CounterVec,
+    tool_call_spend: CounterVec,
     upstream_latency: HistogramVec,
     sessions_active: Gauge,
     stream_handoffs: prometheus::Counter,
     replay_gaps: prometheus::Counter,
     oauth_refreshes: CounterVec,
+    upstream_faults: CounterVec,
 }
 
 fn register<C: prometheus::core::Collector + Clone + 'static>(
@@ -40,6 +44,16 @@ impl McpFamilies {
                         "Tool calls by server and the outcome the model sees.",
                     ),
                     &["server", "outcome"],
+                )?,
+            )?,
+            tool_call_spend: register(
+                registry,
+                CounterVec::new(
+                    Opts::new(
+                        "litellm_mcp_tool_call_spend_metric",
+                        "Spend booked for tool calls, by server and tool.",
+                    ),
+                    &["server", "tool"],
                 )?,
             )?,
             upstream_latency: register(
@@ -84,6 +98,16 @@ impl McpFamilies {
                     &["result"],
                 )?,
             )?,
+            upstream_faults: register(
+                registry,
+                CounterVec::new(
+                    Opts::new(
+                        "litellm_mcp_upstream_faults_total",
+                        "Tool calls that met an upstream fault needing an operator, by fault.",
+                    ),
+                    &["fault"],
+                )?,
+            )?,
         })
     }
 }
@@ -94,6 +118,15 @@ impl McpMetrics for MetricsRegistry {
             .tool_calls
             .with_label_values(&[server, outcome])
             .inc();
+    }
+
+    fn tool_call_spend(&self, server: &str, tool: &str, spend: Decimal) {
+        // A booked tool call cost is never negative (the cost is clamped to [0, reserved]).
+        let spend = spend.to_f64().unwrap_or(0.0).max(0.0);
+        self.mcp
+            .tool_call_spend
+            .with_label_values(&[server, tool])
+            .inc_by(spend);
     }
 
     fn upstream_latency(&self, server: &str, took: Duration) {
@@ -121,5 +154,9 @@ impl McpMetrics for MetricsRegistry {
 
     fn oauth_refresh(&self, result: &'static str) {
         self.mcp.oauth_refreshes.with_label_values(&[result]).inc();
+    }
+
+    fn upstream_fault(&self, fault: &'static str) {
+        self.mcp.upstream_faults.with_label_values(&[fault]).inc();
     }
 }

@@ -310,3 +310,123 @@ mod egress {
         assert!(!EgressPolicy::new(&[], &[]).allows("example.com", 443));
     }
 }
+
+#[test]
+fn harness_stop_reasons_have_their_wire_names() {
+    use litellm_domain::sandbox::harness_wire::StopReason;
+    for (reason, name) in [
+        (StopReason::Done, "done"),
+        (StopReason::MaxTurns, "max_turns"),
+        (StopReason::Timeout, "timeout"),
+        (StopReason::Cancelled, "cancelled"),
+        (StopReason::RuntimeError, "runtime_error"),
+    ] {
+        assert_eq!(reason.name(), name);
+        assert_eq!(
+            serde_json::to_value(reason).unwrap(),
+            serde_json::json!(name)
+        );
+    }
+}
+
+#[test]
+fn request_token_claims_round_trip_and_refuse_an_empty_or_overlong_jti() {
+    use litellm_domain::ids::{McpServerId, OrgId};
+    use litellm_domain::sandbox::token::{ClaimsInvalid, RequestClaims};
+    let claims = RequestClaims {
+        org: OrgId::new(Ulid::from_parts(1_793_491_200_000, 1)),
+        server_id: McpServerId::new(Ulid::from_parts(1_793_491_200_000, 2)),
+        spec_version: 3,
+        instance_key: "a1b2c3".to_owned(),
+        purpose: "tools_call".to_owned(),
+        jti: "01JBQ5T6Z2M3N4P5Q6R7S8T9V0".to_owned(),
+        issued_at: 1_793_491_200,
+        expires_at: 1_793_491_260,
+    };
+    let map = claims.to_map();
+    assert_eq!(RequestClaims::from_map(&map), Ok(claims));
+    for jti in [String::new(), "j".repeat(129)] {
+        let mut changed = map.clone();
+        changed.insert("jti".to_owned(), jti.into());
+        assert_eq!(RequestClaims::from_map(&changed), Err(ClaimsInvalid("jti")));
+    }
+    let mut longest = map.clone();
+    longest.insert("jti".to_owned(), "j".repeat(128).into());
+    assert!(RequestClaims::from_map(&longest).is_ok());
+}
+
+#[test]
+fn an_image_spec_with_every_kind_of_env_item_crosses_the_wire_unchanged() {
+    use std::collections::BTreeMap;
+
+    use litellm_domain::ids::CredentialId;
+    use litellm_domain::mcp::stdio::{
+        EgressTarget, EnvItem, ImageRef, Resources, Runtime, StdioSpec,
+    };
+    use litellm_domain::mcp::variable::VarScope;
+    use litellm_domain::sandbox::wire::{WireEnv, WireRuntime, WireSpec};
+
+    let reference = format!(
+        "registry.example.com/team/mcp@sha256:{}",
+        "0123456789abcdef".repeat(4)
+    );
+    let credential = CredentialId::new(Ulid::from_parts(1_793_491_200_000, 9));
+    let spec = StdioSpec {
+        name: "files".to_owned(),
+        version: 2,
+        runtime: Runtime::Image {
+            reference: ImageRef::parse(&reference).unwrap(),
+        },
+        command: "python3".to_owned(),
+        args: vec!["-m".to_owned(), "files_mcp".to_owned()],
+        env: vec![
+            EnvItem::Literal {
+                name: "LOG_LEVEL".to_owned(),
+                value: "info".to_owned(),
+            },
+            EnvItem::CredentialRef {
+                name: "API_KEY".to_owned(),
+                credential,
+            },
+            EnvItem::Variable {
+                name: "TEAM_TOKEN".to_owned(),
+                variable: "TEAM_TOKEN".to_owned(),
+            },
+            EnvItem::RequestHeader {
+                name: "TRACE_ID".to_owned(),
+                header: "x-trace-id".to_owned(),
+            },
+        ],
+        isolation: Isolation::PerUser,
+        resources: Resources {
+            cpu_millis: 500,
+            memory_mib: 256,
+            pids: 64,
+            tmp_disk_mib: 128,
+            max_lifetime: Duration::from_secs(3_600),
+            idle_ttl: Duration::from_secs(600),
+        },
+        egress: vec![EgressTarget {
+            host: "api.example.com".to_owned(),
+            port: 443,
+        }],
+    };
+    let variables = BTreeMap::from([("TEAM_TOKEN".to_owned(), VarScope::Global)]);
+    let wire = WireSpec::from_spec(&spec, &variables);
+    assert_eq!(wire.runtime, WireRuntime::Image { reference });
+    assert_eq!(
+        wire.env[1],
+        WireEnv::CredentialRef {
+            name: "API_KEY".to_owned(),
+            credential,
+        }
+    );
+    assert_eq!(
+        wire.env[3],
+        WireEnv::RequestHeader {
+            name: "TRACE_ID".to_owned(),
+            header: "x-trace-id".to_owned(),
+        }
+    );
+    assert_eq!(wire.into_spec(), Ok((spec, variables)));
+}

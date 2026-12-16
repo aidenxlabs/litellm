@@ -72,15 +72,74 @@ pub async fn bounded<F: std::future::Future>(body: F) -> F::Output {
     }
 }
 
-/// The embedded real price catalog with `model` removed: a valid, distinct derivative (its
-/// content digest differs from the original).
-pub fn catalog_without(model: &str) -> Vec<u8> {
+/// The suite's in-process stub providers (`STUB`, `STUB_EMBED`, `STUB_RUNS`, ...). Each stands in
+/// for a vendor and is called with that vendor's model names.
+pub const STUB_PROVIDERS: [&str; 9] = [
+    "stubchat",
+    "stubresponses",
+    "stubembed",
+    "stubcount",
+    "stubmessages",
+    "stubgemini",
+    "stubmedia",
+    "stubruns",
+    "stubrealtime",
+];
+
+/// The stubs called with vendor-prefixed model names (`xai/grok-voice-3.0`, `soniox/stt-rt-v5`):
+/// the realtime vendors' catalog rows are spelled with their prefix.
+const VENDOR_PREFIXED_STUBS: [&str; 1] = ["stubrealtime"];
+
+/// The rows of [`stub_priced_catalog`]: the embedded real catalog plus, for every stub provider,
+/// a `{stub}/{model}` copy of each bare-named row with `litellm_provider` set to the stub. A stub
+/// of [`VENDOR_PREFIXED_STUBS`] also gets a copy of each prefixed row
+/// (`stubrealtime/xai/grok-voice-3.0`): a stub called with such a vendor model name looks up
+/// `{stub}/{model}` first (`app::catalog::lookup`), and the bare row belongs to the vendor. The
+/// other stubs get no prefixed copies, which keeps the catalog every ledger loads small.
+fn stub_priced_entries() -> serde_json::Map<String, serde_json::Value> {
     let mut entries: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG).unwrap();
+    let rows: Vec<(String, serde_json::Value)> = entries
+        .iter()
+        .filter(|(_, row)| row.is_object())
+        .map(|(name, row)| (name.clone(), row.clone()))
+        .collect();
+    for stub in STUB_PROVIDERS {
+        let prefixed = VENDOR_PREFIXED_STUBS.contains(&stub);
+        for (name, row) in rows
+            .iter()
+            .filter(|(name, _)| prefixed || !name.contains('/'))
+        {
+            let mut row = row.clone();
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("litellm_provider".to_owned(), serde_json::json!(stub));
+            }
+            entries.insert(format!("{stub}/{name}"), row);
+        }
+    }
+    entries
+}
+
+/// The real embedded price catalog with rows for the stub providers derived from it (ruling 228):
+/// a provider prices a model only from its own rows (ruling 204), so a stub prices the vendor
+/// model it is called with from a copy of that model's row under its own name.
+pub fn stub_priced_catalog() -> &'static [u8] {
+    static BYTES: std::sync::LazyLock<Vec<u8>> =
+        std::sync::LazyLock::new(|| serde_json::to_vec(&stub_priced_entries()).unwrap());
+    &BYTES
+}
+
+/// [`stub_priced_catalog`] with `model` removed, under its own name and under every stub: a
+/// valid, distinct derivative (its content digest differs from the original).
+pub fn catalog_without(model: &str) -> Vec<u8> {
+    let mut entries = stub_priced_entries();
     assert!(
         entries.remove(model).is_some(),
         "{model} is not in the embedded catalog"
     );
+    for stub in STUB_PROVIDERS {
+        entries.remove(&format!("{stub}/{model}"));
+    }
     serde_json::to_vec(&entries).unwrap()
 }
 
@@ -209,4 +268,75 @@ pub fn capture_traces() -> (LogBuf, tracing::subscriber::DefaultGuard) {
         logs,
         litellm_test_suite::spans::set_thread_default(subscriber),
     )
+}
+
+/// A [`LoopMetrics`] that keeps every pass a background loop reports (design §8.9).
+///
+/// [`LoopMetrics`]: litellm_ports::telemetry::LoopMetrics
+#[derive(Default)]
+pub struct RecordedLoops {
+    pub successes: Mutex<Vec<(litellm_ports::telemetry::LoopName, jiff::Timestamp)>>,
+    pub failures: Mutex<Vec<litellm_ports::telemetry::LoopName>>,
+}
+
+impl litellm_ports::telemetry::LoopMetrics for RecordedLoops {
+    fn success(&self, name: litellm_ports::telemetry::LoopName, at: jiff::Timestamp) {
+        self.successes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name, at));
+    }
+
+    fn failure(&self, name: litellm_ports::telemetry::LoopName) {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
+    }
+}
+
+impl RecordedLoops {
+    /// The successes reported for `name`.
+    pub fn successes_of(&self, name: litellm_ports::telemetry::LoopName) -> usize {
+        self.successes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(reported, _)| *reported == name)
+            .count()
+    }
+
+    /// The failures reported for `name`.
+    pub fn failures_of(&self, name: litellm_ports::telemetry::LoopName) -> usize {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|reported| **reported == name)
+            .count()
+    }
+
+    /// Waits (up to 10 s, on the tokio clock) until `name` reported at least `successes`
+    /// successes and `failures` failures: a loop reports after its pass, so later than the
+    /// effect a test sees first.
+    pub async fn reported(
+        &self,
+        name: litellm_ports::telemetry::LoopName,
+        successes: usize,
+        failures: usize,
+    ) {
+        litellm_test_suite::wait::until(
+            &format!(
+                "{} to report {successes} successes and {failures} failures",
+                name.label()
+            ),
+            std::time::Duration::from_secs(10),
+            || {
+                std::future::ready(
+                    self.successes_of(name) >= successes && self.failures_of(name) >= failures,
+                )
+            },
+        )
+        .await;
+    }
 }

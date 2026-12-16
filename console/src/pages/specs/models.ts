@@ -296,11 +296,6 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [id, text('margin'), text('discount'), text('effective_from'), text('effective_to')],
       }),
     ],
-    block_unpriced_models_switch: setting('/admin/v1/settings/pricing', {
-      value: 'value',
-      version: 'version',
-      needs: 'settings:write',
-    }),
     cost_estimator: form('estimate_cost', {
       method: 'POST',
       path: '/admin/v1/pricing/estimate',

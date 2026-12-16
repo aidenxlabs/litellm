@@ -1,6 +1,21 @@
 # DeepSeek (design §7.3.8 row 10, cost-bound matrix rows "deepseek · chat" and "deepseek · msg",
 # evidence D1 = https://api-docs.deepseek.com/api/create-chat-completion,
 # D2 = https://api-docs.deepseek.com/quick_start/error_codes, checked 2026-11-02).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): D1 response_format:
+# "the message content may be partially cut off if finish_reason="length", which indicates the
+# generation exceeded max_tokens or the conversation exceeded the max context length."; max_tokens is
+# the page's only cap field ("The maximum number of tokens that can be generated in the chat
+# completion."), so the chat cap stays enforced. Nothing says the chain of thought counts toward it,
+# and thinking: "if reasoning_effort is also omitted, thinking is enabled"
+# (https://api-docs.deepseek.com/guides/thinking_mode: "Thinking mode is enabled by default"), so
+# reasoning_in_cap stays false and the catalog's reasoning models are refused under a hard budget.
+# D2 names 400, 401, 402, 422 and 429 without saying they are not billed: proven_zero follows the
+# design §7.3.8 "rejected before execution 4xx" rule (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12: D2 = https://api-docs.deepseek.com/quick_start/error_codes:
+# "400 - Invalid Format Cause : Invalid request body format."; "401 - Authentication Fails Cause : Authentication fails
+# due to the wrong API key."; "402 - Insufficient Balance Cause : You have run out of balance."; "422 - Invalid
+# Parameters Cause : Your request contains invalid parameters."; "429 - Rate Limit Reached Cause : You are sending
+# requests too quickly, or have exceeded a concurrency or QPS limit."
 schema_version = 1
 id = "deepseek"
 display_name = "DeepSeek"

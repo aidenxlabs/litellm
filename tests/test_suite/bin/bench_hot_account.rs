@@ -20,7 +20,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -108,7 +107,6 @@ const WAIT_SAMPLE_INTERVAL: Duration = Duration::from_millis(10);
 /// Longest the requests still in flight after the last phase may take to finish.
 const DRAIN_LIMIT: Duration = Duration::from_secs(60);
 const POOL_TIMEOUT: Duration = Duration::from_secs(30);
-const PG_ADMIN_VAR: &str = "LITELLM_TEST_PG_ADMIN_URL";
 /// Sentinel of the shared phase index outside the measured phases.
 const NOT_MEASURING: usize = usize::MAX;
 /// Size of the sealed event body of `--content redacted`.
@@ -157,11 +155,6 @@ fn parse_hot_rate(s: &str) -> Result<HotRate, String> {
     }
 }
 
-fn parse_duration(s: &str) -> Result<Duration, String> {
-    let signed = jiff::SignedDuration::from_str(s).map_err(|e| format!("`{s}`: {e}"))?;
-    Duration::try_from(signed).map_err(|e| format!("`{s}`: {e}"))
-}
-
 /// G3 hot-account measurement driver (adr_007 §5, plan D2).
 #[derive(Debug, Parser)]
 #[command(name = "bench_hot_account")]
@@ -170,7 +163,7 @@ struct Cli {
     #[arg(long)]
     pg_url: String,
     /// Direct URL of the same database: rebuild, seeding and lock-wait sampling. Its database
-    /// is dropped and rebuilt through `LITELLM_TEST_PG_ADMIN_URL` (owned names only).
+    /// is dropped and rebuilt through `services.pg_admin_url` of the test settings (owned names only).
     #[arg(long)]
     direct_url: String,
     /// TOML file with the p50/p99 (ms) of the adr_007 §3 primitives `R`, `r`, `p`, `C`.
@@ -188,9 +181,9 @@ struct Cli {
     /// Background rate per instance, spread over the other organizations (adr_007 G3: 500).
     #[arg(long, default_value_t = 500)]
     background_rate: u32,
-    #[arg(long, value_parser = parse_duration, default_value = "120s")]
+    #[arg(long, value_parser = litellm_util::duration::parse_duration, default_value = "120s")]
     warmup: Duration,
-    #[arg(long, value_parser = parse_duration, default_value = "600s")]
+    #[arg(long, value_parser = litellm_util::duration::parse_duration, default_value = "600s")]
     window: Duration,
     #[arg(long, default_value_t = 3)]
     runs: u32,
@@ -420,10 +413,15 @@ async fn rebuild_database(direct_url: &str) -> Result<(), BenchError> {
         .await?;
     pool.close().await;
     xtask::db::assert_owned_name(&name)?;
-    let admin = std::env::var(PG_ADMIN_VAR)
-        .map_err(|_| BenchError::Config(format!("{PG_ADMIN_VAR} is not set")))?;
+    let admin = litellm_test_suite::env::settings()?
+        .services
+        .pg_admin_url
+        .as_deref()
+        .ok_or(litellm_test_suite::SupportError::MissingService(
+            "services.pg_admin_url",
+        ))?;
     let target = xtask::db::DbTarget {
-        admin_url: Url::parse(&admin)?,
+        admin_url: Url::parse(admin)?,
         name,
     };
     tokio::task::spawn_blocking(move || xtask::db::reset(&workspace_root(), &target)).await??;
@@ -625,7 +623,7 @@ async fn billed_request(
         .ok_or("admit returned no operation")?
         .id;
     let dispatched = repo
-        .dispatch(&[op], owner)
+        .dispatch(&[op], owner, &[])
         .await
         .map_err(|e| format!("dispatch: {e}"))?;
     tokio::time::sleep(if p.stream {

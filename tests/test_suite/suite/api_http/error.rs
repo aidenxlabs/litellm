@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
-use litellm_api_http::error::{ErrorProtocol, RESERVED_CODES, render, status_and_code};
+use litellm_api_http::error::{ErrorProtocol, render, status_and_code};
+use litellm_api_http::refusal_codes::{
+    PLUGIN_ABORTED, PLUGIN_INVALID_STATUS, PLUGIN_TIMEOUT, PLUGIN_UNAVAILABLE,
+};
 use litellm_app::admission::backlog::BacklogBlocked;
 use litellm_app::admission::{AdmissionFailure, RateLimitRejection};
 use litellm_app::auth::AuthError;
@@ -25,6 +28,7 @@ use litellm_domain::limits::{LimitScope, ScopeKind};
 use litellm_domain::ratelimit::RetryAfter;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::unavailable::Unavailable;
+use litellm_domain::state::plugin::{FailureMode, FaultVerdict, PluginFault, RESERVED_CODES, fold};
 use litellm_ports::limits::LimitKind;
 use litellm_ports::provider::{Protocol, UpstreamError};
 use serde_json::Value;
@@ -75,6 +79,17 @@ fn plugin_verdict(status: u16) -> AppError {
         message: "the policy refused this".to_owned(),
         detail: None,
     })
+}
+
+/// The chain's own refusal of a fail-closed plugin whose hook failed with `fault`.
+fn plugin_fault(fault: PluginFault) -> PluginRejection {
+    let FaultVerdict::Reject(refusal) = fold(fault, FailureMode::FailClosed) else {
+        panic!("a fail_closed {} fault refuses", fault.name());
+    };
+    PluginRejection::Failed {
+        plugin_id: "guard".to_owned(),
+        refusal,
+    }
 }
 
 fn json(bytes: &Bytes) -> Value {
@@ -129,7 +144,7 @@ fn control_errors() -> Vec<ControlError> {
         ControlError::Widening { name: name() },
         ControlError::NotPermitted {
             name: name(),
-            rule: ControlRule::Rejected,
+            rule: ControlRule::Narrow,
         },
         ControlError::Rejected { name: name() },
         ControlError::TooLarge {
@@ -268,6 +283,7 @@ fn admission_rows() -> Vec<Row> {
             },
             "tag_not_allowed",
         ),
+        invalid(AdmissionFailure::EndUserRequired, "end_user_required"),
         invalid(
             AdmissionFailure::PtuShareExceeded(ptu()),
             "request_exceeds_ptu_share",
@@ -565,6 +581,36 @@ fn other_rows() -> Vec<Row> {
             "api_error",
         ),
         row(
+            plugin_fault(PluginFault::Error),
+            503,
+            "plugin_unavailable",
+            "server_error",
+            "api_error",
+        ),
+        row(
+            plugin_fault(PluginFault::Timeout),
+            504,
+            "plugin_timeout",
+            "server_error",
+            "timeout_error",
+        ),
+        row(
+            plugin_fault(PluginFault::InvalidStatus),
+            500,
+            "plugin_invalid_status",
+            "server_error",
+            "api_error",
+        ),
+        row(
+            PluginRejection::Unfinished {
+                plugin_id: "guard".to_owned(),
+            },
+            503,
+            "plugin_aborted",
+            "server_error",
+            "api_error",
+        ),
+        row(
             AppError::SettlementUnavailable,
             503,
             "settlement_unavailable",
@@ -619,6 +665,14 @@ fn other_rows() -> Vec<Row> {
             },
             "malformed_parameter",
         ),
+        bridge(
+            BridgeError::ThinkingBudgetNotBelowOutputCap {
+                field: "thinking.budget_tokens".to_owned(),
+                budget: 4000,
+                max_tokens: 4000,
+            },
+            "thinking_budget_above_limit",
+        ),
         row(
             AppError::Internal("the deployment has no usable url"),
             500,
@@ -653,6 +707,17 @@ fn other_rows() -> Vec<Row> {
             },
             429,
             "rate_limited",
+            "rate_limit_error",
+            "rate_limit_error",
+        ),
+        row(
+            AppError::FileUseLimited {
+                setting: "max_file_downloads_per_minute",
+                limit: 3,
+                retry_after: Duration::from_secs(20),
+            },
+            429,
+            "file_use_limited",
             "rate_limit_error",
             "rate_limit_error",
         ),
@@ -719,6 +784,13 @@ fn other_rows() -> Vec<Row> {
             "server_error",
             "api_error",
         ),
+        row(
+            AppError::ContextManagementUnavailable,
+            503,
+            "context_management_unavailable",
+            "server_error",
+            "api_error",
+        ),
     ]
 }
 
@@ -758,6 +830,7 @@ fn variants_are_enumerated(e: &AppError) {
             | AdmissionFailure::Forbidden
             | AdmissionFailure::EndUserCapacityExceeded
             | AdmissionFailure::EndUserAutoCreateDisabled
+            | AdmissionFailure::EndUserRequired
             | AdmissionFailure::PtuShareExceeded(_)
             | AdmissionFailure::BacklogBlocked(_)
             | AdmissionFailure::ConcurrencyUnavailable
@@ -797,13 +870,17 @@ fn variants_are_enumerated(e: &AppError) {
             }
         }
         AppError::Plugin(p) => match p {
-            PluginRejection::Rejected { .. } | PluginRejection::RequiresReauthorization { .. } => {}
+            PluginRejection::Rejected { .. }
+            | PluginRejection::RequiresReauthorization { .. }
+            | PluginRejection::Failed { .. }
+            | PluginRejection::Unfinished { .. } => {}
         },
         AppError::Bridge(b) => match b {
             BridgeError::Unsupported { .. }
             | BridgeError::NGreaterThanOne
             | BridgeError::OutputCapRequired
-            | BridgeError::Malformed { .. } => {}
+            | BridgeError::Malformed { .. }
+            | BridgeError::ThinkingBudgetNotBelowOutputCap { .. } => {}
         },
         AppError::InvalidRequest { .. }
         | AppError::ModelNotFound
@@ -824,8 +901,10 @@ fn variants_are_enumerated(e: &AppError) {
         | AppError::PdfTooLargeForInlineExtraction { .. }
         | AppError::BodyTimeout
         | AppError::EdgeRateLimited { .. }
+        | AppError::FileUseLimited { .. }
         | AppError::LimiterUnavailable
         | AppError::ShuttingDown
+        | AppError::ContextManagementUnavailable
         | AppError::GuardrailBlocked(_)
         | AppError::GuardrailPipelineBlocked(_)
         | AppError::GuardrailUnavailable { .. }
@@ -960,6 +1039,24 @@ fn the_edge_limit_asks_for_the_wait_it_knows_and_none_when_waiting_does_not_help
 }
 
 #[test]
+fn a_file_use_limit_is_429_with_the_wait_until_its_window_ends() {
+    let limited = AppError::FileUseLimited {
+        setting: "max_batch_file_uploads_per_day",
+        limit: 2,
+        retry_after: Duration::from_millis(3_600_500),
+    };
+    let (status, headers, _) = render(&limited, ErrorProtocol::OpenAi);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header(&headers, "retry-after"), Some("3601"));
+    assert_eq!(header(&headers, "retry-after-ms"), Some("3600500"));
+    assert!(limited.is_client_fault());
+    assert_eq!(
+        limited.client_message(),
+        "file use limit reached: max_batch_file_uploads_per_day is 2 for this caller"
+    );
+}
+
+#[test]
 fn only_429_and_503_carry_retry_after_and_a_zero_limit_has_none() {
     for r in all_rows() {
         let (status, headers, _) = render(&r.error, ErrorProtocol::OpenAi);
@@ -1091,6 +1188,14 @@ fn bridge_unavailable_is_a_server_error_and_an_unbridgeable_request_is_a_client_
             "tools",
         ),
         (BridgeError::OutputCapRequired, "max_tokens"),
+        (
+            BridgeError::ThinkingBudgetNotBelowOutputCap {
+                field: "thinking.budget_tokens".to_owned(),
+                budget: 4000,
+                max_tokens: 4000,
+            },
+            "thinking.budget_tokens",
+        ),
     ] {
         let body = json(&render(&AppError::Bridge(error), ErrorProtocol::OpenAi).2);
         assert_eq!(body["error"]["param"], param);
@@ -1166,8 +1271,31 @@ fn a_plugin_cannot_pose_as_the_gateway_or_flood_the_body() {
             .is_empty()
     );
 
-    let own = body_of(verdict("plugin_timeout", "plugin did not respond in time"));
-    assert_eq!(own["error"]["code"], "plugin_timeout");
+    for gateway in [
+        PLUGIN_ABORTED,
+        PLUGIN_UNAVAILABLE,
+        PLUGIN_TIMEOUT,
+        PLUGIN_INVALID_STATUS,
+    ] {
+        let posed = body_of(verdict(gateway, "the gateway says no"));
+        assert_eq!(posed["error"]["code"], "plugin_rejected", "{gateway}");
+    }
+}
+
+#[test]
+fn a_fail_closed_plugin_fault_reaches_the_client_with_its_registered_code_and_status() {
+    for (fault, status, code) in [
+        (PluginFault::Error, 503, PLUGIN_UNAVAILABLE),
+        (PluginFault::Panic, 503, PLUGIN_UNAVAILABLE),
+        (PluginFault::Timeout, 504, PLUGIN_TIMEOUT),
+        (PluginFault::InvalidStatus, 500, PLUGIN_INVALID_STATUS),
+    ] {
+        let error = AppError::Plugin(plugin_fault(fault));
+        let (got, _, body) = render(&error, ErrorProtocol::OpenAi);
+        assert_eq!(got.as_u16(), status, "{}", fault.name());
+        let body = json(&body);
+        assert_eq!(body["error"]["code"], code, "{}: {body}", fault.name());
+    }
 }
 
 #[test]

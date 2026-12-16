@@ -75,6 +75,17 @@ impl Budget {
         }
     }
 
+    /// No looser than `parent` for a budget kept under it (a key's under its team's): when both
+    /// have a hard limit, this one is no larger and its period no longer, so a day under a month
+    /// narrows and a month under a week does not. A budget without a hard limit sets none, and
+    /// `parent` still binds at admission.
+    pub fn no_wider_than(&self, parent: &Budget) -> bool {
+        match (self.hard_limit, parent.hard_limit) {
+            (Some(own), Some(limit)) => own <= limit && self.period <= parent.period,
+            _ => true,
+        }
+    }
+
     /// At least as tight as `parent`: when `parent` has a hard limit, this budget has one in the
     /// same period and it is no larger (a different period is never within: fail closed).
     pub fn within(&self, parent: &Budget) -> bool {
@@ -198,6 +209,24 @@ impl RateLimits {
         Ok(())
     }
 
+    /// Every limit set both here and in `parent` is no larger here; a limit set on one side only
+    /// is not compared (what this leaves unset, `parent` still binds at admission). Token limits
+    /// on a different basis cannot be compared and are wider (fail closed).
+    pub fn no_wider_than(&self, parent: &RateLimits) -> bool {
+        fn no_larger<T: PartialOrd>(own: Option<T>, parent: Option<T>) -> bool {
+            match (own, parent) {
+                (Some(own), Some(limit)) => own <= limit,
+                _ => true,
+            }
+        }
+        no_larger(self.rpm, parent.rpm)
+            && no_larger(self.tpm, parent.tpm)
+            && no_larger(self.tpd, parent.tpd)
+            && no_larger(self.max_concurrency, parent.max_concurrency)
+            && no_larger(self.enqueued_tokens, parent.enqueued_tokens)
+            && (self.tpm.is_none() || parent.tpm.is_none() || self.tpm_basis == parent.tpm_basis)
+    }
+
     /// At least as tight as `parent` on every limit `parent` sets (a limit that is unset here
     /// while `parent` sets it is wider), and the same basis for token limits.
     pub fn within(&self, parent: &RateLimits) -> bool {
@@ -267,6 +296,34 @@ impl LimitPolicy {
             rate.validate()?;
         }
         Ok(())
+    }
+
+    /// Whether every limit this policy sets is no looser than the same limit of `parent`: the
+    /// overall budget and rates, and each per-resource entry against `parent`'s entry for the same
+    /// resource ([`Budget::no_wider_than`], [`RateLimits::no_wider_than`]). It is the check of a
+    /// key's policy against its team's, project's and organization's (legacy
+    /// `upperbound_key_generate_params`, the `ceiling` self-serve budget policy, design A.3.14):
+    /// unlike [`LimitPolicy::within`] the key need not restate a limit it leaves to the levels
+    /// above, because admission applies every level anyway.
+    pub fn no_wider_than(&self, parent: &LimitPolicy) -> bool {
+        let budget_ok = |own: Option<&Budget>, limit: Option<&Budget>| {
+            own.zip(limit)
+                .is_none_or(|(own, limit)| own.no_wider_than(limit))
+        };
+        let rate_ok = |own: Option<&RateLimits>, limit: Option<&RateLimits>| {
+            own.zip(limit)
+                .is_none_or(|(own, limit)| own.no_wider_than(limit))
+        };
+        budget_ok(self.budget.as_ref(), parent.budget.as_ref())
+            && rate_ok(self.rate.as_ref(), parent.rate.as_ref())
+            && self
+                .resource_budgets
+                .iter()
+                .all(|(resource, own)| budget_ok(Some(own), parent.resource_budgets.get(resource)))
+            && self
+                .resource_rates
+                .iter()
+                .all(|(resource, own)| rate_ok(Some(own), parent.resource_rates.get(resource)))
     }
 
     /// Whether this policy binds at least as tightly as `parent` on everything `parent` limits:

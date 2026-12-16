@@ -49,6 +49,7 @@ use ulid::Ulid;
 use url::Url;
 
 mod listing;
+mod text;
 
 const MODEL: &str = "claude-sonnet-4-5";
 
@@ -495,6 +496,7 @@ impl Target {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }

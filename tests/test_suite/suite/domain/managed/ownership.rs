@@ -1,6 +1,9 @@
 use litellm_domain::authz::{Role, RoleGrant, RoleScope};
 use litellm_domain::ids::{OrgId, ServiceAccountId, TeamId, UserId};
-use litellm_domain::managed::ownership::{Reach, client_visible, reference_reach, visible};
+use litellm_domain::managed::ownership::{
+    Reach, VectorStoreGrants, client_visible, reference_reach, visible,
+};
+use litellm_domain::managed::{ManagedId, VECTOR_STORE_PREFIX, vector_store_id};
 use litellm_domain::responses::{Access, Owner, Viewer, can_access};
 use litellm_domain::state::managed_resource::ResourceState;
 use litellm_domain::state::response::ResponseState;
@@ -136,4 +139,72 @@ fn clients_see_creating_and_active_references_need_active() {
         assert_eq!(client_visible(state), shown, "{state:?}");
         assert_eq!(reference_reach(state), reach, "{state:?}");
     }
+}
+
+fn store() -> ManagedId {
+    ManagedId::generate(VECTOR_STORE_PREFIX, Ulid::new()).unwrap()
+}
+
+fn only(ids: &[&ManagedId]) -> Option<std::collections::BTreeSet<ManagedId>> {
+    Some(ids.iter().map(|id| (*id).clone()).collect())
+}
+
+#[test]
+fn vector_store_grants_without_lists_allow_every_store_unless_the_org_denies_by_default() {
+    let any = store();
+    let open = VectorStoreGrants::default();
+    assert!(open.allows(&any));
+    assert!(open.admits_unlisted());
+    let closed = VectorStoreGrants {
+        default_deny: true,
+        ..VectorStoreGrants::default()
+    };
+    assert!(
+        !closed.allows(&any),
+        "default deny with no list reaches nothing"
+    );
+    assert!(!closed.admits_unlisted());
+}
+
+#[test]
+fn vector_store_grants_intersect_every_layer_that_lists_stores() {
+    let (a, b, c) = (store(), store(), store());
+    for default_deny in [false, true] {
+        let grants = VectorStoreGrants {
+            key: only(&[&a, &b]),
+            team: None,
+            user: only(&[&b, &c]),
+            default_deny,
+        };
+        assert!(grants.allows(&b), "listed by both restricting layers");
+        assert!(!grants.allows(&a), "the user layer does not list it");
+        assert!(!grants.allows(&c), "the key layer does not list it");
+        assert!(
+            !grants.admits_unlisted(),
+            "a listing layer never admits a new id"
+        );
+    }
+    for layer in 0..3 {
+        let mut grants = VectorStoreGrants::default();
+        let empty = Some(std::collections::BTreeSet::new());
+        match layer {
+            0 => grants.key = empty,
+            1 => grants.team = empty,
+            _ => grants.user = empty,
+        }
+        assert!(
+            !grants.allows(&a),
+            "an empty list in layer {layer} reaches none"
+        );
+    }
+}
+
+#[test]
+fn vector_store_id_accepts_only_a_vector_store_gateway_id() {
+    let id = store();
+    assert_eq!(vector_store_id(id.as_str()), Some(id.clone()));
+    let file = ManagedId::generate("file", Ulid::new()).unwrap();
+    assert_eq!(vector_store_id(file.as_str()), None, "another kind");
+    assert_eq!(vector_store_id("vs_abc"), None, "not a gateway id");
+    assert_eq!(vector_store_id(""), None);
 }

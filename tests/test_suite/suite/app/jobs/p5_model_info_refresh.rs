@@ -19,7 +19,7 @@ use litellm_infra_providers_compat::spec::{KnownIds, ProviderSpec};
 use litellm_infra_providers_compat::validate::validate;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{ProviderRegistry, ResolvedCredentials};
-use litellm_ports::telemetry::{LoopMetrics, LoopName};
+use litellm_ports::telemetry::LoopName;
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_util::secret::SecretValue;
 use serde_json::json;
@@ -28,26 +28,10 @@ use tokio_util::sync::CancellationToken;
 use crate::app::router::fixture::{World, url};
 use crate::infra_providers::p5_services::BASE;
 use crate::infra_providers::wire::{FixedClock, RealCatalog, header, http, loopback};
-use crate::support::{bounded, capture_logs};
+use crate::support::{RecordedLoops, bounded, capture_logs};
 
 const REMOTE: &str = "\n[model_listing]\nkind = \"openai_models\"\nremote_model_info = true\n";
 const LISTING: &str = "\n[model_listing]\nkind = \"openai_models\"\n";
-
-#[derive(Default)]
-struct RecordedLoops {
-    successes: std::sync::Mutex<Vec<(LoopName, jiff::Timestamp)>>,
-    failures: std::sync::Mutex<Vec<LoopName>>,
-}
-
-impl LoopMetrics for RecordedLoops {
-    fn success(&self, name: LoopName, at: jiff::Timestamp) {
-        self.successes.lock().unwrap().push((name, at));
-    }
-
-    fn failure(&self, name: LoopName) {
-        self.failures.lock().unwrap().push(name);
-    }
-}
 
 struct Fixed;
 
@@ -79,6 +63,7 @@ fn adapter(id: &str, listing: &str, policy: UrlPolicy) -> CompatAdapter {
             clock: Arc::new(FixedClock),
             estimate_margin_permille: 100,
             ids: Arc::new(UlidGen),
+            max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
         },
         Arc::new(spec),
     )
@@ -208,6 +193,48 @@ async fn refresh_failure_keeps_the_previous_cache_and_logs() {
             .find(|line| line.contains("model_info_refresh_failed"))
             .unwrap_or_else(|| panic!("{text}"));
         assert!(line.contains("WARN") && line.contains("acme"), "{line}");
+    })
+    .await;
+}
+
+/// A refresh holds no repository (the job is built from the snapshot, the providers, the
+/// credentials, the cache and the metrics alone), so what it lists lives only in the per-instance
+/// cache: the configuration snapshot the deployments come from is the same one after the pass,
+/// and the deployment still names its configured upstream model, not a listed one.
+#[tokio::test]
+async fn refresh_cache_is_never_written_to_the_database() {
+    bounded(async {
+        let upstream = RecordingServer::start().await.unwrap();
+        upstream.queue(models(&["alpha", "beta"]));
+        let mut world = World::new();
+        let id = deployment(&mut world, "acme", &upstream);
+        let cache = Arc::new(ModelInfoCache::default());
+        let job = ModelInfoRefresh {
+            snapshot: world.publish().await,
+            providers: registry(&loopback()),
+            credentials: Arc::new(Fixed),
+            cache: Arc::clone(&cache),
+            metrics: Arc::new(RecordedLoops::default()),
+        };
+        let before = job.snapshot.load();
+
+        assert_eq!(job.refresh_once().await.refreshed, 1);
+
+        let after = job.snapshot.load();
+        assert!(
+            Arc::ptr_eq(&before, &after),
+            "the refresh published no configuration"
+        );
+        let configured = world.deployments.iter().find(|row| row.id == id).unwrap();
+        let (served, _) = after.deployment(world.org, id).unwrap();
+        assert_eq!(
+            (served.upstream_model.as_str(), served.version),
+            (configured.upstream_model.as_str(), configured.version)
+        );
+        assert_eq!(
+            ids(&cache, id),
+            Some(vec!["alpha".to_owned(), "beta".to_owned()])
+        );
     })
     .await;
 }

@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "ciphertext",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "ciphertext"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "wrapped_dek",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "wrapped_dek"
+          }
+        }
       }
     ],
     "parameters": {

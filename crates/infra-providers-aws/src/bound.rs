@@ -3,6 +3,18 @@
 //! cap the call sends times `n`, which is the model's maximum when the call carries none. What
 //! cannot be bounded fails closed: reasoning of a model whose cap does not cover it, images of a
 //! model the gateway cannot count, and tools the upstream runs and bills by itself.
+//!
+//! Evidence re-read 2026-12-11.
+//! https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InferenceConfiguration.html
+//! `maxTokens`: "The maximum number of tokens to allow in the generated response. The default value
+//! is the maximum allowed value for the model that you are using."
+//! https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html: "Using the CountTokens
+//! API doesn't incur charges." and "The token count returned by this operation will match the token
+//! count that would be charged if the same input were sent to the model to run inference." Claude's
+//! thinking is inside `max_tokens`
+//! (https://platform.claude.com/docs/en/build-with-claude/extended-thinking: "Thinking tokens count
+//! toward the `max_tokens` limit for the turn"); no other model family states it, so their
+//! reasoning stays unbounded.
 
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{
@@ -20,7 +32,7 @@ use litellm_ports::provider::{
 use litellm_protocol::messages;
 
 use crate::{
-    BedrockAdapter, default_max_tokens, images, is_claude, rerank, responses, smaller,
+    BedrockAdapter, default_max_tokens, embeddings, images, is_claude, rerank, responses, smaller,
     transcription,
 };
 
@@ -101,6 +113,16 @@ impl CostBoundProvider for BedrockAdapter {
                     return Err(fail("output_text", "protocol_not_served"));
                 }
                 return self.responses.bound(d, req, price);
+            }
+            FrozenBody::Embeddings(body) => {
+                // Ruling 118: the entry before the family, so an unpriced model is refused as such.
+                let entry = entry_of()?;
+                let ctx = PricingContext {
+                    at: self.deps.clock.now(),
+                    explicit_cache: false,
+                    price_version: *price,
+                };
+                return embeddings::bound(&entry, body, &model, &ctx);
             }
             _ => {}
         }

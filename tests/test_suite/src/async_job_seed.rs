@@ -284,7 +284,7 @@ async fn seed_one(
         .id;
     let lease = shared
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .map_err(|error| fixture("dispatch", error))?
         .lease;

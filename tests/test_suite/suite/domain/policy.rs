@@ -918,3 +918,66 @@ fn a_request_entry_is_a_version_only_as_policy_prefix_plus_a_uuid() {
         assert!(!valid_policy_name(bad), "{bad}");
     }
 }
+
+#[test]
+fn a_blocked_pipeline_reports_every_step_result_by_its_word() {
+    use litellm_domain::platform::policy::block::{
+        PipelineBlocked, PipelineStepResult, StepResult,
+    };
+    use serde_json::json;
+
+    let step = |name: &str, result: StepResult| PipelineStepResult {
+        step: name.to_owned(),
+        result,
+    };
+    let blocked = PipelineBlocked {
+        pipeline: "pii-then-toxicity".to_owned(),
+        policy: "hipaa-baseline".to_owned(),
+        step_results: vec![
+            step("presidio-pii", StepResult::Modify),
+            step("lakera-prompt-injection", StepResult::Flag),
+            step("aporia", StepResult::Skipped),
+            step("bedrock-guard", StepResult::Failed),
+            step("openai-moderation", StepResult::Allow),
+            step("toxicity", StepResult::Block),
+        ],
+    };
+    assert_eq!(
+        blocked.context(),
+        json!({
+            "policy": "hipaa-baseline",
+            "step_results": [
+                {"step": "presidio-pii", "result": "modify"},
+                {"step": "lakera-prompt-injection", "result": "flag"},
+                {"step": "aporia", "result": "skipped"},
+                {"step": "bedrock-guard", "result": "failed"},
+                {"step": "openai-moderation", "result": "allow"},
+                {"step": "toxicity", "result": "block"},
+            ],
+        })
+    );
+    assert_eq!(
+        blocked.message(),
+        "Content blocked by guardrail pipeline 'pii-then-toxicity'"
+    );
+    assert_eq!(
+        blocked.to_string(),
+        "content blocked by guardrail pipeline 'pii-then-toxicity'"
+    );
+}
+
+#[test]
+fn a_uuid_shaped_entry_with_a_non_hex_digit_or_a_misplaced_dash_is_a_name() {
+    use litellm_domain::platform::policy::wire::{RequestedPolicy, parse_requested};
+
+    for name in [
+        "policy_0192f3a4-7b1c-7d2e-8f3a-4b5c6d7e8fzz",
+        "policy_0192f3a4-7b1c-7d2e-8f3a-4b5c6d7e-f90",
+    ] {
+        assert_eq!(
+            parse_requested(name),
+            RequestedPolicy::Named(name.to_owned()),
+            "{name}"
+        );
+    }
+}

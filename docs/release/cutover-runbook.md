@@ -31,7 +31,7 @@ Expected result. One row per privileged action in the step, with `actor_kind` of
 4. Drills, by 2027-01-27 (T-2), on the release candidate source tip. Run the disaster recovery drills in `docs/release/dr-drills.md` (P12 Part D) and the staging rehearsal in `docs/release/rehearsal-procedure.md`. Expected result is a committed drill record and a committed rehearsal record on the release candidate source tip.
 5. Keycloak and Ollama backfill, starting by 2027-01-22 (`D_cut` minus `T_live` 7 days, ruling 66) and every live debt environment in place by 2027-01-25. The user decided these live cases must be verified before cut-over, so "not installed" is not accepted as not applicable. Expected result is those cases green in the strict run.
 6. Nightly canary, counted from 2027-01-25 (72-hour families) and 2027-01-21 (7-day families). Expected result is at least the latest canary directory inside the freshness window (72 hours, or 7 days for asynchronous families).
-7. Final gate, 2027-01-28 (T-1). Run `xtask release-gate --profile cutover --rc-report <file> --runs <dir>...`. Expected result is exit code 0 and a report under `docs/release/rc/<date>/`. Any non-zero exit postpones the cut-over.
+7. Final gate, 2027-01-28 (T-1). Run `xtask release-gate --profile cutover --out dist/release --images <tar>... --rehearsal-run <dir> --rc-report <file> --runs <dir>...`. Expected result is exit code 0 and a report under `docs/release/rc/<date>/`. Any non-zero exit postpones the cut-over.
 
 ## Setting up the new system
 

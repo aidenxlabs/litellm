@@ -372,7 +372,7 @@ async fn imported_events_update_accounts_and_rollups_consistently() {
         let (id, event_at) = (admitted.ops[0].id, admitted.ops[0].event_at);
         let lease = l
             .repo
-            .dispatch(&[id], InstanceId::new(Ulid::new()))
+            .dispatch(&[id], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;

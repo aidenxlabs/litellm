@@ -329,6 +329,50 @@ async fn s3_key_template_variants_and_hour_partition() {
     );
 }
 
+/// A.3.14 `s3_audit_callback_params`: an `s3_v2` destination writes admin audit events (one
+/// whose `event_kinds` is `admin_audit` is the audit bucket) under `audit_logs/`, never
+/// partitioned by team or key, and skips a kind it does not consume.
+#[tokio::test]
+async fn s3_writes_admin_audit_events_under_audit_logs_and_skips_other_kinds() {
+    let org = OrgId::new(Ulid::new());
+    let team = TeamId::new(Ulid::new());
+    let at = millis("2026-03-05T14:30:00Z");
+    let mut audit = event_at(at, Some(org), Some(team), None);
+    audit.kind = EventKind::AdminAudit;
+    let mut alert = event_at(at + 1, Some(org), Some(team), None);
+    alert.kind = EventKind::BudgetAlert;
+    let usage = event_at(at + 2, Some(org), Some(team), None);
+    let dest = FakeDestination::start().await.unwrap();
+    let config = with(
+        &s3_base(&dest),
+        json!({ "path": "logs", "team_partition": true }),
+    );
+    deliver(
+        Service::S3,
+        &config,
+        IntegrationScope::Global,
+        &keys(),
+        &[audit.clone(), alert, usage.clone()],
+    )
+    .await
+    .unwrap();
+    let mut written: Vec<String> = dest
+        .received()
+        .iter()
+        .map(|request| object_path(request).to_owned())
+        .collect();
+    written.sort();
+    let mut expected = vec![
+        format!(
+            "/test-bucket/logs/audit_logs/2026-03-05/{}.json",
+            id_of(&audit)
+        ),
+        format!("/test-bucket/logs/{team}/2026-03-05/{}.json", id_of(&usage)),
+    ];
+    expected.sort();
+    assert_eq!(written, expected);
+}
+
 #[tokio::test]
 async fn s3_redelivery_overwrites_the_same_object_name() {
     for format in ["json", "ndjson"] {
@@ -1507,7 +1551,12 @@ fn the_manifest_and_the_drivers_agree() {
             other => panic!("{id}: {other}"),
         };
         assert_eq!(policy.max_bytes, max_bytes, "{id}");
-        assert_eq!(entry.consumes, ["usage", "usage_failed"], "{id}");
+        let consumes: &[&str] = if kind == IntegrationKind::S3V2 {
+            &["usage", "usage_failed", "admin_audit"]
+        } else {
+            &["usage", "usage_failed"]
+        };
+        assert_eq!(entry.consumes, consumes, "{id}");
     }
     let s3 = schema_of("s3_v2");
     let listed = |value: &Value| -> Vec<String> {

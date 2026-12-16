@@ -6,7 +6,6 @@ use std::process::Output;
 
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::server::{free_port, run};
-use serial_test::serial;
 
 use super::{Fixture, STARTUP, set};
 
@@ -32,8 +31,8 @@ fn all_output(output: &Output) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn healthcheck_is_0_when_live_and_1_when_port_closed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_probe_live");
     let server = fx.spawn("server_probe_live", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -53,8 +52,8 @@ async fn healthcheck_is_0_when_live_and_1_when_port_closed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn healthcheck_ready_flag_is_1_while_not_ready_and_0_when_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     // Maintenance mode is live but deliberately not ready.
     let fx = Fixture::new("server_probe_ready");
     let mut config = fx.config();
@@ -105,8 +104,8 @@ fn drain_without_env_token_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn drain_with_right_token_exits_0_and_wrong_token_exits_1() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_probe_drain");
     let token = format!("drain-{}", ulid::Ulid::new()).to_lowercase();
     let wrong = format!("wrong-{}", ulid::Ulid::new()).to_lowercase();
@@ -146,8 +145,8 @@ async fn drain_with_right_token_exits_0_and_wrong_token_exits_1() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn wildcard_listen_address_connects_to_loopback() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_probe_wildcard");
     let server = fx.spawn("server_probe_wildcard", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -160,8 +159,8 @@ async fn wildcard_listen_address_connects_to_loopback() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn healthcheck_never_resolves_the_secret_references_of_the_config() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_probe_noenv");
     let server = fx.spawn("server_probe_noenv", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -210,6 +209,25 @@ fn config_flag_is_accepted_after_the_subcommand() {
 }
 
 #[test]
+fn healthcheck_and_drain_exit_2_for_a_listen_address_on_port_0() {
+    let kernel_picked = config_file("server_probe_port_zero_cfg", "listen = \"127.0.0.1:0\"");
+    for subcommand in ["healthcheck", "drain"] {
+        let output = run(&["--config", &kernel_picked, subcommand], &[]).unwrap();
+        assert_eq!(
+            code(&output),
+            Some(2),
+            "{subcommand}: {}",
+            all_output(&output)
+        );
+        assert!(
+            all_output(&output).contains("server.listen: port 0"),
+            "{subcommand}: {}",
+            all_output(&output)
+        );
+    }
+}
+
+#[test]
 fn missing_server_table_exits_2_with_a_message_naming_the_key_path() {
     let path = dist_dir("server_probe_no_server_table")
         .unwrap()
@@ -221,5 +239,44 @@ fn missing_server_table_exits_2_with_a_message_naming_the_key_path() {
         all_output(&output).contains("`server`"),
         "{}",
         all_output(&output)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn healthcheck_exits_2_for_a_missing_file_or_an_unreadable_server_table() {
+    let missing = dist_dir("server_probe_missing_cfg")
+        .unwrap()
+        .join("absent.toml");
+    let out = run(&["--config", missing.to_str().unwrap(), "healthcheck"], &[]).unwrap();
+    assert_eq!(code(&out), Some(2), "{}", all_output(&out));
+    assert!(
+        all_output(&out).contains("cannot read the configuration file"),
+        "{}",
+        all_output(&out)
+    );
+
+    let bad_listen = config_file("server_probe_bad_listen_cfg", "listen = 5");
+    let out = run(&["--config", &bad_listen, "healthcheck"], &[]).unwrap();
+    assert_eq!(code(&out), Some(2), "{}", all_output(&out));
+    assert!(
+        all_output(&out).contains("`server.listen`"),
+        "{}",
+        all_output(&out)
+    );
+
+    let not_a_table = dist_dir("server_probe_not_a_table_cfg")
+        .unwrap()
+        .join("probe.toml");
+    std::fs::write(&not_a_table, "server = 5\n").unwrap();
+    let out = run(
+        &["--config", not_a_table.to_str().unwrap(), "healthcheck"],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(code(&out), Some(2), "{}", all_output(&out));
+    assert!(
+        all_output(&out).contains("`server`"),
+        "{}",
+        all_output(&out)
     );
 }

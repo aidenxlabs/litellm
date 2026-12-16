@@ -2,15 +2,18 @@
 //! runs the binary built by `cargo build --profile release-fast -p litellm-server`.
 //!
 //! A [`ServerProcess`] only ever signals and kills its own child. Declare it after the
-//! `TestDb` it uses, so that on drop (also during a panic) the child is killed and reaped before
-//! the database is dropped.
+//! `TestDb` it uses, so that on drop (also during a panic) the child is stopped and reaped before
+//! the database is dropped. A drop stops the child as an orchestrator does
+//! ([`ServerProcess::stop`]): its shutdown steps run, and an instrumented binary writes its
+//! coverage profile, which a killed process never does.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +27,19 @@ const CONFIG_FILE: &str = "litellm.toml";
 const POLL: Duration = Duration::from_millis(50);
 /// Upper bound of one probe request, so a hung server fails the poll instead of the test.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait for the line a child logs once a listener is bound: the HTTP listener is bound
+/// right after the configuration is read, the metrics listener at the end of the startup.
+const LISTENING_TIMEOUT: Duration = Duration::from_secs(60);
+/// The address a child is configured to listen on unless the test fixes one: the kernel picks the
+/// port, and the child logs the bound address.
+const KERNEL_PICKED: &str = "127.0.0.1:0";
+/// The lines that carry the bound addresses (field `addr`).
+const HTTP_LISTENING: &str = "http_listening";
+const METRICS_LISTENING: &str = "metrics_listening";
+/// How long a dropped child is given for its shutdown steps after `SIGTERM` before it is killed:
+/// the fixtures configure `server.shutdown_grace = "5s"`, which bounds the drain of calls and the
+/// stop of background tasks each.
+const DROP_GRACE: Duration = Duration::from_secs(20);
 
 /// The package `litellm-server` is built from.
 const SERVER_PACKAGE: &str = "litellm-server";
@@ -32,33 +48,52 @@ const SERVER_PACKAGE: &str = "litellm-server";
 /// not older than any source it is built from: the packages in [`server_source_dirs`],
 /// `Cargo.toml`, `Cargo.lock` and `scripts/schema.sql`.
 pub fn binary_path() -> Result<PathBuf, SupportError> {
+    prebuilt_binary(
+        BINARY_NAME,
+        SERVER_PACKAGE,
+        server_source_dirs()?,
+        &["Cargo.toml", "Cargo.lock", "scripts/schema.sql"],
+    )
+}
+
+/// The binary `name` of `package` next to this test executable (`<target>/<profile>/`), built
+/// before the suite runs, provided it is not older than any file under `source_dirs` or any of
+/// the workspace files `files`; otherwise [`SupportError::StaleBinary`] names the newest source.
+pub fn prebuilt_binary(
+    name: &str,
+    package: &str,
+    source_dirs: &BTreeSet<PathBuf>,
+    files: &[&str],
+) -> Result<PathBuf, SupportError> {
     let exe = std::env::current_exe()?;
     // `<target>/<profile>/deps/test_suite-<hash>`
     let profile_dir = exe
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| SupportError::Command(format!("unexpected test binary path {exe:?}")))?;
-    let binary = profile_dir.join(BINARY_NAME);
+    let binary = profile_dir.join(name);
     let built = std::fs::metadata(&binary)
         .and_then(|meta| meta.modified())
         .map_err(|e| {
             SupportError::Command(format!(
-                "{} is not available ({e}); run `cargo build --profile release-fast -p litellm-server`",
+                "{} is not available ({e}); run `cargo build --profile release-fast -p {package}`",
                 binary.display()
             ))
         })?;
     let root = workspace_root();
     let mut newest: Option<(SystemTime, PathBuf)> = None;
-    for dir in server_source_dirs()? {
+    for dir in source_dirs {
         newest_file(dir, &mut newest)?;
     }
-    for file in ["Cargo.toml", "Cargo.lock", "scripts/schema.sql"] {
+    for file in files {
         consider(&root.join(file), &mut newest)?;
     }
     match newest {
-        Some((modified, newest_source)) if modified > built => {
-            Err(SupportError::StaleServerBinary { newest_source })
-        }
+        Some((modified, newest_source)) if modified > built => Err(SupportError::StaleBinary {
+            binary: name.to_owned(),
+            package: package.to_owned(),
+            newest_source,
+        }),
         _ => Ok(binary),
     }
 }
@@ -68,13 +103,21 @@ pub fn binary_path() -> Result<PathBuf, SupportError> {
 /// the server does not link, such as `litellm-client`, never makes the binary stale.
 pub fn server_source_dirs() -> Result<&'static BTreeSet<PathBuf>, SupportError> {
     static DIRS: OnceLock<Result<BTreeSet<PathBuf>, String>> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        let metadata =
-            ::xtask::deps::cargo_metadata(&workspace_root()).map_err(|e| e.to_string())?;
-        ::xtask::deps::linked_source_dirs(&metadata, SERVER_PACKAGE).map_err(|e| e.to_string())
-    })
-    .as_ref()
-    .map_err(|e| SupportError::Command(format!("{SERVER_PACKAGE} sources: {e}")))
+    DIRS.get_or_init(|| linked_source_dirs(SERVER_PACKAGE).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| SupportError::Command(e.clone()))
+}
+
+/// The manifest directories of `package` and of every workspace package compiled into it, from
+/// the `cargo metadata` read once per test process.
+pub fn linked_source_dirs(package: &str) -> Result<BTreeSet<PathBuf>, SupportError> {
+    static METADATA: OnceLock<Result<Value, String>> = OnceLock::new();
+    let metadata = METADATA
+        .get_or_init(|| ::xtask::deps::cargo_metadata(&workspace_root()).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| SupportError::Command(format!("cargo metadata: {e}")))?;
+    ::xtask::deps::linked_source_dirs(metadata, package)
+        .map_err(|e| SupportError::Command(format!("{package} sources: {e}")))
 }
 
 fn newest_file(dir: &Path, newest: &mut Option<(SystemTime, PathBuf)>) -> Result<(), SupportError> {
@@ -108,26 +151,56 @@ pub fn run(args: &[&str], env: &[(&str, &str)]) -> Result<Output, SupportError> 
         .output()?)
 }
 
-/// A free loopback port: bound to `127.0.0.1:0` and released again.
+/// The ports [`free_port`] hands out: below the kernel's ephemeral range (49152-65535 on macOS,
+/// 32768-60999 on Linux). A port the kernel numbers itself (an outgoing connection, a listener on
+/// port 0) never falls here.
+const PORT_RANGE: std::ops::Range<u16> = 20_000..32_768;
+
+/// A free loopback port of [`PORT_RANGE`] that this process has not handed out before: the next
+/// one that binds, starting at an offset of the process id so concurrent suite processes start
+/// apart. The port is released before the caller uses it, so another process can take it in
+/// between: it is for a port that must be known before the process binding it starts (a
+/// `redis-server` restarted on the same port, the sandbox-runner binary, a gateway whose
+/// `server.public_base_url` names its own origin) and for a port nothing listens on. A
+/// [`ServerProcess`] listens on port 0 and reports the bound ports instead.
 pub fn free_port() -> Result<u16, SupportError> {
-    Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+    static NEXT: OnceLock<AtomicUsize> = OnceLock::new();
+    let span = usize::from(PORT_RANGE.end - PORT_RANGE.start);
+    let next = NEXT.get_or_init(|| AtomicUsize::new(std::process::id() as usize));
+    for _ in 0..span {
+        let offset = next.fetch_add(1, Ordering::Relaxed) % span;
+        let port = PORT_RANGE.start + u16::try_from(offset).unwrap_or(0);
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    Err(SupportError::Fixture(format!(
+        "no free loopback port in {PORT_RANGE:?}"
+    )))
 }
 
 /// One running server, its config file in `dist/test_suite/<case>/` and its captured output.
 #[derive(Debug)]
 pub struct ServerProcess {
-    child: Child,
-    port: u16,
-    metrics_port: u16,
+    /// Behind a lock so that a readiness poll through `&self` can see whether it has exited.
+    child: Mutex<Child>,
+    /// The bound ports, read from the child's `http_listening` and `metrics_listening` lines
+    /// once a caller needs them.
+    port: OnceLock<u16>,
+    metrics_port: OnceLock<u16>,
     config_path: PathBuf,
     stdout: Arc<Mutex<Vec<String>>>,
     stderr: Arc<Mutex<Vec<String>>>,
     readers: Vec<JoinHandle<()>>,
+    /// Output pipes not yet at their end: zero once everything the child wrote is collected.
+    open_pipes: Arc<AtomicUsize>,
 }
 
 impl ServerProcess {
-    /// Writes `config_toml` with `server.listen` set to a free loopback port and starts the
-    /// binary with `--config <file>` followed by `args`, with exactly `env` as its environment.
+    /// Writes `config_toml` with `server.listen` and `telemetry.metrics.listen` on loopback
+    /// port 0 unless it sets them (the kernel picks the ports, see [`ServerProcess::port`]) and
+    /// starts the binary with `--config <file>` followed by `args`, with exactly `env` as its
+    /// environment.
     pub fn spawn(
         case: &str,
         config_toml: &str,
@@ -156,21 +229,10 @@ impl ServerProcess {
             return Err(SupportError::Fixture("`server` is not a table".to_owned()));
         };
         // A test whose config names the server's own address (`server.public_base_url` of an
-        // authorization server) fixes the port itself; any other gets a free one.
-        let port = match server
-            .get("listen")
-            .and_then(toml::Value::as_str)
-            .and_then(|listen| listen.rsplit(':').next())
-            .and_then(|port| port.parse().ok())
-        {
-            Some(port) => port,
-            None => free_port()?,
-        };
-        server.insert(
-            "listen".to_owned(),
-            toml::Value::String(format!("127.0.0.1:{port}")),
-        );
-        let metrics_port = free_port()?;
+        // authorization server) fixes the port itself.
+        server
+            .entry("listen")
+            .or_insert_with(|| toml::Value::String(KERNEL_PICKED.to_owned()));
         let telemetry = config
             .entry("telemetry")
             .or_insert_with(|| toml::Value::Table(toml::Table::new()));
@@ -189,15 +251,7 @@ impl ServerProcess {
         };
         metrics
             .entry("listen")
-            .or_insert_with(|| toml::Value::String(format!("127.0.0.1:{metrics_port}")));
-        let metrics_port = metrics
-            .get("listen")
-            .and_then(toml::Value::as_str)
-            .and_then(|listen| listen.rsplit(':').next())
-            .and_then(|port| port.parse().ok())
-            .ok_or_else(|| {
-                SupportError::Fixture("`telemetry.metrics.listen` has no port".to_owned())
-            })?;
+            .or_insert_with(|| toml::Value::String(KERNEL_PICKED.to_owned()));
         let text = toml::to_string(&config)
             .map_err(|e| SupportError::Fixture(format!("server config: {e}")))?;
         std::fs::write(&config_path, text)?;
@@ -213,36 +267,109 @@ impl ServerProcess {
             .spawn()?;
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let stderr = Arc::new(Mutex::new(Vec::new()));
+        let open_pipes = Arc::new(AtomicUsize::new(0));
         let mut readers = Vec::new();
         if let Some(pipe) = child.stdout.take() {
-            readers.push(collect(pipe, Arc::clone(&stdout)));
+            readers.push(collect(pipe, Arc::clone(&stdout), Arc::clone(&open_pipes)));
         }
         if let Some(pipe) = child.stderr.take() {
-            readers.push(collect(pipe, Arc::clone(&stderr)));
+            readers.push(collect(pipe, Arc::clone(&stderr), Arc::clone(&open_pipes)));
         }
         Ok(ServerProcess {
-            child,
-            port,
-            metrics_port,
+            child: Mutex::new(child),
+            port: OnceLock::new(),
+            metrics_port: OnceLock::new(),
             config_path,
             stdout,
             stderr,
             readers,
+            open_pipes,
         })
     }
 
     /// `http://127.0.0.1:<port>`.
     pub fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("http://127.0.0.1:{}", self.port())
     }
 
+    /// The port the HTTP listener is bound to, from the child's `http_listening` line. The
+    /// first call waits for the line, blocking the calling thread, up to [`LISTENING_TIMEOUT`];
+    /// the child binds it right after reading its configuration. A child that exits or times out
+    /// before it logs the line fails the test with its exit status and whole output.
     pub fn port(&self) -> u16 {
-        self.port
+        self.bound_port(&self.port, HTTP_LISTENING)
     }
 
-    /// The port of `telemetry.metrics.listen` (a free loopback port unless the config sets one).
+    /// The port the metrics listener is bound to, from the child's `metrics_listening` line, as
+    /// [`ServerProcess::port`]; the child binds it at the end of its startup.
     pub fn metrics_port(&self) -> u16 {
-        self.metrics_port
+        self.bound_port(&self.metrics_port, METRICS_LISTENING)
+    }
+
+    #[allow(clippy::panic)] // a port the child never bound has no value a test could go on with
+    fn bound_port(&self, cell: &OnceLock<u16>, message: &str) -> u16 {
+        match self.wait_bound_port(cell, message) {
+            Ok(port) => port,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// The port of the address in the child's `message` line, waiting up to
+    /// [`LISTENING_TIMEOUT`] for the line; an error once the child has exited without it.
+    fn wait_bound_port(&self, cell: &OnceLock<u16>, message: &str) -> Result<u16, SupportError> {
+        let deadline = Instant::now() + LISTENING_TIMEOUT;
+        loop {
+            if let Some(port) = self.known_port(cell, message)? {
+                return Ok(port);
+            }
+            // Bound first, so the lock is released before `pid` takes it again.
+            let exited = lock(&self.child).try_wait()?;
+            if let Some(status) = exited {
+                // A last look once everything the child wrote is collected.
+                while self.open_pipes.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+                    std::thread::sleep(POLL);
+                }
+                return self.known_port(cell, message)?.ok_or_else(|| {
+                    SupportError::Command(format!(
+                        "server (pid {}) exited with {status} before it logged {message}; output:\n{}",
+                        self.pid(),
+                        self.output_text()
+                    ))
+                });
+            }
+            if Instant::now() >= deadline {
+                return Err(SupportError::Timeout(format!(
+                    "no {message} line within {LISTENING_TIMEOUT:?}; output:\n{}",
+                    self.output_text()
+                )));
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The port of `fields.addr` of the child's `message` line, once it has logged it.
+    fn known_port(&self, cell: &OnceLock<u16>, message: &str) -> Result<Option<u16>, SupportError> {
+        if let Some(port) = cell.get() {
+            return Ok(Some(*port));
+        }
+        let Some(line) = self
+            .log_lines()
+            .into_iter()
+            .find(|line| line.get("message").and_then(Value::as_str) == Some(message))
+        else {
+            return Ok(None);
+        };
+        let addr: SocketAddr = line
+            .get("fields")
+            .and_then(|fields| fields.get("addr"))
+            .and_then(Value::as_str)
+            .and_then(|addr| addr.parse().ok())
+            .ok_or_else(|| {
+                SupportError::Command(format!(
+                    "{message} without a socket address in fields.addr: {line}"
+                ))
+            })?;
+        Ok(Some(*cell.get_or_init(|| addr.port())))
     }
 
     /// The config file the server was started with; tests rewrite it to exercise hot reload.
@@ -287,11 +414,12 @@ impl ServerProcess {
         }
     }
 
-    /// Polls `/health/ready` until it answers 200.
+    /// Polls `/health/ready` until it answers 200. A child that exits first fails the wait at
+    /// once with its exit status and whole output ([`SupportError::Command`]).
     pub async fn wait_ready(&self, timeout: Duration) -> Result<(), SupportError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Ok((200, _)) = self.get("/health/ready").await {
+            if self.poll_ready(deadline).await? {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -304,15 +432,43 @@ impl ServerProcess {
         }
     }
 
+    /// One readiness poll: `true` once `/health/ready` answers 200, `false` while the child
+    /// runs and is not ready, an error once it has exited.
+    async fn poll_ready(&self, deadline: Instant) -> Result<bool, SupportError> {
+        if let Some(port) = self.known_port(&self.port, HTTP_LISTENING)?
+            && let Ok((200, _)) = get_on(port, "/health/ready", &[]).await
+        {
+            return Ok(true);
+        }
+        let status = lock(&self.child).try_wait()?;
+        match status {
+            Some(status) => Err(self.exited_before_ready(status, deadline).await),
+            None => Ok(false),
+        }
+    }
+
+    /// The error of a child that exited before it was ready: its exit status and everything it
+    /// wrote, read once both output pipes reached their end (or `deadline` passed).
+    async fn exited_before_ready(&self, status: ExitStatus, deadline: Instant) -> SupportError {
+        while self.open_pipes.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+            tokio::time::sleep(POLL).await;
+        }
+        SupportError::Command(format!(
+            "server (pid {}) exited with {status} before it was ready; output:\n{}",
+            self.pid(),
+            self.output_text()
+        ))
+    }
+
     /// `GET <path>` over a fresh connection: status code and body.
     pub async fn get(&self, path: &str) -> Result<(u16, String), SupportError> {
-        get_on(self.port, path, &[]).await
+        get_on(self.port(), path, &[]).await
     }
 
     /// `GET <path>` over a fresh connection: status code, the response head (status line and
     /// header lines, one per line) and body.
     pub async fn get_with_head(&self, path: &str) -> Result<(u16, String, String), SupportError> {
-        tokio::time::timeout(REQUEST_TIMEOUT, http_get_head(self.port, path, &[]))
+        tokio::time::timeout(REQUEST_TIMEOUT, http_get_head(self.port(), path, &[]))
             .await
             .map_err(|_| SupportError::Timeout(format!("GET {path} timed out")))?
     }
@@ -323,13 +479,13 @@ impl ServerProcess {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<(u16, String), SupportError> {
-        get_on(self.metrics_port, path, headers).await
+        get_on(self.metrics_port(), path, headers).await
     }
 
     /// Sends `SIGTERM` to this child only.
     pub fn sigterm(&self) -> Result<(), SupportError> {
         let status = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
+            .args(["-TERM", &self.pid().to_string()])
             .status()?;
         if status.success() {
             Ok(())
@@ -343,20 +499,51 @@ impl ServerProcess {
     /// Sends `SIGKILL` to this child only and reaps it: the process dies without running any
     /// shutdown step, as in a crash or an OOM kill.
     pub fn sigkill(&mut self) -> Result<ExitStatus, SupportError> {
-        self.child.kill()?;
-        Ok(self.child.wait()?)
+        let child = self.child_mut();
+        child.kill()?;
+        Ok(child.wait()?)
+    }
+
+    /// Stops this child as an orchestrator does: `SIGTERM`, then up to `grace` for its shutdown
+    /// steps; a child still running then is killed. Returns how it exited (at once when it had
+    /// already exited). Blocks the calling thread while it waits.
+    pub fn stop(&mut self, grace: Duration) -> Result<ExitStatus, SupportError> {
+        if let Some(status) = self.child_mut().try_wait()? {
+            return Ok(status);
+        }
+        if let Err(error) = self.sigterm() {
+            // The child may have exited between the check and the signal.
+            return match self.child_mut().try_wait()? {
+                Some(status) => Ok(status),
+                None => Err(error),
+            };
+        }
+        let deadline = Instant::now() + grace;
+        let child = self.child_mut();
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(POLL);
+        }
+        child.kill()?;
+        Ok(child.wait()?)
     }
 
     /// The process id of this child.
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        lock(&self.child).id()
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits up to `timeout` for the child to exit.
     pub async fn wait_exit(&mut self, timeout: Duration) -> Result<ExitStatus, SupportError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = self.child_mut().try_wait()? {
                 return Ok(status);
             }
             if Instant::now() >= deadline {
@@ -372,15 +559,15 @@ impl ServerProcess {
 
 impl Drop for ServerProcess {
     fn drop(&mut self) {
-        match self.child.try_wait() {
-            Ok(Some(_)) => {}
-            _ => {
-                if let Err(error) = self.child.kill() {
-                    eprintln!("failed to kill server child {}: {error}", self.child.id());
-                }
-                if let Err(error) = self.child.wait() {
-                    eprintln!("failed to reap server child {}: {error}", self.child.id());
-                }
+        if let Err(error) = self.stop(DROP_GRACE) {
+            let child = self.child_mut();
+            let pid = child.id();
+            eprintln!("failed to stop server child {pid}: {error}");
+            if let Err(error) = child.kill() {
+                eprintln!("failed to kill server child {pid}: {error}");
+            }
+            if let Err(error) = child.wait() {
+                eprintln!("failed to reap server child {pid}: {error}");
             }
         }
         for reader in self.readers.drain(..) {
@@ -391,18 +578,26 @@ impl Drop for ServerProcess {
     }
 }
 
-fn lock(lines: &Mutex<Vec<String>>) -> std::sync::MutexGuard<'_, Vec<String>> {
-    lines.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn collect(pipe: impl Read + Send + 'static, sink: Arc<Mutex<Vec<String>>>) -> JoinHandle<()> {
+/// Collects the lines of `pipe` into `sink` on a thread of its own; `open` counts the pipes
+/// whose end has not been reached.
+fn collect(
+    pipe: impl Read + Send + 'static,
+    sink: Arc<Mutex<Vec<String>>>,
+    open: Arc<AtomicUsize>,
+) -> JoinHandle<()> {
+    open.fetch_add(1, Ordering::AcqRel);
     std::thread::spawn(move || {
         for line in BufReader::new(pipe).lines() {
             match line {
                 Ok(line) => lock(&sink).push(line),
-                Err(_) => return,
+                Err(_) => break,
             }
         }
+        open.fetch_sub(1, Ordering::AcqRel);
     })
 }
 
@@ -552,11 +747,29 @@ impl ServerGroup {
         self.member(index)?.wait_ready(timeout).await
     }
 
-    /// Waits until every member answers `/health/ready`.
+    /// Waits until every member answers `/health/ready`, polling all of them in each round: a
+    /// member that exits first fails the wait at once with its exit status and whole output.
     pub async fn wait_all_ready(&self, timeout: Duration) -> Result<(), SupportError> {
-        for member in &self.members {
-            member.wait_ready(timeout).await?;
+        let deadline = Instant::now() + timeout;
+        let mut pending: Vec<(usize, &ServerProcess)> = self.members.iter().enumerate().collect();
+        loop {
+            let mut waiting = Vec::with_capacity(pending.len());
+            for (index, member) in pending {
+                if !member.poll_ready(deadline).await? {
+                    waiting.push((index, member));
+                }
+            }
+            let Some((index, member)) = waiting.first() else {
+                return Ok(());
+            };
+            if Instant::now() >= deadline {
+                return Err(SupportError::Timeout(format!(
+                    "member {index} not ready within {timeout:?}; output:\n{}",
+                    member.output_text()
+                )));
+            }
+            pending = waiting;
+            tokio::time::sleep(POLL).await;
         }
-        Ok(())
     }
 }

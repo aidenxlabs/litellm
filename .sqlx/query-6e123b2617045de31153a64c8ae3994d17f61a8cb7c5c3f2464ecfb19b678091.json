@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "policies",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "policies"
+          }
+        }
       }
     ],
     "parameters": {

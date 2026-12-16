@@ -446,3 +446,121 @@ async fn a_messages_native_deployment_under_another_provider_id_is_left_unmarked
     })
     .await;
 }
+
+#[test]
+fn chat_request_moves_its_instruction_messages_first_and_says_whether_it_did() {
+    let mut request = chat_request(json!({
+        "model": "gpt-5.6",
+        "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "q2"},
+        ],
+    }));
+    assert!(<ChatEndpoint as CallEndpoint>::instruction_messages_first(&mut request).unwrap());
+    assert_eq!(
+        wire(&request)["messages"],
+        json!([
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "q1"},
+            {"role": "user", "content": "q2"},
+        ])
+    );
+    let body = json!({
+        "model": "gpt-5.6",
+        "messages": [{"role": "system", "content": "rules"}, {"role": "user", "content": "q"}],
+    });
+    let mut ordered = chat_request(body.clone());
+    assert!(!<ChatEndpoint as CallEndpoint>::instruction_messages_first(&mut ordered).unwrap());
+    assert_eq!(wire(&ordered), body);
+}
+
+#[test]
+fn messages_request_is_never_reordered() {
+    let body = json!({
+        "model": "claude",
+        "max_tokens": 10,
+        "messages": [{"role": "user", "content": "q"}],
+    });
+    let mut request = messages_request(body.clone());
+    assert!(!<MessagesEndpoint as CallEndpoint>::instruction_messages_first(&mut request).unwrap());
+    assert_eq!(wire(&request), body);
+}
+
+fn ordering_group(system_messages_first: bool) -> GroupPolicy {
+    GroupPolicy {
+        cache: serde_json::from_value(json!({ "system_messages_first": system_messages_first }))
+            .unwrap(),
+        ..GroupPolicy::default()
+    }
+}
+
+/// One chat call whose system message follows a user message, to a group whose single deployment
+/// is served by `provider`; the roles the stub of that provider received, in order.
+async fn roles_sent(
+    name: &str,
+    provider: &str,
+    model: &str,
+    system_messages_first: bool,
+    stub_of: impl FnOnce(&Rig) -> &std::sync::Arc<StubChat>,
+) -> Vec<String> {
+    let mut rig = Rig::open(name, Setup::default()).await;
+    let group = rig
+        .group(
+            "ordered",
+            ModelGroupKind::Exact,
+            ordering_group(system_messages_first),
+        )
+        .await;
+    rig.deployment(group, provider, closed_base(), model).await;
+    rig.publish().await;
+    rig.call(
+        json!({"model": "ordered", "max_tokens": 5,
+               "messages": [{"role": "user", "content": "hi"},
+                            {"role": "system", "content": "rules"}]}),
+        &[],
+    )
+    .await
+    .unwrap();
+    let seen = stub_of(&rig).seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one call reached the provider");
+    let roles = wire(&seen[0])["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap().to_owned())
+        .collect();
+    rig.close().await;
+    roles
+}
+
+#[tokio::test]
+async fn an_openai_attempt_of_a_group_that_asks_for_it_sends_the_system_message_first() {
+    bounded(async {
+        let roles = roles_sent("order_openai_on", OPENAI_STUB, GPT, true, |r| {
+            &r.stub_openai
+        })
+        .await;
+        assert_eq!(roles, ["system", "user"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_order_is_kept_without_the_policy_or_on_a_provider_outside_openai_and_azure() {
+    bounded(async {
+        let roles = roles_sent("order_openai_off", OPENAI_STUB, GPT, false, |r| {
+            &r.stub_openai
+        })
+        .await;
+        assert_eq!(roles, ["user", "system"]);
+        let roles = roles_sent("order_anthropic_on", ANTHROPIC_STUB, CLAUDE, true, |r| {
+            &r.stub_anthropic
+        })
+        .await;
+        assert_eq!(roles, ["user", "system"]);
+        let roles = roles_sent("order_other_on", STUB, CLAUDE, true, |r| &r.stub).await;
+        assert_eq!(roles, ["user", "system"]);
+    })
+    .await;
+}

@@ -123,6 +123,19 @@ pub enum CredError {
     KekRotating,
 }
 
+impl CredError {
+    /// A store or channel failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`CredError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> CredError {
+        litellm_ports::cause::report(
+            "mcp_credentials",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        CredError::Unavailable
+    }
+}
+
 fn store_failure(error: UserCredentialError) -> CredError {
     match error {
         UserCredentialError::StaleKek => CredError::KekRotating,
@@ -345,7 +358,7 @@ where
         self.invalidation
             .invalidate(user.id, server)
             .await
-            .map_err(|_| CredError::Unavailable)
+            .map_err(|e| CredError::from_cause(&e))
     }
 
     async fn missing_variables(
@@ -413,7 +426,50 @@ where
         user: &CredentialUser,
         server: McpServerId,
     ) -> Result<TokenOutcome, CredError> {
-        match self.oauth.token(user, server).await {
+        self.oauth_outcome(server, self.oauth.token(user, server).await)
+    }
+
+    /// The user's OAuth token for `server` after the upstream refused `rejected` (design
+    /// §8.10.19): refreshed now unless another caller already replaced it; a grant that cannot be
+    /// refreshed asks the user to authorize again.
+    pub async fn renew_token(
+        &self,
+        user: &CredentialUser,
+        server: &ServerCredentials<'_>,
+        rejected: &SecretValue,
+    ) -> Result<TokenOutcome, CredError> {
+        if !matches!(server.auth, UpstreamAuth::Oauth2AuthorizationCode { .. }) {
+            return Ok(TokenOutcome::NoUserCredential);
+        }
+        self.oauth_outcome(server.id, self.oauth.renew(user, server.id, rejected).await)
+    }
+
+    /// Deletes the user's OAuth credential for `server` while it still holds `rejected`, after
+    /// the upstream refused even the renewed token (design §8.10.19), tells every instance and
+    /// returns where the user authorizes again (ruling 226).
+    pub async fn discard_token(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<Url, CredError> {
+        match self.oauth.discard(user, server, rejected).await {
+            Ok(()) | Err(UserOAuthError::ReauthorizationRequired) => {
+                self.changed(user, server).await?;
+                Ok(self.links.authorize(server))
+            }
+            Err(UserOAuthError::PrincipalMismatch) => Err(CredError::PrincipalMismatch),
+            Err(UserOAuthError::IdentityUnverified) => Err(CredError::IdentityUnverified),
+            Err(UserOAuthError::Unavailable) => Err(CredError::Unavailable),
+        }
+    }
+
+    fn oauth_outcome(
+        &self,
+        server: McpServerId,
+        result: Result<SecretValue, UserOAuthError>,
+    ) -> Result<TokenOutcome, CredError> {
+        match result {
             Ok(token) => Ok(TokenOutcome::Token(token)),
             Err(UserOAuthError::ReauthorizationRequired) => Ok(TokenOutcome::NeedsAuthorization {
                 url: self.links.authorize(server),
@@ -467,7 +523,7 @@ where
                 .users
                 .resolve(user)
                 .await
-                .map_err(|_| CredError::Unavailable)?
+                .map_err(|e| CredError::from_cause(&e))?
             else {
                 return Ok(None);
             };
@@ -582,7 +638,10 @@ where
                 return self.still_valid(stored.assertion);
             };
             match self.lock.try_acquire(&name, self.cfg.lock_ttl).await {
-                Err(_) => return Err(AssertionError::Unavailable),
+                Err(error) => {
+                    tracing::warn!(%error, "assertion renewal lock could not be taken");
+                    return Err(AssertionError::Unavailable);
+                }
                 Ok(Some(holder)) => {
                     let outcome = self.renew_locked(user, idp, &refresh).await;
                     if self.lock.release(&name, &holder).await.is_err() {
@@ -868,6 +927,24 @@ pub trait UserUpstream: Send + Sync {
         user: &CredentialUser,
         server: &ServerCredentials<'_>,
     ) -> impl Future<Output = Result<Resolved, CredError>> + Send;
+
+    /// The caller's own OAuth token again after the upstream refused `rejected` (design
+    /// §8.10.19).
+    fn renew(
+        &self,
+        user: &CredentialUser,
+        server: &ServerCredentials<'_>,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<TokenOutcome, CredError>> + Send;
+
+    /// Deletes the caller's own OAuth credential while it still holds `rejected` and returns
+    /// where the caller authorizes again.
+    fn discard(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<Url, CredError>> + Send;
 }
 
 impl<S, V, A, I> UserUpstream for UserCredentialService<S, V, A, I>
@@ -891,6 +968,24 @@ where
         server: &ServerCredentials<'_>,
     ) -> impl Future<Output = Result<Resolved, CredError>> + Send {
         self.resolve_variables(user, server)
+    }
+
+    fn renew(
+        &self,
+        user: &CredentialUser,
+        server: &ServerCredentials<'_>,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<TokenOutcome, CredError>> + Send {
+        self.renew_token(user, server, rejected)
+    }
+
+    fn discard(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<Url, CredError>> + Send {
+        self.discard_token(user, server, rejected)
     }
 }
 

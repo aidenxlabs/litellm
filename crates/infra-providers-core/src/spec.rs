@@ -20,6 +20,9 @@ use url::Url;
 pub const SCHEMA_VERSION: u32 = 1;
 /// The Messages output cap: a required field, always sent.
 pub const MESSAGES_CAP: &str = "max_tokens";
+/// The deployment parameter that declares whether the model takes a system message inside the
+/// conversation (`"true"` or `"false"`), the reference's deployment `model_info` key.
+pub const MID_CONVERSATION_SYSTEM_PARAM: &str = "supports_mid_conversation_system";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +111,11 @@ pub struct EndpointSpec {
     pub base_url_override: BaseUrlOverride,
     #[serde(default)]
     pub allow_private_network: bool,
+    /// Protocols whose declared path is taken from the root of the deployment's host instead of
+    /// below the base path: an Anthropic-shaped route beside an OpenAI-shaped base (minimax
+    /// `/anthropic/v1/messages`, dashscope `/apps/anthropic/v1/messages`). Each must be declared.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub host_root_protocols: BTreeSet<SpecProtocol>,
     #[serde(default)]
     pub query: BTreeMap<String, String>,
     #[serde(default)]
@@ -644,6 +652,12 @@ pub struct EmbeddingsProtocol {
     pub encoding_formats: BTreeSet<String>,
     #[serde(default)]
     pub dimensions: bool,
+    /// The pipeline task a deployment must name in its provider parameter `task` before this
+    /// spec's embeddings are served ([协调方按推荐裁定 2026-12-07：ruling 195]: Hugging Face
+    /// `feature-extraction`, the only task that answers vectors). A deployment that names no task
+    /// or another one is refused before anything is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 /// Model-level endpoints (`providers.json` `model_supported_endpoints`).
@@ -898,13 +912,17 @@ impl UnreadableUsageSpec {
 }
 
 /// `prompt_tokens` (the OpenAI field), or `total_tokens` for an upstream whose embeddings answer
-/// reports only the total, which for embeddings is the input alone.
+/// reports only the total, which for embeddings is the input alone, or `gateway` for an upstream
+/// that reports no count at all: the answer's usage is never read, the call is bounded at the
+/// catalog context window for each input and settles on the gateway's own count of the input
+/// ([协调方按推荐裁定 2026-12-07：ruling 195]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingsInputSpec {
     #[default]
     PromptTokens,
     TotalTokens,
+    Gateway,
 }
 
 impl EmbeddingsInputSpec {
@@ -1200,6 +1218,9 @@ impl UnknownModelProfile {
 #[serde(rename_all = "snake_case")]
 pub enum ModelListingKind {
     OpenaiModels,
+    /// Fireworks' account model list: `GET {base}/accounts/{account_id}/models` answering
+    /// `models[].name`, the account being the deployment parameter `account_id`.
+    FireworksAccounts,
     #[default]
     None,
 }
@@ -1211,6 +1232,9 @@ pub struct ModelListingSpec {
     pub kind: ModelListingKind,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_model_info: bool,
+    /// Listed ids ending in one of these are left out (OpenRouter's batch-only `:batch` models).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclude_id_suffixes: BTreeSet<String>,
 }
 
 /// Every id and alias of the built-in and already loaded specs; a new spec may not reuse one.
@@ -1378,15 +1402,27 @@ impl ValidatedSpec {
 
     /// The flags a call is made with: the catalog's when it lists the model, else the spec's
     /// unknown-model profile (all false when the spec has none, which the validator only allows
-    /// for a spec that reads no flags).
-    pub fn flags_of(&self, catalog: Option<ModelFlags>) -> ModelFlags {
-        catalog.unwrap_or_else(|| {
+    /// for a spec that reads no flags). The deployment's own `supports_mid_conversation_system`
+    /// (`"true"` or `"false"`) outranks both, as the reference's deployment `model_info` does
+    /// ([协调方按推荐裁定 2026-12-07：ruling 200]); any other value says nothing.
+    pub fn flags_of(&self, d: &DeploymentView<'_>) -> ModelFlags {
+        let mut flags = d.flags.unwrap_or_else(|| {
             self.spec
                 .capabilities
                 .unknown_model
                 .map(UnknownModelProfile::flags)
                 .unwrap_or_default()
-        })
+        });
+        match d
+            .provider_params
+            .get(MID_CONVERSATION_SYSTEM_PARAM)
+            .map(String::as_str)
+        {
+            Some("true") => flags.unsupported.mid_conversation_system = false,
+            Some("false") => flags.unsupported.mid_conversation_system = true,
+            _ => {}
+        }
+        flags
     }
 
     /// The request field that carries the output cap of `protocol` (D7 writes the frozen cap
@@ -1470,7 +1506,7 @@ impl ValidatedSpec {
         let primary = named
             .filter(|p| native.contains(p.protocol()))
             .or_else(|| native.iter().find_map(SpecProtocol::of));
-        let flags = self.flags_of(d.flags);
+        let flags = self.flags_of(d);
         let params = primary.map_or_else(ParamMatrix::default, |p| {
             self.param_matrix(p, &model, &d.row.params, flags)
         });
@@ -1478,6 +1514,7 @@ impl ValidatedSpec {
             UsageSourceSpec::Upstream => UsageSource::Upstream,
             UsageSourceSpec::Estimated => UsageSource::Estimated,
         };
+        let gateway_counted = self.spec.usage.embeddings_input == EmbeddingsInputSpec::Gateway;
         let max_batch = self
             .spec
             .protocols
@@ -1488,7 +1525,13 @@ impl ValidatedSpec {
         Capabilities {
             native,
             params,
-            usage_source: native.iter().map(|p| (p, source)).collect(),
+            usage_source: native
+                .iter()
+                .map(|p| match p {
+                    Protocol::Embeddings if gateway_counted => (p, UsageSource::Estimated),
+                    _ => (p, source),
+                })
+                .collect(),
             max_batch: match (max_batch, narrowed) {
                 (Some(spec), Some(deployment)) => Some(spec.min(deployment)),
                 (spec, deployment) => spec.or(deployment),
@@ -1514,7 +1557,7 @@ impl ValidatedSpec {
         if !self.endpoints_for(&model).contains(protocol) {
             return BTreeSet::new();
         }
-        let flags = self.flags_of(d.flags);
+        let flags = self.flags_of(d);
         let mut accepted = self
             .param_matrix(spec_protocol, &model, &d.row.params, flags)
             .supported;
@@ -1567,6 +1610,8 @@ pub enum SpecError {
     RequiredBaseUrlPinned,
     #[error("allow_private_network is only for built-in local providers")]
     PrivateNetworkNotAllowed,
+    #[error("endpoint.host_root_protocols names {0}, which the spec does not declare")]
+    HostRootWithoutProtocol(SpecProtocol),
     #[error("`{0}` has a placeholder other than `{{key}}` in auth.format")]
     Placeholder(String),
     // Rule 3: auth.

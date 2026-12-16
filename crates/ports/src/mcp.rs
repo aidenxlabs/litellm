@@ -495,7 +495,7 @@ impl fmt::Debug for CallerScope {
         f.debug_struct("CallerScope")
             .field("org", &self.org)
             .field("user", &self.user)
-            .field("session", &self.session)
+            .field("session", &self.session.is_some())
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -787,6 +787,8 @@ pub enum UserCredentialKind {
 }
 
 impl UserCredentialKind {
+    pub const ALL: [UserCredentialKind; 2] = [Self::ApiKey, Self::OAuth];
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::ApiKey => "api_key",
@@ -832,6 +834,9 @@ pub struct StoredUserCredential {
     pub subject: Option<String>,
     pub binding_proof: Option<Vec<u8>>,
     pub version: u64,
+    /// The identity of the stored row: a credential deleted and stored again is another row, even
+    /// at the same version.
+    pub row_id: ulid::Ulid,
 }
 
 /// Credential metadata for listings; never carries the secret.
@@ -899,9 +904,25 @@ pub trait UpstreamCredentialStore: Send + Sync {
         audit: &AuditEntry,
     ) -> impl Future<Output = Result<bool, UserCredentialError>> + Send;
 
+    /// Deletes the row only while it is still the one `seen` was read from: the same row (not one
+    /// deleted and stored again) at the same version, so a credential the user authorized again
+    /// after `seen` was read is never deleted (one `DELETE .. WHERE id AND version`, design
+    /// §8.10.19, ruling 226). The audit row is stored in the same transaction. `false` when the
+    /// row is gone or was written since.
+    fn delete_if_unchanged(
+        &self,
+        seen: &StoredUserCredential,
+        audit: &AuditEntry,
+    ) -> impl Future<Output = Result<bool, UserCredentialError>> + Send;
+
+    /// At most `limit` credentials of `server`, of `user` alone when given, after `after` in
+    /// `(user, kind name)` order (a keyset page, ruling 144 C1).
     fn list_for_server(
         &self,
         server: McpServerId,
+        user: Option<UserId>,
+        after: Option<(UserId, UserCredentialKind)>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<UserCredentialMeta>, UserCredentialError>> + Send;
 
     fn delete_for_org(
@@ -975,6 +996,15 @@ pub enum UserOAuthError {
     Unavailable,
 }
 
+impl UserOAuthError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`UserOAuthError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> UserOAuthError {
+        crate::cause::report("user_oauth", crate::cause::Severity::Transient, cause);
+        UserOAuthError::Unavailable
+    }
+}
+
 /// A valid access token of the user for a server that authenticates with an authorization code,
 /// refreshed when needed. Implemented over `infra-mcp`'s `AuthorizationCodeClient`.
 pub trait UserOAuth: Send + Sync {
@@ -983,6 +1013,24 @@ pub trait UserOAuth: Send + Sync {
         user: &CredentialUser,
         server: McpServerId,
     ) -> impl Future<Output = Result<SecretValue, UserOAuthError>> + Send;
+
+    /// A new access token after the upstream refused `rejected` (design §8.10.19): the grant is
+    /// refreshed now, whatever its expiry, unless another caller already replaced the token.
+    fn renew(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<SecretValue, UserOAuthError>> + Send;
+
+    /// Deletes the user's credential for `server` while it still holds `rejected`, as the
+    /// system, after the upstream refused even the renewed token (design §8.10.19).
+    fn discard(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<(), UserOAuthError>> + Send;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1460,12 +1508,17 @@ pub enum StdioSpecRepoError {
 
 pub trait StdioSpecRepo: Send + Sync {
     /// Stores `new` as the next version of its name (the version in `new.spec` is replaced) and
-    /// audits it in the same transaction.
+    /// audits it in the same transaction. With `idem` the claim, the version and the completed
+    /// record are one transaction: a retry of the same request reads the first version again and
+    /// writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         new: &NewStdioSpec,
-    ) -> impl Future<Output = Result<StoredStdioSpec, StdioSpecRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<StoredStdioSpec>, StdioSpecRepoError>,
+    > + Send;
 
     fn get(
         &self,
@@ -1584,6 +1637,10 @@ pub enum ServerRepoError {
     NoNextKey,
     #[error("the credential is or was a signing key already")]
     SigningKeyTaken,
+    /// The client credential was sealed under a KEK that is no longer active (a rotation ran in
+    /// between); nothing was written and a retry seals it under the active key (ruling 233).
+    #[error("the credential is not sealed under the active kek")]
+    StaleKek,
     #[error("database error: {0}")]
     Db(String),
 }
@@ -1649,14 +1706,17 @@ pub trait SigningKeyRepo: Send + Sync {
     /// Records `credential` as the next key of the live server `server` and audits it.
     /// `NextKeyExists` when the server has one already; `SigningKeyTaken` when the credential is
     /// the current key of a live server or already a next or retired key anywhere, so that a
-    /// retired private key can never become a current, signing key again.
+    /// retired private key can never become a current, signing key again. With `idem` the claim,
+    /// the row and the completed record are one transaction: a retry of the same request reads
+    /// the key it added again and writes nothing (design §8.11).
     fn add_next_signing_key(
         &self,
         audit: &AuditEntry,
         server: McpServerId,
         credential: litellm_domain::ids::CredentialId,
         added_by: UserId,
-    ) -> impl Future<Output = Result<SigningKeyRow, ServerRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<SigningKeyRow>, ServerRepoError>> + Send;
 
     /// In one transaction: the next key of `server`, which must still be `next`, becomes the
     /// server's credential (its current, signing key); the credential it replaces, when there is
@@ -1794,6 +1854,8 @@ pub trait McpToolsetRepo: Send + Sync {
         org: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<crate::config::McpToolsetRow>, ToolsetRepoError>> + Send;
 
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request answers the id of the first toolset and writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
@@ -1801,7 +1863,13 @@ pub trait McpToolsetRepo: Send + Sync {
         owner: Option<OrgId>,
         name: &str,
         tools: &litellm_domain::mcp::permission::ToolsetDef,
-    ) -> impl Future<Output = Result<(), ToolsetRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<
+            crate::idempotency::Guarded<litellm_domain::ids::McpToolsetId>,
+            ToolsetRepoError,
+        >,
+    > + Send;
 
     fn replace_tools(
         &self,

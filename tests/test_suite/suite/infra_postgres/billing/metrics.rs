@@ -15,6 +15,7 @@ use litellm_ports::telemetry::PlatformMetrics;
 use ulid::Ulid;
 
 use super::{Ledger, bounded, money, monthly, settlement};
+use crate::support::wait_for_lock_waiters;
 
 #[derive(Default)]
 struct Recorder {
@@ -57,6 +58,8 @@ impl PlatformMetrics for Recorder {
     fn config_notify_latency(&self, _took: Duration) {}
 
     fn config_listen_reconnect(&self) {}
+
+    fn config_entry_isolated(&self, _kind: &'static str) {}
 }
 
 impl Recorder {
@@ -69,7 +72,7 @@ async fn admit_and_dispatch(l: &Ledger, repo: &PgBillingRepo) -> (OperationId, L
     let batch = l.batch(vec![l.budget(ScopeKind::Team, monthly("100"))], "5");
     let op = repo.admit(batch).await.unwrap().ops[0].id;
     let lease = repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -155,7 +158,10 @@ async fn lock_wait_is_the_time_spent_waiting_for_the_account_rows() {
             let repo = repo.clone();
             async move { repo.admit(second).await }
         });
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The second admission is queued on the row lock before the lock is held for the
+        // 500 ms the assertion measures.
+        wait_for_lock_waiters(&l.pool, 1).await;
+        tokio::time::sleep(Duration::from_millis(500)).await; // scenario sleep: the row lock is held for the 500 ms the lock-wait metric measures
         tx.commit().await.unwrap();
         blocked.await.unwrap().unwrap();
 

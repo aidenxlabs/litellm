@@ -471,9 +471,34 @@ const fn fail(unit: &'static str, reason: &'static str) -> Unboundable {
 pub(crate) struct BoundRules {
     /// The provider serves the Messages protocol (Claude on Vertex AI).
     pub(crate) serves_messages: bool,
-    /// Thinking tokens count against `maxOutputTokens` (Gemini API, G2); Vertex does not declare
-    /// it (V3), so a reasoning call is unboundable there.
+    /// Thinking tokens count against `maxOutputTokens` on the Gemini API (G2, re-read 2026-12-11 at
+    /// https://aistudio.google.com/docs/thinking?generate-content=true, which ai.google.dev now
+    /// redirects to: "The `max_output_tokens` generation parameter sets the maximum number of
+    /// tokens a response can generate, including thought tokens. When set, this parameter acts as a
+    /// hard cutoff enforced by the infrastructure"), and on Vertex AI (§7.3.8 matrix V5, which
+    /// replaces V3; page read 2026-12-11,
+    /// https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking: "The
+    /// max_output_tokens parameter limits the total number of tokens a model can generate in a
+    /// response, including both thinking tokens and final output tokens. Setting max_output_tokens
+    /// enforces a hard cutoff"; docs/parity/cost_bound_evidence/gap-costmatrix-native.md).
     pub(crate) reasoning_in_cap: bool,
+}
+
+/// The catalog mode of a model that answers with images.
+const IMAGE_GENERATION_MODE: &str = "image_generation";
+
+/// An image generation model cannot be bounded by its output cap. The Gemini API's thinking page
+/// (https://aistudio.google.com/docs/thinking?generate-content=true, read 2026-12-11): "[Nano
+/// Banana image generation models](/docs/image-generation) don't support `maxOutputTokens`
+/// (`max_output_tokens` in Python), so omit it from image generation requests. This parameter
+/// doesn't cap image tokens or billed output, and setting it can cause incomplete or failed
+/// requests." The catalog marks such a model with the `image_generation` mode, on the Gemini API
+/// and on Vertex AI alike, so a chat, `generateContent` or interaction call to one is unboundable.
+pub(crate) fn image_output_bound(caps: &CatalogCapabilities) -> Result<(), Unboundable> {
+    if caps.mode.as_deref() == Some(IMAGE_GENERATION_MODE) {
+        return Err(fail("output_image", "output_cap_not_enforced"));
+    }
+    Ok(())
 }
 
 /// The chat request declares a tool the upstream runs and bills by itself (Google Search
@@ -511,6 +536,7 @@ fn token_bounds(
             if chat_server_tool(body) {
                 return Err(fail("server_tool_calls", "unbounded"));
             }
+            image_output_bound(caps)?;
             let reasoning = caps.supports.contains(REASONING) || chat_reasoning(body);
             if reasoning && !rules.reasoning_in_cap {
                 return Err(fail("output_reasoning", "reasoning_not_in_cap"));
@@ -748,17 +774,22 @@ pub(crate) fn messages_params(req: &messages::Request) -> Vec<String> {
     .collect()
 }
 
-/// Gemini with its endpoint families, Vertex AI and the Vertex AI Agent Engine.
+/// Gemini with its endpoint families, Vertex AI with its Gemini Live sessions, and the Vertex AI
+/// Agent Engine.
 pub fn all(
     deps: GoogleDeps,
     native: GoogleNativeDeps,
     betas: Arc<dyn litellm_ports::provider::BetaPlacements>,
 ) -> Vec<litellm_ports::provider::ProviderPorts> {
+    let sockets = Arc::clone(&native.sockets);
     vec![
         gemini::GeminiAdapter::new(deps.clone())
             .ports()
             .join(GoogleAdapter::new(native).ports()),
         agent_engine::AgentEngineAdapter::new(vertex::VertexAdapter::new(deps.clone())).ports(),
-        vertex::VertexAdapter::new(deps).with_betas(betas).ports(),
+        vertex::VertexAdapter::new(deps)
+            .with_betas(betas)
+            .with_live(sockets)
+            .ports(),
     ]
 }

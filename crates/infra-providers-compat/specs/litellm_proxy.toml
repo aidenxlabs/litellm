@@ -1,5 +1,9 @@
 # LiteLLM Proxy as an upstream (plan P5 Task 31, batch D2b). Evidence: https://docs.litellm.ai/docs/providers/litellm_proxy (checked 2026-11-15, doc, not recorded): an OpenAI-compatible server with POST /chat/completions, /completions and /embeddings, the key sent as Authorization: Bearer. The reference lets a request carry its own api_base and api_key, this gateway does not: the base URL is the deployment's, required, set by an administrator, and a client field naming a base or a key is not a declared parameter, so it is refused before anything is sent and gateway credentials never go to a client-chosen address. A private network is not allowed for this spec until a ruling covers it.
 # The proxy's cost headers are never used to settle (OD-15), usage is read as sent. Which parameters a given proxy passes on depends on the model behind it, so only the common set is declared, stream_options is not sent, nothing settles at zero and the cap is not treated as enforced. The audio and rerank routes are not declared, the image routes are declared below.
+# Responses and the model list [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10370-10371 picks LiteLLMProxyResponsesAPIConfig, litellm_proxy/responses/transformation.py:49-67 posts the OpenAI Responses body to {base}/responses with the Bearer key (the OpenAI config); utils.py:10488-10489 registers LiteLLMProxyChatConfig as the model info, litellm_proxy/chat/transformation.py:52-57 lists through OpenAIGPTConfig.get_models (openai/chat/gpt_transformation.py:946-957: a Bearer GET of {scheme}://{host}/v1/models reading data[].id). Here the list is GET {base}/models: a LiteLLM proxy answers /models and /v1/models alike, so the base may or may not name /v1. The proxy's cost headers are never used to settle; a model the catalog does not price is refused at admission. Skills are not an upstream port of this provider: the reference's custom_llm_provider = litellm_proxy skills are the gateway's own skill store (litellm/skills/main.py:185-188, utils.py:10419-10433 serves only Anthropic's skills API), which design §8.23 carries.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): source checked https://docs.litellm.ai/docs/providers/litellm_proxy (no
+# cap definition; the cap a proxy applies depends on the model behind it). Conclusion: no public evidence (2026-12-11);
+# output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "litellm_proxy"
 display_name = "LiteLLM Proxy"
@@ -13,6 +17,8 @@ base_url_override = "required"
 chat = "/chat/completions"
 text_completion = "/completions"
 embeddings = "/embeddings"
+responses = "/responses"
+models = "/models"
 image_generations = "/images/generations"
 image_edits = "/images/edits"
 
@@ -31,6 +37,9 @@ stream_usage = "none"
 
 [protocols.embeddings]
 
+[protocols.responses]
+stream = true
+
 [params.chat]
 output_cap = "max_tokens"
 supported = ["max_tokens", "temperature", "top_p", "stop", "stream"]
@@ -42,6 +51,14 @@ supported = ["max_tokens", "temperature", "top_p", "stop", "stream"]
 
 [params.embeddings]
 supported = ["encoding_format", "dimensions"]
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
 
 [usage]
 source = "upstream"
@@ -69,3 +86,6 @@ units = "count"
 
 [services.images_edit]
 units = "count"
+
+[model_listing]
+kind = "openai_models"

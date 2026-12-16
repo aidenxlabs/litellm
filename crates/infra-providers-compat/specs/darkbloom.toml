@@ -1,5 +1,6 @@
 # Darkbloom (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/darkbloom (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.darkbloom.dev/reference/chat-completions.md, https://docs.darkbloom.dev/api/chat-completions.md, https://docs.darkbloom.dev/llms-full.txt. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the reference says "`"length"` means `max_tokens` was reached" and the omitted cap is reserved, but nothing says reasoning tokens count toward max_tokens, and the spec sends max_completion_tokens renamed to max_tokens. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "darkbloom"
 display_name = "Darkbloom"

@@ -6,6 +6,10 @@
 //! chain as `bound.bindings`), so they do not depend on that choice; a guarded round runs them as
 //! tested by `app::mcp::round::a_block_guardrail_on_a_later_round_refuses_that_round_and_keeps_earlier_rounds`.
 //!
+//! A rerun runs on the pipeline of the wire its body is written in (chat, messages or responses),
+//! a streamed answer is not one a plugin can read, and a rerun the caller's budget refuses or the
+//! caller left reads as such to the plugin.
+//!
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -23,6 +27,7 @@ use litellm_app::plugins::{DuringScope, FailureMode, PluginBinding, PluginMode};
 use litellm_app::subcall::{SubCallOpts, SubCallShape};
 use litellm_domain::billing::UsageOrigin;
 use litellm_domain::ids::{ApiKeyId, RequestId};
+use litellm_domain::limits::LimitPolicy;
 use litellm_ports::guardrail::ModelCallRequest;
 use litellm_ports::plugin::{
     CallContextView, HookSet, Plugin, PluginResult, PrincipalSummary, ResponseView,
@@ -35,6 +40,7 @@ use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::{Rig, chat as chat_body};
 use crate::app::mcp::round::{guard_key, parts_in};
 use crate::app::subcall::{drained, parent_of, request, runner, stocked_with};
+use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
 #[derive(Default)]
@@ -104,6 +110,7 @@ async fn principal_of(rig: &Rig) -> Arc<Principal> {
 
 fn view_of(principal: &Principal, request: Value) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: principal.key.unwrap_or_else(|| ApiKeyId::new(Ulid::nil())),
             team_id: Some(principal.team),
@@ -304,6 +311,104 @@ async fn a_plugin_rerun_at_a_later_part_runs_the_requests_guardrails() {
             parts_in(rig.pg(), request_id).await,
             [1],
             "only the answered rerun is booked"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// One rerun of `body` at part 0 as the rig's caller, under a scope cancelled when `cancelled`.
+async fn rerun_once(rig: &Rig, body: Value, cancelled: bool) -> Result<Value, RerunFailure> {
+    let principal = principal_of(rig).await;
+    let cancel = CancellationToken::new();
+    if cancelled {
+        cancel.cancel();
+    }
+    let scope = CallScope::new(
+        Arc::clone(&principal),
+        RequestId::from_ulid(Ulid::new()),
+        cancel,
+    );
+    let ctx = view_of(&principal, body.clone());
+    let rerun = PipelineRerun::new(rig.services());
+    scope.run(async { rerun.rerun(&ctx, body, 0).await }).await
+}
+
+#[tokio::test]
+async fn a_rerun_answers_in_the_wire_its_body_is_written_in() {
+    bounded(async {
+        let rig = stocked_with("plugin_rerun_wires", Setup::default(), Vec::new()).await;
+        let messages = json!({
+            "model": "chat",
+            "max_tokens": 64,
+            "messages": [{ "role": "user", "content": "hello" }]
+        });
+        let answer = rerun_once(&rig, messages, false).await.unwrap();
+        assert_eq!(answer["type"], "message", "a Messages answer: {answer}");
+        assert!(answer["content"].is_array(), "{answer}");
+
+        let responses = json!({ "model": "chat", "input": "hello" });
+        let answer = rerun_once(&rig, responses, false).await.unwrap();
+        assert_eq!(answer["object"], "response", "a Responses answer: {answer}");
+        assert!(answer["output"].is_array(), "{answer}");
+
+        let chat = rerun_body("tell me more");
+        let answer = rerun_once(&rig, chat, false).await.unwrap();
+        assert!(answer["choices"].is_array(), "a chat answer: {answer}");
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 3);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_streamed_rerun_answer_is_a_failure_the_plugin_reads() {
+    bounded(async {
+        let rig = stocked_with("plugin_rerun_streamed", Setup::default(), Vec::new()).await;
+        let mut body = rerun_body("tell me more");
+        body["stream"] = json!(true);
+        assert_eq!(
+            rerun_once(&rig, body, false).await,
+            Err(RerunFailure::Failed),
+            "a plugin reads one complete answer, never a stream"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_the_budget_refuses_is_budget_denied_and_a_left_caller_cancelled() {
+    bounded(async {
+        let rig = stocked_with(
+            "plugin_rerun_budget",
+            Setup {
+                team_policy: Some(LimitPolicy {
+                    budget: Some(monthly("100.00")),
+                    ..LimitPolicy::default()
+                }),
+                ..Setup::default()
+            },
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(
+            rerun_once(&rig, rerun_body("hello"), true).await,
+            Err(RerunFailure::Cancelled),
+            "a rerun of a caller that left is cancelled, not failed"
+        );
+        sqlx::query!("UPDATE budget_accounts SET hard_limit = settled WHERE scope_kind = 'team'")
+            .execute(rig.pg())
+            .await
+            .unwrap();
+        assert_eq!(
+            rerun_once(&rig, rerun_body("hello"), false).await,
+            Err(RerunFailure::BudgetDenied)
+        );
+        assert_eq!(
+            rig.stub.calls.load(Ordering::SeqCst),
+            0,
+            "neither rerun reached the model"
         );
         rig.close().await;
     })

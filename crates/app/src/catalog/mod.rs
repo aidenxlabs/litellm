@@ -2,6 +2,7 @@
 
 mod refresh;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use litellm_domain::catalog::beta_headers::{self, Placed, Placement};
@@ -11,19 +12,43 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{BetaPlacements, PriceLookup, ProviderId, upstream_model_of};
 
 use crate::config::SnapshotHandle;
+use crate::providers::aliases::AliasTable;
 
 pub use refresh::CatalogRefreshJob;
 
-/// The catalog row of `model` served by `provider`: the model's own name, else the name the
-/// catalog gives it under its provider (`mistral/mistral-small-latest`).
+/// The catalog row of `model` served by `provider`, in the reference's order (`litellm/utils.py`
+/// `_model_cost_lookup_order`): the name the catalog gives it under its provider
+/// (`mistral/mistral-small-latest`), else the model's own name. Only a row of that provider
+/// counts (ruling 204, [`Capabilities::serves`](litellm_domain::cost::catalog::Capabilities::serves)):
+/// a bare name another provider's row holds leaves the model unpriced.
 pub fn lookup<'a>(
     catalog: &'a CatalogDocument,
     provider: &str,
     model: &str,
 ) -> Option<&'a CatalogEntry> {
+    let own = |entry: &&CatalogEntry| entry.capabilities.serves(provider);
     catalog
-        .entry(model)
-        .or_else(|| catalog.entry(&format!("{provider}/{model}")))
+        .entry(&format!("{provider}/{model}"))
+        .filter(own)
+        .or_else(|| catalog.entry(model).filter(own))
+}
+
+/// `document` with every row naming its provider by the id deployments carry: a row of an alias
+/// spelling (`cohere_chat`) is a row of the provider the alias stands for (`cohere`), so
+/// [`lookup`] finds it for that provider.
+pub(crate) fn provider_named(
+    document: Arc<CatalogDocument>,
+    aliases: &AliasTable,
+) -> Arc<CatalogDocument> {
+    let ids: BTreeMap<String, String> = aliases
+        .providers()
+        .into_iter()
+        .map(|(name, id)| (name, id.0))
+        .collect();
+    if ids.is_empty() {
+        return document;
+    }
+    Arc::new(Arc::unwrap_or_clone(document).with_provider_ids(&ids))
 }
 
 /// The catalog rows of the snapshot's active catalog version, for the adapters' cost bounds. A

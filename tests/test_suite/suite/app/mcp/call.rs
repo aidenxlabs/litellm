@@ -8,8 +8,9 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use litellm_app::admission::AdmissionFailure;
 use litellm_app::admission::backlog::BacklogBlocked;
 use litellm_app::mcp::call::{
-    CallSource, MAX_ARGUMENT_SCHEMA_DEPTH, McpCallError, ToolCallOutcome, ToolCallPipeline,
-    ToolCallRequest, arguments_conform,
+    ArgumentError, CallSource, MAX_ARGUMENT_NODES, MAX_ARGUMENT_SCHEMA_DEPTH, McpCallError,
+    Reauthorize, ToolCallOutcome, ToolCallPipeline, ToolCallRequest, UpstreamFaults,
+    check_arguments,
 };
 use litellm_app::mcp::catalog::{
     AccessIssue, CatalogConfig, CatalogCredentials, CatalogService, CredentialScope, ServerAccess,
@@ -46,6 +47,7 @@ use litellm_ports::mcp::{
 use litellm_ports::secrets::{EnvelopeError, SubkeyPurpose, SubkeySource};
 use litellm_ports::telemetry::McpMetrics;
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -109,6 +111,10 @@ struct Upstream {
     credential_headers: Mutex<Vec<(String, String)>>,
     handler_on_connect: Mutex<Vec<bool>>,
     resources: Mutex<Vec<Value>>,
+    /// Credential values the upstream refuses at connect (a header value containing one).
+    refused_credentials: Mutex<Vec<String>>,
+    /// Replies of the next calls, before `reply`.
+    script: Mutex<std::collections::VecDeque<Reply>>,
 }
 
 impl Upstream {
@@ -127,7 +133,16 @@ impl Upstream {
             credential_headers: Mutex::new(Vec::new()),
             handler_on_connect: Mutex::new(Vec::new()),
             resources: Mutex::new(Vec::new()),
+            refused_credentials: Mutex::new(Vec::new()),
+            script: Mutex::new(std::collections::VecDeque::new()),
         })
+    }
+
+    fn refuse_credential(&self, value: &str) {
+        self.refused_credentials
+            .lock()
+            .unwrap()
+            .push(value.to_owned());
     }
 
     fn reply(&self, reply: Reply) {
@@ -184,6 +199,14 @@ impl UpstreamConnector for FakeConnector {
             }
             if let Some(error) = self.0.connect_error.lock().unwrap().clone() {
                 return Err(error);
+            }
+            let refused = self.0.refused_credentials.lock().unwrap().clone();
+            if cred.headers.iter().any(|(_, value)| {
+                refused
+                    .iter()
+                    .any(|token| value.expose().ends_with(token.as_str()))
+            }) {
+                return Err(ConnectError::AuthRejected);
             }
             let handler = ctx
                 .server_requests
@@ -251,7 +274,8 @@ impl UpstreamClient for FakeClient {
                 .push((name.to_owned(), arguments));
             let delay = *self.0.delay.lock().unwrap();
             tokio::time::sleep(delay).await;
-            let reply = self.0.reply.lock().unwrap().clone();
+            let scripted = self.0.script.lock().unwrap().pop_front();
+            let reply = scripted.unwrap_or_else(|| self.0.reply.lock().unwrap().clone());
             match reply {
                 Reply::Result(value) => Ok(value),
                 Reply::Fail(error) => Err(error),
@@ -365,14 +389,76 @@ enum CredMode {
     Shared,
     AuthRequired,
     FailOnEverySecondResolve,
+    /// A grant of the caller's own that is missing: authorize at [`authorize_link`].
+    Authorize,
+    AuthorizeOnEverySecondResolve,
     Resolver,
+    /// The caller's own OAuth token of [`OAuthScript`].
+    UserOAuth,
+    /// The server's own credential, held by the platform.
+    Platform,
+    /// The caller's token, forwarded.
+    Passthrough,
+}
+
+const USER_TOKEN: &str = "user-token-1";
+const RENEWED_TOKEN: &str = "user-token-1-renewed";
+/// Where the fake per-user store sends a user whose credential it deleted.
+const AUTHORIZE_LINK: &str = "https://gw.example.test/authorize/flow?server=refused";
+
+fn authorize_link() -> url::Url {
+    url::Url::parse(AUTHORIZE_LINK).unwrap()
+}
+
+/// The per-user OAuth store as the pipeline sees it: the stored token, what renewing and
+/// discarding were asked for, and how a renewal ends.
+#[derive(Default)]
+struct OAuthScript {
+    token: Mutex<String>,
+    renewed: Mutex<Vec<String>>,
+    renew_fails: Mutex<Option<AccessIssue>>,
+    discarded: Mutex<Vec<String>>,
+}
+
+impl OAuthScript {
+    fn renewed(&self) -> Vec<String> {
+        self.renewed.lock().unwrap().clone()
+    }
+
+    fn discarded(&self) -> Vec<String> {
+        self.discarded.lock().unwrap().clone()
+    }
+}
+
+fn caller_user() -> litellm_domain::ids::UserId {
+    litellm_domain::ids::UserId::new(ulid::Ulid::from_parts(7, 7))
+}
+
+fn access_of(kind: CredentialSource, header: &str, user_token: Option<&str>) -> ServerAccess {
+    ServerAccess {
+        scope: CredentialScope::Shared,
+        credential: ResolvedCredential {
+            headers: OutboundHeaders::new(BTreeMap::from([(
+                "authorization".to_owned(),
+                SecretValue::new(header.to_owned()),
+            )])),
+            kind,
+            signer: None,
+        },
+        user_token: user_token.map(SecretValue::new),
+    }
 }
 
 type Resolver =
     ServerCredentialResolver<Secrets, McpUpstreamHeaders, Tokens, Users, Subjects, Directory>;
 
 #[derive(Clone)]
-struct FakeCreds(Arc<Mutex<CredMode>>, Arc<AtomicUsize>, Arc<Resolver>);
+struct FakeCreds(
+    Arc<Mutex<CredMode>>,
+    Arc<AtomicUsize>,
+    Arc<Resolver>,
+    Arc<OAuthScript>,
+);
 
 impl CatalogCredentials for FakeCreds {
     async fn resolve(
@@ -386,7 +472,13 @@ impl CatalogCredentials for FakeCreds {
             CredMode::Resolver => self.2.resolve(principal, server).await,
             CredMode::AuthRequired => Err(AccessIssue::AuthRequired),
             CredMode::FailOnEverySecondResolve if nth % 2 == 1 => Err(AccessIssue::AuthRequired),
-            CredMode::Shared | CredMode::FailOnEverySecondResolve => Ok(ServerAccess {
+            CredMode::Authorize => Err(AccessIssue::Authorize(authorize_link())),
+            CredMode::AuthorizeOnEverySecondResolve if nth % 2 == 1 => {
+                Err(AccessIssue::Authorize(authorize_link()))
+            }
+            CredMode::Shared
+            | CredMode::FailOnEverySecondResolve
+            | CredMode::AuthorizeOnEverySecondResolve => Ok(ServerAccess {
                 scope: CredentialScope::Shared,
                 credential: ResolvedCredential {
                     headers: OutboundHeaders::new(BTreeMap::from([(
@@ -396,8 +488,93 @@ impl CatalogCredentials for FakeCreds {
                     kind: CredentialSource::None,
                     signer: None,
                 },
+                user_token: None,
             }),
+            CredMode::UserOAuth => {
+                let token = self.3.token.lock().unwrap().clone();
+                Ok(access_of(
+                    CredentialSource::User(caller_user()),
+                    &format!("Bearer {token}"),
+                    Some(&token),
+                ))
+            }
+            CredMode::Platform => Ok(access_of(
+                CredentialSource::Platform,
+                "Bearer platform-key",
+                None,
+            )),
+            CredMode::Passthrough => Ok(access_of(
+                CredentialSource::Passthrough,
+                "Bearer forwarded-token",
+                None,
+            )),
         }
+    }
+
+    async fn renew(
+        &self,
+        _principal: &McpPrincipal,
+        _server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<ServerAccess, AccessIssue> {
+        let Some(token) = rejected.user_token.as_ref() else {
+            return Err(AccessIssue::AuthRequired);
+        };
+        self.3
+            .renewed
+            .lock()
+            .unwrap()
+            .push(token.expose().to_owned());
+        if let Some(issue) = self.3.renew_fails.lock().unwrap().clone() {
+            return Err(issue);
+        }
+        let next = format!("{}-renewed", token.expose());
+        *self.3.token.lock().unwrap() = next.clone();
+        Ok(access_of(
+            CredentialSource::User(caller_user()),
+            &format!("Bearer {next}"),
+            Some(&next),
+        ))
+    }
+
+    async fn discard(
+        &self,
+        _principal: &McpPrincipal,
+        _server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<Option<url::Url>, AccessIssue> {
+        let Some(token) = rejected.user_token.as_ref() else {
+            return Ok(None);
+        };
+        self.3
+            .discarded
+            .lock()
+            .unwrap()
+            .push(token.expose().to_owned());
+        Ok(Some(authorize_link()))
+    }
+}
+
+#[derive(Default)]
+struct RecordingFaults(Mutex<Vec<(&'static str, McpServerId)>>);
+
+impl RecordingFaults {
+    fn seen(&self) -> Vec<(&'static str, McpServerId)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl UpstreamFaults for RecordingFaults {
+    fn credential_rejected<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(("credential_rejected", row.id));
+        })
+    }
+
+    fn runner_unavailable<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(("runner_unavailable", row.id));
+        })
     }
 }
 
@@ -431,6 +608,7 @@ impl Hooks {
             after,
             HookRefusal {
                 reason: reason.to_owned(),
+                blocked: true,
             },
         ));
     }
@@ -563,6 +741,7 @@ struct Rig {
     catalog: Arc<CatalogService<Keys, FakeCreds, Hooks, McpRepo>>,
     pipeline: Pipeline,
     metrics: Arc<RecordingMetrics>,
+    faults: Arc<RecordingFaults>,
     principal: McpPrincipal,
 }
 
@@ -626,7 +805,9 @@ impl Rig {
                 Subjects::new(),
                 Directory,
             )),
+            Arc::new(OAuthScript::default()),
         );
+        *creds.3.token.lock().unwrap() = USER_TOKEN.to_owned();
         let mut key = [0_u8; 32];
         OsRng.fill_bytes(&mut key);
         let catalog = Arc::new(CatalogService::new(
@@ -654,8 +835,10 @@ impl Rig {
         };
         let admission = Arc::new(stack.service_with(stack.cfg));
         let metrics = Arc::new(RecordingMetrics::default());
+        let faults = Arc::new(RecordingFaults::default());
         let pipeline = Self::pipeline(&stack, &up, &catalog, admission)
-            .with_metrics(Arc::clone(&metrics) as Arc<dyn McpMetrics>);
+            .with_metrics(Arc::clone(&metrics) as Arc<dyn McpMetrics>)
+            .with_faults(Arc::clone(&faults) as Arc<dyn UpstreamFaults>);
         Rig {
             stack,
             up,
@@ -664,6 +847,7 @@ impl Rig {
             catalog,
             pipeline,
             metrics,
+            faults,
             principal,
         }
     }
@@ -771,8 +955,8 @@ fn text_of(outcome: &ToolCallOutcome) -> String {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn priced_tool_goes_through_admission_and_settles() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_priced", e2e::Setup::default(), priced()).await;
         let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
@@ -796,8 +980,8 @@ async fn priced_tool_goes_through_admission_and_settles() {
 /// The priced call of a stdio server: the same admission, dispatch and settlement as any other
 /// server's, with the dispatch going through the real connector to a real runner's instance.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn priced_stdio_tool_call_settles_through_the_mcp_billing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let runner = litellm_test_suite::runner_harness::RunnerRig::start(
             "mcp_call_stdio_priced_runner",
@@ -850,8 +1034,8 @@ async fn priced_stdio_tool_call_settles_through_the_mcp_billing() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn free_tool_creates_no_operation_but_emits_zero_usage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_unpriced", e2e::Setup::default(), priced()).await;
         let outcome = rig.call_tool("free", json!({"text": "hi"})).await.unwrap();
@@ -869,9 +1053,9 @@ async fn free_tool_creates_no_operation_but_emits_zero_usage() {
 /// no price of its own is refused at admission with `price_missing` (ruling 71), never billed at an
 /// implicit 0; a tool with its own row on the same server is still served.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_tool_without_a_price_row_on_a_server_without_a_default_price_is_refused_before_dispatch()
 {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut rig = Rig::open("mcp_call_price_missing", e2e::Setup::default(), priced()).await;
         sqlx::query!(
@@ -908,8 +1092,8 @@ async fn a_tool_without_a_price_row_on_a_server_without_a_default_price_is_refus
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn allowed_params_extra_argument_is_32602() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             allowed_params: r#"{"echo":["text"]}"#,
@@ -933,8 +1117,8 @@ async fn allowed_params_extra_argument_is_32602() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn pre_hook_rewrite_is_revalidated_against_allowed_params_and_pin_schema() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             allowed_params: r#"{"echo":["text"]}"#,
@@ -966,12 +1150,13 @@ async fn pre_hook_rewrite_is_revalidated_against_allowed_params_and_pin_schema()
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn pre_hook_reject_settles_proven_zero_before_dispatch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_pre_reject", e2e::Setup::default(), priced()).await;
         rig.hooks.pre(PreVerdict::Reject(HookRefusal {
             reason: "pii in arguments".to_owned(),
+            blocked: true,
         }));
         let outcome = rig.call(json!({"text": "a"})).await.unwrap();
         assert!(outcome.is_error);
@@ -985,13 +1170,24 @@ async fn pre_hook_reject_settles_proven_zero_before_dispatch() {
     .await;
 }
 
-async fn assert_credential_gap(rig: &Rig, expected: McpCallError, status: u16) {
-    *rig.creds.0.lock().unwrap() = CredMode::AuthRequired;
+/// The gap of the credentials: missing when the tool is resolved, and missing only when the call
+/// runs (every second resolve).
+const MISSING: (CredMode, CredMode) = (CredMode::AuthRequired, CredMode::FailOnEverySecondResolve);
+const UNAUTHORIZED: (CredMode, CredMode) =
+    (CredMode::Authorize, CredMode::AuthorizeOnEverySecondResolve);
+
+async fn assert_credential_gap(
+    rig: &Rig,
+    gap: (CredMode, CredMode),
+    expected: McpCallError,
+    status: u16,
+) {
+    *rig.creds.0.lock().unwrap() = gap.0;
     let error = rig.call(json!({"text": "a"})).await.unwrap_err();
     assert_eq!(error, expected);
     assert_eq!(error.mapping().http_status, status);
     assert!(rig.spend().await.is_empty());
-    *rig.creds.0.lock().unwrap() = CredMode::FailOnEverySecondResolve;
+    *rig.creds.0.lock().unwrap() = gap.1;
     rig.creds.1.store(0, Ordering::SeqCst);
     let error = rig.call(json!({"text": "a"})).await.unwrap_err();
     assert_eq!(error, expected);
@@ -1000,8 +1196,8 @@ async fn assert_credential_gap(rig: &Rig, expected: McpCallError, status: u16) {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn missing_user_credential_is_401_with_challenge_and_no_dispatch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             auth: r#"{"kind":"oauth_delegate","dcr_bridge":false}"#,
@@ -1010,16 +1206,32 @@ async fn missing_user_credential_is_401_with_challenge_and_no_dispatch() {
         let rig = Rig::open("mcp_call_401", e2e::Setup::default(), server).await;
         let expected = McpCallError::Unauthorized {
             server: rig.stack.server,
+            reauthorize: Reauthorize::Challenge,
         };
-        assert_credential_gap(&rig, expected, 401).await;
+        assert_credential_gap(&rig, MISSING, expected, 401).await;
         rig.close().await;
     })
     .await;
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
+async fn missing_user_grant_is_401_with_the_authorization_link_and_no_dispatch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let rig = Rig::open("mcp_call_401_link", e2e::Setup::default(), priced()).await;
+        let expected = McpCallError::Unauthorized {
+            server: rig.stack.server,
+            reauthorize: Reauthorize::At(authorize_link()),
+        };
+        assert_credential_gap(&rig, UNAUTHORIZED, expected, 401).await;
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn missing_byok_or_variable_is_412_with_setup_link() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             auth: r#"{"kind":"byok","scheme":"bearer"}"#,
@@ -1029,15 +1241,15 @@ async fn missing_byok_or_variable_is_412_with_setup_link() {
         let expected = McpCallError::SetupRequired {
             server: rig.stack.server,
         };
-        assert_credential_gap(&rig, expected, 412).await;
+        assert_credential_gap(&rig, MISSING, expected, 412).await;
         rig.close().await;
     })
     .await;
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn during_hook_failure_cancels_upstream_and_settles_authoritative() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_during", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Hang);
@@ -1045,7 +1257,16 @@ async fn during_hook_failure_cancels_upstream_and_settles_authoritative() {
         let outcome = rig.call(json!({"text": "a"})).await.unwrap();
         assert!(outcome.is_error);
         assert!(text_of(&outcome).contains("dlp"));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let rig_ref = &rig;
+        wait::until(
+            "the upstream cancel and the authoritative settlement",
+            Duration::from_secs(10),
+            move || async move {
+                rig_ref.up.saw_cancel()
+                    && rig_ref.spend().await == vec![basis("authoritative", "0.25")]
+            },
+        )
+        .await;
         assert!(rig.up.saw_cancel());
         assert_eq!(rig.spend().await, vec![basis("authoritative", "0.25")]);
         rig.close().await;
@@ -1054,8 +1275,8 @@ async fn during_hook_failure_cancels_upstream_and_settles_authoritative() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn post_hook_reject_turns_result_into_is_error() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_post", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Result(
@@ -1063,6 +1284,7 @@ async fn post_hook_reject_turns_result_into_is_error() {
         ));
         rig.hooks.post(PostVerdict::Reject(HookRefusal {
             reason: "leak".to_owned(),
+            blocked: true,
         }));
         let outcome = rig.call(json!({"text": "a"})).await.unwrap();
         assert!(outcome.is_error);
@@ -1078,8 +1300,8 @@ async fn post_hook_reject_turns_result_into_is_error() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn upstream_error_body_never_reaches_downstream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_upstream_error", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Fail(UpstreamError::Rpc {
@@ -1098,27 +1320,32 @@ async fn upstream_error_body_never_reaches_downstream() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn downstream_cancel_settles_priced_call_authoritatively() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_cancel", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Hang);
         let cancel = CancellationToken::new();
         let trigger = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            trigger.cancel();
-        });
-        let error = rig
-            .pipeline
-            .call(
+        // The downstream cancels once the call reached the upstream, which then hangs.
+        let (result, ()) = tokio::join!(
+            rig.pipeline.call(
                 &rig.principal,
                 &RouteScope::Aggregate,
                 Rig::request("echo", json!({"text": "a"})),
                 cancel,
-            )
-            .await
-            .unwrap_err();
+            ),
+            async {
+                wait::until(
+                    "the call reaching the upstream",
+                    Duration::from_secs(10),
+                    || std::future::ready(!rig.up.calls().is_empty()),
+                )
+                .await;
+                trigger.cancel();
+            }
+        );
+        let error = result.unwrap_err();
         assert_eq!(error, McpCallError::Cancelled);
         assert_eq!(rig.spend().await, vec![basis("authoritative", "0.25")]);
         assert_eq!(rig.stack.in_state("settled").await, 1);
@@ -1128,8 +1355,8 @@ async fn downstream_cancel_settles_priced_call_authoritatively() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn side_effect_tool_is_never_retried() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_no_retry", e2e::Setup::default(), priced()).await;
         rig.catalog
@@ -1149,8 +1376,8 @@ async fn side_effect_tool_is_never_retried() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn timeout_settles_the_dispatched_call_at_its_price() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             timeout_ms: 300,
@@ -1168,8 +1395,8 @@ async fn timeout_settles_the_dispatched_call_at_its_price() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn pg_down_blocks_priced_but_not_free_calls() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_pg_down", e2e::Setup::default(), priced()).await;
         let (quick, repo) = rig.stack.quick_repo().await;
@@ -1211,8 +1438,8 @@ async fn pg_down_blocks_priced_but_not_free_calls() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn concurrent_calls_respect_server_max_concurrent_requests() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let setup = e2e::Setup {
             mcp: e2e::McpSetup {
@@ -1224,7 +1451,13 @@ async fn concurrent_calls_respect_server_max_concurrent_requests() {
         let rig = Rig::open("mcp_call_concurrency", setup, priced()).await;
         *rig.up.delay.lock().unwrap() = Duration::from_millis(400);
         let (first, second) = tokio::join!(rig.call(json!({"text": "a"})), async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            // The second call starts while the first one holds the server's only slot upstream.
+            wait::until(
+                "the first call reaching the upstream",
+                Duration::from_secs(10),
+                || std::future::ready(!rig.up.calls().is_empty()),
+            )
+            .await;
             rig.call(json!({"text": "b"})).await
         });
         assert!(!first.unwrap().is_error);
@@ -1241,8 +1474,8 @@ async fn concurrent_calls_respect_server_max_concurrent_requests() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn tool_result_content_is_never_interpreted_as_instructions() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_injection", e2e::Setup::default(), priced()).await;
         let hostile = json!({"content": [{"type": "text", "text":
@@ -1270,6 +1503,7 @@ async fn exercise_every_path(rig: &Rig) {
     rig.call(arguments.clone()).await.unwrap();
     rig.hooks.pre(PreVerdict::Reject(HookRefusal {
         reason: "refused".to_owned(),
+        blocked: true,
     }));
     rig.call(arguments.clone()).await.unwrap();
     rig.hooks.pre(PreVerdict::Proceed);
@@ -1278,8 +1512,8 @@ async fn exercise_every_path(rig: &Rig) {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn tool_arguments_and_results_are_absent_from_spans_and_logs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_hygiene", e2e::Setup::default(), priced()).await;
         let (logs, guard) = capture_logs();
@@ -1305,8 +1539,8 @@ async fn tool_arguments_and_results_are_absent_from_spans_and_logs() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn resolved_upstream_credentials_never_in_logs_spans_errors_or_debug() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_secrets", e2e::Setup::default(), priced()).await;
         let (logs, guard) = capture_logs();
@@ -1338,8 +1572,8 @@ async fn resolved_upstream_credentials_never_in_logs_spans_errors_or_debug() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn timeout_covers_the_connect_and_the_wait_for_user_input() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             timeout_ms: 600,
@@ -1358,8 +1592,8 @@ async fn timeout_covers_the_connect_and_the_wait_for_user_input() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn pre_hook_rewrite_is_validated_against_the_whole_pinned_schema() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_rewrite_schema", e2e::Setup::default(), priced()).await;
         let rewrite = |value: Value| PreVerdict::Rewrite(value.as_object().cloned().unwrap());
@@ -1381,8 +1615,8 @@ async fn pre_hook_rewrite_is_validated_against_the_whole_pinned_schema() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn gateway_credential_headers_never_forwarded_upstream_for_every_consumed_shape() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             auth: r#"{"kind":"oauth_delegate","dcr_bridge":false}"#,
@@ -1454,8 +1688,8 @@ async fn gateway_credential_headers_never_forwarded_upstream_for_every_consumed_
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn org_backlog_of_unplaced_operations_blocks_priced_tool_calls_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let setup = e2e::Setup {
             backlog_org_threshold: 0,
@@ -1505,8 +1739,8 @@ async fn org_backlog_of_unplaced_operations_blocks_priced_tool_calls_only() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn every_tool_call_runs_inside_an_mcp_request_span() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_request_span", e2e::Setup::default(), priced()).await;
         let spans = SpanCapture::install();
@@ -1530,7 +1764,9 @@ async fn every_tool_call_runs_inside_an_mcp_request_span() {
 #[derive(Default)]
 struct RecordingMetrics {
     calls: Mutex<Vec<(String, String)>>,
+    spend: Mutex<Vec<(String, String, Decimal)>>,
     latencies: Mutex<Vec<String>>,
+    faults: Mutex<Vec<&'static str>>,
 }
 
 impl McpMetrics for RecordingMetrics {
@@ -1539,6 +1775,13 @@ impl McpMetrics for RecordingMetrics {
             .lock()
             .unwrap()
             .push((server.to_owned(), outcome.to_owned()));
+    }
+
+    fn tool_call_spend(&self, server: &str, tool: &str, spend: Decimal) {
+        self.spend
+            .lock()
+            .unwrap()
+            .push((server.to_owned(), tool.to_owned(), spend));
     }
 
     fn upstream_latency(&self, server: &str, _took: Duration) {
@@ -1554,6 +1797,10 @@ impl McpMetrics for RecordingMetrics {
     fn replay_gap(&self) {}
 
     fn oauth_refresh(&self, _result: &'static str) {}
+
+    fn upstream_fault(&self, fault: &'static str) {
+        self.faults.lock().unwrap().push(fault);
+    }
 }
 
 fn trace_of(traceparent: &str) -> litellm_domain::usage::event::TraceRef {
@@ -1589,8 +1836,8 @@ async fn connects_of_call(
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn read_only_tool_retries_once_on_connect_failure_only_when_enabled() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         // Enabled, declared read only, one failed connect: a second connect serves the call.
         let (connects, outcome, calls) = connects_of_call("mcp_retry_on", true, "peek", 1).await;
@@ -1609,8 +1856,8 @@ async fn read_only_tool_retries_once_on_connect_failure_only_when_enabled() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn read_only_retry_never_repeats_a_call_that_reached_the_upstream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let server = ServerSetup {
             retry_read_only: true,
@@ -1632,8 +1879,8 @@ async fn read_only_retry_never_repeats_a_call_that_reached_the_upstream() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn meta_trace_context_becomes_parent_span() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_meta_trace", e2e::Setup::default(), priced()).await;
         let spans = SpanCapture::install();
@@ -1666,8 +1913,8 @@ async fn meta_trace_context_becomes_parent_span() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn spans_carry_server_id_tool_name_transport_outcome_and_no_arguments() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_span_fields", e2e::Setup::default(), priced()).await;
         let spans = SpanCapture::install();
@@ -1689,13 +1936,14 @@ async fn spans_carry_server_id_tool_name_transport_outcome_and_no_arguments() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn tool_calls_and_upstream_latency_are_counted_by_server_and_outcome() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_metrics", e2e::Setup::default(), priced()).await;
         rig.call(json!({"text": "a"})).await.unwrap();
         rig.hooks.pre(PreVerdict::Reject(HookRefusal {
             reason: "no".to_owned(),
+            blocked: true,
         }));
         rig.call(json!({"text": "a"})).await.unwrap();
         let name = "e2e_tools".to_owned();
@@ -1710,6 +1958,37 @@ async fn tool_calls_and_upstream_latency_are_counted_by_server_and_outcome() {
         // `litellm_mcp_upstream_latency_seconds` (design 8.10 metrics list) measures the time with the
         // upstream: the call the pre hook refused never reached it and records no sample.
         assert_eq!(rig.metrics.latencies.lock().unwrap().len(), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tool_call_spend_is_counted_at_the_booked_cost_by_server_and_tool() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let rig = Rig::open("mcp_call_spend_metric", e2e::Setup::default(), priced()).await;
+        rig.call(json!({"text": "a"})).await.unwrap();
+        rig.hooks.pre(PreVerdict::Reject(HookRefusal {
+            reason: "no".to_owned(),
+            blocked: true,
+        }));
+        rig.call(json!({"text": "a"})).await.unwrap();
+        let name = "e2e_tools".to_owned();
+        let spend = rig.metrics.spend.lock().unwrap().clone();
+        // `litellm_mcp_tool_call_spend_metric` (design 8.19.7): the sent call is booked at the
+        // tool's price, the refused one was never sent and is booked at zero.
+        assert_eq!(
+            spend,
+            vec![
+                (
+                    name.clone(),
+                    "echo".to_owned(),
+                    "0.25".parse::<Decimal>().unwrap()
+                ),
+                (name.clone(), "echo".to_owned(), Decimal::ZERO),
+            ]
+        );
         rig.close().await;
     })
     .await;
@@ -1762,8 +2041,8 @@ fn metric_labels_collapse_org_private_servers() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cost_override_above_reservation_settles_at_reservation_and_alerts_difference() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_cost_override", e2e::Setup::default(), priced()).await;
         let (logs, guard) = capture_logs();
@@ -1788,8 +2067,8 @@ async fn cost_override_above_reservation_settles_at_reservation_and_alerts_diffe
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn debug_diagnostics_are_redacted_and_only_present_when_asked() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_debug", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Fail(UpstreamError::Rpc {
@@ -1848,8 +2127,8 @@ fn asked_for_diagnostics() -> ToolCallRequest {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn debug_diagnostics_redact_the_credential_and_url_userinfo_of_a_connect_failure() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_debug_connect", e2e::Setup::default(), priced()).await;
         // The tool list is read first, so the failing connect is the call's own and not the
@@ -1886,8 +2165,8 @@ async fn debug_diagnostics_redact_the_credential_and_url_userinfo_of_a_connect_f
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn debug_diagnostics_ride_in_the_result_meta_without_any_secret() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_debug_meta", e2e::Setup::default(), priced()).await;
         rig.up.reply(Reply::Fail(UpstreamError::Rpc {
@@ -1991,8 +2270,8 @@ fn other_caller(rig: &Rig) -> McpPrincipal {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn concurrent_callers_of_a_sampling_server_each_get_their_own_sampling_request() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     use litellm_app::mcp::features::{
         CallServices, ElicitationRelay, PeerRegistry, RootsRelay, SamplingService,
     };
@@ -2061,8 +2340,8 @@ async fn concurrent_callers_of_a_sampling_server_each_get_their_own_sampling_req
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_server_that_asks_nothing_keeps_the_pool() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     use litellm_app::mcp::features::{
         CallServices, ElicitationRelay, PeerRegistry, RootsRelay, SamplingService,
     };
@@ -2119,8 +2398,8 @@ fn server_budget(server: McpServerId, hard: &str) -> litellm_domain::limits::Lim
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn resource_budget_by_mcp_server() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut rig = Rig::open("mcp_call_server_budget", e2e::Setup::default(), priced()).await;
         let server = rig.stack.server;
@@ -2152,8 +2431,8 @@ async fn resource_budget_by_mcp_server() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rollup_by_mcp_tool_matches_events_and_server_aggregate_sums_tools() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut rig = Rig::open("mcp_call_rollup", e2e::Setup::default(), priced()).await;
         rig.catalog
@@ -2310,8 +2589,8 @@ fn in_session(principal: McpPrincipal, session: &'static str) -> McpPrincipal {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn concurrent_calls_get_only_their_own_upstream_progress_under_their_own_token() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     use litellm_app::mcp::features::{
         CallServices, ElicitationRelay, PeerRegistry, RootsRelay, SamplingService,
     };
@@ -2387,8 +2666,8 @@ async fn concurrent_calls_get_only_their_own_upstream_progress_under_their_own_t
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_resource_uri_maps_only_to_the_server_that_shows_it_to_a_caller_that_reaches_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let rig = Rig::open("mcp_call_resource_uri", e2e::Setup::default(), priced()).await;
         *rig.up.resources.lock().unwrap() = vec![
@@ -2552,8 +2831,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_deny_written_to_pg_is_enforced_after_the_revision_bump_and_not_before() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_deny", e2e::Setup::default(), priced()).await;
             rig.call(json!({"text": "hi"})).await.unwrap();
@@ -2577,8 +2856,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn require_approval_is_refused_because_a_direct_call_has_no_approval_channel() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_approval", e2e::Setup::default(), priced()).await;
             rig.call(json!({"text": "hi"})).await.unwrap();
@@ -2590,8 +2869,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_key_override_beats_the_team_override_and_the_tool_policy() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_key", e2e::Setup::default(), priced()).await;
             rig.call(json!({"text": "hi"})).await.unwrap();
@@ -2607,8 +2886,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_team_override_replaces_the_tool_policy_for_the_team() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_team", e2e::Setup::default(), priced()).await;
             rig.call(json!({"text": "hi"})).await.unwrap();
@@ -2621,8 +2900,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn with_pg_down_the_snapshot_policy_still_denies_and_free_calls_still_run() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_pg_down", e2e::Setup::default(), priced()).await;
             rig.call_tool("free", json!({"text": "a"})).await.unwrap();
@@ -2642,8 +2921,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_scope_the_snapshot_does_not_hold_fails_the_call_closed() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open("mcp_policy_no_scope", e2e::Setup::default(), priced()).await;
             let error = rig
@@ -2666,8 +2945,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_denied_tool_is_hidden_from_the_listing_by_the_same_precedence_as_the_call() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_policy_listing", e2e::Setup::default(), priced()).await;
             let list = |rig: &Rig| {
@@ -2693,8 +2972,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_scope_the_snapshot_does_not_hold_fails_the_listing_instead_of_showing_every_tool() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open(
                 "mcp_policy_listing_no_scope",
@@ -2782,9 +3061,9 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_tool_call_is_recorded_with_its_tool_server_principal_cost_and_the_billing_request_id()
      {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open("mcp_log_one", e2e::Setup::default(), priced()).await;
             let sink = Arc::new(LogSink::default());
@@ -2804,7 +3083,10 @@ mod tool_policy {
                 .await
                 .unwrap();
             let seen = records(&sink, 1).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            wait::holds_for("no second record", Duration::from_millis(100), || {
+                std::future::ready(sink.0.lock().unwrap().len() == 1)
+            })
+            .await;
             assert_eq!(sink.0.lock().unwrap().len(), 1, "one record for one call");
             let (record, body) = &seen[0];
             assert_eq!(record.surface, litellm_domain::request_log::Surface::Mcp);
@@ -2846,8 +3128,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_batch_of_two_calls_gives_two_records_with_two_request_ids() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open("mcp_log_batch", e2e::Setup::default(), priced()).await;
             let sink = Arc::new(LogSink::default());
@@ -2868,7 +3150,10 @@ mod tool_policy {
             one.unwrap();
             two.unwrap();
             let seen = records(&sink, 2).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            wait::holds_for("no third record", Duration::from_millis(100), || {
+                std::future::ready(sink.0.lock().unwrap().len() == 2)
+            })
+            .await;
             assert_eq!(sink.0.lock().unwrap().len(), 2);
             assert_ne!(seen[0].0.request_id, seen[1].0.request_id);
             assert!(
@@ -2881,8 +3166,8 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn a_refused_tool_call_is_recorded_under_errors_only_with_its_refusal() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let mut rig = Rig::open("mcp_log_refused", e2e::Setup::default(), priced()).await;
             rig.call(json!({"text": "warm"})).await.unwrap();
@@ -2940,14 +3225,16 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
-    async fn a_guardrail_refused_tool_call_that_was_never_sent_is_recorded_as_403_tool_refused() {
+    async fn a_guardrail_block_of_a_tool_call_never_sent_is_recorded_403_tool_refused_blocked_by_guardrail()
+     {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open("mcp_log_guardrail_refused", e2e::Setup::default(), priced()).await;
             let sink = Arc::new(LogSink::default());
             let (pipeline, principal) = logged(&rig, logging_hook(sink.clone(), BodyMode::None));
             rig.hooks.pre(PreVerdict::Reject(HookRefusal {
                 reason: "pii in arguments".to_owned(),
+                blocked: true,
             }));
             let outcome = pipeline
                 .call(
@@ -2966,7 +3253,7 @@ mod tool_policy {
             assert_eq!(record.error_code.as_deref(), Some("tool_refused"));
             assert_eq!(
                 record.outcome,
-                litellm_domain::request_log::Outcome::RejectedForbidden
+                litellm_domain::request_log::Outcome::BlockedByGuardrail
             );
             assert_eq!(
                 record
@@ -2980,9 +3267,55 @@ mod tool_policy {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
+    async fn a_guardrail_that_could_not_check_or_refused_the_result_is_recorded_as_aborted_by_plugin()
+     {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
+        bounded(async {
+            let rig = Rig::open("mcp_log_guardrail_aborted", e2e::Setup::default(), priced()).await;
+            let sink = Arc::new(LogSink::default());
+            let (pipeline, principal) = logged(&rig, logging_hook(sink.clone(), BodyMode::None));
+            let call = |text: &'static str| {
+                pipeline.call(
+                    &principal,
+                    &RouteScope::Aggregate,
+                    Rig::request("echo", json!({ "text": text })),
+                    CancellationToken::new(),
+                )
+            };
+            rig.hooks.pre(PreVerdict::Reject(HookRefusal {
+                reason: "the guardrail is unavailable".to_owned(),
+                blocked: false,
+            }));
+            let unchecked = call("a").await.unwrap();
+            assert!(unchecked.is_error && unchecked.usage.calls == 0);
+            rig.hooks.pre(PreVerdict::Proceed);
+            rig.up.reply(Reply::Result(
+                json!({"content": [{"type": "text", "text": "answered"}]}),
+            ));
+            rig.hooks.post(PostVerdict::Reject(HookRefusal {
+                reason: "leak".to_owned(),
+                blocked: true,
+            }));
+            let refused = call("b").await.unwrap();
+            assert!(refused.is_error);
+            let seen = records(&sink, 2).await;
+            for (record, _) in seen.iter() {
+                assert_eq!(
+                    record.outcome,
+                    litellm_domain::request_log::Outcome::AbortedByPlugin,
+                    "{:?}",
+                    record.error_code
+                );
+            }
+            rig.close().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_call_inside_a_logged_request_adds_no_record_of_its_own_and_a_caller_without_an_address_is_recorded_with_none()
      {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let rig = Rig::open("mcp_log_nested", e2e::Setup::default(), priced()).await;
             let sink = Arc::new(LogSink::default());
@@ -3017,7 +3350,12 @@ mod tool_policy {
                 .await
                 .unwrap();
             let seen = records(&sink, 1).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            wait::holds_for(
+                "no record of the nested call",
+                Duration::from_millis(200),
+                || std::future::ready(sink.0.lock().unwrap().len() == 1),
+            )
+            .await;
             assert_eq!(
                 sink.0.lock().unwrap().len(),
                 1,
@@ -3045,6 +3383,267 @@ fn nested_object(levels: usize) -> Value {
     (1..levels).fold(json!({}), |inner, _| json!({ "a": inner }))
 }
 
+/// A rig whose catalog is warm and whose calls carry the caller's own OAuth token
+/// [`USER_TOKEN`]; the connects made so far are returned.
+async fn user_oauth_rig(case: &str) -> (Rig, usize) {
+    let rig = Rig::open(case, e2e::Setup::default(), priced()).await;
+    rig.catalog
+        .list_tools(&rig.principal, &RouteScope::Aggregate, None)
+        .await
+        .unwrap();
+    *rig.creds.0.lock().unwrap() = CredMode::UserOAuth;
+    let warm = rig.up.connects();
+    (rig, warm)
+}
+
+fn bearer_headers(rig: &Rig) -> Vec<String> {
+    rig.up
+        .credential_headers()
+        .into_iter()
+        .filter(|(name, _)| name == "authorization")
+        .map(|(_, value)| value)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_user_token_the_upstream_refuses_at_connect_is_renewed_once_and_the_call_succeeds_with_the_new_token()
+ {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let (rig, warm) = user_oauth_rig("mcp_user_token_renewed").await;
+        rig.up.refuse_credential(USER_TOKEN);
+        let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
+        assert!(!outcome.is_error, "{}", text_of(&outcome));
+        assert_eq!(rig.creds.3.renewed(), vec![USER_TOKEN.to_owned()]);
+        assert!(
+            rig.creds.3.discarded().is_empty(),
+            "a renewed token is kept"
+        );
+        assert_eq!(rig.up.connects() - warm, 2, "one connect per token");
+        assert_eq!(
+            bearer_headers(&rig),
+            vec![
+                format!("Bearer {USER_TOKEN}"),
+                format!("Bearer {RENEWED_TOKEN}")
+            ]
+        );
+        assert_eq!(rig.up.calls().len(), 1);
+        assert_eq!(rig.spend().await, vec![basis("authoritative", "0.25")]);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_dispatched_call_the_upstream_refuses_is_retried_once_with_the_renewed_token_and_charged_once()
+ {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let (rig, _) = user_oauth_rig("mcp_user_token_call_renewed").await;
+        rig.up
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Reply::Fail(UpstreamError::AuthRejected));
+        let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
+        assert!(!outcome.is_error, "{}", text_of(&outcome));
+        assert_eq!(rig.creds.3.renewed(), vec![USER_TOKEN.to_owned()]);
+        assert_eq!(rig.up.calls().len(), 2, "the refused call and its retry");
+        assert_eq!(
+            (outcome.usage.calls, outcome.usage.cost),
+            (1, money("0.25"))
+        );
+        assert_eq!(rig.spend().await, vec![basis("authoritative", "0.25")]);
+        assert_eq!(rig.stack.in_state("settled").await, 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_renewed_user_token_the_upstream_refuses_again_is_deleted_and_the_call_answers_401() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let (rig, warm) = user_oauth_rig("mcp_user_token_refused_twice").await;
+        rig.up.refuse_credential(USER_TOKEN);
+        rig.up.refuse_credential(RENEWED_TOKEN);
+        let error = rig.call(json!({"text": "hi"})).await.unwrap_err();
+        assert_eq!(
+            error,
+            McpCallError::Unauthorized {
+                server: rig.stack.server,
+                reauthorize: Reauthorize::At(authorize_link()),
+            },
+            "the 401 names where the user authorizes again"
+        );
+        assert_eq!(
+            (error.mapping().http_status, error.mapping().kind),
+            (401, "authorization_required")
+        );
+        assert_eq!(
+            rig.creds.3.renewed(),
+            vec![USER_TOKEN.to_owned()],
+            "renewed once, not in a loop"
+        );
+        assert_eq!(rig.creds.3.discarded(), vec![RENEWED_TOKEN.to_owned()]);
+        assert_eq!(rig.up.connects() - warm, 2);
+        assert!(rig.up.calls().is_empty(), "nothing reached the tool");
+        assert!(
+            rig.faults.seen().is_empty(),
+            "a user's credential alerts nobody"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_user_token_that_cannot_be_renewed_is_deleted_and_the_call_answers_401() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let (rig, warm) = user_oauth_rig("mcp_user_token_not_renewable").await;
+        *rig.creds.3.renew_fails.lock().unwrap() = Some(AccessIssue::AuthRequired);
+        rig.up.refuse_credential(USER_TOKEN);
+        let error = rig.call(json!({"text": "hi"})).await.unwrap_err();
+        assert_eq!(
+            error,
+            McpCallError::Unauthorized {
+                server: rig.stack.server,
+                reauthorize: Reauthorize::At(authorize_link()),
+            }
+        );
+        assert_eq!(rig.creds.3.discarded(), vec![USER_TOKEN.to_owned()]);
+        assert_eq!(rig.up.connects() - warm, 1, "nothing to try again with");
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_user_token_renewal_the_store_cannot_answer_keeps_the_credential_and_returns_an_error_result()
+ {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let (rig, _) = user_oauth_rig("mcp_user_token_renewal_unavailable").await;
+        *rig.creds.3.renew_fails.lock().unwrap() = Some(AccessIssue::Internal);
+        rig.up.refuse_credential(USER_TOKEN);
+        let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
+        assert!(outcome.is_error);
+        assert!(
+            text_of(&outcome).contains("could not be renewed now"),
+            "{}",
+            text_of(&outcome)
+        );
+        assert!(
+            rig.creds.3.discarded().is_empty(),
+            "a transient failure deletes nothing"
+        );
+        assert_eq!((outcome.usage.calls, outcome.usage.cost), (0, money("0")));
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_forwarded_oauth_token_the_upstream_refuses_answers_401_without_renewal() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let server = ServerSetup {
+            auth: r#"{"kind":"oauth_delegate","dcr_bridge":false}"#,
+            ..priced()
+        };
+        let rig = Rig::open("mcp_forwarded_token_refused", e2e::Setup::default(), server).await;
+        *rig.creds.0.lock().unwrap() = CredMode::Passthrough;
+        rig.catalog
+            .list_tools(&rig.principal, &RouteScope::Aggregate, None)
+            .await
+            .unwrap();
+        rig.up.refuse_credential("forwarded-token");
+        let error = rig.call(json!({"text": "hi"})).await.unwrap_err();
+        assert_eq!(
+            error,
+            McpCallError::Unauthorized {
+                server: rig.stack.server,
+                reauthorize: Reauthorize::Challenge,
+            },
+            "a token the client brings is asked for with the resource metadata challenge"
+        );
+        assert!(rig.creds.3.renewed().is_empty());
+        assert!(rig.creds.3.discarded().is_empty());
+        assert!(rig.faults.seen().is_empty());
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_credential_the_upstream_refuses_reports_the_fault_and_returns_an_error_result() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let rig = Rig::open(
+            "mcp_server_credential_refused",
+            e2e::Setup::default(),
+            priced(),
+        )
+        .await;
+        *rig.creds.0.lock().unwrap() = CredMode::Platform;
+        rig.catalog
+            .list_tools(&rig.principal, &RouteScope::Aggregate, None)
+            .await
+            .unwrap();
+        rig.up.refuse_credential("platform-key");
+        let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
+        assert!(outcome.is_error);
+        assert!(
+            text_of(&outcome).contains("refused the credential"),
+            "{}",
+            text_of(&outcome)
+        );
+        let server = rig.stack.server;
+        assert_eq!(rig.faults.seen(), vec![("credential_rejected", server)]);
+        assert_eq!(
+            rig.metrics.faults.lock().unwrap().clone(),
+            vec!["credential_rejected"]
+        );
+        assert!(
+            rig.creds.3.renewed().is_empty() && rig.creds.3.discarded().is_empty(),
+            "a server's own credential is never renewed or deleted by a call"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreachable_stdio_runner_reports_the_fault_and_returns_an_error_result() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let rig = Rig::open("mcp_runner_unavailable", e2e::Setup::default(), priced()).await;
+        rig.catalog
+            .list_tools(&rig.principal, &RouteScope::Aggregate, None)
+            .await
+            .unwrap();
+        *rig.up.connect_error.lock().unwrap() = Some(ConnectError::RunnerUnavailable);
+        let outcome = rig.call(json!({"text": "hi"})).await.unwrap();
+        assert!(outcome.is_error);
+        assert!(
+            text_of(&outcome).contains("stdio runner is unavailable"),
+            "{}",
+            text_of(&outcome)
+        );
+        assert_eq!(
+            rig.faults.seen(),
+            vec![("runner_unavailable", rig.stack.server)]
+        );
+        assert_eq!(
+            rig.metrics.faults.lock().unwrap().clone(),
+            vec!["runner_unavailable"]
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
 #[test]
 fn rewritten_arguments_are_checked_against_every_keyword_of_the_fixed_schema() {
     let schema = json!({
@@ -3061,10 +3660,13 @@ fn rewritten_arguments_are_checked_against_every_keyword_of_the_fixed_schema() {
         "required": ["count"],
         "additionalProperties": false
     });
-    assert!(arguments_conform(
-        &schema,
-        &arguments(json!({"count": 3, "mode": "safe", "tags": ["a", "b"]}))
-    ));
+    assert_eq!(
+        check_arguments(
+            &schema,
+            &arguments(json!({"count": 3, "mode": "safe", "tags": ["a", "b"]}))
+        ),
+        Ok(())
+    );
     for refused in [
         json!({"count": 0}),
         json!({"count": 11}),
@@ -3075,8 +3677,9 @@ fn rewritten_arguments_are_checked_against_every_keyword_of_the_fixed_schema() {
         json!({"count": 3, "other": true}),
         json!({}),
     ] {
-        assert!(
-            !arguments_conform(&schema, &arguments(refused.clone())),
+        assert_eq!(
+            check_arguments(&schema, &arguments(refused.clone())),
+            Err(ArgumentError::SchemaMismatch),
             "{refused} is refused"
         );
     }
@@ -3090,8 +3693,9 @@ fn a_schema_with_a_remote_or_file_ref_never_validates_and_nothing_is_fetched() {
         "file:///etc/passwd",
     ] {
         let schema = json!({"type": "object", "properties": {"text": {"$ref": reference}}});
-        assert!(
-            !arguments_conform(&schema, &arguments(json!({"text": "a"}))),
+        assert_eq!(
+            check_arguments(&schema, &arguments(json!({"text": "a"}))),
+            Err(ArgumentError::SchemaRefused),
             "{reference} is never retrieved, so the schema does not compile and the call is refused"
         );
     }
@@ -3100,22 +3704,50 @@ fn a_schema_with_a_remote_or_file_ref_never_validates_and_nothing_is_fetched() {
         "$defs": {"text": {"type": "string"}},
         "properties": {"text": {"$ref": "#/$defs/text"}}
     });
-    assert!(arguments_conform(&local, &arguments(json!({"text": "a"}))));
-    assert!(!arguments_conform(&local, &arguments(json!({"text": 1}))));
+    assert_eq!(
+        check_arguments(&local, &arguments(json!({"text": "a"}))),
+        Ok(())
+    );
+    assert_eq!(
+        check_arguments(&local, &arguments(json!({"text": 1}))),
+        Err(ArgumentError::SchemaMismatch)
+    );
 }
 
 #[test]
 fn arguments_deeper_than_the_limit_are_refused() {
     let schema = json!({"type": "object"});
-    assert!(arguments_conform(
-        &schema,
-        &arguments(nested_object(MAX_ARGUMENT_SCHEMA_DEPTH))
-    ));
-    assert!(!arguments_conform(
-        &schema,
-        &arguments(nested_object(MAX_ARGUMENT_SCHEMA_DEPTH + 1))
-    ));
-    assert!(!arguments_conform(&schema, &arguments(nested_object(1000))));
+    assert_eq!(
+        check_arguments(
+            &schema,
+            &arguments(nested_object(MAX_ARGUMENT_SCHEMA_DEPTH))
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check_arguments(
+            &schema,
+            &arguments(nested_object(MAX_ARGUMENT_SCHEMA_DEPTH + 1))
+        ),
+        Err(ArgumentError::TooDeep)
+    );
+    assert_eq!(
+        check_arguments(&schema, &arguments(nested_object(1000))),
+        Err(ArgumentError::TooDeep)
+    );
+}
+
+#[test]
+fn arguments_with_more_values_than_the_limit_are_refused() {
+    let schema = json!({"type": "object"});
+    // The object itself and its array are two values; the items fill the rest.
+    let at_limit = json!({"items": vec![0_u8; MAX_ARGUMENT_NODES - 2]});
+    let over_limit = json!({"items": vec![0_u8; MAX_ARGUMENT_NODES - 1]});
+    assert_eq!(check_arguments(&schema, &arguments(at_limit)), Ok(()));
+    assert_eq!(
+        check_arguments(&schema, &arguments(over_limit)),
+        Err(ArgumentError::TooManyNodes)
+    );
 }
 
 #[test]
@@ -3131,6 +3763,19 @@ fn a_schema_deeper_than_the_limit_is_refused() {
     );
     let over_limit = wrap(json!({}), (MAX_ARGUMENT_SCHEMA_DEPTH) / 2);
     let args = arguments(json!({"text": "a"}));
-    assert!(arguments_conform(&at_limit, &args));
-    assert!(!arguments_conform(&over_limit, &args));
+    assert_eq!(check_arguments(&at_limit, &args), Ok(()));
+    assert_eq!(
+        check_arguments(&over_limit, &args),
+        Err(ArgumentError::SchemaRefused)
+    );
+}
+
+#[test]
+fn a_schema_with_more_values_than_the_limit_is_refused() {
+    let large = json!({"type": "object", "enum": vec![0_u32; MAX_ARGUMENT_NODES]});
+    assert_eq!(
+        check_arguments(&large, &arguments(json!({"text": "a"}))),
+        Err(ArgumentError::SchemaRefused),
+        "an upstream schema that large is never compiled"
+    );
 }

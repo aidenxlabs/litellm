@@ -8,7 +8,7 @@ use litellm_domain::integrations::{
 };
 use litellm_infra_integrations_core::schema::ManifestSchemas;
 use litellm_infra_integrations_core::{CloudTokens, DriverDeps, TokenError};
-use litellm_infra_integrations_finops::focus::{COLUMNS, rows_of, to_csv, to_parquet};
+use litellm_infra_integrations_finops::focus::{COLUMNS, FocusError, rows_of, to_csv, to_parquet};
 use litellm_infra_integrations_finops::focus_export::FocusDriver;
 use litellm_ports::egress::{Egress, EgressProvider};
 use litellm_ports::integration::{
@@ -477,7 +477,8 @@ fn rollup_rows_carry_the_totals_into_both_formats() {
 fn a_malformed_row_fails_the_batch_instead_of_dropping_it() {
     let mut broken = rows();
     broken[1].values["cost"] = json!("not-a-number");
-    assert!(rows_of(&broken, "USD").is_err());
+    let err = rows_of(&broken, "USD").unwrap_err();
+    assert!(matches!(err, FocusError::Row("cost")), "{err:?}");
 }
 
 #[test]

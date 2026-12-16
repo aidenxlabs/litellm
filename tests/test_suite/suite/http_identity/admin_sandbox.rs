@@ -72,8 +72,11 @@ fn router(user: Ulid, grant: RoleGrant, pools: &PgPools) -> axum::Router {
         },
         audit_id: "test".to_owned(),
     };
-    let service =
-        SandboxProfileService::new(PgSandboxProfileRepo::new(pools), UlidGen, DEFAULT_SESSION_TTL);
+    let service = SandboxProfileService::new(
+        PgSandboxProfileRepo::new(pools),
+        UlidGen,
+        DEFAULT_SESSION_TTL,
+    );
     sandbox::router(Fixed(actor), Arc::new(service), edge(&[], false, None))
 }
 
@@ -415,6 +418,15 @@ async fn a_tool_reply_never_shows_a_credential_and_one_is_refused_on_write() {
             .await;
         assert_eq!(hostile.status(), StatusCode::BAD_REQUEST);
         assert_eq!(code_of(hostile).await, "invalid_tool_config");
+        let other_backend = Req::post("/admin/v1/sandbox-tools")
+            .json(
+                &json!({"name": "interp", "backend": "docker", "profile_id": profile_id,
+                          "config": {"template": "code-interpreter-v1"}}),
+            )
+            .send(&env.platform)
+            .await;
+        assert_eq!(other_backend.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code_of(other_backend).await, "tool_backend_mismatch");
 
         let created = Req::post("/admin/v1/sandbox-tools")
             .json(

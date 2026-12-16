@@ -9,11 +9,13 @@ use litellm_infra_catalog::remote::DEFAULT_CATALOG_URL;
 use xtask::XtaskError;
 use xtask::bench_upstream::serve as serve_bench_upstream;
 use xtask::catalog_sync::{SyncOptions, SyncOutcome, run as run_catalog_sync};
+use xtask::cause_scan::run as run_cause_scan;
+use xtask::config_keys::{exit_code as config_keys_exit_code, run as run_config_keys};
 use xtask::console;
 use xtask::coverage_gate::{
     Thresholds, check as check_coverage, parse_exceptions as parse_coverage_exceptions,
 };
-use xtask::db::{DbKind, reset, sqlx_prepare, target_from_env};
+use xtask::db::{DbKind, reset, sqlx_prepare, target_from_settings};
 use xtask::deps::{CrateGraph, cargo_metadata, check};
 use xtask::gates::compare::{
     DEFAULT_WARN_MARGIN_SHRINK, diff as diff_verdicts, warnings as margin_warnings,
@@ -26,7 +28,7 @@ use xtask::host_probe::{rss_samples, startup_runs};
 use xtask::k6_quantiles::{compute as compute_k6_quantiles, compute_shapes as compute_k6_shapes};
 use xtask::license_keys::{
     LicenseKeysError, SIGN_USAGE, SignArgs, VERIFY_USAGE, VerifyArgs, check as check_license_keys,
-    pin_from_env, sign as sign_license_file, verify as verify_license_file,
+    pin_from_file, sign as sign_license_file, verify as verify_license_file,
 };
 use xtask::p8_guards::{exit_code as p8_guards_exit_code, run as run_p8_guards};
 use xtask::parity::cli::{
@@ -35,9 +37,13 @@ use xtask::parity::cli::{
 };
 use xtask::parity::gate::Profile;
 use xtask::release::{Context as ReleaseContext, load_live_debts, post_cutover_check, run_gate};
+use xtask::release_artifacts::{
+    finish as finish_release, package_chart, package_cli, package_vsix,
+};
 use xtask::release_check::{
-    ClientMajor, api_path_major, check_changelog, check_client_major, check_release_tag,
-    check_versions, collect_versions, fill_formula, parse_checksums, verify_formula,
+    ClientMajor, FORMULA_TEMPLATE, api_path_major, check_changelog, check_client_major,
+    check_release_tag, check_versions, collect_versions, fill_formula, parse_checksums,
+    verify_formula,
 };
 use xtask::replay::{
     DEFAULT_FIXTURES, ImportArgs, exit_code as scan_exit_code, import as replay_import,
@@ -45,10 +51,12 @@ use xtask::replay::{
 };
 use xtask::replay_gate::{RunArgs as ReplayGateArgs, run as run_replay_gate};
 use xtask::repo::{FileSet, list_files, workspace_root};
+use xtask::schema_lint::lint as schema_lint;
 use xtask::span_quantiles::compute as compute_span_quantiles;
 use xtask::strict_scan::scan as strict_scan;
 use xtask::ttfb_probe::{
-    ProbeArgs, ProbeConfig, USAGE as TTFB_USAGE, run as run_ttfb_probe, write_report,
+    ProbeArgs, ProbeConfig, USAGE as TTFB_USAGE, read_api_key_file, run as run_ttfb_probe,
+    write_report,
 };
 use xtask::zero_python::{PythonHit, scan, scan_image};
 
@@ -65,6 +73,7 @@ fn main() -> ExitCode {
         Some("deps") => deps_command(args.get(1..).unwrap_or_default()),
         Some("gen-integrations") => gen_integrations_command(args.get(1..).unwrap_or_default()),
         Some("p8-guards") => p8_guards_command(args.get(1..).unwrap_or_default()),
+        Some("cause-scan") => cause_scan_command(args.get(1..).unwrap_or_default()),
         Some("db-reset") => db_reset_command(args.get(1..).unwrap_or_default()),
         Some("sqlx-prepare") => sqlx_prepare_command(args.get(1..).unwrap_or_default()),
         Some("catalog-sync") => catalog_sync_command(args.get(1..).unwrap_or_default()),
@@ -79,6 +88,7 @@ fn main() -> ExitCode {
         Some("startup-probe") => startup_probe_command(args.get(1..).unwrap_or_default()),
         Some("span-quantiles") => span_quantiles_command(args.get(1..).unwrap_or_default()),
         Some("strict-scan") => strict_scan_command(args.get(1..).unwrap_or_default()),
+        Some("schema-lint") => schema_lint_command(args.get(1..).unwrap_or_default()),
         Some("release-gate") => release_gate_command(args.get(1..).unwrap_or_default()),
         Some("live-debts") => live_debts_command(args.get(1..).unwrap_or_default()),
         Some("post-cutover-check") => post_cutover_check_command(args.get(1..).unwrap_or_default()),
@@ -86,6 +96,8 @@ fn main() -> ExitCode {
         Some("license") => license_command(args.get(1..).unwrap_or_default()),
         Some("license-keys") => license_keys_command(args.get(1..).unwrap_or_default()),
         Some("release-check") => release_check_command(args.get(1..).unwrap_or_default()),
+        Some("release-artifacts") => release_artifacts_command(args.get(1..).unwrap_or_default()),
+        Some("config-keys") => config_keys_command(args.get(1..).unwrap_or_default()),
         Some(name) => {
             eprintln!("xtask: unknown subcommand `{name}`");
             ExitCode::from(2)
@@ -266,6 +278,27 @@ fn gen_integrations_command(flags: &[String]) -> ExitCode {
     }
 }
 
+/// `config-keys`: every legacy config key of the committed list has one well-formed disposition
+/// row in design appendix A.3.14 (ruling 143).
+fn config_keys_command(flags: &[String]) -> ExitCode {
+    if !flags.is_empty() {
+        eprintln!("usage: xtask config-keys");
+        return ExitCode::from(2);
+    }
+    match workspace_root().and_then(|root| run_config_keys(&root)) {
+        Ok(findings) => {
+            for finding in &findings {
+                println!("{:?} {}: {}", finding.rule, finding.key, finding.detail);
+            }
+            ExitCode::from(config_keys_exit_code(&findings))
+        }
+        Err(err) => {
+            eprintln!("xtask config-keys: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn p8_guards_command(flags: &[String]) -> ExitCode {
     if !flags.is_empty() {
         eprintln!("usage: xtask p8-guards");
@@ -288,6 +321,31 @@ fn p8_guards_command(flags: &[String]) -> ExitCode {
     }
 }
 
+/// `cause-scan`: an awaited call under `crates/` whose error is mapped without its cause (ruling
+/// 146 C1); see `xtask::cause_scan`.
+fn cause_scan_command(flags: &[String]) -> ExitCode {
+    if !flags.is_empty() {
+        eprintln!("usage: xtask cause-scan");
+        return ExitCode::from(2);
+    }
+    match workspace_root().and_then(|root| run_cause_scan(&root)) {
+        Ok(violations) if violations.is_empty() => ExitCode::SUCCESS,
+        Ok(violations) => {
+            for violation in &violations {
+                println!(
+                    "{}:{} the awaited call's error is mapped without its cause",
+                    violation.path, violation.line
+                );
+            }
+            ExitCode::from(1)
+        }
+        Err(err) => {
+            eprintln!("xtask cause-scan: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn db_reset_command(flags: &[String]) -> ExitCode {
     let kind = match flags {
         [kind] if kind == "dev" => DbKind::Dev,
@@ -302,7 +360,7 @@ fn db_reset_command(flags: &[String]) -> ExitCode {
 
 fn run_db_reset(kind: &DbKind) -> Result<(), XtaskError> {
     let root = workspace_root()?;
-    reset(&root, &target_from_env(&root, kind)?)
+    reset(&root, &target_from_settings(&root, kind)?)
 }
 
 fn sqlx_prepare_command(flags: &[String]) -> ExitCode {
@@ -428,12 +486,9 @@ fn ttfb_probe_command(flags: &[String]) -> ExitCode {
 
 fn run_ttfb_probe_args(args: ProbeArgs) -> Result<(), XtaskError> {
     let api_key = args
-        .api_key_env
+        .api_key_file
         .as_deref()
-        .map(|name| {
-            std::env::var(name)
-                .map_err(|_| XtaskError::Bench(format!("environment variable `{name}` is not set")))
-        })
+        .map(read_api_key_file)
         .transpose()?;
     let config = ProbeConfig {
         api_key,
@@ -555,7 +610,7 @@ fn license_command(args: &[String]) -> ExitCode {
 
 fn license_sign(args: &[String], document: KeyPurpose) -> Result<(), LicenseKeysError> {
     let args = SignArgs::parse(args)?;
-    let pin = pin_from_env()?;
+    let pin = pin_from_file(&args.pin_file)?;
     sign_license_file(&workspace_root()?, &args, document, pin)?;
     println!("wrote {}", args.out.display());
     Ok(())
@@ -571,7 +626,7 @@ fn license_verify(args: &[String]) -> Result<(), LicenseKeysError> {
     Ok(())
 }
 
-const FORMULA_TEMPLATE: &str = "deploy/homebrew/litellm.rb";
+const RELEASE_ARTIFACTS_USAGE: &str = "usage: xtask release-artifacts (cli --target <triple> | chart | vsix | finish) --tag v<version> --out <dir> (runbook: docs/release/release-artifacts.md)";
 const RELEASE_CHANGELOG_USAGE: &str =
     "usage: xtask release-check changelog --version <v> --file <generated changelog>";
 const RELEASE_FORMULA_USAGE: &str = "usage: xtask release-check formula --version <v> --checksums <file> (--out <file> [--template <file>] | --verify <file>)";
@@ -613,6 +668,52 @@ fn print_versions(root: &std::path::Path, tag: Option<&str>) -> Result<(), Xtask
     }
     println!("versions agree at {}", versions.workspace);
     Ok(())
+}
+
+/// `release-artifacts <step>`: one step of the manual release (design §8.27.4, ruling 219).
+fn release_artifacts_command(args: &[String]) -> ExitCode {
+    let Some((step, flags)) = args.split_first() else {
+        eprintln!("{RELEASE_ARTIFACTS_USAGE}");
+        return ExitCode::from(2);
+    };
+    let names: &[&str] = match step.as_str() {
+        "cli" => &["tag", "out", "target"],
+        "chart" | "vsix" | "finish" => &["tag", "out"],
+        _ => {
+            eprintln!("{RELEASE_ARTIFACTS_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let Ok(mut parsed) = parse_flags(flags, names) else {
+        eprintln!("{RELEASE_ARTIFACTS_USAGE}");
+        return ExitCode::from(2);
+    };
+    let (Some(tag), Some(out)) = (parsed.remove("tag"), parsed.remove("out")) else {
+        eprintln!("{RELEASE_ARTIFACTS_USAGE}");
+        return ExitCode::from(2);
+    };
+    let target = parsed.remove("target");
+    if step == "cli" && target.is_none() {
+        eprintln!("{RELEASE_ARTIFACTS_USAGE}");
+        return ExitCode::from(2);
+    }
+    let out = std::path::PathBuf::from(out);
+    let result = workspace_root().and_then(|root| {
+        let written = match (step.as_str(), target) {
+            ("cli", Some(target)) => package_cli(&root, &out, &tag, &target)?,
+            ("chart", _) => package_chart(&root, &out, &tag)?,
+            ("vsix", _) => package_vsix(&root, &out, &tag)?,
+            ("finish", _) => {
+                let template = std::fs::read_to_string(root.join(FORMULA_TEMPLATE))?;
+                finish_release(&root, &out, &tag, &template)?;
+                out.clone()
+            }
+            _ => return Err(XtaskError::Release(RELEASE_ARTIFACTS_USAGE.to_owned())),
+        };
+        println!("wrote {}", written.display());
+        Ok(())
+    });
+    finish("release-artifacts", result)
 }
 
 fn release_check_command(args: &[String]) -> ExitCode {
@@ -871,7 +972,32 @@ fn strict_scan_command(flags: &[String]) -> ExitCode {
     }
 }
 
-const RELEASE_GATE_USAGE: &str = "usage: xtask release-gate --profile rc|cutover --out <dir> [--runs <dir>...] [--rc-report <file>] [--images <tar>...]";
+fn schema_lint_command(flags: &[String]) -> ExitCode {
+    if !flags.is_empty() {
+        eprintln!("usage: xtask schema-lint");
+        return ExitCode::from(2);
+    }
+    match workspace_root().and_then(|root| schema_lint(&root)) {
+        Ok(findings) if findings.is_empty() => ExitCode::SUCCESS,
+        Ok(findings) => {
+            for finding in &findings {
+                println!(
+                    "{}:{} {:?}",
+                    finding.path.display(),
+                    finding.line,
+                    finding.rule
+                );
+            }
+            ExitCode::from(1)
+        }
+        Err(err) => {
+            eprintln!("xtask schema-lint: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+const RELEASE_GATE_USAGE: &str = "usage: xtask release-gate --profile rc|cutover --out <dir> --images <tar>... --rehearsal-run <dir> [--runs <dir>...] [--rc-report <file>]";
 
 fn parse_release_gate(flags: &[String], root: std::path::PathBuf) -> Option<ReleaseContext> {
     let mut profile = None;
@@ -879,6 +1005,7 @@ fn parse_release_gate(flags: &[String], root: std::path::PathBuf) -> Option<Rele
     let mut runs = Vec::new();
     let mut rc_report = None;
     let mut images = Vec::new();
+    let mut rehearsal_run = None;
     let mut iter = flags.iter();
     while let Some(flag) = iter.next() {
         let value = iter.next()?;
@@ -894,6 +1021,7 @@ fn parse_release_gate(flags: &[String], root: std::path::PathBuf) -> Option<Rele
             "--runs" => runs.push(root.join(value)),
             "--rc-report" => rc_report = Some(root.join(value)),
             "--images" => images.push(root.join(value)),
+            "--rehearsal-run" => rehearsal_run = Some(root.join(value)),
             _ => return None,
         }
     }
@@ -904,6 +1032,7 @@ fn parse_release_gate(flags: &[String], root: std::path::PathBuf) -> Option<Rele
         runs,
         rc_report,
         images,
+        rehearsal_run,
     })
 }
 
@@ -1143,12 +1272,17 @@ fn replay_gate_command(flags: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     match run_replay_gate(&args) {
-        Ok((floor, findings)) => {
-            println!("N_min terms: {:?}, floor: {:?}", floor.terms, floor.floor());
-            for finding in &findings {
+        Ok(outcome) => {
+            println!(
+                "N_min terms: {:?}, floor: {:?}, samples: {}",
+                outcome.floor.terms,
+                outcome.floor.floor(),
+                outcome.samples
+            );
+            for finding in &outcome.findings {
                 println!("{:?} {}: {}", finding.rule, finding.subject, finding.detail);
             }
-            ExitCode::from(u8::from(!findings.is_empty()))
+            ExitCode::from(u8::from(!outcome.findings.is_empty()))
         }
         Err(err) => {
             eprintln!("xtask replay-gate: {err}");

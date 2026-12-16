@@ -17,7 +17,7 @@ use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 
-use super::saas_s1::{at, base, body, instance, keyed, message, run_with, with_extra};
+use super::saas_s1::{at, base, body, instance, keyed, message, refused_at, run_with, with_extra};
 
 const KEY: &str = "test-only-vendor-key";
 
@@ -178,19 +178,34 @@ async fn compresr_without_a_question_sends_nothing() {
 async fn compresr_refuses_what_the_vendor_would_answer_422_to() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let driver = CompresrDriver::new();
-    for extra in [
-        json!({ "compression_model_name": "latte_v1", "dynamic": true }),
-        json!({ "compression_model_name": "latte_v9" }),
-        json!({ "target_compression_ratio": 0.0 }),
-        json!({ "target_compression_ratio": 201.0 }),
-        json!({ "target_compression_ratio": -1.0 }),
-        json!({ "source": "integration:litellm" }),
+    for (extra, path) in [
+        (
+            json!({ "compression_model_name": "latte_v1", "dynamic": true }),
+            "dynamic",
+        ),
+        (
+            json!({ "compression_model_name": "latte_v9" }),
+            "compression_model_name",
+        ),
+        (
+            json!({ "target_compression_ratio": 0.0 }),
+            "target_compression_ratio",
+        ),
+        (
+            json!({ "target_compression_ratio": 201.0 }),
+            "target_compression_ratio",
+        ),
+        (
+            json!({ "target_compression_ratio": -1.0 }),
+            "target_compression_ratio",
+        ),
+        (json!({ "source": "integration:litellm" }), "source"),
     ] {
-        assert!(
+        assert_eq!(
             driver
                 .validate(&keyed(compresr_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -279,17 +294,20 @@ async fn typesafe_never_reads_a_refusal_or_an_out_of_range_score_as_relevance() 
 async fn typesafe_needs_a_threshold_in_range_and_a_model() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let driver = TypesafeDriver::new();
-    for extra in [
-        json!({ "relevance_threshold": 1.1 }),
-        json!({ "relevance_threshold": -0.1 }),
-        json!({ "model": "" }),
-        json!({ "surprise": 1 }),
+    for (extra, path) in [
+        (json!({ "relevance_threshold": 1.1 }), "relevance_threshold"),
+        (
+            json!({ "relevance_threshold": -0.1 }),
+            "relevance_threshold",
+        ),
+        (json!({ "model": "" }), "model"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
+        assert_eq!(
             driver
                 .validate(&keyed(typesafe_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -464,8 +482,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );

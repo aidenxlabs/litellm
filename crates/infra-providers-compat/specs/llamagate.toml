@@ -1,5 +1,8 @@
 # LlamaGate (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/llamagate (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources tried https://llamagate.dev/docs, https://llamagate.dev/llms.txt
+# and https://llamagate.dev/: no page could be fetched (无法访问). Conclusion: no public evidence (2026-12-11);
+# output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "llamagate"
 display_name = "LlamaGate"

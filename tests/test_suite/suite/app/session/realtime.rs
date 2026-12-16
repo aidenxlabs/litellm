@@ -24,6 +24,7 @@ use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{CatalogVersionId, DeploymentId, InstanceId, ModelGroupId};
 use litellm_domain::limits::{Budget, BudgetPeriod};
 use litellm_domain::money::{Money, Quantity};
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_domain::session::turn_bound::{TurnCtx, bound, window_seconds};
 use litellm_domain::usage::detail::EndpointFamily;
@@ -31,6 +32,7 @@ use litellm_domain::usage::{ServiceUnit, Usage};
 use litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG;
 use litellm_ports::billing::BillingRepo;
 use litellm_ports::config::DeploymentRow;
+use litellm_ports::provider::UpstreamError;
 use litellm_ports::session::UpstreamEvent;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -326,22 +328,86 @@ async fn client_disconnect_idle_window_settles_zero_with_evidence() {
     .await;
 }
 
+/// §6.6 `SessionTurn`: the window after a settled turn opens armed, so a disconnect with no
+/// billing event in it proves zero for that window alone (§8.18.5.4).
+#[tokio::test]
+async fn the_window_after_a_settled_turn_opens_armed_and_a_quiet_disconnect_settles_it_at_zero() {
+    bounded(async {
+        let w = open("rt_turn_rearmed").await;
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        w.stub().push_json(response_created());
+        w.stub().push_json(response_done(text_usage(100, 20)));
+        w.until(run.request, "window 0 settled and window 1 armed", |r| {
+            r.len() == 2 && r[0].settled_as("authoritative") && r[1].state == "dispatched"
+        })
+        .await;
+        assert_eq!(run.client.next().await["type"], "response.created");
+        assert_eq!(run.client.next().await["type"], "response.done");
+        run.client.disconnect();
+        let summary = run.finished().await.unwrap();
+        assert_eq!((summary.turns, summary.end), (1, SessionEnd::ClientClosed));
+        let rows = w.ops(run.request).await;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[1].settled_as("proven_zero"), "{rows:?}");
+        assert_eq!(rows[1].amount, Some(Decimal::ZERO));
+        assert_eq!(
+            rows[1].evidence.clone().unwrap()["finding"],
+            "no_billing_event"
+        );
+        w.close().await;
+    })
+    .await;
+}
+
+/// §6.6 `SessionTurn`: transcription activity makes the armed window active, so a client
+/// disconnect keeps the window's reservation instead of proving zero (§8.18.5.4).
+#[tokio::test]
+async fn a_window_with_only_transcription_activity_is_not_proven_zero_at_a_client_disconnect() {
+    bounded(async {
+        let w = open("rt_transcription_active").await;
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        w.stub().push_json(json!({
+            "type": "conversation.item.input_audio_transcription.delta",
+            "item_id": "i1",
+            "delta": "hel",
+        }));
+        assert_eq!(
+            run.client.next().await["type"],
+            "conversation.item.input_audio_transcription.delta"
+        );
+        run.client.disconnect();
+        run.finished().await.unwrap();
+        let rows = w.ops(run.request).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].state, "uncertain", "{rows:?}");
+        w.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn upstream_error_selects_row_by_observed_events() {
     bounded(async {
         let w = open("rt_upstream_end").await;
         let cases: [(&str, Vec<Value>, &str, &str); 3] = [
             ("mid turn", vec![response_created()], "settled", "partial_evidence"),
-            ("nothing observed", vec![], "uncertain", "unknown"),
+            // User ruling 254: the upstream failed before any answer of the window.
+            ("nothing observed", vec![], "settled", "partial_evidence"),
+            // Ruling 132: the session named no transcription model, so the reported transcription
+            // cannot be priced and the window settles at its reservation, never at 0.
             (
-                "a transcription with usage",
+                "a transcription with usage and no named transcription model",
                 vec![json!({
                     "type": "conversation.item.input_audio_transcription.completed",
                     "item_id": "i1", "transcript": "hello",
                     "usage": {"type": "tokens", "input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
                 })],
                 "settled",
-                "authoritative",
+                "contract_estimated",
             ),
         ];
         for (name, events, state, basis) in cases {
@@ -414,13 +480,53 @@ async fn gemini_live_turn_settles_usage_metadata_at_turn_complete() {
     .await;
 }
 
+/// The real catalog row of xai voice: priced by the second and by the text message.
+const XAI_VOICE: &str = "xai/grok-voice-3.0";
+
+/// What `seconds` and `messages` cost under the real xai voice row.
+fn xai_voice_amount(seconds: u64, messages: u64) -> Money {
+    let doc = parse_document(EMBEDDED_PRICE_CATALOG).unwrap();
+    let entry = doc.entry(XAI_VOICE).unwrap();
+    let mut counted = Usage::estimated();
+    if seconds > 0 {
+        counted
+            .service
+            .insert(ServiceUnit::AudioInSeconds, Quantity::from_u64(seconds));
+    }
+    counted
+        .service
+        .insert(ServiceUnit::TextMessages, Quantity::from_u64(messages));
+    apply(
+        &entry.lowered.prices,
+        &entry.lowered.adjustments,
+        &counted,
+        &PricingContext {
+            at: jiff::Timestamp::now(),
+            explicit_cache: false,
+            price_version: PriceVersion {
+                catalog: CatalogVersionId::new(Ulid::new()),
+                overrides: OverridesRevision(0),
+            },
+        },
+    )
+    .unwrap()
+    .total
+}
+
+/// A client `session.update` that turns server VAD off: push-to-talk.
+fn push_to_talk() -> Value {
+    json!({"type": "session.update", "session": {"turn_detection": null}})
+}
+
 #[tokio::test]
 async fn xai_per_message_pricing_settles_text_message_unit() {
     bounded(async {
-        let w = World::open("rt_xai", Setup::default(), "xai/grok-voice-3.0", Some(CAP)).await;
+        let w = World::open("rt_xai", Setup::default(), XAI_VOICE, Some(CAP)).await;
         let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
         w.until(run.request, "window 0 armed", |r| r.len() == 1)
             .await;
+        // Push-to-talk without audio bills no second (ruling 176), so the messages alone settle.
+        run.client.send(push_to_talk()).await;
         run.client.send(user_text("one")).await;
         run.client.send(user_text("two")).await;
         w.stub().push_json(response_created());
@@ -430,27 +536,7 @@ async fn xai_per_message_pricing_settles_text_message_unit() {
                 r.first().is_some_and(|row| row.settled_as("authoritative"))
             })
             .await;
-        let doc = parse_document(EMBEDDED_PRICE_CATALOG).unwrap();
-        let entry = doc.entry("xai/grok-voice-3.0").unwrap();
-        let mut counted = Usage::estimated();
-        counted
-            .service
-            .insert(ServiceUnit::TextMessages, Quantity::from_u64(2));
-        let expected = apply(
-            &entry.lowered.prices,
-            &entry.lowered.adjustments,
-            &counted,
-            &PricingContext {
-                at: jiff::Timestamp::now(),
-                explicit_cache: false,
-                price_version: PriceVersion {
-                    catalog: CatalogVersionId::new(Ulid::new()),
-                    overrides: OverridesRevision(0),
-                },
-            },
-        )
-        .unwrap()
-        .total;
+        let expected = xai_voice_amount(0, 2);
         assert!(expected > Money::ZERO);
         assert_eq!(rows[0].amount, Some(expected.amount()));
         run.client.disconnect();
@@ -458,6 +544,145 @@ async fn xai_per_message_pricing_settles_text_message_unit() {
         w.close().await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn xai_push_to_talk_window_bills_audio_sent_and_received_even_with_an_empty_usage() {
+    bounded(async {
+        let w = World::open("rt_xai_ptt", Setup::default(), XAI_VOICE, Some(CAP)).await;
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        run.client.send(push_to_talk()).await;
+        run.client.send(super::audio(2)).await;
+        run.client.send(user_text("one")).await;
+        w.stub().push_json(response_created());
+        let one_second = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(vec![0u8; 48_000])
+        };
+        w.stub()
+            .push_json(json!({"type": "response.output_audio.delta", "delta": one_second}));
+        // xai answers `usage: {}`: the gateway's seconds still bill the window (ruling 176).
+        w.stub().push_json(response_done(json!({})));
+        let rows = w
+            .until(run.request, "the turn settled", |r| {
+                r.first().is_some_and(|row| row.settled_as("authoritative"))
+            })
+            .await;
+        assert_eq!(rows[0].amount, Some(xai_voice_amount(3, 1).amount()));
+        run.client.disconnect();
+        run.finished().await.unwrap();
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn xai_voice_activity_window_bills_the_seconds_it_was_open() {
+    bounded(async {
+        let w = World::open("rt_xai_vad", Setup::default(), XAI_VOICE, Some(CAP)).await;
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        run.client.send(user_text("one")).await;
+        w.stub().push_json(response_created());
+        w.stub().push_json(response_done(json!({})));
+        let rows = w
+            .until(run.request, "the turn settled", |r| {
+                r.first().is_some_and(|row| row.settled_as("authoritative"))
+            })
+            .await;
+        // The window was open for less than its first second, which rounds up to one; without
+        // audio the reference bills voice activity by the wall clock, never at the messages alone.
+        let messages_only = xai_voice_amount(0, 1);
+        let amount = rows[0].amount.unwrap();
+        assert!(
+            amount > messages_only.amount(),
+            "{amount} > {messages_only:?}"
+        );
+        assert!(
+            amount >= xai_voice_amount(1, 1).amount(),
+            "at least one second is billed"
+        );
+        run.client.disconnect();
+        run.finished().await.unwrap();
+        w.close().await;
+    })
+    .await;
+}
+
+#[test]
+fn realtime_voice_meter_reads_turn_detection_formats_and_audio_as_the_reference() {
+    let ptt = RealtimeEndpoint::voice_client(
+        json!({"type": "session.update", "session": {"audio": {"input": {"turn_detection": null, "format": {"type": "audio/pcmu"}}, "output": {"format": {"type": "audio/pcm", "rate": 16000}}}}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ptt.push_to_talk, Some(true));
+    assert_eq!(ptt.input_bytes_per_second, Some(8_000));
+    assert_eq!(ptt.output_bytes_per_second, Some(32_000));
+    let vad = RealtimeEndpoint::voice_client(
+        json!({"type": "session.update", "session": {"turn_detection": {"type": "server_vad"}, "input_audio_format": "g711_alaw"}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(vad.push_to_talk, Some(false));
+    assert_eq!(vad.input_bytes_per_second, Some(8_000));
+    // A turn detection without a `type` leaves the mode as it was.
+    let untyped = RealtimeEndpoint::voice_client(
+        json!({"type": "session.update", "session": {"turn_detection": {"silence_duration_ms": 500}}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(untyped.push_to_talk, None);
+    let item = RealtimeEndpoint::voice_client(
+        json!({"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [{"type": "input_audio", "audio": "AAAA"}]}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!((item.audio_bytes, item.content), (3, true));
+    assert_eq!(
+        RealtimeEndpoint::classify_client(
+            json!({"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [{"type": "input_audio", "audio": "AAAA"}]}})
+                .to_string()
+                .as_bytes()
+        ),
+        ClientFrameKind::Other,
+        "an item with audio is billed by its seconds, not as a message"
+    );
+    for item in [
+        json!({"type": "message", "role": "system", "content": [{"type": "input_text", "text": "be brief"}]}),
+        json!({"type": "function_call", "name": "f", "arguments": "{}", "call_id": "c"}),
+    ] {
+        assert_eq!(
+            RealtimeEndpoint::classify_client(
+                json!({"type": "conversation.item.create", "item": item})
+                    .to_string()
+                    .as_bytes()
+            ),
+            ClientFrameKind::TextMessage,
+            "{item}"
+        );
+    }
+    assert_eq!(
+        RealtimeEndpoint::classify_client(
+            json!({"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "c", "output": "{}"}})
+                .to_string()
+                .as_bytes()
+        ),
+        ClientFrameKind::Other
+    );
+    let delta = RealtimeEndpoint::voice_upstream(&UpstreamEvent::Event(Box::new(
+        serde_json::from_value(json!({"type": "response.output_audio.delta", "delta": "AAAAAAAA"}))
+            .unwrap(),
+    )))
+    .unwrap();
+    assert_eq!(delta.audio_bytes, 6);
 }
 
 #[tokio::test]
@@ -599,9 +824,16 @@ async fn every_entry_point_arms_before_connect_and_keeps_the_cap() {
 async fn invalid_client_frames_are_not_forwarded() {
     bounded(async {
         let w = open("rt_invalid").await;
+        w.stub().on_connect(Box::new(|| {
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await; // scenario sleep: a slow connect
+                // sends the setup frame long after window 0 is armed
+            }
+            .boxed()
+        }));
         let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
         w.until(run.request, "armed", |r| r.len() == 1).await;
-        let before = w.stub().frames().len();
+        let before = frames_once_open(&w, &mut run).await;
         for frame in ["not json", "[1,2]", "{\"no_type\":1}", "{\"type\":7}"] {
             run.client.send_raw(frame).await;
             let error = run.client.next().await;
@@ -610,7 +842,8 @@ async fn invalid_client_frames_are_not_forwarded() {
         assert_eq!(
             w.stub().frames().len(),
             before,
-            "nothing reached the upstream"
+            "nothing reached the upstream: {:?}",
+            w.stub().frames()
         );
         run.client.disconnect();
         run.finished().await.unwrap();
@@ -629,7 +862,7 @@ async fn a_session_update_above_the_output_cap_is_refused_and_the_session_stays_
         let w = open("rt_update_cap").await;
         let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
         w.until(run.request, "armed", |r| r.len() == 1).await;
-        let before = w.stub().frames().len();
+        let before = frames_once_open(&w, &mut run).await;
         for asked in [json!(CAP + 1), json!("inf")] {
             run.client
                 .send(json!({"type": "session.update",
@@ -684,6 +917,16 @@ async fn a_session_update_above_the_output_cap_is_refused_and_the_session_stays_
     .await;
 }
 
+/// The number of frames the upstream has seen once the session is open. Window 0 is armed before
+/// the gateway connects and sends its own session setup (a `session.update` with the output cap),
+/// so an armed window does not mean the setup was sent; the gateway reads client frames only after
+/// both, so its answer to a refused probe frame does.
+async fn frames_once_open(w: &World, run: &mut super::Running) -> usize {
+    run.client.send_raw("not json").await;
+    assert_eq!(run.client.next().await["error"]["code"], "invalid_event");
+    w.stub().frames().len()
+}
+
 /// The first frame the upstream received after its first `before` frames.
 async fn forwarded_after(w: &World, before: usize) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -729,7 +972,10 @@ async fn gemini_live_setup_above_the_output_cap_is_refused_and_not_forwarded() {
             "nothing reached the upstream"
         );
         let cases = [
-            (json!({"generationConfig": {"maxOutputTokens": CAP - 12}}), CAP - 12),
+            (
+                json!({"generationConfig": {"maxOutputTokens": CAP - 12}}),
+                CAP - 12,
+            ),
             (json!({"generationConfig": {"maxOutputTokens": null}}), CAP),
             (json!({"generationConfig": null}), CAP),
             (json!({}), CAP),
@@ -782,15 +1028,21 @@ fn a_transcription_model_the_deployment_does_not_declare_is_refused() {
         assert_eq!(refusal::<RealtimeEndpoint>(frame), None, "{frame}");
     }
     let refused = [
-        (json!({"type": "session.update", "session": {
+        (
+            json!({"type": "session.update", "session": {
             "audio": {"input": {"transcription": {"model": "gpt-4o-mini-transcribe"}}}}}),
-            "session.audio.input.transcription.model"),
-        (json!({"type": "session.update", "session": {
+            "session.audio.input.transcription.model",
+        ),
+        (
+            json!({"type": "session.update", "session": {
             "audio": {"input": {"transcription": {"language": "en"}}}}}),
-            "session.audio.input.transcription.model"),
-        (json!({"type": "transcription_session.update", "session": {
+            "session.audio.input.transcription.model",
+        ),
+        (
+            json!({"type": "transcription_session.update", "session": {
             "input_audio_transcription": {"model": "gpt-4o-transcribe-diarize"}}}),
-            "session.input_audio_transcription.model"),
+            "session.input_audio_transcription.model",
+        ),
     ];
     for (frame, field) in &refused {
         let bytes = frame.to_string();
@@ -798,7 +1050,10 @@ fn a_transcription_model_the_deployment_does_not_declare_is_refused() {
         let error = RealtimeEndpoint::refuse_client(bytes.as_bytes(), kind, &capped())
             .unwrap_or_else(|| panic!("{frame} was forwarded"));
         let error: Value = serde_json::from_slice(&error).unwrap();
-        assert_eq!(error["error"]["code"], "transcription_model_not_allowed", "{frame}");
+        assert_eq!(
+            error["error"]["code"], "transcription_model_not_allowed",
+            "{frame}"
+        );
         let message = error["error"]["message"].as_str().unwrap();
         assert!(message.contains(field), "{frame}: {message}");
     }
@@ -839,7 +1094,11 @@ fn gemini_live_thinking_goes_only_within_the_output_cap() {
         json!({"thinkingConfig": null}),
     ];
     for config in forwarded {
-        assert_eq!(refusal::<GeminiLiveEndpoint>(&setup(config.clone())), None, "{config}");
+        assert_eq!(
+            refusal::<GeminiLiveEndpoint>(&setup(config.clone())),
+            None,
+            "{config}"
+        );
     }
     let refused = [
         json!({"thinkingConfig": {}}),
@@ -857,15 +1116,18 @@ fn gemini_live_thinking_goes_only_within_the_output_cap() {
         );
     }
     assert_eq!(
-        refusal::<GeminiLiveEndpoint>(&setup(json!({"thinkingConfig": {"thinkingBudget": 1, "level": "x"}}))).as_deref(),
+        refusal::<GeminiLiveEndpoint>(&setup(
+            json!({"thinkingConfig": {"thinkingBudget": 1, "level": "x"}})
+        ))
+        .as_deref(),
         Some("unknown_parameter")
     );
     let uncapped = SessionOverrides {
         max_response_output_tokens: None,
         ..capped()
     };
-    let frame = setup(json!({"maxOutputTokens": 10, "thinkingConfig": {"thinkingBudget": 1}}))
-        .to_string();
+    let frame =
+        setup(json!({"maxOutputTokens": 10, "thinkingConfig": {"thinkingBudget": 1}})).to_string();
     assert!(
         GeminiLiveEndpoint::refuse_client(
             frame.as_bytes(),
@@ -923,7 +1185,11 @@ async fn a_declared_transcription_model_without_a_price_refuses_the_session() {
         let error = run.client.next().await;
         assert_eq!(error["type"], "error", "{error}");
         assert!(run.finished().await.is_err());
-        assert_eq!(w.stub().connects.load(Ordering::SeqCst), 0, "nothing was connected");
+        assert_eq!(
+            w.stub().connects.load(Ordering::SeqCst),
+            0,
+            "nothing was connected"
+        );
         assert!(w.ops(run.request).await.is_empty(), "no window was armed");
         w.close().await;
     })
@@ -951,7 +1217,7 @@ async fn a_conversation_window_bills_its_transcription_under_the_declared_model(
             reserved > window_bound(&cfg(), false, 0).amount(),
             "the window reserves the transcription too"
         );
-        let before = w.stub().frames().len();
+        let before = frames_once_open(&w, &mut run).await;
         run.client
             .send(json!({"type": "session.update", "session": {
                 "audio": {"input": {"transcription": {"model": transcriber}}}}}))
@@ -969,12 +1235,16 @@ async fn a_conversation_window_bills_its_transcription_under_the_declared_model(
                 r.first().is_some_and(|row| row.settled_as("authoritative"))
             })
             .await;
-        let mut turn = Usage::default();
-        turn.input_uncached = 100;
-        turn.output_text = 20;
-        let mut transcription = Usage::default();
-        transcription.audio_in = 12;
-        transcription.output_text = 3;
+        let turn = Usage {
+            input_uncached: 100,
+            output_text: 20,
+            ..Usage::default()
+        };
+        let transcription = Usage {
+            audio_in: 12,
+            output_text: 3,
+            ..Usage::default()
+        };
         let expected = catalog_cost(MODEL, &turn) + catalog_cost(transcriber, &transcription);
         assert_eq!(rows[0].amount, Some(expected), "{rows:?}");
         assert_eq!(
@@ -1058,25 +1328,71 @@ fn realtime_client_events_go_upstream_only_inside_the_allowlist() {
     let mcp = json!([{"type": "mcp", "server_label": "x", "server_url": "https://example.com"}]);
     let refused = [
         (json!({"type": "session.close"}), "unknown_event_type"),
-        (json!({"type": "transcription_session.close"}), "unknown_event_type"),
-        (json!({"type": "session.update", "session": {}, "extra": 1}), "unknown_parameter"),
-        (json!({"type": "session.update", "session": {"prompt": {"id": "pmpt_1"}}}), "unknown_parameter"),
-        (json!({"type": "session.update", "session": {"tools": mcp}}), "unknown_parameter"),
-        (json!({"type": "session.update", "session": {"client_secret": {}}}), "unknown_parameter"),
-        (json!({"type": "session.update", "session": {"audio": {"output": {"voice": {"id": "voice_1"}}}}}), "unknown_parameter"),
-        (json!({"type": "session.update", "session": {"audio": {"input": {"unknown": 1}}}}), "unknown_parameter"),
-        (json!({"type": "input_audio_buffer.append", "audio": "AAAA", "extra": 1}), "unknown_parameter"),
-        (json!({"type": "conversation.item.create", "item": {"type": "message", "role": "user",
-            "content": [{"type": "input_image", "image_url": "https://example.com/a.png"}]}}), "unknown_parameter"),
-        (json!({"type": "conversation.item.create", "item": {"type": "mcp_approval_response",
-            "approval_request_id": "a", "approve": true}}), "unknown_parameter"),
-        (json!({"type": "response.create", "response": {"prompt": {"id": "pmpt_1"}}}), "unknown_parameter"),
-        (json!({"type": "response.create", "response": {"tools": mcp}}), "unknown_parameter"),
-        (json!({"type": "response.create", "response": {"max_output_tokens": CAP + 1}}), "max_output_tokens_above_limit"),
-        (json!({"type": "response.create", "response": {"max_output_tokens": "inf"}}), "max_output_tokens_above_limit"),
+        (
+            json!({"type": "transcription_session.close"}),
+            "unknown_event_type",
+        ),
+        (
+            json!({"type": "session.update", "session": {}, "extra": 1}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "session.update", "session": {"prompt": {"id": "pmpt_1"}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "session.update", "session": {"tools": mcp}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "session.update", "session": {"client_secret": {}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "session.update", "session": {"audio": {"output": {"voice": {"id": "voice_1"}}}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "session.update", "session": {"audio": {"input": {"unknown": 1}}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "input_audio_buffer.append", "audio": "AAAA", "extra": 1}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "conversation.item.create", "item": {"type": "message", "role": "user",
+            "content": [{"type": "input_image", "image_url": "https://example.com/a.png"}]}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "conversation.item.create", "item": {"type": "mcp_approval_response",
+            "approval_request_id": "a", "approve": true}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "response.create", "response": {"prompt": {"id": "pmpt_1"}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "response.create", "response": {"tools": mcp}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"type": "response.create", "response": {"max_output_tokens": CAP + 1}}),
+            "max_output_tokens_above_limit",
+        ),
+        (
+            json!({"type": "response.create", "response": {"max_output_tokens": "inf"}}),
+            "max_output_tokens_above_limit",
+        ),
     ];
     for (frame, code) in &refused {
-        assert_eq!(refusal::<RealtimeEndpoint>(frame).as_deref(), Some(*code), "{frame}");
+        assert_eq!(
+            refusal::<RealtimeEndpoint>(frame).as_deref(),
+            Some(*code),
+            "{frame}"
+        );
     }
 }
 
@@ -1113,20 +1429,57 @@ fn gemini_live_messages_go_upstream_only_inside_the_allowlist() {
     let refused = [
         (json!({}), "unknown_event_type"),
         (json!({"unknownMessage": {}}), "unknown_event_type"),
-        (json!({"setup": {}, "clientContent": {}}), "unknown_event_type"),
-        (json!({"setup": {"cachedContent": "cachedContents/abc"}}), "unknown_parameter"),
-        (json!({"setup": {"sessionResumption": {"handle": "h"}}}), "unknown_parameter"),
-        (json!({"setup": {"generationConfig": {"candidateCount": 2}}}), "unknown_parameter"),
-        (json!({"setup": {"tools": [{"retrieval": {"vertexRagStore": {}}}]}}), "unknown_parameter"),
-        (json!({"setup": {"systemInstruction": {"parts": [file.clone()]}}}), "unknown_parameter"),
-        (json!({"clientContent": {"turns": [{"role": "user", "parts": [file]}]}}), "unknown_parameter"),
-        (json!({"realtimeInput": {"mediaChunks": [{"mimeType": "audio/pcm", "data": "AAAA"}]}}), "unknown_parameter"),
-        (json!({"realtimeInput": {"audio": {"fileUri": "gs://bucket/object"}}}), "unknown_parameter"),
-        (json!({"toolResponse": {"functionResponses": [{"name": "f", "extra": 1}]}}), "unknown_parameter"),
-        (json!({"setup": {"generationConfig": {"maxOutputTokens": CAP + 1}}}), "max_output_tokens_above_limit"),
+        (
+            json!({"setup": {}, "clientContent": {}}),
+            "unknown_event_type",
+        ),
+        (
+            json!({"setup": {"cachedContent": "cachedContents/abc"}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"setup": {"sessionResumption": {"handle": "h"}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"setup": {"generationConfig": {"candidateCount": 2}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"setup": {"tools": [{"retrieval": {"vertexRagStore": {}}}]}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"setup": {"systemInstruction": {"parts": [file.clone()]}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"clientContent": {"turns": [{"role": "user", "parts": [file]}]}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"realtimeInput": {"mediaChunks": [{"mimeType": "audio/pcm", "data": "AAAA"}]}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"realtimeInput": {"audio": {"fileUri": "gs://bucket/object"}}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"toolResponse": {"functionResponses": [{"name": "f", "extra": 1}]}}),
+            "unknown_parameter",
+        ),
+        (
+            json!({"setup": {"generationConfig": {"maxOutputTokens": CAP + 1}}}),
+            "max_output_tokens_above_limit",
+        ),
     ];
     for (frame, code) in &refused {
-        assert_eq!(refusal::<GeminiLiveEndpoint>(frame).as_deref(), Some(*code), "{frame}");
+        assert_eq!(
+            refusal::<GeminiLiveEndpoint>(frame).as_deref(),
+            Some(*code),
+            "{frame}"
+        );
     }
 }
 
@@ -1138,7 +1491,7 @@ async fn realtime_unknown_client_event_or_session_key_is_refused_unsent() {
         let w = open("rt_frame_allowlist").await;
         let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
         w.until(run.request, "armed", |r| r.len() == 1).await;
-        let before = w.stub().frames().len();
+        let before = frames_once_open(&w, &mut run).await;
         let mut greedy_audio = super::audio(1);
         greedy_audio["extra"] = json!(1);
         let refused = [
@@ -1153,8 +1506,14 @@ async fn realtime_unknown_client_event_or_session_key_is_refused_unsent() {
             assert_eq!(error["type"], "error", "{frame}");
             assert_eq!(error["error"]["type"], "invalid_request_error", "{frame}");
         }
-        assert_eq!(w.stub().frames().len(), before, "nothing reached the upstream");
-        run.client.send(json!({"type": "input_audio_buffer.commit"})).await;
+        assert_eq!(
+            w.stub().frames().len(),
+            before,
+            "nothing reached the upstream"
+        );
+        run.client
+            .send(json!({"type": "input_audio_buffer.commit"}))
+            .await;
         assert_eq!(
             forwarded_after(&w, before).await["type"],
             "input_audio_buffer.commit",
@@ -1164,7 +1523,11 @@ async fn realtime_unknown_client_event_or_session_key_is_refused_unsent() {
         run.finished().await.unwrap();
         let rows = w.ops(run.request).await;
         assert!(rows[0].settled_as("proven_zero"), "{rows:?}");
-        assert_eq!(rows[0].amount, Some(Decimal::ZERO), "the refused audio billed nothing");
+        assert_eq!(
+            rows[0].amount,
+            Some(Decimal::ZERO),
+            "the refused audio billed nothing"
+        );
         w.close().await;
     })
     .await;
@@ -1190,9 +1553,18 @@ async fn gemini_live_unknown_frame_or_setup_key_is_refused_unsent() {
             let error = run.client.next().await;
             assert!(error["error"]["code"].is_string(), "{frame}: {error}");
         }
-        assert_eq!(w.stub().frames().len(), before, "nothing reached the upstream");
-        run.client.send(json!({"realtimeInput": {"text": "hi"}})).await;
-        assert_eq!(forwarded_after(&w, before).await["realtimeInput"]["text"], "hi");
+        assert_eq!(
+            w.stub().frames().len(),
+            before,
+            "nothing reached the upstream"
+        );
+        run.client
+            .send(json!({"realtimeInput": {"text": "hi"}}))
+            .await;
+        assert_eq!(
+            forwarded_after(&w, before).await["realtimeInput"]["text"],
+            "hi"
+        );
         run.client.disconnect();
         run.finished().await.unwrap();
         w.close().await;
@@ -1311,6 +1683,106 @@ async fn connect_failure_settles_the_armed_window_as_not_invoked() {
         .await
         .unwrap();
         assert_eq!(all, 1, "the armed window settled as not invoked");
+        w.close().await;
+    })
+    .await;
+}
+
+/// A failure of the upstream after the gateway sent its request.
+fn sent_failure(status: Option<u16>, class: UpstreamErrorClass) -> UpstreamError {
+    UpstreamError {
+        class,
+        status,
+        provider_code: None,
+        retry_after: None,
+        sent: true,
+    }
+}
+
+/// User ruling 254: a connect the upstream failed with a 5xx after it was sent settles window 0
+/// partial on what was measured of it (nothing yet), never uncertain; a connect that never left
+/// stays not invoked (`connect_failure_settles_the_armed_window_as_not_invoked`).
+#[tokio::test]
+async fn a_connect_the_upstream_failed_after_the_send_settles_window_0_partial() {
+    bounded(async {
+        let w = open("rt_connect_unanswered").await;
+        *w.stub()
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(sent_failure(Some(503), UpstreamErrorClass::Overloaded));
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        assert_eq!(run.client.next().await["type"], "error");
+        assert!(run.finished().await.is_err());
+        let rows = w.ops(run.request).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].settled_as("partial_evidence"), "{rows:?}");
+        let evidence = rows[0].evidence.clone().unwrap();
+        assert_eq!(
+            evidence["partial"]["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert_eq!(evidence["partial"]["forwarded_output"], 0);
+        assert_eq!(evidence["session"]["ending"], "connect_failed");
+        assert_eq!(
+            rows[0].amount,
+            Some(Decimal::ZERO),
+            "nothing was measured yet"
+        );
+        assert_eq!(w.rig.stack.in_state("uncertain").await, 0);
+        w.close().await;
+    })
+    .await;
+}
+
+/// User ruling 254: an upstream that ends the session with nothing observed in the open window
+/// failed before answering it, so the window settles partial on the input audio the gateway
+/// forwarded and is never left uncertain; with a turn in flight the window stays the cut turn it
+/// was, partial as a client cancel (§8.18.5.4).
+#[tokio::test]
+async fn an_upstream_that_ends_a_window_before_any_answer_settles_it_on_the_forwarded_audio() {
+    bounded(async {
+        let w = open("rt_upstream_unanswered").await;
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        let before = frames_once_open(&w, &mut run).await;
+        run.client.send(super::audio(1)).await;
+        assert_eq!(
+            forwarded_after(&w, before).await["type"],
+            "input_audio_buffer.append"
+        );
+        w.stub().hang_up();
+        assert_eq!(run.finished().await.unwrap().end, SessionEnd::UpstreamEnded);
+        let rows = w.ops(run.request).await;
+        assert!(rows[0].settled_as("partial_evidence"), "{rows:?}");
+        let evidence = rows[0].evidence.clone().unwrap();
+        assert_eq!(
+            evidence["partial"]["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert_eq!(
+            evidence["session"]["finding"],
+            "upstream_ended_before_answer"
+        );
+        assert!(
+            rows[0].amount.is_some_and(|amount| amount > Decimal::ZERO),
+            "the forwarded second of audio is billed: {rows:?}"
+        );
+        assert_eq!(w.rig.stack.in_state("uncertain").await, 0);
+
+        let mut run = w.start::<RealtimeEndpoint>(cfg(), &[]);
+        w.until(run.request, "window 0 armed", |r| r.len() == 1)
+            .await;
+        w.stub().push_json(response_created());
+        assert_eq!(run.client.next().await["type"], "response.created");
+        w.stub().hang_up();
+        assert_eq!(run.finished().await.unwrap().end, SessionEnd::UpstreamEnded);
+        let rows = w.ops(run.request).await;
+        assert!(rows[0].settled_as("partial_evidence"), "{rows:?}");
+        let evidence = rows[0].evidence.clone().unwrap();
+        assert_eq!(evidence["partial"]["reason"], "client_cancelled");
+        assert_eq!(evidence["session"]["finding"], "turn_in_flight");
         w.close().await;
     })
     .await;

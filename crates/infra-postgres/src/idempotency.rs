@@ -1,9 +1,12 @@
 //! Idempotency record reads and the fenced expiry cleanup (design §8.11; plan D28, R3). Records
-//! are written only by the issuing [`crate::keys::PgKeyRepo`] transactions.
+//! are written only inside the business transaction they guard ([`claim`], [`claim_create`]) or,
+//! for work that is not one transaction, claimed and completed together after it
+//! ([`IdempotencyRepo::record`]): no committed record is ever unfinished, except the pending
+//! record of an upstream OAuth client registration ([`PendingRecords`], ruling 150).
 
+use futures_util::future::BoxFuture;
 use litellm_ports::idempotency::{
-    IdemError, IdemOutcome, IdemState, IdempotencyKey, IdempotencyLedger, IdempotencyRepo,
-    RETENTION,
+    IdemError, IdemOutcome, IdemState, IdempotencyKey, IdempotencyRepo, PendingRecords, RETENTION,
 };
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::keys::KeyError;
@@ -53,6 +56,23 @@ impl IdempotencyRepo for PgIdempotencyRepo {
         })
     }
 
+    async fn record(
+        &self,
+        k: &IdempotencyKey,
+        status: u16,
+        body: &serde_json::Value,
+    ) -> Result<IdemOutcome, KeyError> {
+        let mut tx = self.pool.begin().await.map_err(persistence)?;
+        let outcome = claim(&mut tx, k).await.map_err(persistence)?;
+        if outcome == IdemOutcome::Fresh {
+            finish(&mut tx, k, None, status, Some(body))
+                .await
+                .map_err(persistence)?;
+            tx.commit().await.map_err(persistence)?;
+        }
+        Ok(outcome)
+    }
+
     async fn delete_expired(&self, lease: &LeaderLease) -> Result<u64, KeyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
         fence(&mut tx, lease).await.map_err(KeyError::Fenced)?;
@@ -64,6 +84,49 @@ impl IdempotencyRepo for PgIdempotencyRepo {
                 .rows_affected();
         tx.commit().await.map_err(persistence)?;
         Ok(deleted)
+    }
+}
+
+impl PendingRecords for PgIdempotencyRepo {
+    fn hold<'a>(&'a self, k: &'a IdempotencyKey) -> BoxFuture<'a, Result<IdemOutcome, KeyError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(persistence)?;
+            let outcome = claim(&mut tx, k).await.map_err(persistence)?;
+            if outcome == IdemOutcome::Fresh {
+                tx.commit().await.map_err(persistence)?;
+            }
+            Ok(outcome)
+        })
+    }
+
+    fn settle<'a>(
+        &'a self,
+        k: &'a IdempotencyKey,
+        resource_id: &'a str,
+        body: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<(), KeyError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(persistence)?;
+            finish(&mut tx, k, Some(resource_id), 201, Some(body))
+                .await
+                .map_err(persistence)?;
+            tx.commit().await.map_err(persistence)
+        })
+    }
+
+    fn release<'a>(&'a self, k: &'a IdempotencyKey) -> BoxFuture<'a, Result<(), KeyError>> {
+        Box::pin(async move {
+            sqlx::query!(
+                "DELETE FROM idempotency_keys
+                  WHERE principal_id = $1 AND key = $2 AND completed = false",
+                k.principal_id,
+                k.key
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(persistence)?;
+            Ok(())
+        })
     }
 }
 
@@ -161,34 +224,51 @@ pub async fn finish(
     }
 }
 
-impl IdempotencyLedger for PgIdempotencyRepo {
-    async fn begin(&self, k: &IdempotencyKey) -> Result<IdemOutcome, IdemError> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
-        let outcome = claim(&mut tx, k).await?;
-        tx.commit().await.map_err(failed)?;
-        Ok(outcome)
-    }
+/// What the slot of a create found inside the create's transaction (design §8.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateSlot {
+    /// No key, or the slot is now this transaction's: write, then [`finish_create`].
+    Fresh,
+    /// The same request already created the resource of this id.
+    Replay(String),
+    /// The key was used with a different request.
+    Mismatch,
+}
 
-    async fn complete(
-        &self,
-        k: &IdempotencyKey,
-        status: u16,
-        body: &serde_json::Value,
-    ) -> Result<(), IdemError> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
-        finish(&mut tx, k, None, status, Some(body)).await?;
-        tx.commit().await.map_err(failed)
+/// Takes the slot of a create guarded by `idem` as the first write of the caller's transaction;
+/// a create sent without a key is always `Fresh`. A concurrent same-key create waits here until
+/// the holder commits (then replays) or rolls back (then runs).
+pub async fn claim_create(
+    conn: &mut PgConnection,
+    idem: Option<&IdempotencyKey>,
+) -> Result<CreateSlot, IdemError> {
+    let Some(k) = idem else {
+        return Ok(CreateSlot::Fresh);
+    };
+    match claim(conn, k).await? {
+        IdemOutcome::Fresh => Ok(CreateSlot::Fresh),
+        IdemOutcome::Mismatch => Ok(CreateSlot::Mismatch),
+        IdemOutcome::Replay {
+            resource_id: Some(id),
+            ..
+        } => Ok(CreateSlot::Replay(id)),
+        IdemOutcome::Replay {
+            resource_id: None, ..
+        } => Err(failed(
+            "the idempotency record of a create names no resource",
+        )),
     }
+}
 
-    async fn abandon(&self, k: &IdempotencyKey) -> Result<(), IdemError> {
-        sqlx::query!(
-            "DELETE FROM idempotency_keys WHERE principal_id = $1 AND key = $2 AND completed = false",
-            k.principal_id,
-            k.key
-        )
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-        .map_err(failed)
+/// Completes the slot [`claim_create`] took, in the same transaction, with the id of what the
+/// create made. No body is stored: a replay reads the resource again (design §8.11).
+pub async fn finish_create(
+    conn: &mut PgConnection,
+    idem: Option<&IdempotencyKey>,
+    resource_id: &str,
+) -> Result<(), IdemError> {
+    match idem {
+        None => Ok(()),
+        Some(k) => finish(conn, k, Some(resource_id), 201, None).await,
     }
 }

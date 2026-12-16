@@ -1,4 +1,6 @@
-# Eden AI chat (plan P5 follow-up to Task 32). Evidence: litellm/llms/edenai/common_utils.py and chat/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.edenai.run/v3, Bearer auth and include_usage injected into every stream. The reference reads a per-request cost from the response body or the x-edenai-cost header: that cost is NOT lifted here, usage is priced from the catalog like any other provider. Embeddings, responses and messages are not declared, images, transcription, speech and video are declared below.
+# Eden AI chat (plan P5 follow-up to Task 32). Evidence: litellm/llms/edenai/common_utils.py and chat/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.edenai.run/v3, Bearer auth and include_usage injected into every stream. The reference reads a per-request cost from the response body or the x-edenai-cost header: that cost is NOT lifted here, usage is priced from the catalog like any other provider. Embeddings, images, transcription, speech and video are declared below.
+# Responses, messages and the model list [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10389-10390 picks EdenAIResponsesAPIConfig, edenai/responses/transformation.py posts the OpenAI Responses body to {base}/responses with the Bearer key; utils.py:10156-10157 picks EdenAIAnthropicMessagesConfig, edenai/messages/transformation.py:35 forwards the Anthropic body untranslated through openai_like/messages/transformation.py (Bearer key and anthropic-version 2023-06-01, lines 54-57; the base keeps its /v3 and gets /v1/messages, lines 105-120); utils.py:10511-10512 registers EdenAIChatConfig as the model info, edenai/chat/transformation.py:138-145 lists GET {base}/models and reads data[].id. The cost Eden reports on usage.cost or beside a Messages answer is never used to settle (ruling 23): responses and messages are priced from the catalog by their token counts like chat, and a model without a price is refused at admission. Streamed usage of messages is estimated.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://www.edenai.co/docs/api-reference/chat/chat-completions.md, https://www.edenai.co/docs/v3/llms/chat-completions.md, https://www.edenai.co/docs/llms-full.txt. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the reference says "The maximum number of tokens to generate in the chat completion"; only for Claude does it say thinking "Counts toward your `max_tokens` limit", not for every model, and no stop statement covers the gateway's models. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "edenai"
 display_name = "Eden AI"
@@ -11,6 +13,10 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+messages = "/v1/messages"
+models = "/models"
+embeddings = "/embeddings"
 image_generations = "/images/generations"
 audio_transcriptions = "/audio/transcriptions"
 audio_speech = "/audio/speech"
@@ -21,9 +27,26 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
+[auth.messages]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
 [protocols.chat]
 stream = true
 stream_usage = "stream_options"
+
+[protocols.responses]
+stream = true
+
+[protocols.messages]
+stream = true
+stream_usage = "none"
+
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/edenai/embedding/transformation.py): POST {base}/embeddings with the Bearer key, OpenAI shaped. dimensions, encoding_format and user are passed, any other field is refused before sending. The cost Eden reports in the body or the x-edenai-cost header is never used to settle (ruling 23). The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+dimensions = true
+encoding_formats = ["float", "base64"]
 
 [params.chat]
 output_cap = "max_tokens"
@@ -31,6 +54,22 @@ supported = [
   "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "response_format", "seed", "user", "presence_penalty", "frequency_penalty", "logit_bias", "logprobs", "top_logprobs", "reasoning_effort",
 ]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
+
+[params.messages]
+supported = [
+  "stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice", "metadata",
+]
+
+[params.embeddings]
+supported = ["dimensions", "encoding_format", "user"]
 
 [usage]
 source = "upstream"
@@ -69,3 +108,6 @@ status_map = { completed = "completed", failed = "failed" }
 
 [capabilities]
 tools = true
+
+[model_listing]
+kind = "openai_models"

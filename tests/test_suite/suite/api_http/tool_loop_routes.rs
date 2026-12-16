@@ -4,10 +4,13 @@
 //! 1 answers); the MCP side is the scripted upstream of `app::mcp::round`. Each case asserts what
 //! the client sees, that the tool ran, and that both rounds settled under the request's id.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
+use litellm_api_http::capability_switch::{EndpointFamily, gate};
 use litellm_domain::ids::RequestId;
 use serde_json::{Value, json};
 
@@ -239,6 +242,63 @@ async fn streamed_responses_emit_the_tool_events_then_the_output_and_completion(
         let (_, completed) = events.last().unwrap();
         assert_eq!(completed["response"]["status"], "completed");
         assert_tool_ran_and_settled(&site, &mcp, request_id_of(&headers)).await;
+        site.close().await;
+    })
+    .await;
+}
+
+/// With the MCP family switched off (`[endpoints] disabled`, ruling 246), a chat or Responses
+/// request that names MCP tools of this gateway is refused with 503 `capability_disabled`: no
+/// tool runs and no model is called. A chat request without them is still served.
+#[tokio::test]
+async fn mcp_switched_off_refuses_the_tool_loop_and_serves_plain_chat() {
+    bounded(async {
+        let (site, app, mcp) = site_and_app("http_loop_mcp_off").await;
+        let app = app.layer(axum::middleware::from_fn_with_state(
+            Arc::new(BTreeSet::from([EndpointFamily::Mcp])),
+            gate,
+        ));
+        let chat = json!({
+            "model": MODEL,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": bridge_tools(),
+        });
+        let responses = json!({ "model": MODEL, "input": "hi", "tools": bridge_tools() });
+        for (path, body) in [
+            ("/v1/chat/completions", &chat),
+            ("/v1/responses", &responses),
+        ] {
+            let (status, _, bytes) = send(&app, post_json(path, Some(site.key()), body)).await;
+            assert_eq!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{path}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            assert_eq!(
+                json_of(&bytes)["error"]["code"],
+                "capability_disabled",
+                "{path}"
+            );
+        }
+        assert!(mcp.calls.lock().unwrap().is_empty(), "a tool ran");
+        assert_eq!(
+            site.rig.stub.calls.load(Ordering::SeqCst),
+            0,
+            "a model was called"
+        );
+        let plain = json!({ "model": MODEL, "messages": [{ "role": "user", "content": "hi" }] });
+        let (status, _, bytes) = send(
+            &app,
+            post_json("/v1/chat/completions", Some(site.key()), &plain),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
         site.close().await;
     })
     .await;

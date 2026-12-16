@@ -6,6 +6,8 @@ pub mod bench_outbox;
 pub mod bench_sequencer;
 pub mod bench_upstream;
 pub mod catalog_sync;
+pub mod cause_scan;
+pub mod config_keys;
 pub mod console;
 pub mod coverage_gate;
 pub mod db;
@@ -19,11 +21,14 @@ pub mod license_keys;
 pub mod openapi_client;
 pub mod p8_guards;
 pub mod parity;
+pub mod refusal_codes;
 pub mod release;
+pub mod release_artifacts;
 pub mod release_check;
 pub mod replay;
 pub mod replay_gate;
 pub mod repo;
+pub mod schema_lint;
 pub mod span_quantiles;
 pub mod strict_scan;
 pub mod ttfb_probe;
@@ -62,9 +67,17 @@ pub enum XtaskError {
         /// Captured standard error.
         stderr: String,
     },
-    /// A required environment variable is unset.
-    #[error("required environment variable `{0}` is not set")]
-    MissingEnv(&'static str),
+    /// A setting the command needs is absent from the test settings file.
+    #[error("required setting `{0}` is not set in {path}", path = db::TEST_SETTINGS_PATH)]
+    MissingSetting(&'static str),
+    /// The test settings file could not be read or parsed: an error, never read as unset.
+    #[error("test settings {}: {message}", path.display())]
+    TestSettings {
+        /// The settings file.
+        path: std::path::PathBuf,
+        /// What is wrong, naming the line but never its text.
+        message: String,
+    },
     /// A URL failed to parse.
     #[error("invalid url: {0}")]
     Url(#[from] url::ParseError),

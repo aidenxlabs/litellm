@@ -115,10 +115,13 @@ fn chunks<E: ExportFlows>(service: Arc<E>, id: Ulid) -> Body {
         match service.chunk(id, seq).await {
             Ok(Some(chunk)) => Some((Ok(Bytes::from(chunk)), Some((service, seq + 1)))),
             Ok(None) => None,
-            Err(_) => Some((
-                Err(io::Error::other("an export chunk could not be read")),
-                None,
-            )),
+            Err(error) => {
+                tracing::warn!(event = "export_chunk_unreadable", %id, seq, %error);
+                Some((
+                    Err(io::Error::other("an export chunk could not be read")),
+                    None,
+                ))
+            }
         }
     });
     Body::from_stream(stream)

@@ -17573,6 +17573,7 @@
         "supports_native_streaming": true,
         "supports_parallel_function_calling": true,
         "supports_prompt_caching": true,
+        "supports_reasoning": true,
         "supports_response_schema": true,
         "supports_system_messages": true,
         "supports_tool_choice": true
@@ -24410,6 +24411,7 @@
         "supports_native_streaming": true,
         "supports_parallel_function_calling": true,
         "supports_prompt_caching": true,
+        "supports_reasoning": true,
         "supports_response_schema": true,
         "supports_system_messages": true,
         "supports_tool_choice": true
@@ -24426,6 +24428,7 @@
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
         "supports_prompt_caching": true,
+        "supports_reasoning": true,
         "supports_tool_choice": true
     },
     "deepseek/deepseek-r1": {
@@ -24480,6 +24483,7 @@
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
         "supports_prompt_caching": true,
+        "supports_reasoning": true,
         "supports_tool_choice": true
     },
     "deepseek/deepseek-v3.2": {

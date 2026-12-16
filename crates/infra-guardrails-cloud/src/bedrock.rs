@@ -369,7 +369,9 @@ impl BedrockDriver {
                 SystemTime::from(cx.now),
             )
             .await
-            .map_err(|_| DriverFailure::Error)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("bedrock_guardrail", &e, DriverFailure::Error)
+            })?;
         let response = cx
             .egress
             .send(request)

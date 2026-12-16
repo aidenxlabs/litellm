@@ -20,12 +20,12 @@ use crate::inference::count_tokens::{counted_in_rate, counted_under, plan as cou
 use crate::inference::rerank::settled_usage;
 use crate::inference::{
     AttachedCall, AttachedCarry, AttachedDraft, AttachedItem, AttachedPlan, AttachedReject,
-    AttachedRun, AttachedRuntime, Phase, PipelineServices, PricedAs,
+    AttachedRun, AttachedRuntime, Phase, PipelineServices, PricedAs, failed,
 };
 use crate::plugins::SettlementLog;
-use crate::resources::vector_store_api::VectorStoreResources;
+use crate::resources::vector_store_api::{SearchPricing, VectorStoreResources};
 use crate::router::group_deployments;
-use crate::subcall::{SubCallError, SubCallRunner, UnbookedRerank};
+use crate::subcall::{SubCallRunner, UnbookedRerank};
 use futures_util::future::BoxFuture;
 use litellm_domain::admission::models::Resolution;
 use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy};
@@ -579,14 +579,7 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             std::future::ready(Ok(())),
         )
         .await?;
-        let usage = Usage {
-            input_uncached: u64::try_from(bytes).unwrap_or(u64::MAX),
-            service: BTreeMap::from([(
-                ServiceUnit::RerankSearchUnits,
-                Quantity::from_u64(documents.div_ceil(RERANK_DOCUMENTS_PER_UNIT)),
-            )]),
-            ..Usage::estimated()
-        };
+        let usage = rerank_usage(bytes, documents);
         let unpriced = |reason: &'static str| {
             AppError::Admission(AdmissionFailure::Unboundable(Unboundable {
                 unit: "rerank",
@@ -646,13 +639,21 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             .search_pricing(call.principal, &parsed.store, &search)
             .await
             .map_err(refuse(false))?;
-        let found = stores
+        let found = match stores
             .search_unmetered(call.principal, &parsed.store, search)
             .await
-            .map_err(|error| {
-                let sent = !matches!(&error, AppError::Upstream(failure) if !failure.sent);
-                refuse(sent)(error)
-            })?;
+        {
+            Ok(found) => found,
+            Err(error) => {
+                let proven_zero = svc.proven_zero(&pricing.deployment, None);
+                return Err(Box::new(failed_search(
+                    resource,
+                    pricing,
+                    &proven_zero,
+                    error,
+                )));
+            }
+        };
         let chunks = chunk_texts(&found);
         let (rewrite, carry) = match &parsed.rerank {
             Some(ask) if !chunks.is_empty() => {
@@ -665,25 +666,10 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             }
             _ => (self.with_context_logged(parsed.chat, &chunks), None),
         };
-        let deployment = pricing.deployment;
         Ok(AttachedRun {
-            end: CallEnd::CompletedEstimated,
-            priced_as: Some(PricedAs {
-                provider: deployment.provider.clone(),
-                model: upstream_model_of(&deployment, None).into_owned(),
-                unit_prices: BTreeMap::new(),
-            }),
-            detail: UsageDetail::Service {
-                family: EndpointFamily::VectorStoreSearch,
-                target: TargetRef::VectorStore(pricing.store),
-                deployment: Some(deployment.id),
-                provider: deployment.provider,
-                usage: pricing.usage,
-            },
             rewrite: Some(rewrite),
-            reject: None,
-            response_headers: Vec::new(),
             carry,
+            ..search_run(CallEnd::CompletedEstimated, pricing)
         })
     }
 
@@ -752,14 +738,37 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             .await;
         let reply = match outcome {
             Ok(reply) => reply,
-            Err(error) => {
-                tracing::warn!(event = "rag_rerank_degraded", %error);
-                let end = match &error {
-                    SubCallError::Upstream(failure) if !failure.sent => CallEnd::NotInvoked,
-                    SubCallError::Internal(_) => CallEnd::NotInvoked,
-                    _ => CallEnd::NoEvidence,
+            Err(failure) => {
+                tracing::warn!(event = "rag_rerank_degraded", error = %failure.error);
+                let end = failure.end;
+                // A rerank whose upstream failed before any answer settles on the estimate of
+                // what was sent, priced as the deployment it went to (user ruling 254).
+                let Some(served) = failure
+                    .served
+                    .filter(|_| matches!(end, CallEnd::Partial { .. }))
+                else {
+                    return degraded(end, pending.chat, pending.chunks);
                 };
-                return degraded(end, pending.chat, pending.chunks);
+                let bytes = documents
+                    .iter()
+                    .map(String::len)
+                    .fold(pending.query.len(), usize::saturating_add);
+                let usage = rerank_usage(bytes, u64::try_from(documents.len()).unwrap_or(u64::MAX));
+                return AttachedRun {
+                    priced_as: Some(PricedAs {
+                        provider: served.provider.clone(),
+                        model: served.model,
+                        unit_prices: BTreeMap::new(),
+                    }),
+                    detail: UsageDetail::Service {
+                        family: EndpointFamily::Rerank,
+                        target: TargetRef::ModelGroup(group),
+                        deployment: Some(served.deployment),
+                        provider: served.provider,
+                        usage,
+                    },
+                    ..degraded(end, pending.chat, pending.chunks)
+                };
             }
         };
         let order = reply
@@ -801,6 +810,88 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             response_headers: Vec::new(),
             carry: None,
         }
+    }
+}
+
+/// The usage of a rerank of `documents` documents over `bytes` bytes of query and document text:
+/// the bytes as its input tokens (a token is never shorter than a byte) and one search unit per
+/// started hundred documents. What a rerank is admitted on, at its caps, and what one whose
+/// upstream failed before any answer settles on, at what it sent (user ruling 254).
+fn rerank_usage(bytes: usize, documents: u64) -> Usage {
+    Usage {
+        input_uncached: u64::try_from(bytes).unwrap_or(u64::MAX),
+        service: BTreeMap::from([(
+            ServiceUnit::RerankSearchUnits,
+            Quantity::from_u64(documents.div_ceil(RERANK_DOCUMENTS_PER_UNIT)),
+        )]),
+        ..Usage::estimated()
+    }
+}
+
+/// The run of the search `pricing` priced, ended as `end`: billed on the search as it was
+/// admitted (its queries and query bytes), priced as the deployment serving the store.
+pub(super) fn search_run(end: CallEnd, pricing: SearchPricing) -> AttachedRun {
+    let deployment = pricing.deployment;
+    AttachedRun {
+        end,
+        priced_as: Some(PricedAs {
+            provider: deployment.provider.clone(),
+            model: upstream_model_of(&deployment, None).into_owned(),
+            unit_prices: BTreeMap::new(),
+        }),
+        detail: UsageDetail::Service {
+            family: EndpointFamily::VectorStoreSearch,
+            target: TargetRef::VectorStore(pricing.store),
+            deployment: Some(deployment.id),
+            provider: deployment.provider,
+            usage: pricing.usage,
+        },
+        rewrite: None,
+        reject: None,
+        response_headers: Vec::new(),
+        carry: None,
+    }
+}
+
+/// The run of a search that failed and ends the request with `error` (user ruling 254): a
+/// failure of the store's upstream ends as [`failed`] judges it against `proven_zero`, so one
+/// before any answer settles on the search as admitted ([`search_run`]) instead of going
+/// uncertain. A failure that proves nothing (an answer the gateway could not read, or no upstream
+/// failure at all) goes uncertain on the search's own detail at no measured usage, as the search
+/// endpoint settles it, since an operation row carries no usage to price; a proven zero is
+/// settled as [`refused_run`] settles it.
+pub(super) fn failed_search(
+    resource: ResourceRef,
+    pricing: SearchPricing,
+    proven_zero: &BTreeSet<u16>,
+    error: AppError,
+) -> AttachedRun {
+    let end = match &error {
+        AppError::Upstream(failure) => failed(failure, proven_zero),
+        _ => CallEnd::NoEvidence,
+    };
+    match end {
+        CallEnd::Partial { .. } => AttachedRun {
+            reject: Some(AttachedReject::Failed(error.into())),
+            ..search_run(end, pricing)
+        },
+        CallEnd::ErrorBeforeCommit {
+            no_charge_declared: false,
+        }
+        | CallEnd::NoEvidence => AttachedRun {
+            reject: Some(AttachedReject::Failed(error.into())),
+            ..search_run(
+                end,
+                SearchPricing {
+                    usage: Usage::estimated(),
+                    ..pricing
+                },
+            )
+        },
+        end => AttachedRun {
+            end,
+            ..refused_run(resource, end != CallEnd::NotInvoked)(error)
+        },
     }
 }
 

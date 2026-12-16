@@ -1,5 +1,6 @@
 # Empower (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/empower (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL follows the reference; reachability is a live case.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://empower.dev/ (redirects to a parked /lander page), https://docs.empower.dev/ (unreachable). Conclusion: 无公开证据 (2026-12-11): unreachable. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "empower"
 display_name = "Empower"

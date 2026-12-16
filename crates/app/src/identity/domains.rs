@@ -18,9 +18,10 @@ use litellm_domain::identity::login::{
 };
 use litellm_domain::ids::{EmailDomainClaimId, EventId, OrgId, UserId, UserIdentityId};
 use litellm_ports::clock::IdGen;
+use litellm_ports::idempotency::Guarded;
 pub use litellm_ports::identity::{ClaimRow, MergeReport, UserIdentityRow};
 use litellm_ports::identity::{
-    DnsTxtResolver, DomainError, DomainRepo, IdentityRepoError, MergeError, MergeParty,
+    DnsTxtResolver, DomainClaimError, DomainRepo, IdentityRepoError, MergeError, MergeParty,
     MergeRequest, NewClaim, PendingClaim, UserIdentityRepo, VerifyActor, scope_of,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
@@ -29,7 +30,9 @@ use litellm_util::secret::SecretValue;
 
 use super::providers::actor_user;
 use super::sessions::random_token;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
+use crate::admin::visible_keyset;
 use crate::jobs::{Job, RunFailure, Schedule};
 use crate::license::LicenseHandle;
 
@@ -39,6 +42,8 @@ const VERIFY_PERIOD: Duration = Duration::from_secs(600);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const VERIFY_BATCH: u32 = 200;
 const VERIFY_CONCURRENCY: usize = 16;
+/// Links read per page when a merge checks that every link of the source user is its own.
+const MERGE_CHECK_PAGE: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DomainsError {
@@ -56,20 +61,26 @@ pub enum DomainsError {
     InvalidDomain,
     #[error(transparent)]
     Merge(MergeError),
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    InvalidIdempotencyKey,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("persistence failed: {0}")]
     Persistence(String),
 }
 
-impl From<DomainError> for DomainsError {
-    fn from(e: DomainError) -> DomainsError {
+impl From<DomainClaimError> for DomainsError {
+    fn from(e: DomainClaimError) -> DomainsError {
         match e {
-            DomainError::AlreadyClaimed => DomainsError::AlreadyClaimed,
-            DomainError::Invalid => DomainsError::InvalidDomain,
-            DomainError::TooManyPending => DomainsError::TooManyPending,
-            DomainError::NotFound => DomainsError::NotFound,
-            DomainError::StatusChanged => DomainsError::Forbidden,
-            DomainError::Fenced(fenced) => DomainsError::Persistence(fenced.to_string()),
-            DomainError::Persistence(reason) => DomainsError::Persistence(reason),
+            DomainClaimError::AlreadyClaimed => DomainsError::AlreadyClaimed,
+            DomainClaimError::Invalid => DomainsError::InvalidDomain,
+            DomainClaimError::TooManyPending => DomainsError::TooManyPending,
+            DomainClaimError::NotFound => DomainsError::NotFound,
+            DomainClaimError::StatusChanged => DomainsError::Forbidden,
+            DomainClaimError::Fenced(fenced) => DomainsError::Persistence(fenced.to_string()),
+            DomainClaimError::Persistence(reason) => DomainsError::Persistence(reason),
         }
     }
 }
@@ -169,12 +180,16 @@ where
         }
     }
 
-    /// Opens a pending claim of `domain` for `org` and returns the TXT record to publish.
+    /// Opens a pending claim of `domain` for `org` and returns the TXT record to publish. With
+    /// `idem_key` a retry of the same request answers the first claim's challenge, read again,
+    /// and writes nothing; once that claim is no longer pending its challenge is gone and the
+    /// retry is `NotFound`. Another request under the key is a mismatch (§8.11).
     pub async fn claim(
         &self,
         actor: &Actor,
         org: OrgId,
         domain: &str,
+        idem_key: Option<&str>,
     ) -> Result<ClaimInfo, DomainsError> {
         permit(
             actor,
@@ -182,6 +197,14 @@ where
             &org_target(org),
         )?;
         let domain = normalize_domain(domain).ok_or(DomainsError::InvalidDomain)?;
+        // The digest covers the written fields, never the challenge token (D28).
+        let idem = create_key(
+            actor,
+            "org-email-domains-create",
+            idem_key,
+            &serde_json::json!({"org_id": org.to_string(), "domain": domain}),
+        )
+        .map_err(|_| DomainsError::InvalidIdempotencyKey)?;
         let token = random_token();
         let id = EmailDomainClaimId::new(self.ids.ulid());
         let new = NewClaim {
@@ -191,8 +214,23 @@ where
             challenge_token: token,
             requested_by: actor_user(actor),
         };
-        self.repo.claim(&self.audit(actor), &new).await?;
-        Ok(challenge_info(id, &new.domain, &new.challenge_token))
+        match self
+            .repo
+            .claim(&self.audit(actor), &new, idem.as_ref())
+            .await?
+        {
+            Guarded::New(_) => Ok(challenge_info(id, &new.domain, &new.challenge_token)),
+            Guarded::Replay(first) => {
+                let row = self.repo.get(first).await?;
+                match (row.status, &row.challenge_token) {
+                    (ClaimStatus::Pending, Some(token)) => {
+                        Ok(challenge_info(first, &row.domain, token))
+                    }
+                    _ => Err(DomainsError::NotFound),
+                }
+            }
+            Guarded::Mismatch => Err(DomainsError::IdempotencyMismatch),
+        }
     }
 
     /// Checks the DNS record of a pending claim now. An unreadable or non-matching record
@@ -228,7 +266,7 @@ where
             .await
         {
             Ok(()) => Ok(VerifyOutcome::Verified),
-            Err(DomainError::NotFound) => Ok(match self.repo.get(id).await?.status {
+            Err(DomainClaimError::NotFound) => Ok(match self.repo.get(id).await?.status {
                 ClaimStatus::Verified => VerifyOutcome::Verified,
                 ClaimStatus::Pending | ClaimStatus::Revoked => VerifyOutcome::Unverified,
             }),
@@ -349,8 +387,8 @@ where
     }
 
     async fn run_once(&self, lease: &LeaderLease) -> Result<(), JobError> {
-        let fail = |e: DomainError| match e {
-            DomainError::Fenced(fenced) => fenced,
+        let fail = |e: DomainClaimError| match e {
+            DomainClaimError::Fenced(fenced) => fenced,
             other => RunFailure::failed(other).into_job_error("domain_claim_verify_failed"),
         };
         let expired = self.repo.expire_pending(lease).await.map_err(fail)?;
@@ -376,8 +414,8 @@ where
                 self.repo.mark_checked(lease, claim.id).await
             };
             match written {
-                Ok(()) | Err(DomainError::NotFound) => {}
-                Err(fenced @ DomainError::Fenced(_)) => return Err(fail(fenced)),
+                Ok(()) | Err(DomainClaimError::NotFound) => {}
+                Err(fenced @ DomainClaimError::Fenced(_)) => return Err(fail(fenced)),
                 Err(error) => {
                     failures += 1;
                     tracing::error!(event = "domain_claim_write_failed", domain = %claim.domain, %error);
@@ -385,7 +423,7 @@ where
             }
         }
         if failures > 0 {
-            return Err(fail(DomainError::Persistence(format!(
+            return Err(fail(DomainClaimError::Persistence(format!(
                 "{failures} claims could not be updated"
             ))));
         }
@@ -433,29 +471,40 @@ where
         Self { repo, ids, license }
     }
 
-    /// The links of `user` and/or of the providers owned by `org`, each judged on its own
-    /// Target; links the actor may not read are left out. Listing everything needs a role that
-    /// reads every link.
+    /// At most `want` links of `user` and/or of the providers owned by `org` with an id above
+    /// `after`, in id order (a keyset page, ruling 144 C1), each judged on its own Target; links
+    /// the actor may not read are left out. Listing everything needs a role that reads every link.
     pub async fn list(
         &self,
         actor: &Actor,
         user: Option<UserId>,
         org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        want: u32,
     ) -> Result<Vec<UserIdentityRow>, DomainsError> {
         let read = Action::Read(AdminResource::UserIdentities);
         if user.is_none() && org.is_none() {
             permit(actor, read, &Target::default())?;
         }
-        let allowed = |row: &UserIdentityRow| {
-            authorize(&actor.subject, &read, &identity_target(row)) == Decision::Allow
-        };
-        Ok(self
-            .repo
-            .list(user, org)
-            .await?
-            .into_iter()
-            .filter(allowed)
-            .collect())
+        let repo = &self.repo;
+        let read = &read;
+        Ok(visible_keyset(
+            after,
+            want,
+            |row: &UserIdentityRow| row.id,
+            move |after, want| repo.list(user, org, after, want),
+            move |rows: Vec<UserIdentityRow>| {
+                std::future::ready(Ok::<_, IdentityRepoError>(
+                    rows.into_iter()
+                        .filter(|row| {
+                            authorize(&actor.subject, read, &identity_target(row))
+                                == Decision::Allow
+                        })
+                        .collect(),
+                ))
+            },
+        )
+        .await?)
     }
 
     /// Removes one link and ends the user's sessions. Removing a user's only login method leaves
@@ -518,8 +567,20 @@ where
             let own = |row: &UserIdentityRow| {
                 row.provider_owner_org.is_some() && row.provider_owner_org == source.home_org
             };
-            if !self.repo.list(Some(from), None).await?.iter().all(own) {
-                return Err(DomainsError::Forbidden);
+            // Every link of the source user, page by page (the list is a keyset page, ruling 144 C1).
+            let mut after = None;
+            loop {
+                let page = self
+                    .repo
+                    .list(Some(from), None, after, MERGE_CHECK_PAGE)
+                    .await?;
+                if !page.iter().all(own) {
+                    return Err(DomainsError::Forbidden);
+                }
+                match page.last() {
+                    Some(last) if page.len() >= MERGE_CHECK_PAGE as usize => after = Some(last.id),
+                    _ => break,
+                }
             }
         }
         let evaluation = self.license.load();
@@ -572,6 +633,7 @@ pub trait EmailDomainFlows: Send + Sync + 'static {
         actor: &Actor,
         org: OrgId,
         domain: &str,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<ClaimInfo, DomainsError>> + Send;
 
     fn verify_now(
@@ -611,8 +673,9 @@ where
         actor: &Actor,
         org: OrgId,
         domain: &str,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<ClaimInfo, DomainsError>> + Send {
-        EmailDomains::claim(self, actor, org, domain)
+        EmailDomains::claim(self, actor, org, domain, idem_key)
     }
 
     fn verify_now(
@@ -655,6 +718,8 @@ pub trait IdentityLinkFlows: Send + Sync + 'static {
         actor: &Actor,
         user: Option<UserId>,
         org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<UserIdentityRow>, DomainsError>> + Send;
 
     fn unlink(
@@ -682,8 +747,10 @@ where
         actor: &Actor,
         user: Option<UserId>,
         org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<UserIdentityRow>, DomainsError>> + Send {
-        IdentityLinks::list(self, actor, user, org)
+        IdentityLinks::list(self, actor, user, org, after, want)
     }
 
     fn unlink(

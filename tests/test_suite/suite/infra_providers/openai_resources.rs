@@ -432,7 +432,6 @@ async fn batches_finalize_reads_output_and_error_files_line_by_line() {
             json!({"usage": {"input_tokens": 5, "output_tokens": 2}}),
         ),
         row(400, chat(9_999, 0, 9_999, 0)),
-        row(200, json!({"id": "no usage here"})),
     ]
     .concat();
     let errors = row(200, chat(1, 0, 1, 0));
@@ -459,7 +458,7 @@ async fn batches_finalize_reads_output_and_error_files_line_by_line() {
     assert_eq!(usage.cache_read, 40);
     assert_eq!(usage.output_text, (30 - 10) + 2 + 1);
     assert_eq!(usage.output_reasoning, 10);
-    assert_eq!(usage.requests, 4);
+    assert_eq!(usage.requests, 3);
     assert_eq!(usage.service_tier, ServiceTier::Batch);
     let paths: Vec<_> = rig
         .server
@@ -471,6 +470,45 @@ async fn batches_finalize_reads_output_and_error_files_line_by_line() {
         paths,
         ["/v1/files/file-out/content", "/v1/files/file-err/content"]
     );
+}
+
+/// Ruling 207 (audit p5p6 G1): an answered (200) row whose body carries no usage is not billed as
+/// zero tokens: finalize fails, so the job stays unsettled, as an unknown result shape does.
+#[tokio::test]
+async fn batches_finalize_fails_closed_on_an_answered_row_without_usage() {
+    for body in [
+        json!({"id": "no usage here"}),
+        json!({"id": "null usage", "usage": null}),
+        json!({"usage": {"completion_tokens": 3}}),
+    ] {
+        let rig = Rig::new().await;
+        let output = [
+            row(200, json!({"usage": {"prompt_tokens": 1}})),
+            row(200, body.clone()),
+        ]
+        .concat();
+        rig.server
+            .queue(Reply::bytes("application/jsonl", output.as_bytes()));
+        let view = rig.target.view();
+        let status: batches::Batch = serde_json::from_value(json!({
+            "id": "batch_1", "status": "completed", "output_file_id": "file-out"
+        }))
+        .unwrap();
+        let error = BatchesProvider::finalize(
+            &rig.adapter,
+            &view,
+            &rig.creds,
+            &ProviderJobRef::new("batch_1"),
+            &status,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.class, UpstreamErrorClass::Server, "{body}");
+        assert!(
+            error.is_batch_usage_unreadable(),
+            "the poller alerts on it (ruling 207a): {body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -755,18 +793,25 @@ async fn vector_store_file_update_sends_only_visible_string_attributes_and_conte
 
 #[tokio::test]
 async fn proven_zero_statuses_declared_per_family() {
-    for (flavor, provider, prefix) in [
-        (Flavor::OpenAi, "openai", "/v1"),
-        (Flavor::Azure, "azure", ""),
+    // User ruling 260: each status is a documented rejection before execution on the vendor's own
+    // pages; no Azure page gives 409 or 422 a meaning, so Azure does not borrow OpenAI's.
+    for (flavor, provider, prefix, documented) in [
+        (
+            Flavor::OpenAi,
+            "openai",
+            "/v1",
+            std::collections::BTreeSet::from([400, 401, 403, 404, 409, 422, 429]),
+        ),
+        (
+            Flavor::Azure,
+            "azure",
+            "",
+            std::collections::BTreeSet::from([400, 401, 403, 404, 429]),
+        ),
     ] {
         let rig = Rig::flavored(flavor, provider, prefix, DeploymentParams::default()).await;
         let zero = Provider::proven_zero_statuses(&rig.adapter, &rig.target.view());
-        for status in [400, 401, 403, 404, 409, 422, 429] {
-            assert!(zero.contains(&status), "{provider} {status}");
-        }
-        for status in [408, 500, 502, 503, 504, 529] {
-            assert!(!zero.contains(&status), "{provider} {status}");
-        }
+        assert_eq!(zero, documented, "{provider}");
     }
 }
 
@@ -871,5 +916,94 @@ async fn openai_and_azure_adapters_leave_credential_formatting_to_their_specs() 
     for flavor in [Flavor::OpenAi, Flavor::Azure] {
         let rig = Rig::flavored(flavor, "openai", "/v1", DeploymentParams::default()).await;
         assert!(Provider::credentials_for(&rig.adapter, &SecretValue::new(SECRET)).is_none());
+    }
+}
+
+/// Plan P5 Task 36: `azure_text` is the Azure adapter under another name (alias table,
+/// `p5_assembly::every_declared_alias_resolves_to_the_adapter_it_stands_for`); a deployment written
+/// as `azure_text` serves containers on the Azure wire: below `/openai/v1` of the resource, the
+/// deployment's `api-version` on every request and the `api-key` header, never a Bearer.
+#[tokio::test]
+async fn azure_text_containers_build_requests_on_the_azure_wire() {
+    use litellm_ports::provider::ContainersProvider;
+    use litellm_protocol::containers;
+
+    let mut params = DeploymentParams::default();
+    params
+        .provider
+        .insert("api_version".to_owned(), "preview".to_owned());
+    let rig = Rig::flavored(Flavor::Azure, "azure_text", "", params).await;
+    rig.server.queue(Reply::json(
+        200,
+        &json!({"id": "cntr_1", "object": "container"}),
+    ));
+    rig.server.queue(Reply::json(
+        200,
+        &json!({"id": "cfile_1", "object": "container.file", "container_id": "cntr_1"}),
+    ));
+    rig.server
+        .queue(Reply::json(200, &json!({"id": "cfile_1", "deleted": true})));
+    let view = rig.target.view();
+    let creds = header("api-key", SECRET);
+    let span = tracing::Span::none();
+    let create: containers::CreateRequest =
+        serde_json::from_value(json!({"name": "box", "memory_limit": "4g"})).unwrap();
+    let container = ContainersProvider::create_on(&rig.adapter, call(create, &view, &creds, &span))
+        .await
+        .unwrap();
+    let upload = Upload {
+        fields: containers::CreateFileRequest::default(),
+        files: vec![upload_part("file", "note.txt", b"hello")],
+    };
+    let file = ContainersProvider::create_file_on(
+        &rig.adapter,
+        &container.reference,
+        call(upload, &view, &creds, &span),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ContainersProvider::delete_file_on(
+            &rig.adapter,
+            &view,
+            &creds,
+            &container.reference,
+            &file.reference
+        )
+        .await
+        .unwrap(),
+        DeleteOutcome::Deleted
+    );
+    let requests = rig.server.requests();
+    let routes: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|sent| (sent.method.as_str(), sent.path.as_str()))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("POST", "/openai/v1/containers"),
+            ("POST", "/openai/v1/containers/cntr_1/files"),
+            ("DELETE", "/openai/v1/containers/cntr_1/files/cfile_1"),
+        ]
+    );
+    assert_eq!(
+        requests[0].json(),
+        json!({"name": "box", "memory_limit": "4g"})
+    );
+    assert!(
+        requests[1]
+            .text()
+            .contains("name=\"file\"; filename=\"note.txt\"")
+    );
+    for sent in &requests {
+        assert_eq!(
+            sent.query.as_deref(),
+            Some("api-version=preview"),
+            "{}",
+            sent.path
+        );
+        assert_eq!(sent.header("api-key"), Some(SECRET), "{}", sent.path);
+        assert_eq!(sent.header("authorization"), None, "{}", sent.path);
     }
 }

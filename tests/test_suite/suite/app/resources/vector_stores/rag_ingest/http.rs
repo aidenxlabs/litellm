@@ -24,7 +24,7 @@ use litellm_api_http::ops::DrainState;
 use litellm_api_http::realtime::RealtimeEdge;
 use litellm_app::SystemClock;
 use litellm_app::inference::models::Models;
-use litellm_app::ops::edge::{EventLogThrottle, SharedStatus};
+use litellm_app::ops::edge::{IpCounter, IpThrottle, SharedStatus};
 use litellm_app::ops::{Readiness, ReadinessConfig};
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::models::PgDiscoveryRepo;
@@ -53,7 +53,7 @@ impl AuthHeaderNames for NoAuthHeaders {
 /// The real router over the world's services with its ingest service attached.
 fn app_of(w: &Ingesting) -> Router {
     let rig = &w.v.w.rig;
-    let gate = Arc::new(EventLogThrottle::new(rig.limiter(), 100));
+    let gate = Arc::new(IpThrottle::new(rig.limiter(), IpCounter::EventLogging, 100));
     let (_writer, readiness) = Readiness::new(
         ReadinessConfig {
             config_deadline: Duration::from_secs(120),

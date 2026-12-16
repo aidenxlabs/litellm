@@ -850,3 +850,64 @@ fn a_request_whose_attempts_all_failed_has_exactly_one_root_span_from_its_end_ev
     assert_eq!(names(&legacy), ["Received Proxy Server Request"]);
     assert_eq!(legacy[0].span_id, root.span_id);
 }
+
+/// A.3.13 `litellm.trace.*` (plan P8 L524): the request's trace naming lands on the request root
+/// the tenant's destinations receive, from the final usage event and from the end event of a
+/// request whose attempts all failed; the attempt and provider-call spans and a request that
+/// named nothing carry none of it.
+#[test]
+fn trace_name_and_metadata_reach_tenant_spans_only() {
+    use litellm_domain::usage::event::{EventControls, EventTrace};
+
+    let named = EventControls {
+        trace: EventTrace {
+            name: Some("checkout".to_owned()),
+            user_id: Some("u-7".to_owned()),
+            version: Some("v2".to_owned()),
+            release: Some("r9".to_owned()),
+            metadata: Some(json!({ "run": "7" }).as_object().cloned().unwrap()),
+        },
+        ..EventControls::default()
+    };
+    let mut usage = timed(1);
+    usage.controls = Some(named.clone());
+    for mapper in MAPPERS {
+        let spans = synth(usage.clone(), false, mapper);
+        let root = span(&spans, "request");
+        assert_eq!(
+            text(root, "litellm.trace.name"),
+            Some("checkout"),
+            "{mapper:?}"
+        );
+        assert_eq!(text(root, "litellm.trace.user_id"), Some("u-7"));
+        assert_eq!(text(root, "litellm.trace.version"), Some("v2"));
+        assert_eq!(text(root, "litellm.trace.release"), Some("r9"));
+        let metadata: Value =
+            serde_json::from_str(text(root, "litellm.trace.metadata").unwrap()).unwrap();
+        assert_eq!(metadata, json!({ "run": "7" }));
+        for other in spans.iter().filter(|other| other.name != "request") {
+            assert!(
+                !keys(other)
+                    .iter()
+                    .any(|key| key.starts_with("litellm.trace.")),
+                "{} carries {:?}",
+                other.name,
+                keys(other)
+            );
+        }
+    }
+
+    let plain = synth(timed(2), false, Mapper::GenAi);
+    assert!(!all_text(&plain).contains("litellm.trace."));
+
+    let first = failed(timed(3), 0);
+    let mut end = request_end_event(&first, 4);
+    if let litellm_domain::integrations::EventBody::Other(value) = &mut end.body {
+        value["controls"] = serde_json::to_value(&named).unwrap();
+    }
+    let roots = synthesize(&end, &options(Mapper::GenAi, false));
+    assert_eq!(text(&roots[0], "litellm.trace.name"), Some("checkout"));
+
+    let stored = serde_json::to_value(&named).unwrap();
+    assert_eq!(EventControls::from_stored(Some(stored)), Some(named));
+}

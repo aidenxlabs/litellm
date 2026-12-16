@@ -369,6 +369,7 @@ fn resource_scope_names_the_owner_and_the_resource() {
 #[case(ScopeKind::McpServer, "mcp_server")]
 #[case(ScopeKind::ShadowEvalJob, "shadow_eval_job")]
 #[case(ScopeKind::EnqueuedTokens, "enqueued_tokens")]
+#[case(ScopeKind::AsyncPendingJobs, "async_pending_jobs")]
 fn scope_kind_display_matches_its_serde_name(#[case] kind: ScopeKind, #[case] name: &str) {
     assert_eq!(kind.to_string(), name);
     assert_eq!(serde_json::to_value(kind).unwrap(), name);
@@ -570,4 +571,40 @@ fn owner_scope_covers_every_operation_and_resource_scope_covers_its_own_and_chil
     let on_tool = owner.with_resource(tool);
     assert!(on_tool.covers(tool, Some(server)));
     assert!(!on_tool.covers(server, None));
+}
+
+#[test]
+fn a_budget_is_no_wider_than_its_parent_unless_both_have_a_hard_limit_and_it_is_larger() {
+    assert!(budget(None, Some("5")).no_wider_than(&budget(Some("10"), None)));
+    assert!(budget(Some("100"), None).no_wider_than(&budget(None, Some("10"))));
+    assert!(budget(None, None).no_wider_than(&budget(None, None)));
+    assert!(budget(Some("10"), None).no_wider_than(&budget(Some("10"), None)));
+    assert!(!budget(Some("11"), None).no_wider_than(&budget(Some("10"), None)));
+}
+
+#[test]
+fn a_parent_budget_without_a_hard_limit_binds_nothing_and_a_parent_resource_rate_needs_a_tighter_entry()
+ {
+    let soft_parent = LimitPolicy {
+        budget: Some(budget(None, Some("50"))),
+        ..LimitPolicy::default()
+    };
+    assert!(hard_policy("1000", BudgetPeriod::Day).within(&soft_parent));
+
+    let with_rate = |rpm: u64| LimitPolicy {
+        resource_rates: [(
+            mg(1),
+            RateLimits {
+                rpm: Some(rpm),
+                ..RateLimits::default()
+            },
+        )]
+        .into(),
+        ..LimitPolicy::default()
+    };
+    let parent = with_rate(100);
+    assert!(with_rate(100).within(&parent));
+    assert!(with_rate(10).within(&parent));
+    assert!(!with_rate(101).within(&parent));
+    assert!(!LimitPolicy::default().within(&parent));
 }

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IdempotencyKey, Page, json_body};
 use super::{no_content, ok, page_reply, shape};
 use crate::session::PublicEdge;
 
@@ -155,11 +155,12 @@ pub struct VectorStoreIngestReply {
     pub file_id: String,
 }
 
-#[utoipa::path(post, path = "/admin/v1/vector-stores/{id}/ingest", tag = "vector-stores", operation_id = "vector_stores_ingest", request_body = VectorStoreIngestBody, params(("id" = String, Path)), responses((status = 200, description = "The document was stored and attached to the store; the work was admitted and billed to the store's owner", body = VectorStoreIngestReply), (status = 400, body = crate::admin::openapi::ErrorEnvelope), (status = 403, description = "The caller may not write the store, or the owner's admission refused the call", body = crate::admin::openapi::ErrorEnvelope), (status = 409, body = crate::admin::openapi::ErrorEnvelope), (status = 429, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/vector-stores/{id}/ingest", tag = "vector-stores", operation_id = "vector_stores_ingest", request_body = VectorStoreIngestBody, params(("id" = String, Path), ("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of a finished ingest answers its reply without ingesting or billing again")), responses((status = 200, description = "The document was stored and attached to the store; the work was admitted and billed to the store's owner", body = VectorStoreIngestReply), (status = 400, body = crate::admin::openapi::ErrorEnvelope), (status = 403, description = "The caller may not write the store, or the owner's admission refused the call", body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "idempotency_in_progress, or a state conflict", body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch", body = crate::admin::openapi::ErrorEnvelope), (status = 429, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn ingest<Au: AdminAuthority, S: VectorStoreOwnerFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -176,6 +177,7 @@ async fn ingest<Au: AdminAuthority, S: VectorStoreOwnerFlows>(
                 ocr_model: body.ocr_model,
                 chunking_strategy: body.chunking_strategy,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(ok(&shape(&VectorStoreIngestReply {

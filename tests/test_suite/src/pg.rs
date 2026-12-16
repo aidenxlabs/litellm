@@ -339,6 +339,83 @@ fn sweep_leftovers(env: &TestEnv, queue: &Sender<DbTarget>) -> Result<(), Suppor
     Ok(())
 }
 
+/// Heavy tests that may run at once: each starts child processes (a `litellm-server`, a probe,
+/// `node`) or holds a scheduler, billing recovery or benchmark load, up to 22 connections of its
+/// own. Measured on the 11-CPU machine with three (2026-12-09, two full runs, `pg_stat_activity`
+/// sampled every 5 s): peak 172 of the shared server's 300 connections, under the 250 kept as
+/// headroom (ENVIRONMENT.md, "PostgreSQL connection budget").
+pub const HEAVY_SLOTS: usize = 3;
+
+/// The heavy-test slots of this process, granted strictly in arrival order: a waiting
+/// [`heavy_exclusive`] blocks every later arrival, so it is never starved by shared holders.
+static HEAVY: HeavyPool = HeavyPool {
+    state: Mutex::new(HeavyState {
+        next_ticket: 0,
+        serving: 0,
+        in_use: 0,
+    }),
+    changed: Condvar::new(),
+};
+
+struct HeavyPool {
+    state: Mutex<HeavyState>,
+    changed: Condvar,
+}
+
+struct HeavyState {
+    /// The ticket the next arrival draws.
+    next_ticket: u64,
+    /// The ticket allowed to take its slots next.
+    serving: u64,
+    /// Slots held now.
+    in_use: usize,
+}
+
+/// Slots of the heavy-test pool held by one test; dropping it (also while the test panics)
+/// returns them.
+#[derive(Debug)]
+#[must_use = "the slots are returned when the guard is dropped: bind it to `_heavy`, not `_`"]
+pub struct HeavySlot {
+    slots: usize,
+}
+
+/// One of the [`HEAVY_SLOTS`] slots: up to that many heavy tests run at once. Blocks the test
+/// thread until the slot is granted; take it as the first statement of the test.
+pub fn heavy_slot() -> HeavySlot {
+    acquire(1)
+}
+
+/// Every slot: no other heavy test runs while it is held. For heavy tests that are timing
+/// sensitive, use fixed ports or process-global state, or kill and restart processes
+/// (ENVIRONMENT.md lists them).
+pub fn heavy_exclusive() -> HeavySlot {
+    acquire(HEAVY_SLOTS)
+}
+
+fn acquire(slots: usize) -> HeavySlot {
+    let mut state = HEAVY.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let ticket = state.next_ticket;
+    state.next_ticket += 1;
+    while state.serving != ticket || state.in_use + slots > HEAVY_SLOTS {
+        state = HEAVY
+            .changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+    state.serving += 1;
+    state.in_use += slots;
+    HEAVY.changed.notify_all();
+    HeavySlot { slots }
+}
+
+impl Drop for HeavySlot {
+    fn drop(&mut self) {
+        let mut state = HEAVY.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.in_use -= self.slots;
+        HEAVY.changed.notify_all();
+    }
+}
+
 /// Pool sizes for every test `PgPools`: about six connections in total, so parallel tests stay
 /// inside the shared server's connection budget.
 pub fn test_pool_sizes() -> PoolSizes {

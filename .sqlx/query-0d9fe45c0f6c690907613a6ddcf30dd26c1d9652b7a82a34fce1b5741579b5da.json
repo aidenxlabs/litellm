@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "content",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "spend_export_chunks",
+            "name": "content"
+          }
+        }
       }
     ],
     "parameters": {

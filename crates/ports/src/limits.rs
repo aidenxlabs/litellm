@@ -185,6 +185,11 @@ pub enum LimiterError {
     /// The request itself is out of range (nothing was sent or written).
     #[error("invalid rate limit request: {0}")]
     InvalidRequest(String),
+    /// The admission failed with the inner error after at least one scope was admitted, and the
+    /// rollback of what it wrote failed too: counts or permits stay until their windows or TTL
+    /// end (ruling 225).
+    #[error("rate limiter rollback failed after: {0}")]
+    Uncompensated(Box<LimiterError>),
 }
 
 /// The cost class of a management API call; each class has its own per-principal counter.
@@ -209,24 +214,82 @@ impl AdminCallClass {
     }
 }
 
+/// Bits of an IPv6 source address that pick its per-IP counter: one /64 is one subscriber, so the
+/// addresses inside it share a counter ([协调方按推荐裁定 2026-12-07：ruling 147] C4-02).
+pub const IPV6_BUCKET_PREFIX: u32 = 64;
+
+/// The source address a per-IP counter is kept for: an IPv4 address (an IPv4-mapped IPv6 address
+/// counts as its IPv4 address), or the /[`IPV6_BUCKET_PREFIX`] network of an IPv6 address. The only
+/// constructor is [`IpBucket::of`], so every per-IP counter groups addresses the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IpBucket(IpAddr);
+
+impl IpBucket {
+    pub fn of(ip: IpAddr) -> IpBucket {
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => IpBucket(IpAddr::V4(v4)),
+            IpAddr::V6(v6) => {
+                let mask = u128::MAX << (128 - IPV6_BUCKET_PREFIX);
+                IpBucket(IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & mask)))
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for IpBucket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            IpAddr::V4(v4) => write!(f, "{v4}"),
+            IpAddr::V6(v6) => write!(f, "{v6}/{IPV6_BUCKET_PREFIX}"),
+        }
+    }
+}
+
 /// Authentication-failure counters (D35); separate from limit scopes and accounts. The
-/// unauthenticated `event_logging` route counts its requests per source IP in a counter of its own
-/// (`EventLoggingIp`), so that its traffic never uses up the failure budget of that IP.
+/// unauthenticated routes count their requests per source address in counters of their own, so
+/// that their traffic never uses up the failure budget of that address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AuthFailureScope {
-    Ip(IpAddr),
+    Ip(IpBucket),
     KeyPrefix(KeyPrefix),
-    EventLoggingIp(IpAddr),
+    EventLoggingIp(IpBucket),
     /// The requests of the unauthenticated passthrough endpoints (`auth = none`), per source IP.
-    PassthroughIp(IpAddr),
+    PassthroughIp(IpBucket),
     /// The requests of the unauthenticated skill discovery routes, per source IP.
-    SkillsIp(IpAddr),
+    SkillsIp(IpBucket),
+    /// The requests of the OAuth authorization server routes (metadata, authorize, token,
+    /// introspect), per source IP.
+    OAuthIp(IpBucket),
+    /// Dynamic client registrations (`/register`), per source IP, a budget of their own.
+    OAuthRegisterIp(IpBucket),
     /// The management API calls of one principal in one class (`principal` is the first 16 bytes of
     /// the sha256 of its audit identity).
     AdminPrincipal {
         principal: [u8; 16],
         class: AdminCallClass,
     },
+}
+
+/// A count kept in fixed windows aligned to the Unix epoch, so a day window ends at 00:00 UTC
+/// (`[uploads] max_batch_file_uploads_per_day` and `max_file_downloads_per_minute`, old keys of the
+/// same names; design §8.18.3 C files, ruling 182). `caller` names whose count it is: the key, else
+/// the user, else the service account, else the team of the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FixedWindowScope {
+    /// The `purpose=batch` file uploads of one caller in a UTC day.
+    BatchFileUploads { caller: String },
+    /// The content downloads of one file by one caller in a minute.
+    FileDownloads { caller: String, file: String },
+}
+
+impl FixedWindowScope {
+    /// The window the count is kept in.
+    pub fn window(&self) -> WindowSpec {
+        match self {
+            FixedWindowScope::BatchFileUploads { .. } => WindowSpec::DAY,
+            FixedWindowScope::FileDownloads { .. } => WindowSpec::MINUTE,
+        }
+    }
 }
 
 pub trait RateLimiter: Send + Sync {
@@ -273,6 +336,15 @@ pub trait RateLimiter: Send + Sync {
         &self,
         deployment: DeploymentId,
     ) -> impl Future<Output = Result<bool, LimiterError>> + Send;
+
+    /// Counts one use of `scope` in the fixed window of [`FixedWindowScope::window`] that holds
+    /// the limiter's own clock, against `limit` (domain `check_fixed_window`); a rejection carries
+    /// the time left in that window, and a rejected use is not counted.
+    fn hit_fixed_window(
+        &self,
+        scope: &FixedWindowScope,
+        limit: u64,
+    ) -> impl Future<Output = Result<LimitCheck, LimiterError>> + Send;
 }
 
 /// Renewal and release of the permits a request holds; both touch only the member `token`.

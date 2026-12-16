@@ -39,7 +39,6 @@ use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, ServerName};
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -216,8 +215,8 @@ fn headers_of(values: &[&str]) -> HeaderMap {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn unauthenticated_scrape_is_401_with_empty_body() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let ready = Ready::open("listener_401").await;
         let app = router(
@@ -301,8 +300,8 @@ fn token_comparison_uses_the_constant_time_helper() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn loopback_bind_without_token_is_allowed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let fx = Fixture::new("listener_loopback");
         let server = fx.spawn("listener_loopback", &fx.config(), &[]);
@@ -314,8 +313,8 @@ async fn loopback_bind_without_token_is_allowed() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn health_and_metrics_share_one_readiness_state() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut ready = Ready::open("listener_ready").await;
         let metrics_port =
@@ -409,8 +408,8 @@ pub(crate) async fn tls_get(
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn tls_listener_serves_metrics_with_the_configured_certificate() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let ready = Ready::open("listener_tls").await;
         let configured = certificate();
@@ -468,8 +467,8 @@ async fn tls_listener_serves_metrics_with_the_configured_certificate() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn metrics_are_absent_from_the_data_and_admin_ports() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let fx = Fixture::new("listener_ports");
         let all = fx.spawn("listener_ports_all", &fx.config(), &[]);
@@ -604,8 +603,8 @@ async fn metrics_body_has_no_secret_or_tenant_text() {
 }
 
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn org_whitelist_comes_from_bootstrap_config() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let fx = Fixture::new("listener_whitelist");
         let org = OrgId::new(Ulid::new());

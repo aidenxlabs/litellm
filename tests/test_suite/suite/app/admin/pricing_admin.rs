@@ -203,6 +203,7 @@ async fn override_write_creates_the_next_revision_and_backfill_sees_it() {
             None,
             "gpt-4o",
             fields(json!({"input_cost_per_token": 0.001, "output_cost_per_token": 0.002})),
+            None,
         )
         .await
         .unwrap();
@@ -253,12 +254,13 @@ async fn an_entry_that_does_not_lower_is_refused_and_publishes_nothing() {
             None,
             "gpt-4o",
             fields(json!({"input_cost_per_token": "not a number"})),
+            None,
         )
         .await
         .unwrap_err();
     assert_eq!(validation_path(&bad), "price");
     let empty = admin
-        .create_override(&platform_admin(), None, "gpt-4o", Map::new())
+        .create_override(&platform_admin(), None, "gpt-4o", Map::new(), None)
         .await
         .unwrap_err();
     assert_eq!(validation_path(&empty), "price");
@@ -268,6 +270,7 @@ async fn an_entry_that_does_not_lower_is_refused_and_publishes_nothing() {
             None,
             "sandbox_profile/01",
             fields(json!({"input_cost_per_token": 0.1})),
+            None,
         )
         .await
         .unwrap_err();
@@ -279,6 +282,78 @@ async fn an_entry_that_does_not_lower_is_refused_and_publishes_nothing() {
     );
 }
 
+/// A retried override create under its `Idempotency-Key` answers the revision the first attempt
+/// published and publishes nothing; another request under the key is refused (design §8.11).
+#[tokio::test]
+async fn override_create_replays_under_the_same_key_and_refuses_another_body() {
+    let env = env("pricing_override_idempotent").await;
+    let admin = pricing(&env);
+    let root = platform_admin();
+    let price = || fields(json!({"input_cost_per_token": 0.001}));
+    let first = admin
+        .create_override(&root, None, "m1", price(), Some("po-1"))
+        .await
+        .unwrap();
+    let count = revision_count(&env.pool).await;
+    let replay = admin
+        .create_override(&root, None, "m1", price(), Some("po-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first, "the retry answers the first revision");
+    assert_eq!(
+        admin
+            .create_override(&root, None, "m2", price(), Some("po-1"))
+            .await
+            .unwrap_err(),
+        AdminFailure::IdempotencyMismatch
+    );
+    assert_eq!(
+        revision_count(&env.pool).await,
+        count,
+        "nothing was published"
+    );
+}
+
+/// A retried cost adjustment create under its `Idempotency-Key` answers the first adjustment and
+/// writes nothing; another request under the key is refused (design §8.11).
+#[tokio::test]
+async fn adjustment_create_replays_under_the_same_key_and_refuses_another_body() {
+    let env = env("pricing_adjustment_idempotent").await;
+    let admin = pricing(&env);
+    let root = platform_admin();
+    let make = || draft("openai", Decimal::new(10, 2), "2026-01-01T00:00:00Z", None);
+    let first = admin
+        .create_adjustment(&root, make(), Some("ca-1"))
+        .await
+        .unwrap();
+    let replay = admin
+        .create_adjustment(&root, make(), Some("ca-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first, "the retry answers the first adjustment");
+    assert_eq!(
+        admin
+            .create_adjustment(
+                &root,
+                draft(
+                    "anthropic",
+                    Decimal::new(10, 2),
+                    "2026-01-01T00:00:00Z",
+                    None
+                ),
+                Some("ca-1"),
+            )
+            .await
+            .unwrap_err(),
+        AdminFailure::IdempotencyMismatch
+    );
+    assert_eq!(
+        admin.list_adjustments(&root, None, 10).await.unwrap().len(),
+        1,
+        "the replay wrote nothing"
+    );
+}
+
 #[tokio::test]
 async fn create_twice_conflicts_and_merge_and_remove_need_the_entry() {
     let env = env("pricing_override_lifecycle").await;
@@ -286,11 +361,11 @@ async fn create_twice_conflicts_and_merge_and_remove_need_the_entry() {
     let root = platform_admin();
     let price = || fields(json!({"input_cost_per_token": 0.001}));
     admin
-        .create_override(&root, None, "m1", price())
+        .create_override(&root, None, "m1", price(), None)
         .await
         .unwrap();
     let twice = admin
-        .create_override(&root, None, "m1", price())
+        .create_override(&root, None, "m1", price(), None)
         .await
         .unwrap_err();
     assert_eq!(validation_path(&twice), "key");
@@ -349,6 +424,7 @@ async fn concurrent_writers_never_lose_each_others_entries() {
                     None,
                     key,
                     fields(json!({"input_cost_per_token": 0.001})),
+                    None,
                 )
                 .await
                 .unwrap()
@@ -379,6 +455,7 @@ async fn estimate_does_not_write_and_honors_the_requested_price_version() {
             None,
             "gpt-4o",
             fields(json!({"input_cost_per_token": 0.001, "output_cost_per_token": 0.002})),
+            None,
         )
         .await
         .unwrap();
@@ -473,6 +550,24 @@ async fn estimate_refuses_a_model_nothing_prices() {
     assert_eq!(validation_path(&refused), "model");
 }
 
+/// Rulings 204 and 228: a named provider prices the model only from its own rows, as admission
+/// does; another provider's bare-name row never prices it.
+#[tokio::test]
+async fn estimate_for_a_provider_without_its_own_row_is_refused_and_the_owner_is_priced() {
+    let env = env("pricing_estimate_provider_rows").await;
+    env.seed_catalog().await;
+    let admin = pricing(&env);
+    let under = |provider: &str| EstimateRequest {
+        provider: Some(provider.to_owned()),
+        ..request("text-embedding-3-small", LATEST)
+    };
+    let refused = admin.estimate(&member(), under("sap")).await.unwrap_err();
+    assert_eq!(validation_path(&refused), "model");
+    let priced = admin.estimate(&member(), under("openai")).await.unwrap();
+    assert!(priced.breakdown.total.amount() > Decimal::ZERO);
+    assert!(priced.breakdown.price_missing.is_empty());
+}
+
 fn draft(provider: &str, margin: Decimal, from: &str, to: Option<&str>) -> AdjustmentDraft {
     AdjustmentDraft {
         provider: Some(provider.to_owned()),
@@ -494,6 +589,7 @@ async fn cost_adjustment_is_immutable_versioned_and_platform_only() {
         .create_adjustment(
             &root,
             draft("openai", Decimal::new(10, 2), "2026-01-01T00:00:00Z", None),
+            None,
         )
         .await
         .unwrap();
@@ -548,6 +644,7 @@ async fn cost_adjustment_is_immutable_versioned_and_platform_only() {
         .create_adjustment(
             &root,
             draft("openai", Decimal::new(5, 2), "2026-06-01T00:00:00Z", None),
+            None,
         )
         .await
         .unwrap_err();
@@ -561,6 +658,7 @@ async fn cost_adjustment_is_immutable_versioned_and_platform_only() {
                 "2026-06-01T00:00:00Z",
                 None,
             ),
+            None,
         )
         .await
         .unwrap();
@@ -570,7 +668,10 @@ async fn cost_adjustment_is_immutable_versioned_and_platform_only() {
         ..draft("openai", Decimal::ZERO, "2030-01-01T00:00:00Z", None)
     };
     assert_eq!(
-        admin.create_adjustment(&root, discount).await.unwrap_err(),
+        admin
+            .create_adjustment(&root, discount, None)
+            .await
+            .unwrap_err(),
         AdminFailure::Validation {
             fields: vec![FieldError {
                 path: "discount".to_owned(),
@@ -593,7 +694,8 @@ async fn cost_adjustment_is_immutable_versioned_and_platform_only() {
             admin
                 .create_adjustment(
                     &who,
-                    draft("mistral", Decimal::ZERO, "2026-01-01T00:00:00Z", None)
+                    draft("mistral", Decimal::ZERO, "2026-01-01T00:00:00Z", None),
+                    None,
                 )
                 .await
                 .unwrap_err(),
@@ -641,7 +743,7 @@ async fn org_admin_can_estimate_but_not_write_overrides() {
     for who in [org_admin(), member(), platform_viewer()] {
         assert_eq!(
             admin
-                .create_override(&who, None, "gpt-4o", price())
+                .create_override(&who, None, "gpt-4o", price(), None)
                 .await
                 .unwrap_err(),
             AdminFailure::Forbidden
@@ -780,7 +882,7 @@ async fn org_admin_cannot_write_or_change_a_global_override() {
     seed_embedded_catalog(&rig).await;
     let admin = rig_pricing(&rig);
     admin
-        .create_override(&rig.root, None, "gpt-4o", cheap())
+        .create_override(&rig.root, None, "gpt-4o", cheap(), None)
         .await
         .unwrap();
     let count = revision_count(&rig.pool).await;
@@ -788,7 +890,7 @@ async fn org_admin_cannot_write_or_change_a_global_override() {
     // for nothing gateway-wide: create, change and remove of a global entry are all refused.
     assert_eq!(
         admin
-            .create_override(&rig.admin_a, None, "gpt-4o-mini", cheap())
+            .create_override(&rig.admin_a, None, "gpt-4o-mini", cheap(), None)
             .await
             .unwrap_err(),
         AdminFailure::Forbidden
@@ -834,7 +936,7 @@ async fn an_org_override_prices_its_own_private_deployment_and_no_other() {
     gpt4o_deployment(&rig, &rig.admin_b, private_b.id).await;
     let before = revision_count(&rig.pool).await;
     let revision = admin
-        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap();
     assert_eq!(revision_count(&rig.pool).await, before + 1);
@@ -927,7 +1029,7 @@ async fn another_orgs_override_is_invisible_and_never_applies() {
     gpt4o_deployment(&rig, &rig.admin_a, private_a.id).await;
     gpt4o_deployment(&rig, &rig.admin_b, private_b.id).await;
     admin
-        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap();
     let count = revision_count(&rig.pool).await;
@@ -955,7 +1057,7 @@ async fn another_orgs_override_is_invisible_and_never_applies() {
     );
     assert_eq!(
         admin
-            .create_override(&rig.admin_b, Some(rig.org_a), "gpt-4o-mini", cheap())
+            .create_override(&rig.admin_b, Some(rig.org_a), "gpt-4o-mini", cheap(), None)
             .await
             .unwrap_err(),
         AdminFailure::NotFound
@@ -1017,13 +1119,13 @@ async fn an_org_override_must_name_a_model_of_its_own_private_deployments() {
     let before = revision_count(&rig.pool).await;
     // The model exists only as a platform deployment: the organization has nothing to price.
     let refused = admin
-        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap_err();
     assert_eq!(validation_path(&refused), "key");
     // A platform administrator writing for an organization is held to the same rule.
     let refused = admin
-        .create_override(&rig.root, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.root, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap_err();
     assert_eq!(validation_path(&refused), "key");
@@ -1033,13 +1135,13 @@ async fn an_org_override_must_name_a_model_of_its_own_private_deployments() {
     gpt4o_deployment(&rig, &rig.admin_a, private_a.id).await;
     assert!(matches!(
         admin
-            .create_override(&rig.member, Some(rig.org_a), "gpt-4o", cheap())
+            .create_override(&rig.member, Some(rig.org_a), "gpt-4o", cheap(), None)
             .await
             .unwrap_err(),
         AdminFailure::NotFound | AdminFailure::Forbidden
     ));
     admin
-        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap();
     // Removing the last entry leaves no empty map of the organization in the version.
@@ -1158,7 +1260,11 @@ async fn a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically
 
     // A margin raises both by the same amount and the settlement says which adjustment did it.
     let margin = admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "0.25", "0"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("openai"), None, "0.25", "0"),
+            None,
+        )
         .await
         .unwrap();
     let marked_up = price_gpt4o_call(&rig, &admin, group.id).await;
@@ -1176,7 +1282,11 @@ async fn a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically
     // A discount lowers both.
     admin.delete_adjustment(&rig.root, margin.id).await.unwrap();
     let discount = admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "0", "0.5"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("openai"), None, "0", "0.5"),
+            None,
+        )
         .await
         .unwrap();
     let discounted = price_gpt4o_call(&rig, &admin, group.id).await;
@@ -1193,7 +1303,11 @@ async fn a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically
         .await
         .unwrap();
     admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "0.5", "0.2"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("openai"), None, "0.5", "0.2"),
+            None,
+        )
         .await
         .unwrap();
     let both = price_gpt4o_call(&rig, &admin, group.id).await;
@@ -1202,7 +1316,7 @@ async fn a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically
 
     // The model group's own adjustment wins over the provider's; they never stack.
     admin
-        .create_adjustment(&rig.root, adjustment(None, Some(group.id), "1", "0"))
+        .create_adjustment(&rig.root, adjustment(None, Some(group.id), "1", "0"), None)
         .await
         .unwrap();
     let grouped = price_gpt4o_call(&rig, &admin, group.id).await;
@@ -1223,7 +1337,10 @@ async fn a_cost_adjustment_applies_only_inside_its_interval_and_to_its_target() 
     later.effective_from = Timestamp::now()
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
-    let pending = admin.create_adjustment(&rig.root, later).await.unwrap();
+    let pending = admin
+        .create_adjustment(&rig.root, later, None)
+        .await
+        .unwrap();
     let priced = price_gpt4o_call(&rig, &admin, group.id).await;
     assert_eq!(priced.settled, base.settled);
     assert_eq!(priced.estimated, base.estimated);
@@ -1238,13 +1355,20 @@ async fn a_cost_adjustment_applies_only_inside_its_interval_and_to_its_target() 
             .checked_sub(jiff::SignedDuration::from_secs(60))
             .unwrap(),
     );
-    admin.create_adjustment(&rig.root, over).await.unwrap();
+    admin
+        .create_adjustment(&rig.root, over, None)
+        .await
+        .unwrap();
     let priced = price_gpt4o_call(&rig, &admin, group.id).await;
     assert_eq!(priced.settled, base.settled);
     assert_eq!(priced.estimated, base.estimated);
     // Another provider's adjustment does not touch this deployment.
     admin
-        .create_adjustment(&rig.root, adjustment(Some("anthropic"), None, "1", "0"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("anthropic"), None, "1", "0"),
+            None,
+        )
         .await
         .unwrap();
     let priced = price_gpt4o_call(&rig, &admin, group.id).await;
@@ -1303,17 +1427,30 @@ async fn a_call_without_a_model_group_is_adjusted_at_the_providers_level() {
     let catalog = seed_embedded_catalog(&rig).await;
     let admin = rig_pricing(&rig);
     admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "0.5", "0"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("openai"), None, "0.5", "0"),
+            None,
+        )
         .await
         .unwrap();
     let group_only = admin
         .create_adjustment(
             &rig.root,
             adjustment(None, Some(ModelGroupId::new(Ulid::new())), "9", "0"),
+            None,
         )
         .await;
     // A group that does not exist is refused, and must not have been adjusted for.
-    assert!(group_only.is_err());
+    assert_eq!(
+        group_only.unwrap_err(),
+        AdminFailure::Validation {
+            fields: vec![FieldError {
+                path: "model_group_id".to_owned(),
+                reason: "the model group does not exist".to_owned()
+            }]
+        }
+    );
     let handle = loaded(&rig).await;
     let snapshot = handle.load();
     let at = Timestamp::now();
@@ -1355,7 +1492,10 @@ async fn the_bound_and_the_settlement_share_one_adjustment_across_a_window_bound
         .unwrap();
     let mut window = adjustment(Some("openai"), None, "1", "0");
     window.effective_to = Some(end);
-    admin.create_adjustment(&rig.root, window).await.unwrap();
+    admin
+        .create_adjustment(&rig.root, window, None)
+        .await
+        .unwrap();
     let handle = loaded(&rig).await;
     let snapshot = handle.load();
     let row = gpt4o_row(&snapshot.global.deployments);
@@ -1390,6 +1530,22 @@ async fn the_bound_and_the_settlement_share_one_adjustment_across_a_window_bound
     assert!(settled_pinned <= bound);
 }
 
+/// Ollama has no catalog row of `gpt-4o` (the bare row is openai's), so the operator prices the
+/// row ollama reads, `ollama/gpt-4o` (rulings 204, 228); with no such override the model is
+/// unpriced for ollama.
+async fn price_gpt4o_for_ollama(admin: &Pricing, rig: &Rig) {
+    admin
+        .create_override(
+            &rig.root,
+            None,
+            "ollama/gpt-4o",
+            fields(json!({"input_cost_per_token": 0.001, "output_cost_per_token": 0.002})),
+            None,
+        )
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn the_estimate_picks_the_adjustment_settlement_picks_for_the_served_provider() {
     let rig = Rig::new("pricing_adjustment_estimate_provider", true).await;
@@ -1403,13 +1559,18 @@ async fn the_estimate_picks_the_adjustment_settlement_picks_for_the_served_provi
         .create_deployment(&rig.root, draft)
         .await
         .unwrap();
+    price_gpt4o_for_ollama(&admin, &rig).await;
     // An adjustment of the provider that serves the group, not of the catalog's provider.
     let served = admin
-        .create_adjustment(&rig.root, adjustment(Some("ollama"), None, "0.5", "0"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("ollama"), None, "0.5", "0"),
+            None,
+        )
         .await
         .unwrap();
     admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "3", "0"))
+        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "3", "0"), None)
         .await
         .unwrap();
     let handle = loaded(&rig).await;
@@ -1445,8 +1606,13 @@ async fn an_estimate_never_reveals_a_private_group_of_another_organization() {
         .create_deployment(&rig.admin_a, draft)
         .await
         .unwrap();
+    price_gpt4o_for_ollama(&admin, &rig).await;
     admin
-        .create_adjustment(&rig.root, adjustment(Some("ollama"), None, "0.5", "0"))
+        .create_adjustment(
+            &rig.root,
+            adjustment(Some("ollama"), None, "0.5", "0"),
+            None,
+        )
         .await
         .unwrap();
     let ask = |actor: Actor, group: ModelGroupId| {
@@ -1484,11 +1650,11 @@ async fn a_margin_and_an_org_override_reach_every_pricing_seam_the_billing_paths
     let private_a = rig.group(&rig.admin_a, Some(rig.org_a), "a-gpt").await;
     gpt4o_deployment(&rig, &rig.admin_a, private_a.id).await;
     admin
-        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap())
+        .create_override(&rig.admin_a, Some(rig.org_a), "gpt-4o", cheap(), None)
         .await
         .unwrap();
     admin
-        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "1", "0"))
+        .create_adjustment(&rig.root, adjustment(Some("openai"), None, "1", "0"), None)
         .await
         .unwrap();
     let handle = loaded(&rig).await;
@@ -1548,7 +1714,10 @@ async fn a_group_less_bound_and_its_settlement_share_one_adjustment_across_a_win
         .unwrap();
     let mut window = adjustment(Some("openai"), None, "1", "0");
     window.effective_to = Some(end);
-    admin.create_adjustment(&rig.root, window).await.unwrap();
+    admin
+        .create_adjustment(&rig.root, window, None)
+        .await
+        .unwrap();
     let handle = loaded(&rig).await;
     let snapshot = handle.load();
     let version = PriceVersion {
@@ -1589,7 +1758,10 @@ async fn a_deployment_bound_lookup_prices_at_the_instant_it_is_given() {
         .unwrap();
     let mut window = adjustment(Some("openai"), None, "1", "0");
     window.effective_to = Some(end);
-    admin.create_adjustment(&rig.root, window).await.unwrap();
+    admin
+        .create_adjustment(&rig.root, window, None)
+        .await
+        .unwrap();
     let handle = loaded(&rig).await;
     let snapshot = handle.load();
     let row = gpt4o_row(&snapshot.orgs[&rig.org_a].deployments);

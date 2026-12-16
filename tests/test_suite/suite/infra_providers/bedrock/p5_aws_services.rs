@@ -646,6 +646,20 @@ fn polly_and_textract_refuse_an_unpriced_model_for_its_price_before_an_unserved_
     assert!(refused.refused_under_every_scope());
 }
 
+/// User ruling 260: Polly and Textract settle by the statuses their own API pages document as
+/// rejections before execution, not Bedrock's.
+#[test]
+fn polly_and_textract_declare_the_statuses_their_own_pages_document() {
+    let polly = PollyAdapter::new(deps()).unwrap();
+    let target = Target::new("http://127.0.0.1:1", "standard", &REGION);
+    let statuses = polly.proven_zero_statuses(&target.view());
+    assert_eq!(statuses.into_iter().collect::<Vec<_>>(), [400, 404]);
+    let textract = TextractAdapter::new(deps()).unwrap();
+    let target = Target::new("http://127.0.0.1:1", TEXTRACT_MODEL, &REGION);
+    let statuses = textract.proven_zero_statuses(&target.view());
+    assert_eq!(statuses.into_iter().collect::<Vec<_>>(), [400]);
+}
+
 #[test]
 fn the_adapters_report_their_own_provider_ids() {
     assert_eq!(PollyAdapter::new(deps()).unwrap().id().0, POLLY_ID);

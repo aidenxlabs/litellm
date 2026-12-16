@@ -45,11 +45,14 @@ use super::vector_stores::{
 };
 use crate::admission::{AdmissionFailure, AdmissionShape, CallPlan, PlannedOp};
 use crate::auth::{Principal, resolve_requested_model};
-use crate::billing::{Pricing, settle_item_at_reservation, settle_item_for_end};
+use crate::billing::{Pricing, settle_item_at_reservation};
 use crate::error::{AppError, bounded_count};
 use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::count_tokens::counted_in_rate;
-use crate::inference::{PipelineServices, price_version, settle_with_retries, zero_bound};
+use crate::inference::{
+    PipelineServices, failed, failed_item, price_version, proven_zero_of, settle_with_retries,
+    zero_bound,
+};
 use crate::responses::read::Read;
 use crate::router::group_deployments;
 use crate::subcall::{SubCallError, SubCallOpts, SubCallParent, SubCallRunner, SubCallShape};
@@ -584,10 +587,15 @@ impl<A: ApiAuthentication + 'static> VectorStoreResources<A> {
         let (outcome, end, usage) = match searched {
             Searched::Asked(found) => {
                 let outcome = found.and_then(json);
+                // A store whose upstream failed before any answer settles on the search as it
+                // was admitted, never left uncertain (user ruling 254).
                 let (end, usage) = match &outcome {
                     Ok(_) => (CallEnd::CompletedEstimated, usage),
-                    Err(AppError::Upstream(failure)) if !failure.sent => {
-                        (CallEnd::NotInvoked, Usage::estimated())
+                    Err(AppError::Upstream(failure)) => {
+                        match failed(failure, &proven_zero_of(&svc.providers, &deployment, None)) {
+                            end @ CallEnd::Partial { .. } => (end, usage),
+                            end => (end, Usage::estimated()),
+                        }
                     }
                     Err(_) => (CallEnd::NoEvidence, Usage::estimated()),
                 };
@@ -614,13 +622,21 @@ impl<A: ApiAuthentication + 'static> VectorStoreResources<A> {
             };
             // Usage that cannot be priced settles at the reservation, never at 0 and never left
             // to lease recovery (user rulings 2026-12-05).
-            settle_item_for_end(admitted.id, end, detail(usage), &pricing).unwrap_or_else(|error| {
-                tracing::warn!(
-                    event = "vector_store_search_settled_at_reservation",
-                    %error
-                );
-                settle_item_at_reservation(admitted.id, detail(Usage::estimated()), &pricing, None)
-            })
+            let estimate = usage.clone();
+            failed_item(admitted.id, end, detail(usage), &pricing, |_| Ok(estimate)).unwrap_or_else(
+                |error| {
+                    tracing::warn!(
+                        event = "vector_store_search_settled_at_reservation",
+                        %error
+                    );
+                    settle_item_at_reservation(
+                        admitted.id,
+                        detail(Usage::estimated()),
+                        &pricing,
+                        None,
+                    )
+                },
+            )
         });
         if let Err(error) = settle_with_retries(
             &*svc.admission,

@@ -141,6 +141,7 @@ pub(crate) struct AddBody {
 async fn add_org<Au: AdminAuthority, T: TenancyFlows>(
     State(st): State<Group<Au, T>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     Path(org): Path<String>,
     req: Request,
 ) -> Result<Response, AdminError> {
@@ -156,7 +157,7 @@ async fn add_org<Au: AdminAuthority, T: TenancyFlows>(
     };
     let id = st
         .service
-        .add_membership(&caller.actor, membership)
+        .add_membership(&caller.actor, membership, idem.0.as_deref())
         .await
         .map_err(tenancy_error)?;
     Ok(created(&id_reply(&id)))
@@ -165,6 +166,7 @@ async fn add_org<Au: AdminAuthority, T: TenancyFlows>(
 async fn add_team<Au: AdminAuthority, T: TenancyFlows>(
     State(st): State<Group<Au, T>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     Path(team): Path<String>,
     req: Request,
 ) -> Result<Response, AdminError> {
@@ -188,7 +190,7 @@ async fn add_team<Au: AdminAuthority, T: TenancyFlows>(
     };
     let id = st
         .service
-        .add_membership(&caller.actor, membership)
+        .add_membership(&caller.actor, membership, idem.0.as_deref())
         .await
         .map_err(tenancy_error)?;
     Ok(created(&id_reply(&id)))

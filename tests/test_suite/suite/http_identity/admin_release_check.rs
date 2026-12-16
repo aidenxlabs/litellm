@@ -152,8 +152,14 @@ fn the_minor_line_needs_the_latest_tag_and_skips_unpublished_patches() {
         summarize((1, 80, 2), url.clone(), RELEASES.as_bytes()),
         Ok(expected())
     );
-    assert!(summarize((1, 80, 3), url.clone(), RELEASES.as_bytes()).is_err());
-    assert!(summarize((1, 80, 2), url, b"{}").is_err());
+    assert_eq!(
+        summarize((1, 80, 3), url.clone(), RELEASES.as_bytes()),
+        Err("the release list lacks the latest release")
+    );
+    assert_eq!(
+        summarize((1, 80, 2), url, b"{}"),
+        Err("the release list is not a list")
+    );
 }
 
 #[tokio::test]

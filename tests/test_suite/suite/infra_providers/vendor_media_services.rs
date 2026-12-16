@@ -8,7 +8,7 @@
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use litellm_domain::cost::bound::Unboundable;
+use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable};
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage};
 use litellm_infra_providers_core::services::MAX_BUFFERED_EDIT_BYTES;
@@ -213,6 +213,93 @@ async fn dashscope_rerank_refuses_an_unsupported_field_and_an_error_body() {
     ));
     let error = rig.rerank(json!({})).await.unwrap_err();
     assert_eq!(refused(&error), (UpstreamErrorClass::BadRequest, true));
+}
+
+/// The DashScope brands ([协调方按推荐裁定 2026-12-07：ruling 189]): the DashScope image and rerank
+/// natives on the root of the brand deployment's host.
+const DASHSCOPE_BRANDS: [&str; 2] = ["qwen_ai_platform", "qwencloud"];
+
+#[tokio::test]
+async fn the_dashscope_brands_generate_images_and_rerank_at_their_host_root_like_dashscope() {
+    for id in DASHSCOPE_BRANDS {
+        let rig = ServiceRig::new(id, "/compatible-mode/v1", "qwen-image-2.0").await;
+        rig.server.queue(Reply::json(
+            200,
+            &json!({"output": {"choices": [{"message": {"content": [{"image": "https://oss.example/a.png"}]}}]}}),
+        ));
+        let (response, usage) = rig.generate(json!({"n": 1})).await.unwrap();
+        assert_eq!(
+            response.data[0].url.as_deref(),
+            Some("https://oss.example/a.png"),
+            "{id}"
+        );
+        assert_eq!(counted(&usage), Decimal::from(1), "{id}");
+        let sent = &rig.server.requests()[0];
+        assert_eq!(
+            (sent.method.as_str(), sent.path.as_str()),
+            (
+                "POST",
+                "/api/v1/services/aigc/multimodal-generation/generation"
+            ),
+            "{id}"
+        );
+        assert_eq!(
+            sent.header("authorization"),
+            Some(format!("Bearer {SECRET}").as_str()),
+            "{id}"
+        );
+        let rig = ServiceRig::new(id, "/compatible-mode/v1", "qwen3-rerank").await;
+        rig.server.queue(Reply::json(
+            200,
+            &json!({"results": [{"index": 0, "relevance_score": 0.5}], "usage": {"total_tokens": 9}}),
+        ));
+        let (_, usage) = rig.rerank(json!({})).await.unwrap();
+        assert_eq!(usage.input_uncached, 9, "{id}");
+        let sent = &rig.server.requests()[0];
+        assert_eq!(
+            (sent.method.as_str(), sent.path.as_str()),
+            ("POST", "/compatible-api/v1/reranks"),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_dashscope_brands_refuse_an_unpriced_image_or_rerank_at_admission() {
+    for id in DASHSCOPE_BRANDS {
+        let rig = ServiceRig::new(id, "/compatible-mode/v1", "qwen-image-2.0").await;
+        let request: images::GenerateRequest =
+            serde_json::from_value(json!({"model": "group", "prompt": "a cat"})).unwrap();
+        let image = rig.adapter.bound(
+            &rig.target.view(),
+            &frozen(FrozenBody::Media(MediaBody::ImageGeneration(request))),
+            &price(),
+        );
+        let rig = ServiceRig::new(id, "/compatible-mode/v1", "qwen3-rerank").await;
+        let request: rerank::Request =
+            serde_json::from_value(json!({"model": "group", "query": "q", "documents": ["a"]}))
+                .unwrap();
+        let ranked = rig.adapter.bound(
+            &rig.target.view(),
+            &frozen(FrozenBody::Media(MediaBody::Rerank(request))),
+            &price(),
+        );
+        // Ruling 118 pins the reason: the unit named is the first unpriced one, which depends on
+        // whether the brand's catalog row exists without a price or is missing.
+        assert_eq!(
+            image.map_err(|refusal| refusal.reason),
+            Err(PRICE_MISSING),
+            "{id}"
+        );
+        assert_eq!(
+            ranked.err(),
+            Some(Unboundable {
+                unit: "cost",
+                reason: PRICE_MISSING,
+            }),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -692,16 +779,16 @@ async fn dashscope_speech_refuses_what_its_wire_cannot_carry_and_an_answer_witho
 }
 
 /// The providers whose image generation takes part of the OpenAI field set: their chat base and
-/// the route their images are posted at.
-const IMAGE_FIELD_PROVIDERS: [(&str, &str, &str); 3] = [
+/// the route their images are posted at (xinference by [协调方按推荐裁定 2026-12-07：ruling 189]).
+const IMAGE_FIELD_PROVIDERS: [(&str, &str, &str); 4] = [
     ("cometapi", "/v1", "/v1/images/generations"),
     ("modelscope", "/v1", "/v1/images/generations"),
     ("edenai", "/v3", "/v3/images/generations"),
+    ("xinference", "/v1", "/v1/images/generations"),
 ];
 
 #[tokio::test]
-async fn cometapi_modelscope_and_edenai_images_post_the_openai_body_below_the_base_and_bill_per_image()
- {
+async fn the_partial_field_image_services_post_the_openai_body_below_the_base_and_bill_per_image() {
     for (id, base, path) in IMAGE_FIELD_PROVIDERS {
         let rig = ServiceRig::new(id, base, "vendor-image-model").await;
         rig.server.queue(Reply::json(
@@ -746,8 +833,8 @@ async fn cometapi_modelscope_and_edenai_images_post_the_openai_body_below_the_ba
 }
 
 #[tokio::test]
-async fn cometapi_modelscope_and_edenai_images_refuse_a_field_outside_the_reference_list_before_sending()
- {
+async fn the_partial_field_image_services_refuse_a_field_outside_the_reference_list_before_sending()
+{
     let refused_by = [
         ("cometapi", json!({"user": "u"})),
         ("cometapi", json!({"output_format": "png"})),
@@ -756,6 +843,8 @@ async fn cometapi_modelscope_and_edenai_images_refuse_a_field_outside_the_refere
         ("edenai", json!({"stream": true})),
         ("edenai", json!({"partial_images": 2})),
         ("edenai", json!({"seed": 7})),
+        ("xinference", json!({"quality": "hd"})),
+        ("xinference", json!({"user": "u"})),
     ];
     for (id, extra) in refused_by {
         let (_, base, _) = IMAGE_FIELD_PROVIDERS
@@ -779,6 +868,7 @@ async fn an_image_service_whose_model_has_no_catalog_price_is_refused_at_admissi
         ("cometapi", "/v1"),
         ("modelscope", "/v1"),
         ("edenai", "/v3"),
+        ("xinference", "/v1"),
         ("litellm_proxy", ""),
     ] {
         let rig = ServiceRig::new(id, base, "vendor-image-model").await;
@@ -960,4 +1050,169 @@ async fn edenai_transcription_and_speech_use_the_openai_routes_below_the_v3_base
         sent.json(),
         json!({"model": "openai/whisper-1", "input": "hello", "voice": "alloy", "speed": 1.25})
     );
+}
+
+/// An organization's deployment of each call-shape service of the D batch (plan P5 Task 33b) on a
+/// loopback address: the service's request goes through the deployment's transport, whose URL
+/// policy admits public addresses only for a tenant target, so every call is refused before a
+/// connection and the server behind the base never sees a request (design §8.14, ruling 147).
+#[tokio::test]
+async fn the_d_batch_services_of_an_organizations_deployment_never_reach_a_private_address() {
+    let unsent = (UpstreamErrorClass::Connection, false);
+    let generations = [
+        (
+            "dashscope",
+            "/compatible-mode/v1",
+            "qwen-image-2.0",
+            json!({"n": 1}),
+        ),
+        (
+            "qwen_ai_platform",
+            "/compatible-mode/v1",
+            "qwen-image-2.0",
+            json!({"n": 1}),
+        ),
+        (
+            "qwencloud",
+            "/compatible-mode/v1",
+            "qwen-image-2.0",
+            json!({"n": 1}),
+        ),
+        (
+            "tencent",
+            "/v1",
+            "seedream-image-v5.0-lite",
+            json!({"n": 1, "size": "2048x2048"}),
+        ),
+        (
+            "openrouter",
+            "/api/v1",
+            "google/gemini-2.5-flash-image",
+            json!({"size": "1792x1024"}),
+        ),
+        (
+            "cometapi",
+            "/v1",
+            "vendor-image-model",
+            json!({"n": 1, "size": "1024x1024"}),
+        ),
+        (
+            "modelscope",
+            "/v1",
+            "vendor-image-model",
+            json!({"n": 1, "size": "1024x1024"}),
+        ),
+        (
+            "edenai",
+            "/v3",
+            "vendor-image-model",
+            json!({"n": 1, "size": "1024x1024"}),
+        ),
+        (
+            "xinference",
+            "/v1",
+            "vendor-image-model",
+            json!({"n": 1, "size": "1024x1024"}),
+        ),
+        (
+            "litellm_proxy",
+            "/proxy",
+            "gpt-image-1",
+            json!({"quality": "high"}),
+        ),
+    ];
+    for (id, base, model, extra) in generations {
+        let rig = ServiceRig::owned_by_an_organization(id, base, model).await;
+        let error = rig.generate(extra).await.unwrap_err();
+        assert_eq!(refused(&error), unsent, "{id} images");
+        assert!(rig.server.requests().is_empty(), "{id} images");
+    }
+    let edits = [
+        (
+            "dashscope",
+            "/compatible-mode/v1",
+            "qwen-image-edit",
+            json!({"size": "512x512"}),
+        ),
+        (
+            "tencent",
+            "/v1",
+            "seedream-image-v5.0-lite",
+            json!({"size": "1024x1024"}),
+        ),
+        (
+            "openrouter",
+            "/api/v1",
+            "google/gemini-2.5-flash-image",
+            json!({"size": "1792x1024"}),
+        ),
+        (
+            "hosted_vllm",
+            "",
+            "Qwen/Qwen-Image-Edit",
+            json!({"size": "512x512"}),
+        ),
+        ("litellm_proxy", "/proxy", "gpt-image-1", json!({"n": 1})),
+    ];
+    for (id, base, model, extra) in edits {
+        let rig = ServiceRig::owned_by_an_organization(id, base, model).await;
+        let error = rig
+            .edit(vec![part("image", PNG_BYTES.to_vec())], extra)
+            .await
+            .unwrap_err();
+        assert_eq!(refused(&error), unsent, "{id} image edit");
+        assert!(rig.server.requests().is_empty(), "{id} image edit");
+    }
+    let speech = [
+        (
+            "dashscope",
+            "/compatible-mode/v1",
+            "qwen3-tts-flash",
+            json!({"response_format": "wav"}),
+        ),
+        (
+            "minimax",
+            "/v1",
+            "speech-02-hd",
+            json!({"response_format": "wav"}),
+        ),
+        ("edenai", "/v3", "openai/whisper-1", json!({})),
+    ];
+    for (id, base, model, extra) in speech {
+        let rig = ServiceRig::owned_by_an_organization(id, base, model).await;
+        let error = rig.speak(extra).await.unwrap_err();
+        assert_eq!(refused(&error), unsent, "{id} speech");
+        assert!(rig.server.requests().is_empty(), "{id} speech");
+    }
+    let reranks = [
+        ("dashscope", "/compatible-mode/v1", "qwen3-rerank"),
+        ("qwen_ai_platform", "/compatible-mode/v1", "qwen3-rerank"),
+        ("qwencloud", "/compatible-mode/v1", "qwen3-rerank"),
+        ("deepinfra", "/v1/openai", "Qwen/Qwen3-Reranker-4B"),
+        ("huggingface", "", "reranker"),
+        ("nvidia_nim", "/v1", "nvidia/llama-3_2-nv-rerankqa-1b-v2"),
+    ];
+    for (id, base, model) in reranks {
+        let rig = ServiceRig::owned_by_an_organization(id, base, model).await;
+        let error = rig.rerank(json!({})).await.unwrap_err();
+        assert_eq!(refused(&error), unsent, "{id} rerank");
+        assert!(rig.server.requests().is_empty(), "{id} rerank");
+    }
+    let rig = ServiceRig::owned_by_an_organization("edenai", "/v3", "openai/whisper-1").await;
+    let span = tracing::Span::none();
+    let view = rig.target.view();
+    let upload = Upload {
+        fields: serde_json::from_value::<audio::TranscriptionRequest>(json!({"model": "group"}))
+            .unwrap(),
+        files: vec![part("file", b"RIFFdata".to_vec())],
+    };
+    let Err(error) = rig
+        .adapter
+        .transcribe(call(upload, &view, &rig.creds, &span))
+        .await
+    else {
+        panic!("a transcription of a private address is refused");
+    };
+    assert_eq!(refused(&error), unsent, "edenai transcription");
+    assert!(rig.server.requests().is_empty(), "edenai transcription");
 }

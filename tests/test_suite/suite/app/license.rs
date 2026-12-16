@@ -26,7 +26,7 @@ use litellm_app::jobs::{Job, Schedule};
 use litellm_app::license::{
     Gate, GateCounters, GatedConfigEntry, GatedConfigSource, GatedObject, ImportStatus,
     LicenseAdminFlows, LicenseApi, LicenseClockTick, LicenseError, LicenseEvaluator, LicenseHandle,
-    LicenseService, LicenseStateRecord, LicenseUsageReconcile, RuntimeDecision,
+    LicenseService, LicenseSource, LicenseStateRecord, LicenseUsageReconcile, RuntimeDecision,
 };
 use litellm_app::ops::{PostgresHealth, Readiness, ReadinessConfig, RedisHealth};
 use litellm_app::secrets::{CredentialService, PlaintextCache};
@@ -69,12 +69,14 @@ use litellm_ports::license::{
     RecordOutcome, SrlImport, StateRecord, UsageDrift,
 };
 use litellm_ports::secrets::{KekId, KekStore};
+use litellm_ports::telemetry::{GaugeSample, LoopName, ScrapeSource};
 use litellm_ports::tenancy::{
     Actor, AuditActorKind, AuditEntry, CascadeMode, NewOrg, NewServiceAccount, NewTeam, NewUser,
     TenancyError, TenancyRepo,
 };
 use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -93,7 +95,7 @@ use super::tenancy::{at, session};
 use crate::http_identity::admin_license::core_http_survives;
 use crate::infra_postgres::billing::monthly;
 use crate::support::license_kit::Condition;
-use crate::support::{bounded, capture_logs};
+use crate::support::{RecordedLoops, bounded, capture_logs};
 
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 const MARGIN: SignedDuration = SignedDuration::from_mins(10);
@@ -834,7 +836,8 @@ async fn evaluator_reloads_on_global_revision() {
         let run = tokio::spawn({
             let second = Arc::clone(&second);
             let shutdown = shutdown.clone();
-            async move { second.run(snapshot, shutdown).await }
+            let loops = Arc::new(RecordedLoops::default());
+            async move { second.run(snapshot, loops, shutdown).await }
         });
         assert_eq!(handle_b.load().state, LicenseState::Community);
 
@@ -1066,30 +1069,42 @@ async fn run_evaluates_at_start_every_minute_and_keeps_the_last_evaluation_on_fa
 
         tokio::time::pause();
         let shutdown = CancellationToken::new();
+        let loops = Arc::new(RecordedLoops::default());
         let run = tokio::spawn({
             let evaluator = Arc::clone(&evaluator);
             let shutdown = shutdown.clone();
-            async move { evaluator.run(snapshot, shutdown).await }
+            let loops = Arc::clone(&loops);
+            async move { evaluator.run(snapshot, loops, shutdown).await }
         });
 
         wait_for_loads(&loads, 1).await;
         next_generation(&mut generation).await;
         assert_eq!(handle.load().state, LicenseState::Valid);
+        loops.reported(LoopName::LicenseEvaluate, 1, 0).await;
 
         fail.store(true, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(59)).await;
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        wait::holds_for(
+            "no reload before the minute ends",
+            Duration::from_millis(1),
+            || std::future::ready(loads.load(Ordering::SeqCst) == 1),
+        )
+        .await;
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         tokio::time::advance(Duration::from_secs(1)).await;
         wait_for_loads(&loads, 2).await;
         assert_eq!(handle.load().state, LicenseState::Valid);
         assert_eq!(*generation.borrow(), 1);
+        // The failed evaluation is reported, the success before it stays the last one (§8.9).
+        loops.reported(LoopName::LicenseEvaluate, 1, 1).await;
+        assert_eq!(loops.successes_of(LoopName::LicenseEvaluate), 1);
 
         fail.store(false, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(60)).await;
         wait_for_loads(&loads, 3).await;
         next_generation(&mut generation).await;
         assert_eq!(*generation.borrow(), 2);
+        loops.reported(LoopName::LicenseEvaluate, 2, 1).await;
 
         shutdown.cancel();
         run.await.unwrap();
@@ -1294,6 +1309,7 @@ async fn clock_rollback_keeps_t_eval_and_alerts() {
 #[tokio::test]
 async fn state_record_writes_transitions_once_with_fencing() {
     bounded(async {
+        let (logs, _guard) = capture_logs();
         let env = setup("license_job_state_record").await;
         let spec = env.spec(env.pg_now().await + DAY * 100).await;
         env.import(env.license(&spec)).await;
@@ -1313,9 +1329,13 @@ async fn state_record_writes_transitions_once_with_fencing() {
 
         assert_eq!(env.stored_state().await, "valid");
         assert_eq!(env.audit_count("license.state_changed").await, 1);
+        // The written transition is logged once with both states; the losing writer logs nothing.
+        let recorded = "event=\"license_state_recorded\" from=\"community\" to=\"valid\"";
+        assert_eq!(logs.text().matches(recorded).count(), 1, "{}", logs.text());
         env.evaluator.evaluate_once().await.unwrap();
         first.run_once(&leader).await.unwrap();
         assert_eq!(env.audit_count("license.state_changed").await, 1);
+        assert_eq!(logs.text().matches("license_state_recorded").count(), 1);
         env.close().await;
     })
     .await;
@@ -1558,7 +1578,7 @@ impl Env {
             email: email.to_owned(),
             platform_role: None,
         };
-        self.tenancy.create_user(&self.root, u).await.unwrap()
+        self.tenancy.create_user(&self.root, u, None).await.unwrap()
     }
 
     async fn org(&self, name: &str) -> OrgId {
@@ -1659,6 +1679,7 @@ async fn bulk_create_users_over_max_users_succeeds_and_enters_grace() {
             .bulk_create_users(
                 &env.root,
                 vec![item("b@example.test"), item("c@example.test")],
+                None,
             )
             .await
             .unwrap();
@@ -1778,7 +1799,6 @@ async fn hard_points_reject_past_the_limit_and_roll_back() {
                     max_idp_users: Some(max_idp_users),
                     ..Limits::default()
                 }),
-                auto_router_entitled: false,
                 audit_id: EventId::new(Ulid::new()),
                 alert_id: EventId::new(Ulid::new()),
             };
@@ -1787,12 +1807,13 @@ async fn hard_points_reject_past_the_limit_and_roll_back() {
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::System,
                     actor_id: "scim".to_owned(),
+                    jwt_subject: None,
                 };
                 let u = NewUser {
                     email: email.to_owned(),
                     platform_role: None,
                 };
-                repo.create_user(&audit, &u, UserId::new(Ulid::new()), &ctx)
+                repo.create_user(&audit, &u, UserId::new(Ulid::new()), &ctx, None)
                     .await
             }
         };
@@ -1849,7 +1870,7 @@ async fn counters_exclude_system_rows_and_service_accounts() {
             role: Role::Member,
         };
         env.tenancy
-            .create_service_account(&env.root, bot)
+            .create_service_account(&env.root, bot, None)
             .await
             .unwrap();
         assert_eq!(env.usage("users").await, 1);
@@ -1858,6 +1879,7 @@ async fn counters_exclude_system_rows_and_service_accounts() {
             id: EventId::new(Ulid::new()),
             actor_kind: AuditActorKind::MasterKey,
             actor_id: "master".to_owned(),
+            jwt_subject: None,
         };
         PgPrincipalRepo::new(&env.pools)
             .bootstrap(
@@ -1994,7 +2016,6 @@ async fn concurrent_creates_at_the_limit_admit_exactly_one() {
                         max_users: Some(2),
                         ..Limits::default()
                     }),
-                    auto_router_entitled: false,
                     audit_id: EventId::new(Ulid::new()),
                     alert_id: EventId::new(Ulid::new()),
                 };
@@ -2002,19 +2023,20 @@ async fn concurrent_creates_at_the_limit_admit_exactly_one() {
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::System,
                     actor_id: "scim".to_owned(),
+                    jwt_subject: None,
                 };
                 let u = NewUser {
                     email: format!("racer-{n}@example.test"),
                     platform_role: None,
                 };
-                repo.create_user(&audit, &u, UserId::new(Ulid::new()), &ctx)
+                repo.create_user(&audit, &u, UserId::new(Ulid::new()), &ctx, None)
                     .await
             });
         }
         let mut admitted = 0;
         while let Some(result) = set.join_next().await {
             match result.unwrap() {
-                Ok(()) => admitted += 1,
+                Ok(_) => admitted += 1,
                 Err(TenancyError::LicenseLimit(_)) => {}
                 Err(other) => panic!("unexpected {other:?}"),
             }
@@ -2041,6 +2063,7 @@ async fn a_second_bootstrap_does_not_count_again() {
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::MasterKey,
                     actor_id: "master".to_owned(),
+                    jwt_subject: None,
                 };
                 repo.bootstrap(
                     &audit,
@@ -2357,7 +2380,24 @@ async fn runtime_block_and_skip_responses_and_dedup() {
         assert_eq!(env.counters.skipped_total(skip), 3);
         assert_eq!(env.counters.blocked_total(skip), 0);
         alert_keys(&env, "license_feature_skipped", 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let alerting = &env;
+        wait::holds_for(
+            "one alert per feature, scope and hour",
+            Duration::from_millis(200),
+            move || async move {
+                alerting
+                    .license_alerts("license_feature_skipped")
+                    .await
+                    .len()
+                    == 1
+                    && alerting
+                        .license_alerts("license_feature_blocked")
+                        .await
+                        .len()
+                        == 2
+            },
+        )
+        .await;
         assert_eq!(env.license_alerts("license_feature_skipped").await.len(), 1);
         assert_eq!(env.license_alerts("license_feature_blocked").await.len(), 2);
 
@@ -2872,7 +2912,19 @@ async fn a_failed_runtime_alert_neither_changes_the_decision_nor_is_retried_with
         let block = FeatureId::JwtAuth;
 
         assert_eq!(gate.runtime(block, "provider-a"), RuntimeDecision::Block);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no blocked alert while its write fails",
+            Duration::from_millis(200),
+            || {
+                let env = &env;
+                async move {
+                    env.license_alerts("license_feature_blocked")
+                        .await
+                        .is_empty()
+                }
+            },
+        )
+        .await;
         assert!(
             env.license_alerts("license_feature_blocked")
                 .await
@@ -2881,7 +2933,19 @@ async fn a_failed_runtime_alert_neither_changes_the_decision_nor_is_retried_with
 
         fail_writes.store(false, Ordering::SeqCst);
         assert_eq!(gate.runtime(block, "provider-a"), RuntimeDecision::Block);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no retried blocked alert within the hour",
+            Duration::from_millis(200),
+            || {
+                let env = &env;
+                async move {
+                    env.license_alerts("license_feature_blocked")
+                        .await
+                        .is_empty()
+                }
+            },
+        )
+        .await;
         assert_eq!(counters.blocked_total(block), 2);
         assert!(
             env.license_alerts("license_feature_blocked")
@@ -2926,7 +2990,7 @@ async fn a_rejected_import_is_still_reported_when_its_audit_cannot_be_written() 
     .await;
 }
 
-struct FixedSource(Vec<GatedConfigEntry>);
+pub(super) struct FixedSource(pub(super) Vec<GatedConfigEntry>);
 
 impl GatedConfigSource for FixedSource {
     async fn gated_configs(
@@ -3120,7 +3184,8 @@ async fn only_a_global_invalidation_triggers_an_evaluation() {
             let evaluator = Arc::clone(&evaluator);
             let snapshot = snapshot.clone();
             let shutdown = shutdown.clone();
-            async move { evaluator.run(snapshot, shutdown).await }
+            let loops = Arc::new(RecordedLoops::default());
+            async move { evaluator.run(snapshot, loops, shutdown).await }
         });
         wait_for_loads(&loads, 1).await;
         let mut invalidations = snapshot.subscribe_invalidations();
@@ -3145,7 +3210,12 @@ async fn only_a_global_invalidation_triggers_an_evaluation() {
             invalidations.borrow().scope,
             InvalidationScope::Orgs(_)
         ));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "no evaluation after an organization invalidation",
+            Duration::from_millis(300),
+            || std::future::ready(loads.load(Ordering::SeqCst) == 1),
+        )
+        .await;
         assert_eq!(loads.load(Ordering::SeqCst), 1);
 
         let mut tx = env.pool.begin().await.unwrap();
@@ -3196,7 +3266,7 @@ async fn enterprise_capability_rows_are_refused_or_skipped_unlicensed_and_served
                 GatedConfig::Routes(["/anthropic".to_owned()].into()),
             ),
         ];
-        let skip: [(&str, FeatureId); 5] = [
+        let skip: [(&str, FeatureId); 4] = [
             ("email event settings: branding", FeatureId::EmailBranding),
             (
                 "email event settings: sendgrid",
@@ -3204,10 +3274,6 @@ async fn enterprise_capability_rows_are_refused_or_skipped_unlicensed_and_served
             ),
             ("email event settings: resend", FeatureId::AlertEmailResend),
             ("UI CRUD: ui customization", FeatureId::UiCustomization),
-            (
-                "route checks: custom public routes",
-                FeatureId::CustomPublicRoutes,
-            ),
         ];
         for (row, feature, config) in &deny {
             let refused = env
@@ -3239,7 +3305,6 @@ async fn enterprise_capability_rows_are_refused_or_skipped_unlicensed_and_served
             "alert.email_sendgrid",
             "alert.email_resend",
             "ui_customization",
-            "custom_public_routes",
         ];
         env.import(env.license(&spec)).await;
         env.evaluator.evaluate_once().await.unwrap();
@@ -3257,6 +3322,119 @@ async fn enterprise_capability_rows_are_refused_or_skipped_unlicensed_and_served
                 "{row}"
             );
         }
+        env.close().await;
+    })
+    .await;
+}
+
+fn gauge(samples: &[GaugeSample], name: &str, label: Option<(&str, &str)>) -> Option<f64> {
+    samples
+        .iter()
+        .find(|s| {
+            s.name == name
+                && match label {
+                    Some((key, value)) => s.labels.iter().any(|(k, v)| *k == key && v == value),
+                    None => s.labels.is_empty(),
+                }
+        })
+        .map(|s| s.value)
+}
+
+#[tokio::test]
+async fn license_gauges_report_state_expiry_usage_limits_and_runtime_blocks() {
+    bounded(async {
+        let env = setup("license_metrics_source").await;
+        let source = LicenseSource::new(env.handle.clone(), Arc::clone(&env.counters));
+        let community = source.collect().await;
+        assert_eq!(
+            gauge(
+                &community,
+                "litellm_license_state",
+                Some(("state", "community"))
+            ),
+            Some(1.0)
+        );
+        assert_eq!(
+            gauge(
+                &community,
+                "litellm_license_state",
+                Some(("state", "valid"))
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            gauge(&community, "litellm_license_days_to_expiry", None),
+            None,
+            "no effective license, no expiry"
+        );
+
+        let mut spec = env.spec(env.pg_now().await + DAY * 100).await;
+        spec.limits = json!({"max_users": 50});
+        env.import(env.license(&spec)).await;
+        env.evaluator.evaluate_once().await.unwrap();
+        let block = FeatureId::JwtAuth;
+        assert_eq!(
+            env.gate.runtime(block, "provider-a"),
+            RuntimeDecision::Block
+        );
+
+        let licensed = source.collect().await;
+        assert_eq!(
+            gauge(&licensed, "litellm_license_state", Some(("state", "valid"))),
+            Some(1.0)
+        );
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_state",
+                Some(("state", "community"))
+            ),
+            Some(0.0)
+        );
+        let days = gauge(&licensed, "litellm_license_days_to_expiry", None).unwrap();
+        assert!((99.0..=100.0).contains(&days), "{days}");
+        let users = env.handle.published().usage.get("users").copied().unwrap();
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_usage",
+                Some(("counter", "users"))
+            ),
+            Some(users as f64)
+        );
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_limit",
+                Some(("counter", "users"))
+            ),
+            Some(50.0)
+        );
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_limit",
+                Some(("counter", "orgs"))
+            ),
+            None,
+            "an unlimited counter has no limit series"
+        );
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_feature_blocked_total",
+                Some(("feature", block.id()))
+            ),
+            Some(1.0)
+        );
+        assert_eq!(
+            gauge(
+                &licensed,
+                "litellm_license_feature_skipped_total",
+                Some(("feature", block.id()))
+            ),
+            Some(0.0)
+        );
         env.close().await;
     })
     .await;

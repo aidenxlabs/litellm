@@ -1,11 +1,11 @@
 //! `VectorStoresProvider` on the OpenAI wire: stores, their files and the search.
 
+use litellm_domain::router::UpstreamErrorClass;
+use litellm_infra_providers_core::exchange::refused;
 use litellm_ports::provider::{
     Call, Created, DeleteOutcome, DeploymentView, ProviderFuture, ProviderResourceRef,
     ResolvedCredentials, UnaryResult, VectorStoresProvider,
 };
-use litellm_domain::router::UpstreamErrorClass;
-use litellm_infra_providers_core::exchange::refused;
 use litellm_protocol::{Extra, vector_stores};
 
 use crate::families::{Ctx, OpenAiFamilies, Spec, created};

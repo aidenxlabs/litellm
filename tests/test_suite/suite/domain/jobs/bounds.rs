@@ -272,3 +272,18 @@ fn bounds_digest_ignores_order_and_follows_every_quantity() {
     assert_ne!(bounds_digest(&rows), bounds_digest(&changed));
     assert_ne!(bounds_digest(&rows), bounds_digest(&rows[..1]));
 }
+
+#[test]
+fn text_collects_every_string_of_the_request_body() {
+    let batch = line(
+        "/v1/chat/completions",
+        json!({
+            "max_tokens": 5,
+            "messages": [{"content": "hello there", "role": "user"}],
+            "model": "m",
+            "stop": null,
+            "stream": true
+        }),
+    );
+    assert_eq!(batch.text(), "hello there\nuser\nm\n");
+}

@@ -269,18 +269,36 @@ fn openai_with_questions(count: usize) -> Value {
     json!({"input": "t", "questions": questions})
 }
 
+fn invalid(path: &str, reason: &str) -> DecisionsError {
+    DecisionsError::Invalid {
+        path: path.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
 #[test]
 fn question_count_bounds_1_to_128() {
-    assert!(openai::parse(&openai_with_questions(0)).is_err());
+    let out_of_bounds = Some(invalid("questions", "must have 1 to 128 items"));
+    assert_eq!(
+        openai::parse(&openai_with_questions(0)).err(),
+        out_of_bounds
+    );
     assert!(openai::parse(&openai_with_questions(1)).is_ok());
     assert!(openai::parse(&openai_with_questions(128)).is_ok());
-    assert!(openai::parse(&openai_with_questions(129)).is_err());
-    assert!(systemone::parse(&json!({"state": "t", "questions": {}})).is_err());
-    assert!(
+    assert_eq!(
+        openai::parse(&openai_with_questions(129)).err(),
+        out_of_bounds
+    );
+    assert_eq!(
+        systemone::parse(&json!({"state": "t", "questions": {}})).err(),
+        Some(invalid("questions", "must have at least one question"))
+    );
+    assert_eq!(
         systemone::parse(
             &json!({"state": "t", "questions": {"": {"type": "box", "instructions": "x"}}})
         )
-        .is_err()
+        .err(),
+        Some(invalid("questions", "a question name must not be empty"))
     );
 }
 
@@ -292,37 +310,44 @@ fn choice_and_score_option_bounds() {
             .collect();
         json!({"input": "t", "questions": [{"type": "choice", "instructions": "x", "choices": items}]})
     };
-    assert!(openai::parse(&choices(1)).is_err());
+    let choice_bounds = Some(invalid("questions.0.choices", "must have 2 to 255 items"));
+    assert_eq!(openai::parse(&choices(1)).err(), choice_bounds);
     assert!(openai::parse(&choices(2)).is_ok());
     assert!(openai::parse(&choices(255)).is_ok());
-    assert!(openai::parse(&choices(256)).is_err());
+    assert_eq!(openai::parse(&choices(256)).err(), choice_bounds);
     let levels = |count: usize| {
         let items: Vec<Value> = (0..count)
             .map(|i| json!({"label": format!("l{i}")}))
             .collect();
         json!({"input": "t", "questions": [{"type": "score", "instructions": "x", "levels": items}]})
     };
-    assert!(openai::parse(&levels(1)).is_err());
+    let level_bounds = Some(invalid("questions.0.levels", "must have 2 to 10 items"));
+    assert_eq!(openai::parse(&levels(1)).err(), level_bounds);
     assert!(openai::parse(&levels(10)).is_ok());
-    assert!(openai::parse(&levels(11)).is_err());
+    assert_eq!(openai::parse(&levels(11)).err(), level_bounds);
     let score = |count: usize| {
         let items: Vec<Value> = (0..count).map(|i| json!(format!("l{i}"))).collect();
         json!({"state": "t", "questions": {"q": {"type": "score", "criteria": items}}})
     };
-    assert!(systemone::parse(&score(0)).is_err());
+    let score_bounds = Some(invalid("questions.q.criteria", "must have 1 to 10 levels"));
+    assert_eq!(systemone::parse(&score(0)).err(), score_bounds);
     assert!(systemone::parse(&score(1)).is_ok());
     assert!(systemone::parse(&score(10)).is_ok());
-    assert!(systemone::parse(&score(11)).is_err());
+    assert_eq!(systemone::parse(&score(11)).err(), score_bounds);
 }
 
 #[test]
 fn boolean_choice_cannot_share_its_text_with_a_string_choice() {
     let body = json!({"input": "t", "questions": [{"type": "choice", "instructions": "x",
         "choices": [{"value": true}, {"value": "true"}]}]});
-    assert!(openai::parse(&body).is_err());
+    let not_unique = Some(invalid(
+        "questions.0.choices",
+        "Choice values must be unique, and a boolean cannot share its text with a string choice",
+    ));
+    assert_eq!(openai::parse(&body).err(), not_unique);
     let duplicate = json!({"input": "t", "questions": [{"type": "choice", "instructions": "x",
         "choices": [{"value": "a"}, {"value": "a"}]}]});
-    assert!(openai::parse(&duplicate).is_err());
+    assert_eq!(openai::parse(&duplicate).err(), not_unique);
 }
 
 fn extraction_body(extra: Value) -> Value {
@@ -682,49 +707,66 @@ fn media_limits_and_forms() {
             .extend(extra.as_object().unwrap().clone());
         body
     };
+    let refusal = |extra: Value| systemone::parse(&body(extra)).err();
+    let not_accepted = |path: &str| Some(invalid(path, "is not an accepted data URL or URL"));
     let clip = "data:audio/wav;base64,AAAA";
     assert!(systemone::parse(&body(json!({"audio": [clip, clip, clip, clip]}))).is_ok());
-    assert!(systemone::parse(&body(json!({"audio": [clip, clip, clip, clip, clip]}))).is_err());
+    assert_eq!(
+        refusal(json!({"audio": [clip, clip, clip, clip, clip]})),
+        Some(invalid("audio", "must have at most 4 items"))
+    );
     let video = "data:video/mp4;base64,AAAA";
     assert!(systemone::parse(&body(json!({"videos": [video, video]}))).is_ok());
-    assert!(systemone::parse(&body(json!({"videos": [video, video, video]}))).is_err());
+    assert_eq!(
+        refusal(json!({"videos": [video, video, video]})),
+        Some(invalid("videos", "must have at most 2 items"))
+    );
     assert!(systemone::parse(&body(json!({"audio": null, "videos": null}))).is_ok());
-    assert!(systemone::parse(&body(json!({"audio": ["data:video/mp4;base64,AAAA"]}))).is_err());
+    assert_eq!(
+        refusal(json!({"audio": ["data:video/mp4;base64,AAAA"]})),
+        not_accepted("audio.0")
+    );
     assert!(
         systemone::parse(&body(
             json!({"audio": [{"content_type": "audio/wav", "base64": "AAAA"}]})
         ))
         .is_ok()
     );
-    assert!(
-        systemone::parse(&body(
-            json!({"audio": [{"content_type": "video/mp4", "base64": "AAAA"}]})
+    assert_eq!(
+        refusal(json!({"audio": [{"content_type": "video/mp4", "base64": "AAAA"}]})),
+        Some(invalid(
+            "audio.0.content_type",
+            "must be a audio/* media type"
         ))
-        .is_err()
     );
-    assert!(
-        systemone::parse(&body(
-            json!({"audio": [{"content_type": "audio/wav", "base64": ""}]})
-        ))
-        .is_err()
+    assert_eq!(
+        refusal(json!({"audio": [{"content_type": "audio/wav", "base64": ""}]})),
+        Some(invalid("audio.0.base64", "must not be empty"))
     );
-    assert!(
-        systemone::parse(&body(
-            json!({"audio": [{"content_type": "audio/wav", "base64": "A", "x": 1}]})
-        ))
-        .is_err()
+    assert_eq!(
+        refusal(json!({"audio": [{"content_type": "audio/wav", "base64": "A", "x": 1}]})),
+        Some(invalid("audio.0.x", "is not a known field"))
     );
 
     assert!(systemone::parse(&body(json!({"images": ["https://example.com/a.png"]}))).is_ok());
-    assert!(systemone::parse(&body(json!({"images": ["ftp://example.com/a.png"]}))).is_err());
-    assert!(systemone::parse(&body(json!({"images": ["data:image/png;base64,"]}))).is_err());
+    assert_eq!(
+        refusal(json!({"images": ["ftp://example.com/a.png"]})),
+        not_accepted("images.0")
+    );
+    assert_eq!(
+        refusal(json!({"images": ["data:image/png;base64,"]})),
+        not_accepted("images.0")
+    );
     assert!(
         systemone::parse(&body(
             json!({"images": ["data:image/png;charset=x;base64,AA=="]})
         ))
         .is_ok()
     );
-    assert!(systemone::parse(&body(json!({"images": ["data:image/png,AAAA"]}))).is_err());
+    assert_eq!(
+        refusal(json!({"images": ["data:image/png,AAAA"]})),
+        not_accepted("images.0")
+    );
 }
 
 #[test]
@@ -778,14 +820,48 @@ fn assets_are_validated_and_forwarded() {
 #[test]
 fn a_noul_question_needs_instructions_or_criteria() {
     let body = |question: Value| json!({"state": "t", "questions": {"q": question}});
-    assert!(systemone::parse(&body(json!({"type": "noul"}))).is_err());
+    let refusal = |question: Value| systemone::parse(&body(question)).err();
+    assert_eq!(
+        refusal(json!({"type": "noul"})),
+        Some(invalid(
+            "questions.q",
+            "A noul question requires instructions or criteria"
+        ))
+    );
     assert!(systemone::parse(&body(json!({"type": "noul", "criteria": {"true": "x"}}))).is_ok());
     assert!(systemone::parse(&body(json!({"type": "noul", "instructions": "x"}))).is_ok());
-    assert!(systemone::parse(&body(json!({"type": "noul", "criteria": {"maybe": "x"}}))).is_err());
-    assert!(systemone::parse(&body(json!({"type": "noul", "instructions": 5}))).is_err());
-    assert!(systemone::parse(&body(json!({"type": "essay", "instructions": "x"}))).is_err());
-    assert!(systemone::parse(&body(json!({"type": "box"}))).is_err());
-    assert!(systemone::parse(&body(json!({"type": "choice", "criteria": {}}))).is_err());
+    assert_eq!(
+        refusal(json!({"type": "noul", "criteria": {"maybe": "x"}})),
+        Some(invalid(
+            "questions.q.criteria.maybe",
+            "is not a known field"
+        ))
+    );
+    assert_eq!(
+        refusal(json!({"type": "noul", "instructions": 5})),
+        Some(invalid(
+            "questions.q.instructions",
+            "must be a string, an object or an array"
+        ))
+    );
+    assert_eq!(
+        refusal(json!({"type": "essay", "instructions": "x"})),
+        Some(invalid(
+            "questions.q.type",
+            "must be noul, choice, score or box"
+        ))
+    );
+    assert_eq!(
+        refusal(json!({"type": "box"})),
+        Some(invalid("questions.q.instructions", "is required"))
+    );
+    assert_eq!(
+        refusal(json!({"type": "choice", "criteria": {}})),
+        Some(invalid(
+            "questions.q.criteria",
+            "must have 1 to 255 choices"
+        ))
+    );
 }
 
 #[test]
@@ -917,13 +993,13 @@ fn provider_responses_must_have_the_required_fields() {
 fn an_extraction_request_is_written_out_as_it_was_read() {
     let body = extraction_body(json!({
         "fields": {
-            "amount": { "type": "number", "unit": "USD", "decimals": 2, "integer": false, "min": 0, "vendor_key": 1 },
+            "amount": { "type": "number", "unit": "USD", "decimals": 2, "integer": false, "min": 0 },
             "kinds": { "type": "list", "items": "text", "instructions": "all kinds" },
             "next": { "type": "forecast", "horizon": 3, "interval": "month", "scale": "log", "null_threshold": 0.5 },
         },
-        "images": ["data:image/png;base64,AAAA", { "content_type": "image/png", "base64": "BBBB", "note": "x" }],
+        "images": ["data:image/png;base64,AAAA", { "content_type": "image/png", "base64": "BBBB" }],
         "reference_date": "2026-11-24",
-        "options": { "include_quantiles": true, "return_state_text": false, "vendor_option": 7 },
+        "options": { "include_quantiles": true, "return_state_text": false },
     }));
     let request = parse_extraction(&body).unwrap().request;
     let written = extraction::to_json("served-as", &request);
@@ -1029,4 +1105,440 @@ fn images_as_assets_keeps_existing_assets_and_other_media_types_as_text() {
             .unwrap()
             .starts_with("https://example.com/a.jpg\n\n")
     );
+}
+
+#[test]
+fn text_escapes_backslashes_and_control_characters_like_pythons_json_dumps() {
+    assert_eq!(
+        text(&json!(["C:\\temp", "a\rb\tc\u{8}d\u{c}e"])),
+        r#"["C:\\temp", "a\rb\tc\bd\fe"]"#
+    );
+}
+
+#[test]
+fn media_is_read_per_kind_and_refused_with_the_failing_path() {
+    use litellm_domain::decisions::ir::MediaKind;
+    let video = Media::parse(
+        &json!({"content_type": "video/mp4", "base64": "AAAAIGZ0eXA="}),
+        "videos.0",
+        MediaKind::Video,
+    )
+    .unwrap();
+    assert_eq!(
+        video,
+        Media::Base64 {
+            content_type: "video/mp4".to_owned(),
+            base64: "AAAAIGZ0eXA=".to_owned(),
+        }
+    );
+    assert_eq!(
+        video.clip_json(),
+        json!({"content_type": "video/mp4", "base64": "AAAAIGZ0eXA="})
+    );
+    for (value, expected) in [
+        (
+            json!("data:image/png;base64"),
+            invalid("images.0", "is not an accepted data URL or URL"),
+        ),
+        (
+            json!({"content_type": 7, "base64": "AAAA"}),
+            invalid("images.0.content_type", "must be a string"),
+        ),
+        (
+            json!({"content_type": "image/png", "base64": 7}),
+            invalid("images.0.base64", "must be a string"),
+        ),
+        (
+            json!(7),
+            invalid("images.0", "must be a string or an object"),
+        ),
+    ] {
+        assert_eq!(
+            Media::parse(&value, "images.0", MediaKind::Image).unwrap_err(),
+            expected,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_base64_image_object_is_inline_only_with_an_image_type_and_a_payload() {
+    let object = |content_type: &str, base64: &str| Media::Base64 {
+        content_type: content_type.to_owned(),
+        base64: base64.to_owned(),
+    };
+    for (media, inline) in [
+        (object("image/png", "iVBORw0KGgo="), true),
+        (object("IMAGE/JPEG", "/9j/"), true),
+        (object("image/", "iVBORw0KGgo="), false),
+        (object("image/png", ""), false),
+        (object("audio/wav", "UklGRg=="), false),
+        (Media::Url(PNG.to_owned()), true),
+        (Media::Url("https://example.com/a.png".to_owned()), false),
+    ] {
+        assert_eq!(media.is_inline_image(), inline, "{media:?}");
+    }
+}
+
+#[test]
+fn an_asset_format_or_payload_that_is_not_a_string_is_refused() {
+    for (asset, expected) in [
+        (
+            json!({"format": 1, "data_base64": "iVBOR=="}),
+            invalid("assets.logo.format", "must be a string"),
+        ),
+        (
+            json!({"format": "png", "data_base64": 1}),
+            invalid("assets.logo.data_base64", "must be a string"),
+        ),
+    ] {
+        assert_eq!(Asset::parse(&asset, "assets.logo").unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn the_output_bound_counts_every_question_and_every_level_of_a_score() {
+    let request = systemone::to_ir(&systemone_caller(json!({
+        "urgent": {"type": "noul", "instructions": "Urgent?"},
+        "severity": {"type": "score", "criteria": ["low", "medium", "high"]},
+    })));
+    assert_eq!(request.output_token_bound(), 64 + 64 + 3 * 16);
+}
+
+#[test]
+fn a_response_without_usage_is_settled_as_one_estimated_request() {
+    use litellm_domain::decisions::ir::{IrUsage, usage_of};
+    use litellm_domain::usage::{Usage, UsageSource};
+    assert_eq!(
+        usage_of(None),
+        Usage {
+            requests: 1,
+            usage_source: UsageSource::Estimated,
+            ..Usage::default()
+        }
+    );
+    let reported = IrUsage {
+        input_tokens: 100,
+        output_tokens: 30,
+        cached_tokens: 40,
+        cache_write_tokens: 10,
+        reasoning_tokens: 20,
+        extra: serde_json::Map::new(),
+    };
+    assert_eq!(
+        usage_of(Some(&reported)),
+        Usage {
+            requests: 1,
+            input_uncached: 60,
+            cache_read: 40,
+            cache_write_5m: 10,
+            output_text: 10,
+            output_reasoning: 20,
+            usage_source: UsageSource::Upstream,
+            ..Usage::default()
+        }
+    );
+}
+
+#[test]
+fn images_as_assets_keeps_a_text_message_in_the_state_before_the_image_reference() {
+    let moved = images_as_assets(parse_openai(&json!({
+        "input": [
+            {"role": "user", "type": "message", "content": "What is in the picture?"},
+            {"role": "user", "type": "message", "content": [
+                {"type": "input_image", "image_url": PNG},
+            ]},
+        ],
+        "questions": [{"type": "predicate", "instructions": "Is it a cat?"}],
+    })));
+    assert_eq!(moved.assets.len(), 1);
+    let (reference, asset) = moved.assets.iter().next().unwrap();
+    assert!(
+        reference.starts_with("image-") && reference.len() == 38,
+        "{reference}"
+    );
+    assert_eq!(
+        asset,
+        &Asset {
+            typed: true,
+            format: "png".to_owned(),
+            data_base64: "iVBORw0KGgo=".to_owned(),
+        }
+    );
+    assert_eq!(
+        moved.input.state(),
+        json!(format!("What is in the picture?\n\n{reference}"))
+    );
+}
+
+#[test]
+fn an_openai_request_names_the_field_it_cannot_read() {
+    let cases = [
+        (
+            json!({"input": [{"content": [{"type": "input_audio", "text": "x"}]}],
+                   "questions": [{"type": "predicate", "instructions": "Urgent?"}]}),
+            invalid(
+                "input.0.content.0.type",
+                "must be input_text or input_image",
+            ),
+        ),
+        (
+            json!({"input": "t", "questions": [{"type": "choice", "instructions": "x",
+                   "choices": [{"value": 3}, {"value": "b"}]}]}),
+            invalid(
+                "questions.0.choices.0.value",
+                "must be a string or a boolean",
+            ),
+        ),
+        (
+            json!({"input": "t", "questions": [{"type": "predicate", "instructions": 5}]}),
+            invalid("questions.0.instructions", "must be a string"),
+        ),
+        (
+            json!({"input": "t", "questions": [{"type": "essay", "instructions": "x"}]}),
+            invalid(
+                "questions.0.type",
+                "must be predicate, choice, score or box",
+            ),
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(openai::parse(&body).unwrap_err(), expected, "{body}");
+    }
+}
+
+#[test]
+fn a_predicate_with_only_null_rules_and_a_base64_image_reaches_openai_with_default_instructions() {
+    let caller = systemone::parse(&json!({
+        "state": "ticket",
+        "images": [{"content_type": "image/png", "base64": "iVBORw0KGgo="}],
+        "questions": {"q": {"type": "noul", "criteria": {"true": null}}},
+    }))
+    .unwrap();
+    assert_eq!(
+        bridge::systemone_to_decisions("gpt-x", &caller).unwrap(),
+        json!({
+            "model": "gpt-x",
+            "input": [{"role": "user", "type": "message", "content": [
+                {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="},
+                {"type": "input_text", "text": "ticket"},
+            ]}],
+            "questions": [{"type": "predicate", "name": "q", "instructions": "Is this true of the input?"}],
+        })
+    );
+}
+
+#[test]
+fn an_openai_messages_input_reaches_an_openai_provider_as_the_same_messages() {
+    let caller = json!({
+        "input": [
+            {"role": "user", "type": "message", "content": "first"},
+            {"role": "user", "type": "message", "content": [
+                {"type": "input_text", "text": "second"},
+                {"type": "input_image", "image_url": PNG, "detail": "low"},
+            ]},
+        ],
+        "questions": [{"type": "predicate", "instructions": "Urgent?"}],
+    });
+    let body = openai::from_ir("gpt-x", &parse_openai(&caller)).unwrap();
+    assert_eq!(body["input"], caller["input"]);
+}
+
+#[test]
+fn openai_score_and_choice_answers_are_read_with_the_callers_level_labels() {
+    use litellm_domain::decisions::ir::{
+        ChoiceProbability, ChoiceValue, IrAnswer, ScoreProbability,
+    };
+    let request = parse_openai(&json!({"input": "ticket", "questions": [
+        {"type": "score", "name": "severity", "instructions": "How severe?",
+         "levels": [{"label": "low"}, {"label": "high"}]},
+        {"type": "choice", "name": "billing", "instructions": "About billing?",
+         "choices": [{"value": true}, {"value": false}]},
+    ]}));
+    let response = openai::parse_response(&json!({
+        "model": "decisions-model",
+        "answers": [
+            {"type": "score", "name": null, "score": 1.0, "confidence": 0.75, "probabilities": [
+                {"value": 0, "label": "L0", "probability": 0.25},
+                {"value": 1, "label": "L1", "probability": 0.75},
+                {"value": 5, "label": "beyond", "probability": 0.0},
+                {"value": -1, "label": "below", "probability": 0.0},
+            ]},
+            {"type": "choice", "name": null, "choice": true, "confidence": 0.9, "probabilities": [
+                {"value": true, "probability": 0.9},
+                {"value": false, "probability": 0.1},
+            ]},
+        ],
+        "usage": {"input_tokens": 12, "output_tokens": 4, "total_tokens": 16},
+    }))
+    .unwrap();
+
+    let ir = openai::response_to_ir(&response, &request);
+
+    let level = |value: i64, label: &str, probability: f64| ScoreProbability {
+        value,
+        label: json!(label),
+        probability,
+    };
+    let choice = |flag: bool, probability: f64| ChoiceProbability {
+        value: ChoiceValue::Flag(flag),
+        probability,
+    };
+    assert_eq!(
+        ir.answers,
+        vec![
+            IrAnswer::Score {
+                score: 1.0,
+                confidence: 0.75,
+                probabilities: vec![
+                    level(0, "low", 0.25),
+                    level(1, "high", 0.75),
+                    level(5, "beyond", 0.0),
+                    level(-1, "below", 0.0),
+                ],
+                extra: serde_json::Map::new(),
+            },
+            IrAnswer::Choice {
+                choice: ChoiceValue::Flag(true),
+                confidence: 0.9,
+                probabilities: vec![choice(true, 0.9), choice(false, 0.1)],
+                extra: serde_json::Map::new(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_openai_answer_that_cannot_be_read_names_its_field() {
+    let usage = json!({"input_tokens": 1, "output_tokens": 1, "total_tokens": 2});
+    let cases = [
+        (
+            json!({"type": "choice", "name": null, "choice": 3, "confidence": 0.5,
+                   "probabilities": []}),
+            invalid("answers.0.choice", "must be a string or a boolean"),
+        ),
+        (
+            json!({"type": "choice", "name": null, "choice": "a", "confidence": 0.5,
+                   "probabilities": [{"value": "a", "probability": "high"}]}),
+            invalid("answers.0.probabilities.0.probability", "must be a number"),
+        ),
+        (
+            json!({"type": "score", "name": null, "score": 1, "confidence": 0.5,
+                   "probabilities": [{"value": 0, "label": 3, "probability": 0.5}]}),
+            invalid("answers.0.probabilities.0.label", "must be a string"),
+        ),
+        (
+            json!({"type": "score", "name": null, "score": 1, "confidence": 0.5,
+                   "probabilities": [{"value": 0, "label": "L0", "probability": "high"}]}),
+            invalid("answers.0.probabilities.0.probability", "must be a number"),
+        ),
+        (
+            json!({"type": "essay", "name": null}),
+            invalid(
+                "answers.0.type",
+                "must be predicate, choice, score, box or refusal",
+            ),
+        ),
+    ];
+    for (answer, expected) in cases {
+        let payload = json!({"model": "m", "answers": [answer], "usage": usage});
+        assert_eq!(
+            openai::parse_response(&payload).unwrap_err(),
+            expected,
+            "{payload}"
+        );
+    }
+}
+
+#[test]
+fn a_probability_beyond_the_f64_range_is_refused_as_not_finite() {
+    // serde_json keeps the literal under its arbitrary_precision feature; it reads as infinity.
+    let payload: Value = serde_json::from_str(
+        r#"{"model": "m", "answers": [{"type": "predicate", "name": null, "probability": 1e400}],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        openai::parse_response(&payload).unwrap_err(),
+        invalid("answers.0.probability", "must be a finite number")
+    );
+}
+
+#[test]
+fn a_systemone_box_without_text_instructions_is_refused() {
+    assert_eq!(
+        systemone::parse(
+            &json!({"state": "t", "questions": {"q": {"type": "box", "instructions": 5}}})
+        )
+        .unwrap_err(),
+        invalid(
+            "questions.q.instructions",
+            "must be a string, an object or an array"
+        )
+    );
+}
+
+#[test]
+fn a_systemone_provider_receives_the_rules_audio_and_video_of_a_predicate() {
+    let caller = systemone::parse(&json!({
+        "state": "call transcript",
+        "audio": ["data:audio/wav;base64,UklGRg=="],
+        "videos": [{"content_type": "video/mp4", "base64": "AAAAIGZ0eXA="}],
+        "questions": {"urgent": {"type": "noul", "instructions": "Urgent?",
+            "criteria": {"true": "a deadline is named", "false": null}}},
+    }))
+    .unwrap();
+    let body = systemone::from_ir("m", &systemone::to_ir(&caller));
+    assert_eq!(
+        body["questions"]["urgent"],
+        json!({"type": "noul", "instructions": "Urgent?",
+               "criteria": {"true": "a deadline is named", "false": null}})
+    );
+    assert_eq!(body["audio"], json!(["data:audio/wav;base64,UklGRg=="]));
+    assert_eq!(
+        body["videos"],
+        json!([{"content_type": "video/mp4", "base64": "AAAAIGZ0eXA="}])
+    );
+}
+
+#[test]
+fn a_systemone_answer_with_a_probability_that_is_not_a_number_is_refused() {
+    for (answer, expected) in [
+        (
+            json!({"type": "choice", "choice": "a", "confidence": 0.5,
+                   "probabilities": {"a": "high"}}),
+            invalid("answers.q.probabilities.a", "must be a number"),
+        ),
+        (
+            json!({"type": "score", "score": 1, "confidence": 0.5, "legend": ["lo", "hi"],
+                   "probabilities": {"0": "high"}}),
+            invalid("answers.q.probabilities.0", "must be a number"),
+        ),
+    ] {
+        assert_eq!(
+            systemone::parse_response(&json!({"answers": {"q": answer}})).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_extraction_field_or_image_of_the_wrong_json_type_is_refused() {
+    for (body, expected) in [
+        (
+            json!({"fields": {"total": {"type": "number", "decimals": "2"}}}),
+            invalid("fields.total.decimals", "must be a number"),
+        ),
+        (
+            json!({"fields": {"total": {"type": "number", "min": true}}}),
+            invalid("fields.total.min", "must be a number or a string"),
+        ),
+        (
+            json!({"fields": {"total": {"type": "number"}},
+                   "images": [{"content_type": 7, "base64": "AAAA"}]}),
+            invalid("images.0.content_type", "must be a string"),
+        ),
+    ] {
+        assert_eq!(parse_extraction(&body).unwrap_err(), expected, "{body}");
+    }
 }

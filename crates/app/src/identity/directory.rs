@@ -13,7 +13,9 @@ use ipnet::IpNet;
 use litellm_domain::identity::AuthSettings;
 use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::RoleMapping;
-use litellm_domain::identity::provider::{ProviderConfig, ProviderKind, validate_config};
+use litellm_domain::identity::provider::{
+    JwtConfig, ProviderConfig, ProviderKind, validate_config,
+};
 use litellm_domain::ids::{IdentityProviderId, OrgId};
 use litellm_ports::identity::scope_of;
 use litellm_ports::identity::{
@@ -36,7 +38,7 @@ pub struct LoadedProvider {
 struct Directory {
     generation: u64,
     providers: BTreeMap<IdentityProviderId, Arc<LoadedProvider>>,
-    jwt: BTreeMap<(String, String), IdentityProviderId>,
+    jwt: BTreeMap<(String, String), (IdentityProviderId, Arc<JwtConfig>)>,
     singletons: BTreeMap<ProviderKind, Arc<LoadedProvider>>,
     settings: Arc<AuthSettings>,
     orgs: BTreeMap<OrgId, OrgIdentityRow>,
@@ -175,13 +177,21 @@ impl<R: IdentityRepo> IdentityDirectory<R> {
             .collect()
     }
 
-    /// The enabled JWT provider that accepts tokens of `issuer` for `audience`.
-    pub fn jwt_provider_for(&self, issuer: &str, audience: &str) -> Option<Arc<LoadedProvider>> {
+    /// The enabled JWT provider that accepts tokens of `issuer` for `audience`, with its JWT
+    /// configuration: the index holds JWT providers only, so a caller never meets another kind.
+    pub fn jwt_provider_for(
+        &self,
+        issuer: &str,
+        audience: &str,
+    ) -> Option<(Arc<LoadedProvider>, Arc<JwtConfig>)> {
         let directory = self.inner.current.load();
-        let id = directory
+        let (id, config) = directory
             .jwt
             .get(&(issuer.to_owned(), audience.to_owned()))?;
-        directory.providers.get(id).cloned()
+        directory
+            .providers
+            .get(id)
+            .map(|provider| (Arc::clone(provider), Arc::clone(config)))
     }
 
     /// The active JWT providers of exactly `owner`: the gateway-wide ones for `None`, one
@@ -320,7 +330,10 @@ fn build(rows: DirectoryRows, generation: u64) -> Directory {
         .values()
         .filter(|p| admits(p))
         .filter_map(|p| match &p.config {
-            ProviderConfig::Jwt(c) => Some(((c.issuer.clone(), c.audience.clone()), p.row.id)),
+            ProviderConfig::Jwt(c) => Some((
+                (c.issuer.clone(), c.audience.clone()),
+                (p.row.id, Arc::new(c.clone())),
+            )),
             _ => None,
         })
         .collect();

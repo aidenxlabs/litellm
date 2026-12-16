@@ -109,6 +109,12 @@ impl From<ServerAdminError> for AdminError {
                 "stdio_not_submittable",
                 "a stdio server cannot be submitted for review",
             ),
+            ServerAdminError::MissingRequiredFields(fields) => AdminError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "missing_required_fields",
+                "the submission leaves out fields the platform requires",
+            )
+            .with_details(json!({"fields": fields})),
             ServerAdminError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             ServerAdminError::NotTestable => AdminError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -179,6 +185,7 @@ impl From<ServerAdminError> for AdminError {
                 "the upstream server could not be read",
             )
             .with_details(json!({"error_class": class})),
+            ServerAdminError::KekRotating => AdminError::kek_rotating(),
             ServerAdminError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -210,6 +217,7 @@ pub(super) struct ServerBody {
     #[schema(value_type = Object)]
     auth: Value,
     #[serde(default)]
+    #[schema(schema_with = super::openapi::secret_values)]
     static_headers: BTreeMap<String, String>,
     #[serde(default)]
     forward_headers: Vec<String>,
@@ -851,6 +859,7 @@ async fn add_signing_key<Au: AdminAuthority, S: SigningKeyFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let id: McpServerId = path_id(&id)?;
@@ -859,7 +868,7 @@ async fn add_signing_key<Au: AdminAuthority, S: SigningKeyFlows>(
     let credential: CredentialId = parsed(&body.credential_id, "credential_id")?;
     let keys = st
         .service
-        .add_next_key(&caller.actor, id, credential)
+        .add_next_key(&caller.actor, id, credential, idem.0.as_deref())
         .await?;
     Ok(created(&signing_key_list(&keys)))
 }

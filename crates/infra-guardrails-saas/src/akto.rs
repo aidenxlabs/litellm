@@ -16,12 +16,19 @@
 //! and rate limits, the mirrored path and payload layout the vendor expects from a gateway, the
 //! approval poll interval, and billing (none is reported). File checks, the human approval poll
 //! and the other routes of the reference are not implemented.
+//!
+//! An MCP tool call (`pre_mcp_call`, `post_mcp_call`) is mirrored as the reference does it, on
+//! the path `/mcp`: the request payload is the JSON-RPC `tools/call` with the tool's name and,
+//! before the call, its arguments; after the call the response payload is the JSON-RPC answer whose
+//! `content` is the text of the result (only its texts leave the gateway, never an image or other
+//! content). The tag names the server and the tool. The arguments are not part of a result check,
+//! so its `tools/call` carries the tool's name alone.
 
 use futures_util::future::BoxFuture;
 use http::header::{AUTHORIZATION, HeaderValue};
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::DriverFailure;
-use litellm_domain::guardrails::input::Direction;
+use litellm_domain::guardrails::input::{Direction, McpCall, McpPayload, TextRef};
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_infra_guardrails_core::config::{invalid, parse};
 use litellm_infra_guardrails_core::native::{
@@ -42,6 +49,8 @@ const API_KEY: &str = "api_key";
 const DEFAULT_ACCOUNT: &str = "1000000";
 const DEFAULT_VXLAN: &str = "0";
 const ID_MAX: usize = 32;
+const HTTP_PATH: &str = "/";
+const MCP_PATH: &str = "/mcp";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +126,79 @@ fn outcome_of(answer: &Value, direction: Direction) -> Option<Outcome> {
     })
 }
 
+/// The empty side of a mirrored exchange.
+fn no_payload() -> String {
+    json!({ "body": "" }).to_string()
+}
+
+/// The path, request payload and response payload of a model call: the texts joined, on the side
+/// of the call's direction. `None` when there is no text to check.
+fn http_exchange(
+    texts: &[TextRef],
+    direction: Direction,
+) -> Option<(&'static str, String, String)> {
+    let text = texts
+        .iter()
+        .filter(|t| !t.text.is_empty())
+        .map(|t| t.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return None;
+    }
+    let payload = json!({ "body": text }).to_string();
+    Some(match direction {
+        Direction::Request => (HTTP_PATH, payload, no_payload()),
+        Direction::Response => (HTTP_PATH, no_payload(), payload),
+    })
+}
+
+/// The path, request payload and response payload of an MCP tool call: the JSON-RPC `tools/call`
+/// (with the arguments before the call), and after it the JSON-RPC answer holding the result's
+/// texts.
+fn mcp_exchange(call: &McpCall, texts: &[TextRef]) -> (&'static str, String, String) {
+    match &call.payload {
+        McpPayload::Arguments(arguments) => {
+            let request = json!({
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": { "name": call.tool, "arguments": arguments },
+                "id": 1,
+            });
+            (MCP_PATH, request.to_string(), no_payload())
+        }
+        McpPayload::Result(_) => {
+            let request = json!({
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": { "name": call.tool },
+                "id": 1,
+            });
+            let content: Vec<Value> = texts
+                .iter()
+                .filter(|t| !t.text.is_empty())
+                .map(|t| json!({ "type": "text", "text": t.text }))
+                .collect();
+            let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": content } });
+            (MCP_PATH, request.to_string(), answer.to_string())
+        }
+    }
+}
+
+fn tag_of(mcp: Option<&McpCall>) -> String {
+    match mcp {
+        Some(call) => json!({
+            "source": "AGENTIC",
+            "mcp-server": "MCP Server",
+            "mcp_server_name": call.server,
+            "tool_name": call.tool,
+            "call_type": "tool_call",
+        }),
+        None => json!({ "source": "AGENTIC" }),
+    }
+    .to_string()
+}
+
 #[derive(Debug, Default)]
 pub struct AktoDriver;
 
@@ -132,7 +214,12 @@ impl GuardrailDriver for AktoDriver {
     }
 
     fn supported_modes(&self) -> ModeSet {
-        ModeSet::of(&[Mode::PreCall, Mode::PostCall])
+        ModeSet::of(&[
+            Mode::PreCall,
+            Mode::PostCall,
+            Mode::PreMcpCall,
+            Mode::PostMcpCall,
+        ])
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -154,25 +241,16 @@ impl GuardrailDriver for AktoDriver {
     ) -> BoxFuture<'a, Result<Verdict, DriverFailure>> {
         Box::pin(async move {
             let s = settings(cx.cfg).map_err(|_| DriverFailure::Error)?;
-            let text = cx
-                .input
-                .texts
-                .iter()
-                .filter(|t| !t.text.is_empty())
-                .map(|t| t.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                return Ok(Verdict::Allow);
-            }
-            let payload = json!({ "body": text }).to_string();
-            let (request, response) = match cx.input.direction {
-                Direction::Request => (payload, json!({ "body": "" }).to_string()),
-                Direction::Response => (json!({ "body": "" }).to_string(), payload),
+            let (path, request, response) = match &cx.input.mcp {
+                Some(call) => mcp_exchange(call, &cx.input.texts),
+                None => match http_exchange(&cx.input.texts, cx.input.direction) {
+                    Some(exchange) => exchange,
+                    None => return Ok(Verdict::Allow),
+                },
             };
             let host = s.base.host_str().unwrap_or_default();
             let body = json!({
-                "path": "/",
+                "path": path,
                 "requestHeaders": json!({ "host": host }).to_string(),
                 "responseHeaders": "{}",
                 "method": "POST",
@@ -187,7 +265,7 @@ impl GuardrailDriver for AktoDriver {
                 "akto_vxlan_id": s.vxlan_id,
                 "is_pending": "false",
                 "source": "MIRRORING",
-                "tag": json!({ "source": "AGENTIC" }).to_string(),
+                "tag": tag_of(cx.input.mcp.as_ref()),
                 "contextSource": "AGENTIC",
             });
             let mut url = endpoint(&s.base, "/api/http-proxy")?;

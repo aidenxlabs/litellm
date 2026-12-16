@@ -265,7 +265,7 @@ impl<Q: RequestLogQuery, G: IdGen, C: Clock> RequestLogAdmin<Q, G, C> {
                 sealer
                     .open(team, aad.as_bytes(), &bytes)
                     .await
-                    .map_err(|_| AdminFailure::Persistence)
+                    .map_err(|e| AdminFailure::from_fault(&e))
                     .map(|plain| String::from_utf8_lossy(&plain).into_owned())
             }
         };

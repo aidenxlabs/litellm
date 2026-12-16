@@ -17,6 +17,7 @@ use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::Hedge;
 use litellm_test_suite::spans::SpanCapture;
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use serde_json::json;
 
 use super::metrics::{group_labels, has_series, input_of, tokens_series, value_of};
@@ -156,8 +157,8 @@ async fn a_loser_that_fails_first_does_not_fail_the_call() {
         assert_eq!(open_state(&rig).await, (0, 0));
         assert_eq!(
             rig.stack.in_state("uncertain").await,
-            1,
-            "the failed attempt cannot prove zero"
+            0,
+            "the attempt that failed before any content settles on its input (user ruling 245)"
         );
         rig.close().await;
     })
@@ -180,7 +181,12 @@ async fn all_attempts_failing_end_the_call_with_one_error() {
         );
         assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 2, "each deployment once");
         assert_eq!(open_state(&rig).await, (0, 0));
-        assert_eq!(rig.stack.in_state("uncertain").await, 2);
+        assert_eq!(
+            rig.stack.in_state("uncertain").await,
+            0,
+            "both failed before any content (user ruling 245)"
+        );
+        assert_eq!(rig.stack.in_state("settled").await, 2);
         rig.close().await;
     })
     .await;
@@ -469,7 +475,12 @@ async fn a_slow_admission_of_the_next_attempt_does_not_hold_up_the_running_ones(
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             rig.admit_delay.store(2_000, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            wait::until(
+                "the hedge to start admitting the second attempt",
+                Duration::from_secs(10),
+                || std::future::ready(rig.plans.lock().unwrap().len() >= 2),
+            )
+            .await;
             cancel.cancel();
             let left = std::time::Instant::now();
             while rig.stack.in_state("settled").await < 1 {

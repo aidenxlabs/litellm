@@ -4,7 +4,6 @@
 //! `/health/services` and Lens routes that do not exist (design appendix A.2, A.4, §8.23.13), and
 //! `/robots.txt` with and without a license.
 
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::p6_wiring::{MASTER, untrusted_license, with_master_key};
@@ -42,8 +41,8 @@ async fn raw(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn probe_routes_answer_get_and_options_and_the_legacy_names_do_not_exist() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_probe_routes");
     let server = fx.spawn("server_probe_routes", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -84,8 +83,8 @@ async fn probe_routes_answer_get_and_options_and_the_legacy_names_do_not_exist()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn lens_routes_are_not_served_because_the_remote_adapter_is_not_applicable() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_lens_unserved");
     let server = fx.spawn("server_lens_unserved", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -100,8 +99,8 @@ async fn lens_routes_are_not_served_because_the_remote_adapter_is_not_applicable
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn robots_txt_forbids_crawling_for_everyone_with_or_without_a_license() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let expected = "User-agent: *\nDisallow: /\n";
     let fx = Fixture::new("server_robots_community");
     let server = fx.spawn("server_robots_community", &with_master_key(&fx), &[]);

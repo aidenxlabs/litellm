@@ -4,17 +4,22 @@
 
 use jiff::Timestamp;
 use litellm_domain::billing::SettlementBasis;
-use litellm_domain::ids::{ApiKeyId, DeploymentId, InstanceId, OperationId, OrgId, TeamId, UserId};
+use litellm_domain::ids::{
+    ApiKeyId, DeploymentId, EventId, InstanceId, OperationId, OrgId, TeamId, UserId,
+};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::money::Money;
 use litellm_domain::responses::Owner;
 use litellm_domain::state::managed_resource::{BindingState, MinBindings, ResourceState};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::resources::PgResourceRepo;
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::billing::{BillingError, BillingRepo, SettleEffect, SettlementBatch};
 use litellm_ports::resources::{
     MetadataPatch, NewBinding, NewResource, ResourceRepo, ResourceRow, ResourceStoreError,
 };
 use litellm_ports::responses::SealedBytes;
+use litellm_ports::tenancy::AuditActorKind;
 use serde_json::json;
 use ulid::Ulid;
 
@@ -157,6 +162,75 @@ async fn transition_is_fenced_by_state_and_version_and_carries_the_bindings() {
                 .await
                 .unwrap(),
             "a second writer of the same event loses"
+        );
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_audited_transition_commits_its_audit_and_outbox_event_and_a_lost_race_writes_neither() {
+    bounded(async {
+        let w = world("res_pg_transition_audited", 1).await;
+        let id = w.insert(1).await;
+        let audit = |action: &'static str| AuditEntry {
+            id: EventId::new(Ulid::new()),
+            actor_kind: AuditActorKind::User,
+            actor_id: "admin@example.test".to_owned(),
+            jwt_subject: None,
+            action,
+            target_kind: "vector_store",
+            target_id: id.to_string(),
+            org: Some(w.owner().org),
+            details: json!({ "team_id": w.owner().team }),
+        };
+        let lost = audit("resource.lost_race");
+        assert!(
+            !w.repo
+                .transition_audited(
+                    &id,
+                    ResourceState::Active,
+                    ResourceState::Deleting,
+                    1,
+                    w.owner().team,
+                    &lost,
+                )
+                .await
+                .unwrap(),
+            "wrong state"
+        );
+        let won = audit("resource.deleted");
+        assert!(
+            w.repo
+                .transition_audited(
+                    &id,
+                    ResourceState::Creating,
+                    ResourceState::Deleting,
+                    1,
+                    w.owner().team,
+                    &won,
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(w.row(&id).await.state, ResourceState::Deleting);
+        let rows = sqlx::query!(
+            r#"SELECT a.id, a.action, a.target_id, e.team_id AS "team_id?"
+                 FROM audit_log a
+                 LEFT JOIN event_outbox e ON e.event_id = a.id AND e.kind = 'admin_audit'
+                WHERE a.action IN ('resource.lost_race', 'resource.deleted')"#
+        )
+        .fetch_all(&w.l.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1, "the lost race wrote no audit row");
+        assert_eq!(rows[0].id, to_uuid(won.id.ulid()));
+        assert_eq!(rows[0].action, "resource.deleted");
+        assert_eq!(rows[0].target_id, id.to_string());
+        assert_eq!(
+            rows[0].team_id,
+            Some(to_uuid(w.owner().team.ulid())),
+            "the admin_audit event is committed with the row, under the owner's team"
         );
         w.close().await;
     })
@@ -406,7 +480,7 @@ async fn dispatched(w: &World) -> (OperationId, litellm_ports::billing::Lease) {
             .id;
     let lease =
         w.l.repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;

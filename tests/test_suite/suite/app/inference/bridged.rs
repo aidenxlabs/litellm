@@ -33,7 +33,7 @@ use super::success::PRICED_MODEL;
 use crate::app::admission::e2e::Setup;
 use crate::support::bounded;
 
-const GROUP: &str = "claude-ish";
+pub(super) const GROUP: &str = "claude-ish";
 
 /// A priced chat model whose catalog row lists no structured output, so that a JSON-schema answer
 /// reaches a messages deployment as one forced tool call (§7.5.3 B1).
@@ -46,7 +46,7 @@ fn with_extra(mut body: Value, extra: Value) -> Value {
     body
 }
 
-fn messages_body(stream: bool, extra: Value) -> Value {
+pub(super) fn messages_body(stream: bool, extra: Value) -> Value {
     let body = json!({
         "model": GROUP, "max_tokens": 64, "stream": stream,
         "messages": [{"role": "user", "content": "hi"}],
@@ -61,7 +61,7 @@ fn responses_body(stream: bool, extra: Value) -> Value {
     with_extra(body, extra)
 }
 
-fn chat_body(stream: bool, extra: Value) -> Value {
+pub(super) fn chat_body(stream: bool, extra: Value) -> Value {
     let body = json!({
         "model": GROUP, "max_tokens": 64, "stream": stream,
         "messages": [{"role": "user", "content": "hi"}],
@@ -69,7 +69,7 @@ fn chat_body(stream: bool, extra: Value) -> Value {
     with_extra(body, extra)
 }
 
-async fn chat(rig: &Rig, body: Value) -> Result<CallResponse<ChatEndpoint>, AppError> {
+pub(super) async fn chat(rig: &Rig, body: Value) -> Result<CallResponse<ChatEndpoint>, AppError> {
     rig.pipeline::<ChatEndpoint>()
         .run(rig.inbound(body, &[]))
         .await
@@ -90,7 +90,10 @@ fn only_sent<T: serde::Serialize>(seen: &std::sync::Mutex<Vec<T>>) -> Value {
     serde_json::to_value(&seen[0]).unwrap()
 }
 
-async fn messages(rig: &Rig, body: Value) -> Result<CallResponse<MessagesEndpoint>, AppError> {
+pub(super) async fn messages(
+    rig: &Rig,
+    body: Value,
+) -> Result<CallResponse<MessagesEndpoint>, AppError> {
     rig.pipeline::<MessagesEndpoint>()
         .run(rig.inbound(body, &[]))
         .await
@@ -109,14 +112,14 @@ fn complete_json<E: CallEndpoint>(body: ResponseBody<E>) -> Value {
     }
 }
 
-fn stream_of<E: CallEndpoint>(body: ResponseBody<E>) -> ClientStream {
+pub(super) fn stream_of<E: CallEndpoint>(body: ResponseBody<E>) -> ClientStream {
     match body {
         ResponseBody::Stream(stream) => stream,
         ResponseBody::Complete(_) => panic!("a stream was expected"),
     }
 }
 
-fn payloads(frames: &[String]) -> Vec<Value> {
+pub(super) fn payloads(frames: &[String]) -> Vec<Value> {
     frames
         .iter()
         .flat_map(|frame| frame.lines())
@@ -125,7 +128,7 @@ fn payloads(frames: &[String]) -> Vec<Value> {
         .collect()
 }
 
-fn event_names(frames: &[String]) -> Vec<String> {
+pub(super) fn event_names(frames: &[String]) -> Vec<String> {
     frames
         .iter()
         .flat_map(|frame| frame.lines())

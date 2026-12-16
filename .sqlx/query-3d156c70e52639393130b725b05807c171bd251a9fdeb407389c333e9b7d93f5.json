@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "free_units!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "free_units"
+          }
+        }
       }
     ],
     "parameters": {

@@ -16,17 +16,21 @@ use litellm_app::integrations::{
     IntegrationSecrets, QueuedExportRunner, SecretOpenError,
 };
 use litellm_app::jobs::Job;
+use litellm_domain::alerting::AlertType;
 use litellm_domain::ids::{EventId, InstanceId, IntegrationId, OrgId};
 use litellm_domain::integrations::export::{Cadence, DayWindow, LastDone, plan};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{DeliveryError, IntegrationKind, IntegrationScope};
 use litellm_domain::license::feature::FeatureId;
+use litellm_domain::resilience::BreakerSnapshot;
+use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::{DriverRegistry, Egress, EgressError, EgressProvider, EgressResponse};
 use litellm_ports::integration::{
-    DeliveryCx, DeliveryEntitlement, ExportDriver, ExportOutcome, ExportReceipt,
-    ExportRequestStore, ExportRequested, ExportRow, ExportRowSource, ExportRunStore,
-    ExportStoreError, ExportWindow, IntegrationDriver, IntegrationRepo, RepoError,
+    ClaimedCursor, CursorError, CursorRepo, CursorState, DeliveryCx, DeliveryEntitlement,
+    ExportDriver, ExportOutcome, ExportReceipt, ExportRequestStore, ExportRequested, ExportRow,
+    ExportRowSource, ExportRunStore, ExportStoreError, ExportWindow, FailureRecord,
+    IntegrationDriver, IntegrationRepo, RepoError,
 };
 use litellm_ports::jobs::{LeaderEpoch, LeaderLease};
 use litellm_util::secret::SecretValue;
@@ -207,6 +211,8 @@ impl ExportRowSource for Rows {
 struct Driver {
     calls: Mutex<Vec<ExportWindow>>,
     fail_on: Mutex<BTreeSet<Timestamp>>,
+    /// Windows the destination refuses for good (`PermanentBatch`).
+    refuse_on: Mutex<BTreeSet<Timestamp>>,
     hold: Arc<tokio::sync::Semaphore>,
 }
 
@@ -234,6 +240,16 @@ impl ExportDriver for Driver {
                 .contains(&window.from)
             {
                 return Err(DeliveryError::Retryable { retry_after: None });
+            }
+            if self
+                .refuse_on
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&window.from)
+            {
+                return Err(DeliveryError::PermanentBatch {
+                    reason: "unauthorized",
+                });
             }
             Ok(ExportReceipt {
                 rows: u64::try_from(rows.len()).unwrap(),
@@ -292,6 +308,192 @@ impl IntegrationSecrets for NoSecrets {
         _rec: &'a IntegrationRecord,
     ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
         Box::pin(async { Ok(BTreeMap::new()) })
+    }
+}
+
+/// Secrets that cannot be opened: `Unavailable` (passing) or `Invalid` (the destination's fault).
+struct FailingSecrets {
+    passing: bool,
+}
+
+impl IntegrationSecrets for FailingSecrets {
+    fn authorize<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<(), SecretOpenError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
+        let passing = self.passing;
+        Box::pin(async move {
+            Err(if passing {
+                SecretOpenError::Unavailable
+            } else {
+                SecretOpenError::Invalid
+            })
+        })
+    }
+}
+
+/// The cursor states of the destinations: an in-memory twin of `integration_cursors.state` and
+/// `last_error` with the rules of `PgIntegrations::pause` (the table is covered by
+/// `infra_postgres::integrations`).
+#[derive(Default)]
+struct Cursors {
+    states: Mutex<BTreeMap<IntegrationId, (CursorState, Option<String>)>>,
+}
+
+impl Cursors {
+    fn of(&self, id: IntegrationId) -> Option<(CursorState, Option<String>)> {
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+
+    fn set(&self, id: IntegrationId, state: CursorState) {
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (state, None));
+    }
+}
+
+fn unused<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, CursorError>> {
+    Box::pin(async { Err(CursorError::Db("not used by the export job".to_owned())) })
+}
+
+impl CursorRepo for Cursors {
+    fn claim(
+        &self,
+        _instance: InstanceId,
+        _slots: u32,
+        _now: Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<ClaimedCursor>, CursorError>> {
+        unused()
+    }
+
+    fn advance<'a>(
+        &'a self,
+        _c: &'a ClaimedCursor,
+        _to_seq: u64,
+        _breaker: BreakerSnapshot,
+    ) -> BoxFuture<'a, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn fail<'a>(
+        &'a self,
+        _c: &'a ClaimedCursor,
+        _outcome: FailureRecord,
+    ) -> BoxFuture<'a, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn renew<'a>(
+        &'a self,
+        _c: &'a ClaimedCursor,
+        _now: Timestamp,
+    ) -> BoxFuture<'a, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn release<'a>(&'a self, _c: &'a ClaimedCursor) -> BoxFuture<'a, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn rewind(
+        &self,
+        _integration: IntegrationId,
+        _to_seq: u64,
+    ) -> BoxFuture<'_, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn resume(
+        &self,
+        _integration: IntegrationId,
+        _now: Timestamp,
+    ) -> BoxFuture<'_, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn defer_unlicensed<'a>(
+        &'a self,
+        _c: &'a ClaimedCursor,
+        _retry_at: Timestamp,
+    ) -> BoxFuture<'a, Result<(), CursorError>> {
+        unused()
+    }
+
+    fn resume_deferred<'a>(
+        &'a self,
+        _kinds: &'a [IntegrationKind],
+        _now: Timestamp,
+    ) -> BoxFuture<'a, Result<u64, CursorError>> {
+        unused()
+    }
+
+    fn pause<'a>(
+        &'a self,
+        integration: IntegrationId,
+        error: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CursorError>> {
+        Box::pin(async move {
+            let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = states.get_mut(&integration).ok_or(CursorError::NotFound)?;
+            if entry.0 == CursorState::Misconfigured {
+                return Ok(false);
+            }
+            *entry = (CursorState::Misconfigured, Some(error.to_owned()));
+            Ok(true)
+        })
+    }
+
+    fn state(&self, integration: IntegrationId) -> BoxFuture<'_, Result<CursorState, CursorError>> {
+        Box::pin(async move {
+            self.of(integration)
+                .map(|(state, _)| state)
+                .ok_or(CursorError::NotFound)
+        })
+    }
+}
+
+#[derive(Default)]
+struct Alerts(Mutex<Vec<OpsAlert>>);
+
+impl Alerts {
+    /// `(integration_id, reason)` of every `integration_misconfigured` alert raised.
+    fn misconfigured(&self) -> Vec<(String, String)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|alert| alert.alert_type == AlertType::IntegrationMisconfigured)
+            .map(|alert| {
+                (
+                    alert.detail["integration_id"].as_str().unwrap().to_owned(),
+                    alert.detail["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+}
+
+impl OpsAlertWriter for Alerts {
+    fn emit<'a>(&'a self, a: &'a OpsAlert) -> BoxFuture<'a, Result<(), AlertWriteError>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(a.clone());
+            Ok(())
+        })
     }
 }
 
@@ -377,18 +579,36 @@ struct Site {
     rows: Arc<Rows>,
     driver: Arc<Driver>,
     clock: Arc<Clk>,
+    cursors: Arc<Cursors>,
+    alerts: Arc<Alerts>,
 }
 
 fn site(records: Vec<IntegrationRecord>, consenting: BTreeSet<OrgId>, now: &str) -> Site {
+    site_with(records, consenting, now, Arc::new(NoSecrets))
+}
+
+/// As [`site`] with `secrets`; every record starts with an `active` cursor, as created.
+fn site_with(
+    records: Vec<IntegrationRecord>,
+    consenting: BTreeSet<OrgId>,
+    now: &str,
+    secrets: Arc<dyn IntegrationSecrets>,
+) -> Site {
     let ledger = Arc::new(Ledger::default());
     let rows = Arc::new(Rows::default());
     let driver = Arc::new(Driver {
         calls: Mutex::new(Vec::new()),
         fail_on: Mutex::new(BTreeSet::new()),
+        refuse_on: Mutex::new(BTreeSet::new()),
         hold: Arc::new(tokio::sync::Semaphore::new(1000)),
     });
     let requests = Arc::new(Requests::default());
     let clock = Clk::new(now);
+    let cursors = Arc::new(Cursors::default());
+    for rec in &records {
+        cursors.set(rec.id, CursorState::Active);
+    }
+    let alerts = Arc::new(Alerts::default());
     let job = ExportJob::new(
         Arc::new(Repo {
             records,
@@ -399,9 +619,11 @@ fn site(records: Vec<IntegrationRecord>, consenting: BTreeSet<OrgId>, now: &str)
         ExportServices {
             drivers: Arc::new(Registry(Arc::clone(&driver))),
             egress: Arc::new(Wire),
-            secrets: Arc::new(NoSecrets),
+            secrets,
             entitlement: Arc::new(Entitled),
             clock: Arc::clone(&clock) as Arc<dyn Clock>,
+            cursors: Arc::clone(&cursors) as Arc<dyn CursorRepo>,
+            ops: Arc::clone(&alerts) as Arc<dyn OpsAlertWriter>,
         },
     )
     .with_requests(Arc::clone(&requests) as Arc<dyn ExportRequestStore>);
@@ -412,6 +634,8 @@ fn site(records: Vec<IntegrationRecord>, consenting: BTreeSet<OrgId>, now: &str)
         rows,
         driver,
         clock,
+        cursors,
+        alerts,
     }
 }
 
@@ -491,6 +715,12 @@ async fn high_water_advances_only_after_a_successful_window() {
             site.exported(),
             [at("2026-11-06T00:00:00Z"), at("2026-11-07T00:00:00Z")]
         );
+        assert_eq!(
+            site.cursors.of(id),
+            Some((CursorState::Active, None)),
+            "a passing failure does not pause the destination"
+        );
+        assert!(site.alerts.misconfigured().is_empty());
 
         site.driver
             .fail_on
@@ -635,6 +865,184 @@ async fn disabled_and_malformed_destinations_export_nothing() {
         );
         site.job.run_once(&lease()).await.unwrap();
         assert!(site.exported().is_empty());
+    })
+    .await;
+}
+
+/// [协调方按推荐裁定 2026-12-08：ruling 214] (audit G6): a destination the export cannot serve
+/// is paused as `misconfigured` through its cursor, the state the delivery worker's pause
+/// leaves, and `integration_misconfigured` is raised once per pause, not once per pass.
+#[tokio::test]
+async fn a_destination_that_cannot_be_exported_is_paused_and_alerted_once() {
+    bounded(async {
+        let org = OrgId::new(Ulid::from_parts(5, 5));
+        let with = |key: &str, value: Value| {
+            let mut config = config();
+            config[key] = value;
+            record(IntegrationScope::Org(org), config)
+        };
+        let bad_cadence = with("cadence", json!("weekly"));
+        let bad_backfill = with("backfill_days", json!(400));
+        let no_endpoint = record(IntegrationScope::Org(org), json!({}));
+        let team = record(
+            IntegrationScope::Team {
+                org,
+                team: litellm_domain::ids::TeamId::new(Ulid::from_parts(6, 6)),
+            },
+            config(),
+        );
+        let mut no_driver = record(IntegrationScope::Org(org), config());
+        no_driver.kind = IntegrationKind::Vantage;
+        let expected = [
+            (bad_cadence.id, "bad_schedule"),
+            (bad_backfill.id, "bad_schedule"),
+            (no_endpoint.id, "endpoint_missing"),
+            (team.id, "scope_unsupported"),
+            (no_driver.id, "no_driver"),
+        ];
+        let site = site(
+            vec![bad_cadence, bad_backfill, no_endpoint, team, no_driver],
+            BTreeSet::new(),
+            "2026-11-09T10:00:00Z",
+        );
+        site.job.run_once(&lease()).await.unwrap();
+        site.clock.set("2026-11-09T10:30:00Z");
+        site.job.run_once(&lease()).await.unwrap();
+        assert!(site.exported().is_empty());
+        for (id, reason) in expected {
+            assert_eq!(
+                site.cursors.of(id),
+                Some((
+                    CursorState::Misconfigured,
+                    Some(format!("permanent batch failure: {reason}"))
+                )),
+                "{reason}"
+            );
+        }
+        let mut alerts = site.alerts.misconfigured();
+        alerts.sort();
+        let mut wanted: Vec<(String, String)> = expected
+            .iter()
+            .map(|(id, reason)| (id.to_string(), (*reason).to_owned()))
+            .collect();
+        wanted.sort();
+        assert_eq!(alerts, wanted, "one alert per destination over two passes");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_permanent_refusal_by_the_destination_pauses_it_until_it_is_resumed() {
+    bounded(async {
+        let rec = record(IntegrationScope::Org(OrgId::new(Ulid::from_parts(5, 5))), {
+            let mut config = config();
+            config["backfill_days"] = json!(2);
+            config
+        });
+        let id = rec.id;
+        let site = site(vec![rec], BTreeSet::new(), "2026-11-09T10:00:00Z");
+        site.driver
+            .refuse_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(at("2026-11-08T00:00:00Z"));
+        site.job.run_once(&lease()).await.unwrap();
+        assert_eq!(
+            site.ledger.statuses(id),
+            [
+                (at("2026-11-07T00:00:00Z"), "done"),
+                (at("2026-11-08T00:00:00Z"), "failed")
+            ]
+        );
+        assert_eq!(
+            site.cursors.of(id),
+            Some((
+                CursorState::Misconfigured,
+                Some("permanent batch failure: unauthorized".to_owned())
+            ))
+        );
+        assert_eq!(
+            site.alerts.misconfigured(),
+            [(id.to_string(), "unauthorized".to_owned())]
+        );
+
+        site.clock.set("2026-11-09T11:00:00Z");
+        site.job.run_once(&lease()).await.unwrap();
+        assert_eq!(site.exported().len(), 2, "a paused destination is skipped");
+
+        site.driver
+            .refuse_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        site.cursors.set(id, CursorState::Active);
+        site.job.run_once(&lease()).await.unwrap();
+        assert_eq!(
+            site.exported().split_off(2),
+            [at("2026-11-08T00:00:00Z"), at("2026-11-09T00:00:00Z")],
+            "once resumed the failed window is exported first"
+        );
+        assert_eq!(site.alerts.misconfigured().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_passing_fault_neither_pauses_nor_alerts_and_an_unusable_secret_does() {
+    bounded(async {
+        let org = IntegrationScope::Org(OrgId::new(Ulid::from_parts(5, 5)));
+        let rec = record(org, config());
+        let id = rec.id;
+        let passing = site_with(
+            vec![rec.clone()],
+            BTreeSet::new(),
+            "2026-11-09T10:00:00Z",
+            Arc::new(FailingSecrets { passing: true }),
+        );
+        passing.job.run_once(&lease()).await.unwrap();
+        assert!(passing.exported().is_empty());
+        assert_eq!(passing.cursors.of(id), Some((CursorState::Active, None)));
+        assert!(passing.alerts.misconfigured().is_empty());
+
+        let unusable = site_with(
+            vec![rec],
+            BTreeSet::new(),
+            "2026-11-09T10:00:00Z",
+            Arc::new(FailingSecrets { passing: false }),
+        );
+        unusable.job.run_once(&lease()).await.unwrap();
+        assert_eq!(
+            unusable.cursors.of(id),
+            Some((
+                CursorState::Misconfigured,
+                Some("permanent batch failure: credential_unusable".to_owned())
+            ))
+        );
+        assert_eq!(
+            unusable.alerts.misconfigured(),
+            [(id.to_string(), "credential_unusable".to_owned())]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_destination_without_a_cursor_is_not_exported() {
+    bounded(async {
+        let rec = record(
+            IntegrationScope::Org(OrgId::new(Ulid::from_parts(5, 5))),
+            config(),
+        );
+        let id = rec.id;
+        let site = site(vec![rec], BTreeSet::new(), "2026-11-09T10:00:00Z");
+        site.cursors
+            .states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        site.job.run_once(&lease()).await.unwrap();
+        assert!(site.exported().is_empty());
+        assert!(site.alerts.misconfigured().is_empty());
     })
     .await;
 }

@@ -6,17 +6,30 @@
       {
         "ordinal": 0,
         "name": "allow_request_modification",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "allow_request_modification"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "disable_global_guardrails",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "disable_global_guardrails"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "opted_out!",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": "Expression"
       }
     ],
     "parameters": {

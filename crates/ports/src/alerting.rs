@@ -116,6 +116,15 @@ pub enum EmailError {
     NotConfigured,
 }
 
+impl EmailError {
+    /// A store the delivery reads failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`EmailError::Retryable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> EmailError {
+        crate::cause::report("email", crate::cause::Severity::Transient, cause);
+        EmailError::Retryable
+    }
+}
+
 pub trait EmailSender: Send + Sync {
     fn send<'a>(&'a self, mail: Mail) -> BoxFuture<'a, Result<(), EmailError>>;
 }
@@ -547,6 +556,35 @@ pub struct StoredSilence {
     pub reason: Option<String>,
 }
 
+/// Where a stored alert filter is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FilterOwner {
+    Route,
+    Silence,
+}
+
+/// The CEL filter of one stored route or silence, read by the job that checks every stored CEL
+/// expression again with the running engine (design §8.20.8, ruling 192).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFilter {
+    pub owner: FilterOwner,
+    pub id: ulid::Ulid,
+    pub org: Option<OrgId>,
+    pub source: String,
+}
+
+/// Every stored route and silence filter, gateway-wide and of every organization.
+pub trait StoredFilters: Send + Sync {
+    fn stored_filters(&self) -> BoxFuture<'_, Result<Vec<StoredFilter>, RepoError>>;
+}
+
+/// One row of a keyset read of silences: its id, and the silence when its matcher is readable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SilenceRow {
+    pub id: ulid::Ulid,
+    pub stored: Option<StoredSilence>,
+}
+
 /// The management writes of channels, routes and silences (design §8.22.6). Each write stores
 /// its audit record in the same transaction.
 pub trait AlertAdminRepo: Send + Sync {
@@ -594,12 +632,22 @@ pub trait AlertAdminRepo: Send + Sync {
         silence: &'a StoredSilence,
     ) -> BoxFuture<'a, Result<(), RepoError>>;
 
-    /// The silences `reach` covers: every silence, or those scoped to its organizations or their
-    /// teams.
+    /// At most `limit` silences `reach` covers (every silence, or those scoped to its
+    /// organizations or their teams) with an id above `after`, in id order (a keyset page, ruling
+    /// 144 C1). A row whose matcher cannot be read is returned without its silence, so the page
+    /// still says how far the read went.
     fn stored_silences(
         &self,
         reach: &crate::platform::AdminReach,
-    ) -> BoxFuture<'_, Result<Vec<StoredSilence>, RepoError>>;
+        after: Option<ulid::Ulid>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<SilenceRow>, RepoError>>;
+
+    /// The silence `id`; `None` when there is none or its matcher cannot be read.
+    fn stored_silence(
+        &self,
+        id: ulid::Ulid,
+    ) -> BoxFuture<'_, Result<Option<StoredSilence>, RepoError>>;
 
     fn delete_silence<'a>(
         &'a self,

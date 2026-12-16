@@ -127,11 +127,17 @@ pub(super) fn cx<'a>(
 
 pub(super) const HOOK: &str = "https://hooks.example.com/services/T0/B0/XYZ";
 
+/// What a Slack or Teams channel sends with: an empty config and its `webhook_url` credential
+/// opened as the `url` secret (ruling 147, C1-1).
+fn webhook_secrets() -> BTreeMap<String, SecretValue> {
+    BTreeMap::from([("url".to_owned(), SecretValue::new(HOOK))])
+}
+
 #[tokio::test]
 async fn slack_merges_identical_messages_in_one_batch_with_count() {
     let egress = Capture::answering(200);
-    let config = json!({ "endpoint": HOOK });
-    let secrets = BTreeMap::new();
+    let config = json!({});
+    let secrets = webhook_secrets();
     let mut msg = message(AlertType::BudgetAlerts);
     msg.count = 3;
     SlackChannel
@@ -161,8 +167,8 @@ async fn slack_merges_identical_messages_in_one_batch_with_count() {
 #[tokio::test]
 async fn slack_single_alert_has_no_count_suffix() {
     let egress = Capture::answering(200);
-    let config = json!({ "endpoint": HOOK });
-    let secrets = BTreeMap::new();
+    let config = json!({});
+    let secrets = webhook_secrets();
     SlackChannel
         .send(
             &cx(&config, &secrets, egress.as_ref()),
@@ -177,8 +183,8 @@ async fn slack_single_alert_has_no_count_suffix() {
 #[tokio::test]
 async fn teams_adaptive_card_shape() {
     let egress = Capture::answering(202);
-    let config = json!({ "endpoint": HOOK });
-    let secrets = BTreeMap::new();
+    let config = json!({});
+    let secrets = webhook_secrets();
     TeamsChannel
         .send(
             &cx(&config, &secrets, egress.as_ref()),
@@ -204,8 +210,8 @@ async fn teams_adaptive_card_shape() {
 
 #[tokio::test]
 async fn channel_answers_are_classified_without_the_body() {
-    let config = json!({ "endpoint": HOOK });
-    let secrets = BTreeMap::new();
+    let config = json!({});
+    let secrets = webhook_secrets();
     let msg = message(AlertType::BudgetAlerts);
     let limited = Arc::new(Capture {
         requests: Mutex::new(Vec::new()),
@@ -238,20 +244,46 @@ async fn channel_answers_are_classified_without_the_body() {
 }
 
 #[tokio::test]
-async fn channel_with_unknown_config_key_is_refused_before_any_request() {
+async fn slack_or_teams_config_with_an_endpoint_or_unknown_key_is_refused_before_any_request() {
     let egress = Capture::answering(200);
-    let config = json!({ "endpoint": HOOK, "extra": 1 });
-    let secrets = BTreeMap::new();
+    let secrets = webhook_secrets();
+    // An endpoint in the config is refused: the URL lives only in the credential.
+    for config in [json!({ "endpoint": HOOK }), json!({ "extra": 1 })] {
+        for outcome in [
+            SlackChannel
+                .send(
+                    &cx(&config, &secrets, egress.as_ref()),
+                    &message(AlertType::BudgetAlerts),
+                )
+                .await,
+            TeamsChannel
+                .send(
+                    &cx(&config, &secrets, egress.as_ref()),
+                    &message(AlertType::BudgetAlerts),
+                )
+                .await,
+        ] {
+            assert_eq!(
+                outcome,
+                Err(DeliveryError::PermanentBatch {
+                    reason: "config_invalid"
+                })
+            );
+        }
+    }
+    // Without the credential's URL nothing is sent.
+    let config = json!({});
+    let none = BTreeMap::new();
     let outcome = SlackChannel
         .send(
-            &cx(&config, &secrets, egress.as_ref()),
+            &cx(&config, &none, egress.as_ref()),
             &message(AlertType::BudgetAlerts),
         )
         .await;
     assert_eq!(
         outcome,
         Err(DeliveryError::PermanentBatch {
-            reason: "config_invalid"
+            reason: "missing_secret"
         })
     );
     assert!(egress.requests().is_empty());
@@ -412,6 +444,65 @@ async fn webhook_url_to_private_range_is_refused_for_org_channels() {
     );
 }
 
+/// A store whose only webhook credential is `url`; `open` holds nothing.
+struct WebhookUrlSecrets(&'static str);
+
+impl IntegrationSecrets for WebhookUrlSecrets {
+    fn authorize<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<(), SecretOpenError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
+        Box::pin(async { Ok(BTreeMap::new()) })
+    }
+
+    fn open_webhook_url<'a>(
+        &'a self,
+        _rec: &'a IntegrationRecord,
+    ) -> BoxFuture<'a, Result<SecretValue, SecretOpenError>> {
+        Box::pin(async move { Ok(SecretValue::new(self.0)) })
+    }
+}
+
+#[tokio::test]
+async fn slack_and_teams_channels_send_to_their_credentials_url_and_fail_closed_without_it() {
+    let org = OrgId::new(Ulid::new());
+    let env = EgressChannelEnv::new(factory(&[]), Arc::new(WebhookUrlSecrets(HOOK)));
+    for kind in [ChannelKind::Slack, ChannelKind::Teams] {
+        let mut channel = row(kind, Some(org), json!({}));
+        channel.credential = Some(CredentialId::new(Ulid::new()));
+        let opened = env.open(&channel).await.unwrap();
+        assert_eq!(opened.secrets["url"].expose(), HOOK);
+        // A store without webhook credentials opens none: nothing is sent.
+        let none = EgressChannelEnv::new(factory(&[]), Arc::new(NoSecrets));
+        assert_eq!(
+            none.open(&channel).await.map(|_| ()),
+            Err(DeliveryError::PermanentBatch {
+                reason: "credential_unusable"
+            })
+        );
+    }
+    // The credential's URL is still judged by the channel owner's URL policy.
+    let private = EgressChannelEnv::new(
+        factory(&["10.0.0.0/8"]),
+        Arc::new(WebhookUrlSecrets("https://10.0.0.5/services/T0/B0/XYZ")),
+    );
+    let mut channel = row(ChannelKind::Slack, Some(org), json!({}));
+    channel.credential = Some(CredentialId::new(Ulid::new()));
+    assert_eq!(
+        private.open(&channel).await.map(|_| ()),
+        Err(DeliveryError::PermanentBatch {
+            reason: "destination_refused"
+        })
+    );
+}
+
 #[tokio::test]
 async fn smtp_channel_of_an_org_is_refused() {
     let env = EgressChannelEnv::new(factory(&[]), Arc::new(NoSecrets));
@@ -473,7 +564,11 @@ fn tls_mode_follows_the_port() {
 async fn smtp_implicit_tls_on_465_and_starttls_otherwise() {
     bounded(async {
         let starttls = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let sender = SmtpSender::new(&settings(&starttls, TlsMode::Starttls)).unwrap();
+        let sender = SmtpSender::new(
+            &settings(&starttls, TlsMode::Starttls),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        )
+        .unwrap();
         sender.send(mail("rcpt@example.com")).await.unwrap();
         let sent = starttls.messages();
         assert_eq!(sent.len(), 1);
@@ -488,7 +583,11 @@ async fn smtp_implicit_tls_on_465_and_starttls_otherwise() {
         assert!(starttls.plaintext_commands().is_empty());
 
         let implicit = FakeSmtp::start(TlsKind::Implicit).await.unwrap();
-        let sender = SmtpSender::new(&settings(&implicit, TlsMode::Implicit)).unwrap();
+        let sender = SmtpSender::new(
+            &settings(&implicit, TlsMode::Implicit),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        )
+        .unwrap();
         sender.send(mail("rcpt@example.com")).await.unwrap();
         assert_eq!(implicit.messages().len(), 1);
         assert_eq!(
@@ -496,7 +595,11 @@ async fn smtp_implicit_tls_on_465_and_starttls_otherwise() {
             [("mailer".to_owned(), "mail-pass".to_owned())]
         );
 
-        let mismatched = SmtpSender::new(&settings(&starttls, TlsMode::Implicit)).unwrap();
+        let mismatched = SmtpSender::new(
+            &settings(&starttls, TlsMode::Implicit),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        )
+        .unwrap();
         assert!(mismatched.send(mail("late@example.com")).await.is_err());
         assert_eq!(starttls.messages().len(), 1);
     })
@@ -510,7 +613,11 @@ async fn smtp_refuses_a_server_whose_certificate_is_not_trusted() {
         let mut wrong = settings(&untrusted, TlsMode::Starttls);
         let other = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
         wrong.root_ca_pem = Some(other.ca_pem().to_owned());
-        let sender = SmtpSender::new(&wrong).unwrap();
+        let sender = SmtpSender::new(
+            &wrong,
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        )
+        .unwrap();
         assert!(sender.send(mail("rcpt@example.com")).await.is_err());
         assert!(untrusted.credentials().is_empty());
         assert!(untrusted.messages().is_empty());
@@ -519,10 +626,42 @@ async fn smtp_refuses_a_server_whose_certificate_is_not_trusted() {
 }
 
 #[tokio::test]
+async fn a_metadata_or_link_local_smtp_host_is_refused() {
+    bounded(async {
+        let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
+        // Even a policy that allows every internal network keeps the never-reachable floor.
+        let everything = litellm_infra_http::UrlPolicy::with_allowed(vec![
+            "0.0.0.0/0".parse().unwrap(),
+            "::/0".parse().unwrap(),
+        ]);
+        let lookup =
+            litellm_infra_http::HttpClients::new(litellm_infra_http::HttpConfig::default())
+                .unwrap()
+                .policy_lookup(everything);
+        for host in ["169.254.169.254", "metadata.google.internal", "fe80::1"] {
+            let mut floor = settings(&smtp, TlsMode::Starttls);
+            floor.host = host.to_owned();
+            let sender = SmtpSender::new(&floor, lookup.clone()).unwrap();
+            assert_eq!(
+                sender.send(mail("rcpt@example.com")).await,
+                Err(EmailError::NotConfigured),
+                "{host}"
+            );
+        }
+        assert!(smtp.messages().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn smtp_answers_map_to_retryable_and_permanent() {
     bounded(async {
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let sender = SmtpSender::new(&settings(&smtp, TlsMode::Starttls)).unwrap();
+        let sender = SmtpSender::new(
+            &settings(&smtp, TlsMode::Starttls),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        )
+        .unwrap();
         smtp.set_fault(Some(Fault::Reply(
             Stage::RcptTo,
             "451 try again later".to_owned(),
@@ -637,7 +776,11 @@ async fn budget_email_goes_only_to_configured_recipients_up_to_the_cap() {
         }
         db.recipient("team", "t2", "other@example.com").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let channel = SmtpChannel::new(db.repo.clone(), db.repo.clone());
+        let channel = SmtpChannel::new(
+            db.repo.clone(),
+            db.repo.clone(),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        );
         let config = smtp_config(&smtp, Some(2));
         let secrets = BTreeMap::new();
         let egress = Capture::answering(200);
@@ -678,7 +821,11 @@ async fn smtp_channel_sends_nothing_without_recipients_or_for_other_alert_types(
         let db = Db::open("alert_budget_mail_refusals").await;
         db.recipient("team", "t1", "a@example.com").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let channel = SmtpChannel::new(db.repo.clone(), db.repo.clone());
+        let channel = SmtpChannel::new(
+            db.repo.clone(),
+            db.repo.clone(),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        );
         let config = smtp_config(&smtp, None);
         let secrets = BTreeMap::new();
         let egress = Capture::answering(200);
@@ -726,7 +873,11 @@ async fn a_new_key_mail_goes_only_to_the_active_owner_and_names_the_key_by_id() 
         db.recipient("key", &ids.key.to_string(), "budget-reader@example.com")
             .await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let channel = SmtpChannel::new(db.repo.clone(), db.repo.clone());
+        let channel = SmtpChannel::new(
+            db.repo.clone(),
+            db.repo.clone(),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        );
         let config = smtp_config(&smtp, None);
         let secrets = BTreeMap::new();
         let egress = Capture::answering(200);
@@ -788,7 +939,11 @@ async fn smtp_partial_failure_is_not_retried_into_duplicates() {
         db.recipient("team", "t1", "a@example.com").await;
         db.recipient("team", "t1", "b@example.com").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let channel = SmtpChannel::new(db.repo.clone(), db.repo.clone());
+        let channel = SmtpChannel::new(
+            db.repo.clone(),
+            db.repo.clone(),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        );
         let config = smtp_config(&smtp, None);
         let secrets = BTreeMap::new();
         let egress = Capture::answering(200);

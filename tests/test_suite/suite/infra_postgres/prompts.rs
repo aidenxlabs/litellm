@@ -95,6 +95,7 @@ fn entry() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 

@@ -1,4 +1,5 @@
-# Stability AI image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/stability/image_generation and litellm/types/llms/stability.py (reference gateway, read 2026-11-28, not recorded), no vendor page was read. POST {base}/v2beta/stable-image/generate/{sd3|ultra|core} is a multipart form of text fields (prompt, output_format, aspect_ratio, negative_prompt, seed, style_preset and, for an sd3 variant, model) authorized by a Bearer key, and the answer is JSON with a base64 image and a finish_reason. The model picks the endpoint from an exact list (sd3, the six sd3 variants, stable-image-ultra, stable-image-core), the reference's substring match and its fallback to the sd3 endpoint for any other model are refused. An sd3 variant is sent as the model field, which the reference leaves out. Size becomes aspect_ratio only for the reference's five sizes and anything else is refused, as is an aspect_ratio next to a size. Only n of 1, response_format b64_json, output_format jpeg, png or webp (png by default) and the fields above are carried, every other field and streaming are refused. Only finish_reason SUCCESS is an answer, CONTENT_FILTERED is a refusal of the request and every other value, an errors member, an image that is not base64 of a JPEG, PNG or WebP, or one over 32 MiB fails closed. Images are metered by count.
+# Stability AI image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/stability/image_generation and litellm/types/llms/stability.py (reference gateway, read 2026-11-28, not recorded), no vendor page was read. POST {base}/v2beta/stable-image/generate/{sd3|ultra|core} is a multipart form of text fields (prompt, output_format, aspect_ratio, negative_prompt, seed, style_preset and, for an sd3 variant, model) authorized by a Bearer key, and the answer is JSON with a base64 image and a finish_reason. The model picks the endpoint from an exact list (sd3, the six sd3 variants, stable-image-ultra, stable-image-core), the reference's substring match and its fallback to the sd3 endpoint for any other model are refused. An sd3 variant is sent as the model field, which the reference leaves out. Size becomes aspect_ratio only for the reference's five sizes and anything else is refused, as is an aspect_ratio next to a size. Only n of 1, response_format b64_json, output_format jpeg, png or webp (png by default) and the fields above are carried, every other field and streaming are refused. Only finish_reason SUCCESS is an answer, CONTENT_FILTERED is a refusal of the request and every other value, an errors member, an image that is not base64 of a JPEG, PNG or WebP, or one over 32 MiB fails closed. Images are metered by count. Image edit [协调方按推荐裁定 2026-12-07：ruling 153] follows litellm/llms/stability/image_edit (read 2026-12-07, not recorded): a multipart POST {base}/v2beta/stable-image/{edit|upscale|control}/{model} for the fourteen edit models of the reference's endpoint table (any other model refused, where the reference falls back to inpaint), the image, mask, init_image and style_image parts and the reference's text fields, each type-checked; n of 1 and b64_json only. The catalog prices the edit models per output image and states no input image rate, so an edit is refused at admission unless the deployment's price override names one (native stability_image_edit).
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): no generative text protocol, so the output-cap cells do not apply. https://docs.stability.ai/pricing: "API usage is based on credits. 1 credit = $0.01."; https://docs.stability.ai/api-reference: "Each successful request consumes credits." No status is stated as not billed.
 schema_version = 1
 id = "stability"
 display_name = "Stability AI"
@@ -11,6 +12,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 image_generations = "/"
+image_edits = "/"
 
 [auth]
 kind = "header"
@@ -41,6 +43,10 @@ file_input = "unbounded"
 [services.images_generate]
 units = "count"
 native = "stability_images"
+
+[services.images_edit]
+units = "count"
+native = "stability_image_edit"
 
 [capabilities]
 tools = false

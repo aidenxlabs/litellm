@@ -50,7 +50,6 @@ pub enum ControlRule {
     Narrow,
     Capability(Capability),
     GroupOpt(GroupFlag),
-    Rejected,
 }
 
 impl fmt::Display for ControlRule {
@@ -60,7 +59,6 @@ impl fmt::Display for ControlRule {
             ControlRule::Narrow => f.write_str("narrow"),
             ControlRule::Capability(c) => write!(f, "capability `{}`", c.name()),
             ControlRule::GroupOpt(g) => write!(f, "group option `{}`", g.name()),
-            ControlRule::Rejected => f.write_str("rejected"),
         }
     }
 }
@@ -75,7 +73,7 @@ pub(crate) enum HeaderKind {
 }
 
 /// One control with its own rule. `logging.redact` is two fields because `true` only adds
-/// redaction while `false` needs a capability; `cache.namespace` exists only to be rejected.
+/// redaction while `false` needs a capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ControlField {
     Fallbacks,
@@ -96,7 +94,6 @@ pub enum ControlField {
     CacheNoStore,
     CacheTtl,
     CacheMaxAge,
-    CacheNamespace,
     Metadata,
     SpendMetadata,
     TraceName,
@@ -137,7 +134,7 @@ struct Row(
 );
 
 impl ControlField {
-    pub const ALL: [ControlField; 49] = [
+    pub const ALL: [ControlField; 48] = [
         ControlField::Fallbacks,
         ControlField::ContextWindowFallbacks,
         ControlField::ContentPolicyFallbacks,
@@ -156,7 +153,6 @@ impl ControlField {
         ControlField::CacheNoStore,
         ControlField::CacheTtl,
         ControlField::CacheMaxAge,
-        ControlField::CacheNamespace,
         ControlField::Metadata,
         ControlField::SpendMetadata,
         ControlField::TraceName,
@@ -191,7 +187,7 @@ impl ControlField {
 
     fn row(self) -> Row {
         use Capability as C;
-        use ControlRule::{GroupOpt, Narrow, Open, Rejected};
+        use ControlRule::{GroupOpt, Narrow, Open};
         use GroupFlag as G;
         use HeaderKind::{Bool, List, Number, Text};
         match self {
@@ -239,7 +235,6 @@ impl ControlField {
             ControlField::CacheNoStore => Row("cache.no_store", Open, None),
             ControlField::CacheTtl => Row("cache.ttl", Narrow, None),
             ControlField::CacheMaxAge => Row("cache.max_age", Open, None),
-            ControlField::CacheNamespace => Row("cache.namespace", Rejected, None),
             ControlField::Metadata => Row("metadata", Open, None),
             ControlField::SpendMetadata => Row("spend_metadata", Open, None),
             ControlField::TraceName => Row("trace.name", Open, None),

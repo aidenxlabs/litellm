@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IdempotencyKey, json_body};
 use super::{created, ok};
 use crate::session::PublicEdge;
 
@@ -75,18 +75,25 @@ struct AttestBody {
     contract_evidence: Value,
 }
 
-#[utoipa::path(post, path = "/admin/v1/provider-specs/{id}/attestations", tag = "provider-specs", operation_id = "provider_specs_attest", request_body = AttestBody, params(("id" = String, Path)), responses((status = 201, body = SpecView), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 404, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "the hash is not the one of the spec in force", body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/provider-specs/{id}/attestations", tag = "provider-specs", operation_id = "provider_specs_attest", request_body = AttestBody, params(("id" = String, Path), ("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers as the first and writes nothing")), responses((status = 201, body = SpecView), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 404, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "the hash is not the one of the spec in force", body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch or validation_failed", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn attest<Au: AdminAuthority, S: ProviderSpecFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
     let body: AttestBody = json_body(&parts.headers, body).await?;
     let spec = st
         .service
-        .attest(&caller.actor, &id, &body.spec_hash, body.contract_evidence)
+        .attest(
+            &caller.actor,
+            &id,
+            &body.spec_hash,
+            body.contract_evidence,
+            idem.0.as_deref(),
+        )
         .await?;
     Ok(created(&spec.json()))
 }

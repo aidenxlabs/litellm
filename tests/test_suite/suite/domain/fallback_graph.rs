@@ -222,3 +222,20 @@ fn a_budget_chain_is_checked_like_the_other_chains() {
         Ok(())
     );
 }
+
+#[test]
+fn a_target_reached_twice_from_one_fallback_is_walked_once_and_is_no_cycle() {
+    let (a, b, c, d) = (group(), group(), group(), group());
+    let global = GroupOwner::Global;
+    let mut world = World::new(&[(a, global), (b, global), (c, global), (d, global)]);
+    // b reaches d directly and again through c; nothing leads back to a.
+    world.chains.insert(b, generic(&[c, d]));
+    world.chains.insert(c, generic(&[d]));
+    assert_eq!(world.check(a, &generic(&[b])), Ok(()));
+    // Closing the loop at the shared target is still found.
+    world.chains.insert(d, generic(&[a]));
+    assert!(matches!(
+        world.check(a, &generic(&[b])),
+        Err(FallbackError::Cycle(path)) if path.first() == Some(&a) && path.last() == Some(&a)
+    ));
+}

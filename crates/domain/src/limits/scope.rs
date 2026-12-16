@@ -21,6 +21,9 @@ pub enum ScopeKind {
     McpServer,
     ShadowEvalJob,
     EnqueuedTokens,
+    /// An organization's pending async jobs (design §8.7.1 积压隔离, ruling 212); only the
+    /// refusal of a new async job names it, no account or window is kept for it.
+    AsyncPendingJobs,
 }
 
 persisted_names!(ScopeKind, as_str, {
@@ -36,6 +39,7 @@ persisted_names!(ScopeKind, as_str, {
     McpServer => "mcp_server",
     ShadowEvalJob => "shadow_eval_job",
     EnqueuedTokens => "enqueued_tokens",
+    AsyncPendingJobs => "async_pending_jobs",
 });
 
 impl fmt::Display for ScopeKind {

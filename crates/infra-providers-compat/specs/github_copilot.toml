@@ -6,6 +6,16 @@
 # Every call carries the calling user's own Copilot token (the GitHub token of the user's
 # `/me/provider-connections` device flow, exchanged at call time); there is no platform key, no
 # client key and no base url override, so a user's token never leaves for another host.
+# Embeddings and Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 142] follow the reference
+# github_copilot/embedding/transformation.py (POST {base}/embeddings, the OpenAI body with
+# dimensions, encoding_format and user, the OpenAI answer, the editor headers of chat) and
+# github_copilot/messages/transformation.py (POST {base}/v1/messages, the Anthropic body and answer,
+# openai-intent and x-interaction-type messages-proxy, x-github-api-version 2026-06-01 and
+# anthropic-version 2023-06-01). The reference forwards a client's anthropic-beta header verbatim;
+# here no client header is sent upstream, so betas are not forwarded. The catalog prices no
+# Copilot embedding model, so an embedding call is refused at admission unless the deployment's
+# price override names one. Streamed messages usage is not documented: estimated.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.github.com/en/rest/models/inference. Conclusion: 无公开证据 (2026-12-11): the backend api.githubcopilot.com has no vendor documentation; the GitHub Models inference page documents a different product (models.github.ai). output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "github_copilot"
 display_name = "GitHub Copilot"
@@ -20,14 +30,39 @@ base_url_override = "never"
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"
+embeddings = "/embeddings"
+messages = "/v1/messages"
 
-# The reference's editor identification headers (common_utils.py `GITHUB_COPILOT_*`).
+# The reference's editor identification headers (common_utils.py `GITHUB_COPILOT_*`). The intent
+# and API version differ between the messages proxy and the other routes, so each protocol names
+# its own.
 [auth]
 kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 personal_connection = true
-static_headers = { "copilot-integration-id" = "vscode-chat", "editor-version" = "vscode/1.95.0", "editor-plugin-version" = "copilot-chat/0.26.7", "openai-intent" = "conversation-panel", "x-github-api-version" = "2025-04-01" }
+static_headers = { "copilot-integration-id" = "vscode-chat", "editor-version" = "vscode/1.95.0", "editor-plugin-version" = "copilot-chat/0.26.7" }
+
+[auth.chat]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "openai-intent" = "conversation-panel", "x-github-api-version" = "2025-04-01" }
+
+[auth.responses]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "openai-intent" = "conversation-panel", "x-github-api-version" = "2025-04-01" }
+
+[auth.embeddings]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "openai-intent" = "conversation-panel", "x-github-api-version" = "2025-04-01" }
+
+# messages/transformation.py `validate_anthropic_messages_environment`.
+[auth.messages]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "openai-intent" = "messages-proxy", "x-interaction-type" = "messages-proxy", "x-github-api-version" = "2026-06-01", "anthropic-version" = "2023-06-01" }
 
 # Streamed usage is not documented: estimated until recorded.
 [protocols.chat]
@@ -36,6 +71,12 @@ stream_usage = "none"
 
 [protocols.responses]
 stream = true
+
+[protocols.messages]
+stream = true
+stream_usage = "none"
+
+[protocols.embeddings]
 
 [params.chat]
 output_cap = "max_tokens"
@@ -52,6 +93,15 @@ supported = [
   "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
   "user",
 ]
+
+[params.messages]
+supported = [
+  "stop_sequences", "stream", "temperature", "top_p", "top_k", "thinking", "tools", "tool_choice", "metadata",
+]
+
+# embedding/transformation.py `get_supported_openai_params` (timeout is the gateway's own).
+[params.embeddings]
+supported = ["dimensions", "encoding_format", "user"]
 
 [usage]
 source = "upstream"

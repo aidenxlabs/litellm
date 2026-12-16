@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tags (id, org_id, name, limit_policy)\n         SELECT $1, id, $3, $4 FROM organizations WHERE id = $2 AND deleted_at IS NULL\n            FOR KEY SHARE\n         ON CONFLICT (org_id, name) WHERE deleted_at IS NULL DO NOTHING\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tags",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f65c4862b531a5bc34558366f48ea766a27be043342e75f207e6987e7ca4f3b8"
+}

@@ -261,7 +261,7 @@ async fn create<Au: AdminAuthority, S: SubscriptionAccountFlows>(
     let draft = body.draft()?;
     match st.service.create(&caller.actor, &idem, draft).await? {
         Created::New(row) => Ok(with_etag(created(&account_json(&row)), row.version)),
-        Created::Replay(original) => Ok(ok(&original)),
+        Created::Replay(row) => Ok(with_etag(ok(&account_json(&row)), row.version)),
     }
 }
 

@@ -236,10 +236,16 @@ fn unknown_stream_event_and_delta_are_kept_verbatim() {
 
 #[test]
 fn stream_event_without_type_is_rejected() {
-    assert!(serde_json::from_str::<StreamEvent>(r#"{"index": 0}"#).is_err());
+    let untyped = serde_json::from_str::<StreamEvent>(r#"{"index": 0}"#).unwrap_err();
     assert!(
-        serde_json::from_str::<StreamEvent>(r#"{"type": "content_block_stop"}"#).is_err(),
-        "a known event missing a required field is an error, not Other"
+        untyped.is_data() && untyped.to_string().starts_with("missing field `type`"),
+        "{untyped}"
+    );
+    let incomplete =
+        serde_json::from_str::<StreamEvent>(r#"{"type": "content_block_stop"}"#).unwrap_err();
+    assert!(
+        incomplete.is_data() && incomplete.to_string().starts_with("missing field `index`"),
+        "a known event missing a required field is an error, not Other: {incomplete}"
     );
 }
 

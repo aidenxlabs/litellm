@@ -1,13 +1,11 @@
 //! The top-level console pages (the MCP OAuth callback included) and change-password against a real gateway process (plan P10
 //! Task 37): the vitest suite in `console/src/pages/top.test.tsx`.
 
-use serial_test::serial;
-
 use super::pages_common::run_batch;
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn top_level_pages_vitest_suite_passes_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "src/pages/top.test.tsx",

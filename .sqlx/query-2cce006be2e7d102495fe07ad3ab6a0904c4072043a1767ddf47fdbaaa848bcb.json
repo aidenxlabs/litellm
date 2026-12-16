@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH locked AS (SELECT id, state, lease_owner, lease_generation, lease_until\n                            FROM billing_operations\n                           WHERE id = ANY($1) ORDER BY id FOR SHARE)\n           SELECT w.id AS \"id!\", l.state AS \"state?\", l.lease_owner AS \"lease_owner?\",\n                  l.lease_generation AS \"generation?\",\n                  (extract(epoch FROM l.lease_until) * 1000000)::bigint AS \"lease_until_us?\"\n             FROM unnest($1::uuid[]) WITH ORDINALITY AS w(id, ord)\n             LEFT JOIN locked l ON l.id = w.id\n            ORDER BY w.ord",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "state?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "lease_owner?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "lease_owner"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "generation?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "lease_generation"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "lease_until_us?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "2cce006be2e7d102495fe07ad3ab6a0904c4072043a1767ddf47fdbaaa848bcb"
+}

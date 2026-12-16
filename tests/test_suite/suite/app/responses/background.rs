@@ -199,7 +199,7 @@ async fn drain_returns_at_once_when_the_executions_end_within_the_grace() {
         .unwrap();
     let token = quick.execution().token();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: the execution ends 100 ms into the 30 s drain grace
         drop(quick);
     });
     let started = Instant::now();
@@ -268,7 +268,14 @@ async fn events_reach_the_store_within_the_flush_interval_and_open_the_response(
         tx.send(frame(&event(0, "response.created", json!({}))))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let world_ref = &w;
+        let id_ref = &id;
+        litellm_test_suite::wait::until(
+            "the opening event to reach the store within the flush interval",
+            Duration::from_millis(1500),
+            move || async move { stored_events(world_ref, id_ref).await.len() == 1 },
+        )
+        .await;
         assert_eq!(stored_events(&w, &id).await.len(), 1);
         assert_eq!(
             row(&w, &id).await.status,
@@ -561,7 +568,7 @@ async fn redis_down_falls_back_to_pg_polling() {
         };
         let mut stream = down.follow(team, id, None);
         let write = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await; // scenario sleep: the event is written after the follower has started waiting, so only a PG poll can find it
             append(&w, &id, &[delta(0)], true).await;
         };
         let (_, frame) = tokio::join!(write, next_frame(&mut stream));
@@ -1280,7 +1287,17 @@ async fn concurrency_permit_is_renewed_for_the_whole_execution() {
         })
         .await;
         let scope = w.rig.stack.team_scope();
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let (stack, scope_ref) = (&w.rig.stack, &scope);
+        litellm_test_suite::wait::holds_for(
+            "the running execution to hold a renewed permit past its 1 s ttl",
+            Duration::from_millis(2500),
+            move || async move {
+                let held = stack.permits(scope_ref).await;
+                let now_ms = jiff::Timestamp::now().as_millisecond() as f64;
+                held.len() == 1 && held[0].1 > now_ms
+            },
+        )
+        .await;
         let held = w.rig.stack.permits(&scope).await;
         assert_eq!(
             held.len(),

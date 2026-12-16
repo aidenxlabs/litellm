@@ -12,10 +12,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cel_interpreter::objects::Key;
-use cel_interpreter::{Context, ExecutionError, Value};
-use cel_parser::Parser;
-use cel_parser::ast::{CallExpr, EntryExpr, Expr, IdedExpr};
+use cel::common::ast::{
+    CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedExpr, LiteralValue, operators,
+};
+use cel::objects::Key;
+use cel::parser::Parser;
+use cel::{ExecutionError, Value};
 use futures_util::future::BoxFuture;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::cel_cost::{
@@ -38,7 +40,7 @@ use litellm_ports::integration::ConfigError;
 use serde::{Deserialize, Serialize};
 
 pub use alert_filter::CelAlertFilter;
-use functions::{Library, RANGE_GUARD, register};
+use functions::{Library, register, standard_context};
 pub use policy::{ParseRefused, Parsed, PolicyCelConfig, PolicyCelRunner};
 pub use pool::{EvalPool, PoolConfig, PoolError, PoolStats};
 
@@ -146,57 +148,103 @@ struct Compiled {
     form: Form,
 }
 
-fn guard_ranges(e: &mut IdedExpr) {
+fn conditional(condition: IdedExpr, then: IdedExpr, otherwise: IdedExpr) -> IdedExpr {
+    IdedExpr {
+        id: 0,
+        expr: Expr::Call(CallExpr {
+            func_name: operators::CONDITIONAL.to_owned(),
+            target: None,
+            args: vec![condition, then, otherwise],
+        }),
+    }
+}
+
+fn boolean(value: bool) -> IdedExpr {
+    IdedExpr {
+        id: 0,
+        expr: Expr::Literal(LiteralValue::Boolean(value.into())),
+    }
+}
+
+/// Rewrites every `a && b` into `a ? (b ? true : false) : false` and every `a || b` into
+/// `a ? true : (b ? true : false)` (ruling 190). The interpreter lets the operand of `&&` or
+/// `||` that decides the result absorb an error of the other one, and `all` and `exists` defer
+/// an element's error the same way, so a failing operand could become a verdict that lets a
+/// request through. A conditional evaluates left to right and passes every error on, as the
+/// engine before `cel` 0.16 did, so a failure stays a failure; a comprehension whose step is no
+/// longer `@result && x` or `@result || x` defers nothing.
+pub(crate) fn strict_logic(e: &mut IdedExpr) {
     match &mut e.expr {
         Expr::Unspecified | Expr::Ident(_) | Expr::Literal(_) => {}
         Expr::Call(call) => {
             if let Some(target) = call.target.as_deref_mut() {
-                guard_ranges(target);
+                strict_logic(target);
             }
-            call.args.iter_mut().for_each(guard_ranges);
+            call.args.iter_mut().for_each(strict_logic);
         }
         Expr::Comprehension(c) => {
-            guard_ranges(&mut c.accu_init);
-            guard_ranges(&mut c.loop_cond);
-            guard_ranges(&mut c.loop_step);
-            guard_ranges(&mut c.result);
-            guard_ranges(&mut c.iter_range);
-            let range = std::mem::take(&mut *c.iter_range);
-            *c.iter_range = IdedExpr {
-                id: range.id,
-                expr: Expr::Call(CallExpr {
-                    func_name: RANGE_GUARD.to_owned(),
-                    target: None,
-                    args: vec![range],
-                }),
-            };
+            let c: &mut ComprehensionExpr = c;
+            for part in [
+                &mut c.iter_range,
+                &mut c.accu_init,
+                &mut c.loop_cond,
+                &mut c.loop_step,
+                &mut c.result,
+            ] {
+                strict_logic(part);
+            }
         }
-        Expr::List(list) => list.elements.iter_mut().for_each(guard_ranges),
+        Expr::List(list) => list.elements.iter_mut().for_each(strict_logic),
         Expr::Map(map) => map
             .entries
             .iter_mut()
-            .for_each(|entry| guard_entry(&mut entry.expr)),
+            .for_each(|entry| strict_entry(&mut entry.expr)),
         Expr::Struct(s) => s
             .entries
             .iter_mut()
-            .for_each(|entry| guard_entry(&mut entry.expr)),
-        Expr::Select(select) => guard_ranges(&mut select.operand),
+            .for_each(|entry| strict_entry(&mut entry.expr)),
+        Expr::Select(select) => strict_logic(&mut select.operand),
     }
+    let expr = std::mem::take(&mut e.expr);
+    e.expr = match expr {
+        Expr::Call(CallExpr {
+            func_name,
+            target: None,
+            args,
+        }) if func_name == operators::LOGICAL_AND || func_name == operators::LOGICAL_OR => {
+            match <[IdedExpr; 2]>::try_from(args) {
+                Ok([left, right]) => {
+                    let right = conditional(right, boolean(true), boolean(false));
+                    if func_name == operators::LOGICAL_AND {
+                        conditional(left, right, boolean(false)).expr
+                    } else {
+                        conditional(left, boolean(true), right).expr
+                    }
+                }
+                Err(args) => Expr::Call(CallExpr {
+                    func_name,
+                    target: None,
+                    args,
+                }),
+            }
+        }
+        other => other,
+    };
 }
 
-fn guard_entry(entry: &mut EntryExpr) {
+fn strict_entry(entry: &mut EntryExpr) {
     match entry {
         EntryExpr::MapEntry(e) => {
-            guard_ranges(&mut e.key);
-            guard_ranges(&mut e.value);
+            strict_logic(&mut e.key);
+            strict_logic(&mut e.value);
         }
-        EntryExpr::StructField(f) => guard_ranges(&mut f.value),
+        EntryExpr::StructField(f) => strict_logic(&mut f.value),
     }
 }
 
-/// The program admitted by the static check, parsed again for evaluation with every
-/// comprehension range routed through the guard that keeps the interpreter off its
-/// unimplemented paths.
+/// The program admitted by the static check, parsed again for evaluation and rewritten by
+/// [`strict_logic`]. A comprehension over a range that is not a list or a map is an evaluation
+/// error of the interpreter itself.
 fn admit(src: &str, limits: &CelLimits) -> Result<(IdedExpr, CelProgramInfo), CelRejection> {
     let info = check_program(src, limits)?;
     let mut expr = std::thread::scope(|scope| {
@@ -209,7 +257,7 @@ fn admit(src: &str, limits: &CelLimits) -> Result<(IdedExpr, CelProgramInfo), Ce
             .join()
             .map_err(|_| CelRejection::Parse)?
     })?;
-    guard_ranges(&mut expr);
+    strict_logic(&mut expr);
     Ok((expr, info))
 }
 
@@ -609,8 +657,8 @@ struct EvalJob {
 }
 
 fn evaluate(job: &EvalJob) -> Result<Decision, EvalError> {
-    let mut ctx = Context::default();
-    register(&mut ctx, &job.library);
+    let mut ctx = standard_context();
+    register(&mut ctx, &job.library).map_err(|_| EvalError("library"))?;
     ctx.add_variable("input", &job.input)
         .map_err(|_| EvalError("input"))?;
     ctx.add_variable("request", &job.request)
@@ -764,10 +812,17 @@ impl CelRuleDriver {
     }
 
     async fn run(&self, cx: &GuardrailCx<'_>) -> Result<Verdict, DriverFailure> {
-        let settings = settings(cx.cfg).map_err(|_| DriverFailure::Error)?;
-        let compiled = self
-            .compiled(cx.cfg, &settings)
-            .map_err(|_| DriverFailure::Error)?;
+        let refused = |error: ConfigError| {
+            tracing::error!(
+                event = "cel_stored_expression_refused",
+                guardrail = %cx.cfg.id,
+                reason = %error,
+                "a stored cel_rule instance fails the checks of the current CEL engine"
+            );
+            DriverFailure::Error
+        };
+        let settings = settings(cx.cfg).map_err(refused)?;
+        let compiled = self.compiled(cx.cfg, &settings).map_err(refused)?;
         let shown = match bound(cx.input, &settings.limits, settings.on_oversize) {
             Bound::Shown(shown) => *shown,
             Bound::Skip => return Ok(Verdict::Allow),

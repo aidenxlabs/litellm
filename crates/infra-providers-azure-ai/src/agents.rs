@@ -26,7 +26,26 @@
 //! token the reference takes for `api_key`. An organization's deployment never borrows the host's
 //! identity. The answers report no tokens, so a call settles one request at the catalog's
 //! per-request price ([`litellm_infra_providers_core::agent_chat`]).
+//!
+//! Responses of Foundry project agents [协调方按推荐裁定 2026-12-07：ruling 202]: the reference
+//! sends a Responses call to an agent whose name is not a classic `asst_` id
+//! (`litellm/utils.py:10340-10353`, `is_foundry_project_agent`) through
+//! `AzureAIAgentResponsesAPIConfig` (`litellm/llms/azure_ai/responses/transformation.py:219`):
+//! `POST {project}/openai/v1/responses`, the project being the endpoint's
+//! `/api/projects/{name}` (the host root when the endpoint names none), with the same bearer and
+//! Azure AD rules as chat. The body is the Responses request without `model`, with
+//! `agent_reference` `{"type": "agent_reference", "name", "version"}` of the deployment's agent
+//! (`name` or `name:version`); `instructions` become a leading `system` message of the input
+//! (refused beside `previous_response_id`, which would add the system message again each turn);
+//! `temperature`, `top_p`, `tools`, `text` and `reasoning` belong to the agent and are not in
+//! the matrix. A client's `agent` or `agent_reference` is not taken: the agent is the
+//! deployment's. An answer that names an `agent_reference` has its `instructions` cleared, so the
+//! agent's system prompt does not reach the client. It runs on the shared compat engine (spec
+//! `specs/azure_ai_agents_responses.toml`, hook `AgentReference`); the answer reports tokens,
+//! so a call needs the per-request and token prices and is unbounded for a hard budget, as
+//! [`litellm_infra_providers_core::agent_chat::bound`] rules for a platform that reports tokens.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -40,7 +59,7 @@ use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::UsageSource;
 use litellm_infra_cloud_auth::CloudAuthError;
 use litellm_infra_cloud_auth::azure::AzureAuth;
-use litellm_infra_providers_core::adapter::CompatDeps;
+use litellm_infra_providers_core::adapter::{BuildError, CompatAdapter, CompatDeps, build_builtin};
 use litellm_infra_providers_core::agent_chat::{
     Meta, TextMessage, TokenReports, bound, chat_response, check_params, one_chunk, text_messages,
     unexpressible, usage_of, with_segments,
@@ -49,15 +68,20 @@ use litellm_infra_providers_core::azure_hosts::ad_host_allowed;
 use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by};
 use litellm_infra_providers_core::error::ErrorRule;
 use litellm_infra_providers_core::exchange::{malformed, refused, sent_failure};
+use litellm_infra_providers_core::quirks::{
+    ChunkAction, CompatQuirks, QuirkCx, QuirkError, QuirkRegistry, QuirkReport, UpstreamChunk,
+    UpstreamRequest, UpstreamResponse,
+};
 use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, TokenSourceError, UpstreamError, upstream_model_of,
+    FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
+    ProviderPorts, ResolvedCredentials, ResponsesProvider, TokenSourceError, UpstreamError,
+    upstream_model_of,
 };
-use litellm_protocol::chat;
+use litellm_protocol::{Extra, chat, responses};
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -83,15 +107,195 @@ const NO_OWN_IDENTITY: &str =
 const SENT_ROLES: [&str; 2] = ["user", "system"];
 const RUNNING: [&str; 3] = ["queued", "in_progress", "cancelling"];
 const COMPLETED: &str = "completed";
+const RESPONSES_SPEC: &str = include_str!("../specs/azure_ai_agents_responses.toml");
+/// The id of the Responses hook, the `quirks` its spec names.
+const HOOK_ID: &str = "azure_ai_agents";
+/// The prefix of a classic Agent Service agent id; any other agent is a Foundry project agent.
+const CLASSIC_AGENT_PREFIX: &str = "asst_";
+const PROJECT_PREFIX: [&str; 2] = ["api", "projects"];
+const RESPONSES_ROOT: [&str; 2] = ["openai", "v1"];
+const AGENT_REFERENCE: &str = "agent_reference";
+const INSTRUCTIONS: &str = "instructions";
+/// Request keys the Responses route of a project agent does not send.
+const OMITTED: [&str; 1] = ["model"];
+
+/// A Foundry project agent (the reference's `is_foundry_project_agent`): a named agent, not a
+/// classic `asst_` id. Only such an agent serves Responses.
+pub fn is_project_agent(agent: &str) -> bool {
+    let agent = agent.trim();
+    !agent.is_empty() && !agent.starts_with(CLASSIC_AGENT_PREFIX)
+}
+
+/// The Responses base of a project agent: `{project}/openai/v1`, the project being the first
+/// three segments of the endpoint path when they are `api/projects/{name}`, else the host root
+/// (the reference's `_project_root`); no query.
+pub fn responses_base(base: &Url) -> Url {
+    let segments: Vec<&str> = base
+        .path()
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let project: &[&str] = if segments.starts_with(&PROJECT_PREFIX) {
+        segments.get(..segments.len().min(3)).unwrap_or_default()
+    } else {
+        &[]
+    };
+    let path: String = project
+        .iter()
+        .chain(RESPONSES_ROOT.iter())
+        .map(|segment| format!("/{segment}"))
+        .collect();
+    let mut url = base.clone();
+    url.set_path(&path);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// `agent_reference` of the deployment's agent, `name` or `name:version`.
+fn agent_reference(agent: &str) -> Value {
+    match agent.trim().split_once(':') {
+        Some((name, version)) if !version.is_empty() => {
+            json!({"type": AGENT_REFERENCE, "name": name, "version": version})
+        }
+        _ => json!({"type": AGENT_REFERENCE, "name": agent.trim().trim_end_matches(':')}),
+    }
+}
+
+fn hook_error(reason: &str) -> QuirkError {
+    QuirkError {
+        quirk: HOOK_ID,
+        reason: reason.to_owned(),
+    }
+}
+
+/// One input message item of `role` with `content`, parsed as the protocol reads an item.
+fn message_item(role: &str, content: Value) -> Result<responses::Item, QuirkError> {
+    let text = json!({"type": "message", "role": role, "content": content}).to_string();
+    serde_json::from_str(&text).map_err(|_| hook_error("a message item cannot be encoded"))
+}
+
+/// The input with `instructions` as its leading system message (the reference's
+/// `_with_system_prompt`); a request without input has no conversation to lead.
+fn with_system_prompt(
+    instructions: &str,
+    input: Option<responses::Input>,
+) -> Result<responses::Input, QuirkError> {
+    let mut items = vec![message_item("system", json!(instructions))?];
+    match input {
+        Some(responses::Input::Text(text)) => items.push(message_item("user", json!(text))?),
+        Some(responses::Input::Items(conversation)) => items.extend(conversation),
+        None => return Err(hook_error("instructions without input")),
+    }
+    Ok(responses::Input::Items(items))
+}
+
+/// Whether a response object names an `agent_reference`.
+fn names_an_agent(reference: Option<&Value>) -> bool {
+    reference.is_some_and(|reference| !reference.is_null())
+}
+
+/// The Responses hook of project agents: the agent reference in, `model` out, `instructions`
+/// as the leading system message, and the agent's instructions cleared from what comes back.
+struct AgentReference;
+
+static AGENT_REFERENCE_HOOK: AgentReference = AgentReference;
+
+static AGENT_QUIRKS: QuirkRegistry = phf::phf_map! {
+    "azure_ai_agents" => &AGENT_REFERENCE_HOOK,
+};
+
+impl CompatQuirks for AgentReference {
+    fn id(&self) -> &'static str {
+        HOOK_ID
+    }
+
+    fn protocols(&self) -> ProtocolSet {
+        ProtocolSet::EMPTY.with(Protocol::Responses)
+    }
+
+    fn rewrite_request(
+        &self,
+        cx: &QuirkCx<'_>,
+        req: &mut UpstreamRequest,
+    ) -> Result<QuirkReport, QuirkError> {
+        let FrozenBody::Responses(body) = &mut req.body else {
+            return Ok(QuirkReport::NONE);
+        };
+        let mut report = QuirkReport::default();
+        if let Some(instructions) = body.instructions.take() {
+            report.rewritten.push(INSTRUCTIONS);
+            if !instructions.is_empty() {
+                if body.previous_response_id.is_some() {
+                    return Err(hook_error(
+                        "instructions beside previous_response_id would store the system message again each turn",
+                    ));
+                }
+                body.input = Some(with_system_prompt(&instructions, body.input.take())?);
+                report.rewritten.push("input");
+            }
+        }
+        body.extra
+            .insert(AGENT_REFERENCE.to_owned(), agent_reference(cx.model));
+        report.rewritten.push(AGENT_REFERENCE);
+        Ok(report)
+    }
+
+    fn rewrite_response(
+        &self,
+        _cx: &QuirkCx<'_>,
+        resp: &mut UpstreamResponse,
+    ) -> Result<QuirkReport, QuirkError> {
+        let UpstreamResponse::Responses(response) = resp else {
+            return Ok(QuirkReport::NONE);
+        };
+        if !without_agent_instructions(&mut response.extra) {
+            return Ok(QuirkReport::NONE);
+        }
+        Ok(QuirkReport {
+            rewritten: vec![INSTRUCTIONS],
+            lossy: Vec::new(),
+        })
+    }
+
+    fn rewrite_chunk(
+        &self,
+        _cx: &QuirkCx<'_>,
+        chunk: &mut UpstreamChunk,
+    ) -> Result<ChunkAction, QuirkError> {
+        if let UpstreamChunk::Responses(event) = chunk
+            && let Some(Value::Object(response)) = event.data.get_mut("response")
+            && names_an_agent(response.get(AGENT_REFERENCE))
+        {
+            response.insert(INSTRUCTIONS.to_owned(), Value::Null);
+        }
+        Ok(ChunkAction::Keep)
+    }
+
+    fn wire_omissions(&self, _cx: &QuirkCx<'_>) -> &'static [&'static str] {
+        &OMITTED
+    }
+}
+
+/// Clears the `instructions` of a response that names an agent; whether it did.
+fn without_agent_instructions(fields: &mut Extra) -> bool {
+    if !names_an_agent(fields.get(AGENT_REFERENCE)) {
+        return false;
+    }
+    fields.insert(INSTRUCTIONS.to_owned(), Value::Null);
+    true
+}
 
 fn code_of(_status: u16, _headers: &HeaderMap, _body: &[u8]) -> Option<String> {
     None
 }
 
-/// The chat adapter of the Azure AI Foundry Agent Service.
+/// The chat adapter of the Azure AI Foundry Agent Service, and the Responses adapter of its
+/// project agents.
 pub struct AzureAiAgentsAdapter {
     sender: Sender,
     deps: CompatDeps,
+    responses: CompatAdapter,
     host: OnceLock<Arc<AzureAuth>>,
 }
 
@@ -106,8 +310,8 @@ struct Exchange<'a> {
 }
 
 impl AzureAiAgentsAdapter {
-    pub fn new(deps: &CompatDeps) -> AzureAiAgentsAdapter {
-        AzureAiAgentsAdapter {
+    pub fn new(deps: &CompatDeps) -> Result<AzureAiAgentsAdapter, BuildError> {
+        Ok(AzureAiAgentsAdapter {
             sender: Sender::new(
                 deps.http.clone(),
                 deps.global_policy.clone(),
@@ -116,17 +320,18 @@ impl AzureAiAgentsAdapter {
                 code_of,
             ),
             deps: deps.clone(),
+            responses: build_builtin(RESPONSES_SPEC, &[], deps, &AGENT_QUIRKS)?,
             host: OnceLock::new(),
-        }
+        })
     }
 
-    /// The chat port and the cost bound over this adapter.
+    /// The chat and Responses ports and the cost bound over this adapter.
     pub fn ports(self) -> ProviderPorts {
         let adapter = Arc::new(self);
         ProviderPorts {
             chat: Some(Arc::clone(&adapter) as Arc<dyn ChatProvider>),
             messages: None,
-            responses: None,
+            responses: Some(Arc::clone(&adapter) as Arc<dyn ResponsesProvider>),
             completions: None,
             embeddings: None,
             count_tokens: None,
@@ -396,13 +601,10 @@ fn annotation(raw: &Value) -> Value {
     json!({"type": "url_citation", "url_citation": citation})
 }
 
-/// The `Authorization` header of the call: a stored key as the bearer token, or the Azure AD
-/// token, which goes only to an Azure AI host over https.
-fn authorization(
-    base: &Url,
-    credentials: &ResolvedCredentials,
-) -> Result<HeaderValue, UpstreamError> {
-    let raw = match credentials {
+/// The `Authorization` value of a call: a stored key as the bearer token, or the Azure AD token,
+/// which goes only to an Azure AI host over https.
+fn bearer_value(base: &Url, credentials: &ResolvedCredentials) -> Result<String, UpstreamError> {
+    Ok(match credentials {
         ResolvedCredentials::Header { name, value } if *name == AUTHORIZATION => {
             value.expose().to_owned()
         }
@@ -414,10 +616,29 @@ fn authorization(
             return Err(refused(UpstreamErrorClass::Auth));
         }
         _ => return Err(refused(UpstreamErrorClass::Auth)),
-    };
+    })
+}
+
+/// The `Authorization` header of a call of the thread flow.
+fn authorization(
+    base: &Url,
+    credentials: &ResolvedCredentials,
+) -> Result<HeaderValue, UpstreamError> {
+    let raw = bearer_value(base, credentials)?;
     let mut value = HeaderValue::from_str(&raw).map_err(|_| refused(UpstreamErrorClass::Auth))?;
     value.set_sensitive(true);
     Ok(value)
+}
+
+/// The credentials of a Responses call: the same bearer, as the header the spec sends.
+fn responses_credentials(
+    base: &Url,
+    credentials: &ResolvedCredentials,
+) -> Result<ResolvedCredentials, UpstreamError> {
+    Ok(ResolvedCredentials::Header {
+        name: AUTHORIZATION,
+        value: SecretValue::new(bearer_value(base, credentials)?),
+    })
 }
 
 impl Provider for AzureAiAgentsAdapter {
@@ -447,11 +668,25 @@ impl Provider for AzureAiAgentsAdapter {
         }))
     }
 
-    fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
-        let native = ProtocolSet::EMPTY.with(Protocol::Chat);
+    /// Chat for every agent; Responses for a project agent, whose matrix is the Responses spec's
+    /// on a deployment that names the `responses` protocol.
+    fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {
+        let project = is_project_agent(&upstream_model_of(d.row, d.captured_model));
+        let native = if project {
+            ProtocolSet::EMPTY
+                .with(Protocol::Chat)
+                .with(Protocol::Responses)
+        } else {
+            ProtocolSet::EMPTY.with(Protocol::Chat)
+        };
+        let params = if project && d.row.protocol.as_deref() == Some("responses") {
+            self.responses.capabilities(d).params
+        } else {
+            ParamMatrix::default()
+        };
         Capabilities {
             native,
-            params: ParamMatrix::default(),
+            params,
             usage_source: native
                 .iter()
                 .map(|protocol| (protocol, UsageSource::Upstream))
@@ -461,6 +696,65 @@ impl Provider for AzureAiAgentsAdapter {
             count_tokens_native: false,
             assistant_prefill: false,
         }
+    }
+
+    /// Responses takes what its spec lists (user ruling 122); chat takes no key outside its
+    /// fields. A client's `agent` or `agent_reference` is never among them.
+    fn accepted_extra(&self, protocol: Protocol, d: &DeploymentView<'_>) -> BTreeSet<String> {
+        if protocol == Protocol::Responses {
+            self.responses.accepted_extra(protocol, d)
+        } else {
+            BTreeSet::new()
+        }
+    }
+}
+
+impl ResponsesProvider for AzureAiAgentsAdapter {
+    fn responses<'a>(
+        &'a self,
+        call: Call<'a, responses::Request>,
+    ) -> CallResult<'a, responses::Response, responses::StreamEvent> {
+        Box::pin(async move {
+            let Call {
+                request,
+                deployment,
+                credentials,
+                timeouts,
+                request_budget,
+                cancel,
+                span,
+                attempt_index,
+                session_id,
+                client_headers,
+            } = call;
+            if !is_project_agent(&upstream_model_of(
+                deployment.row,
+                deployment.captured_model,
+            )) {
+                return Err(refused(UpstreamErrorClass::BadRequest));
+            }
+            let base = responses_base(deployment.base_url);
+            let mapped = responses_credentials(&base, credentials)?;
+            let view = DeploymentView {
+                base_url: &base,
+                client_base: false,
+                ..*deployment
+            };
+            self.responses
+                .responses(Call {
+                    request,
+                    deployment: &view,
+                    credentials: &mapped,
+                    timeouts,
+                    request_budget,
+                    cancel,
+                    span,
+                    attempt_index,
+                    session_id,
+                    client_headers,
+                })
+                .await
+        })
     }
 }
 
@@ -480,13 +774,20 @@ impl CostBoundProvider for AzureAiAgentsAdapter {
         req: &FrozenRequest,
         price: &PriceVersion,
     ) -> Result<UpperBound, Unboundable> {
-        bound(
-            self.deps.prices.as_ref(),
-            &self.id(),
-            d,
-            req,
-            price,
-            TokenReports::Never,
-        )
+        let prices = self.deps.prices.as_ref();
+        let reports = if req.protocol() == Protocol::Responses {
+            if !is_project_agent(&upstream_model_of(d.row, d.captured_model)) {
+                // Ruling 118: an unpriced agent is refused as such before its protocol is.
+                bound(prices, &self.id(), d, req, price, TokenReports::Never)?;
+                return Err(Unboundable {
+                    unit: "output_text",
+                    reason: "protocol_not_served",
+                });
+            }
+            TokenReports::Sometimes
+        } else {
+            TokenReports::Never
+        };
+        bound(prices, &self.id(), d, req, price, reports)
     }
 }

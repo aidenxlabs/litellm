@@ -1,4 +1,8 @@
-# AI/ML API chat (plan P5 follow-up to Task 38). Evidence: litellm/llms/aiml/chat/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.aimlapi.com/v1 and the OpenAI chat contract. The reference declares no per-parameter limits, so the OpenAI chat set is allowed and a field outside it is refused before sending. Image generation (aiml/image_generation) is not implemented. The reference gives no streamed usage option: streamed calls settle as estimated.
+# AI/ML API chat (plan P5 follow-up to Task 38). Evidence: litellm/llms/aiml/chat/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.aimlapi.com/v1 and the OpenAI chat contract. The reference declares no per-parameter limits, so the OpenAI chat set is allowed and a field outside it is refused before sending. The reference gives no streamed usage option: streamed calls settle as estimated. Image generation [协调方按推荐裁定 2026-12-07：ruling 153] follows litellm/llms/aiml/image_generation (read 2026-12-07, not recorded): POST {base}/images/generations, an openai/ model in the OpenAI image body, a flux model in the flux body (num_images, image_size, output_format, seed, safety_tolerance, enable_safety_checker), every other model refused; images are metered by count at the catalog's output image price (native aiml_images).
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Source read: https://docs.aimlapi.com/faq/my-requests-are-cropped.md:
+# max_tokens "controls the maximum number of input and output tokens combined that your model will use inside your
+# request". The vendor's text makes it a limit on input and output together, not an output cap the upstream enforces, so
+# the cap stays not enforced (matrix unverified).
 schema_version = 1
 id = "aiml"
 display_name = "AI/ML API"
@@ -11,6 +15,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+image_generations = "/images/generations"
 
 [auth]
 kind = "header"
@@ -47,6 +52,10 @@ tool_schema_overhead = "context_window"
 reasoning_in_cap = false
 server_tools = "unbounded"
 file_input = "unbounded"
+
+[services.images_generate]
+units = "count"
+native = "aiml_images"
 
 [capabilities]
 tools = true

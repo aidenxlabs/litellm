@@ -65,3 +65,24 @@ fn default_limits_follow_the_design() {
     assert_eq!(d.max_turn_window, Duration::from_secs(5 * 60));
     assert_eq!(d.max_turns, Some(1000));
 }
+
+#[test]
+fn each_limit_names_itself_and_its_error_message() {
+    let cases = [
+        (
+            LimitHit::MaxDuration,
+            "max_duration",
+            "the session reached its maximum duration",
+        ),
+        (LimitHit::Idle, "idle", "the session was idle for too long"),
+        (
+            LimitHit::MaxTurns,
+            "max_turns",
+            "the session reached its maximum number of turns",
+        ),
+    ];
+    for (hit, name, message) in cases {
+        assert_eq!(hit.name(), name);
+        assert_eq!(hit.message(), message);
+    }
+}

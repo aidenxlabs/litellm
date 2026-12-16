@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT provider FROM spend_rollups WHERE scope_type = 'team'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "provider"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "04f8f1d0356f53ac5489aa6ab54cb647b0b51b1d21abb8565b16187b45ce689b"
+}

@@ -152,11 +152,8 @@ pub(super) fn message_content(
 }
 
 /// An input item this gateway does not name is never converted (E-T4-2).
-pub(super) fn other_item_field(raw: &RawValue) -> String {
-    serde_json::from_str::<Value>(raw.get())
-        .ok()
-        .and_then(|value| type_name(&value).map(|kind| format!("input.{kind}")))
-        .unwrap_or_else(|| "input".to_owned())
+pub(super) fn other_item_field(item: &responses::OtherItem) -> String {
+    format!("input.{}", item.kind)
 }
 
 pub(super) fn part_field(part: &ResponsesPart) -> String {
@@ -221,7 +218,7 @@ fn item_message(
             out.push(message);
         }
         responses::Item::Reasoning(_) => rec.lossy("reasoning"),
-        responses::Item::Other(raw) => rec.unsupported(&other_item_field(raw))?,
+        responses::Item::Other(other) => rec.unsupported(&other_item_field(other))?,
     }
     Ok(())
 }

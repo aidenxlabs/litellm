@@ -474,7 +474,7 @@ fn models_list_carries_x_litellm_extension() {
                 "mode": "chat", "max_input_tokens": 128000, "max_output_tokens": 16384,
                 "input_cost_per_mtok": 2.5, "output_cost_per_mtok": 10.0,
                 "supported_reasoning_efforts": ["low", "medium", "high"],
-                "capabilities": {"supports_vision": true, "supports_function_calling": true}
+                "capabilities": ["supports_vision", "supports_function_calling"]
             }
         }, {"id": "plain", "object": "model", "created": 1, "owned_by": "org"}]
     });
@@ -482,6 +482,17 @@ fn models_list_carries_x_litellm_extension() {
     let info: &models::LitellmModelInfo = list.data[0].x_litellm.as_ref().unwrap();
     assert_eq!(info.mode.as_deref(), Some("chat"));
     assert_eq!(info.max_input_tokens, Some(128000));
+    assert_eq!(
+        info.capabilities.as_deref(),
+        Some(
+            [
+                "supports_vision".to_owned(),
+                "supports_function_calling".to_owned()
+            ]
+            .as_slice()
+        ),
+        "capabilities are the names the catalog states (design §8.27.2)"
+    );
     assert!(list.data[1].x_litellm.is_none());
     assert_eq!(serde_json::to_value(&list).unwrap(), wire);
     let one: models::Model = parse(wire["data"][1].clone());
@@ -706,8 +717,9 @@ fn responses_items_keep_large_payloads_raw() {
     let responses::InputItem::Other(other) = &items[3] else {
         panic!("other");
     };
+    assert_eq!(other.kind, "web_search_call");
     assert_eq!(
-        other.get(),
+        other.raw.get(),
         r#"{"type":"web_search_call","id":"ws","status":"completed"}"#
     );
     assert_eq!(serde_json::to_string(&request).unwrap(), wire);

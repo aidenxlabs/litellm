@@ -391,3 +391,26 @@ async fn revocation_list_is_imported_by_platform_admins_and_read_back() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_older_revocation_list_is_refused_as_srl_rollback() {
+    bounded(async {
+        let rig = AdminRig::new("admin_license_srl_rollback").await;
+        rig.bootstrap().await;
+        let revoked = LicenseId::new(Ulid::new());
+        let import = |sequence: u64| {
+            let envelope = String::from_utf8(rig.base.srl_envelope(sequence, revoked)).unwrap();
+            rig.key(Method::POST, "/admin/v1/license-revocations")
+                .json(&json!({"envelope": envelope}))
+        };
+        let imported = import(3).send(&rig.app).await;
+        assert_eq!(imported.status(), StatusCode::CREATED);
+
+        let older = import(2).send(&rig.app).await;
+        assert_eq!(older.status(), StatusCode::CONFLICT);
+        let body = body_json(older).await;
+        assert_eq!(code(&body), "srl_rollback");
+        assert_eq!(body["error"]["details"], json!({"stored": 3, "offered": 2}));
+    })
+    .await;
+}

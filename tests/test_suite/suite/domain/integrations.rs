@@ -542,3 +542,59 @@ fn declared_categories_are_the_baseline_plus_what_the_instance_names() {
         );
     }
 }
+
+#[test]
+fn integration_kinds_scope_levels_follow_their_delivery_mode() {
+    use litellm_domain::integrations::{
+        DeliveryMode, IntegrationFamily, IntegrationKind, ScopeLevel,
+    };
+
+    let every_level = [
+        ScopeLevel::Global,
+        ScopeLevel::Org,
+        ScopeLevel::Team,
+        ScopeLevel::Key,
+    ];
+    let scheduled = [
+        IntegrationKind::Focus,
+        IntegrationKind::Vantage,
+        IntegrationKind::Mavvrik,
+        IntegrationKind::Ternary,
+        IntegrationKind::Cloudzero,
+        IntegrationKind::DatadogCostManagement,
+    ];
+    for kind in IntegrationKind::ALL {
+        let expected: &[ScopeLevel] = if kind == IntegrationKind::Internal {
+            &[ScopeLevel::Global]
+        } else if scheduled.contains(&kind) {
+            &[ScopeLevel::Global, ScopeLevel::Org]
+        } else {
+            &every_level
+        };
+        assert_eq!(kind.scopes(), expected, "{kind:?}");
+        assert_eq!(
+            kind.delivery() == DeliveryMode::Scheduled,
+            scheduled.contains(&kind),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(IntegrationKind::Internal.family(), IntegrationFamily::Logs);
+    assert_eq!(IntegrationKind::Internal.feature(), None);
+}
+
+#[test]
+fn a_usage_row_is_never_read_as_an_alert() {
+    let usage = usage_event();
+    let event = IntegrationEvent {
+        schema_version: 1,
+        seq: 7,
+        event_id: usage.event_id,
+        kind: EventKind::Usage,
+        org: Some(usage.org),
+        team: Some(usage.team),
+        key: usage.key,
+        body: EventBody::Usage(Box::new(usage)),
+        content: None,
+    };
+    assert!(litellm_domain::alerting::alert_of(&event).is_none());
+}

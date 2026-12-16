@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use ipnet::IpNet;
 use jiff::Timestamp;
+use litellm_domain::admission::enforced_params::validate_enforced_params;
 use litellm_domain::admission::tags::{check_key_tags, validate_tag_name};
 use litellm_domain::authz::{
     Action, AdminResource, AuthMethod, Caller, Decision, KeyScope, Role, Subject, Target,
@@ -29,7 +30,9 @@ use litellm_domain::identity::network::{
 use litellm_domain::ids::{
     AgentId, ApiKeyId, EventId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
 };
-use litellm_domain::keys::{KeyFormatError, RotationPolicy, parse_key, render_key};
+use litellm_domain::keys::{
+    KEY_NAME_MAX_CHARS, KeyFormatError, KeyNamePattern, RotationPolicy, parse_key, render_key,
+};
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::limits::LimitPolicy;
@@ -43,15 +46,15 @@ use litellm_domain::state::api_key::BlockReason;
 use litellm_ports::clock::{Clock, IdGen, SecretRng};
 use litellm_ports::idempotency::{IdemState, IdempotencyKey, IdempotencyRepo, RequiredPolicy};
 use litellm_ports::keys::{
-    Issued, IssuedSecret, KeyError, KeyIssue, KeyIssuedHook, KeyKind, KeyNetworkUse, KeyOrigin,
-    KeyOwner, KeyRepo, KeyWrite, NewKey, ReplaceScope, StoredKey,
+    Issued, IssuedSecret, KeyCeiling, KeyError, KeyIssue, KeyIssuedHook, KeyKind, KeyNetworkUse,
+    KeyOrigin, KeyOwner, KeyRepo, KeyWrite, NewKey, ReplaceScope, StoredKey,
 };
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::tenancy::{Actor, LimitTarget, TenancyError, TenancyRepo};
 use litellm_util::secret::SecretValue;
 use zeroize::Zeroizing;
 
-use super::idempotent::{principal_id, request_digest, resolve};
+use super::idempotent::{create_key, principal_id, request_digest, resolve};
 use super::tenancy::{audit_entry, hide_missing};
 use crate::auth::KeyNetwork;
 use crate::license::{Gate, GatedConfigEntry, GatedConfigSource, GatedObject, LicenseError};
@@ -107,6 +110,9 @@ pub struct KeyRequest {
     /// The cache controls the key may set on a request (`cache_control_check`); `None` allows
     /// every cache control, an empty list none.
     pub allowed_cache_controls: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's (`enforced_params`); a non-empty list needs the license.
+    pub enforced_params: Vec<String>,
 }
 
 /// A freshly minted playground key: the one response that carries its plaintext.
@@ -147,6 +153,8 @@ pub struct Keys<R, I, T, S, C, G, L> {
     gate: Gate<L, G>,
     issued_hook: Option<Arc<dyn KeyIssuedHook>>,
     cli_login_ttl: Duration,
+    name_pattern: Option<KeyNamePattern>,
+    max_duration: Option<Duration>,
 }
 
 impl<R, I, T, S, C, G, L> Keys<R, I, T, S, C, G, L>
@@ -183,7 +191,24 @@ where
             gate,
             issued_hook: None,
             cli_login_ttl: CLI_LOGIN_DEFAULT_TTL,
+            name_pattern: None,
+            max_duration: None,
         }
+    }
+
+    /// Caps the lifetime of every key issued, rotated or claimed (`[keys] max_duration`, ruling
+    /// 262), together with the team's `member_key_max_duration` for a member's key; `None` is no
+    /// platform cap.
+    pub fn with_max_duration(mut self, max: Option<Duration>) -> Self {
+        self.max_duration = max;
+        self
+    }
+
+    /// Requires every key name a create sets to fit `pattern` (`[keys] name_pattern`); `None`
+    /// checks nothing beyond a non-empty name.
+    pub fn with_name_pattern(mut self, pattern: Option<KeyNamePattern>) -> Self {
+        self.name_pattern = pattern;
+        self
     }
 
     /// Sets the lifetime of CLI login keys; zero and anything beyond [`CLI_LOGIN_MAX_TTL`] are
@@ -240,6 +265,7 @@ where
     ) -> Result<Issued, KeyError> {
         let now = self.clock.now();
         validate_request(&req, now)?;
+        check_name_pattern(self.name_pattern.as_ref(), &req.name)?;
         let idem = match agent {
             None => idempotency_key(actor, "create", None, idem_key, request)?,
             Some(agent) => idempotency_key(
@@ -298,7 +324,25 @@ where
         self.check_owner(actor, &owner, &target).await?;
         self.check_tags(actor, req.team, &req.allowed_tags, &req.default_tags)
             .await?;
-        let caller = self.caller_network(actor).await?;
+        check_key_write_ceilings(
+            &self.tenancy,
+            Some((req.team, req.project)),
+            &actor.subject.caller,
+            KeyWriteBounds {
+                limit: Some(req.limit_policy.as_ref()),
+                lifetime: Some(self.lifetime(&owner, req.team, req.expires_at, now)),
+            },
+        )
+        .await?;
+        let own = self.own_ceiling(actor).await?;
+        let caller = own
+            .as_ref()
+            .map(|c| KeyNetwork {
+                cidrs: c.allowed_cidrs.clone(),
+                routes: c.allowed_routes.clone(),
+                ..KeyNetwork::default()
+            })
+            .unwrap_or_default();
         let KeyNetwork {
             cidrs: allowed_cidrs,
             routes: allowed_routes,
@@ -308,6 +352,28 @@ where
             req.allowed_cidrs.clone(),
             req.allowed_routes.clone(),
         )?;
+        let minted = KeyCeiling {
+            team: req.team,
+            project: req.project,
+            scopes: scopes.clone(),
+            allowed_models: req.allowed_models.clone(),
+            allowed_prompts: req.allowed_prompts.clone(),
+            allowed_search_tools: req.allowed_search_tools.clone(),
+            policies: req.policies.clone(),
+            limit_policy: req.limit_policy.clone(),
+            expires_at: req.expires_at,
+            rotation_interval: req.rotation_interval,
+            allowed_cidrs: allowed_cidrs.clone(),
+            allowed_routes: allowed_routes.clone(),
+            allowed_cache_controls: req.allowed_cache_controls.clone(),
+            enforced_params: req.enforced_params.clone(),
+            // A new key carries no passthrough ACL, agent or vector store restriction.
+            allowed_passthrough_routes: None,
+            denied_passthrough_routes: None,
+            allowed_agents: None,
+            allowed_vector_stores: None,
+        };
+        check_mint_ceiling(&actor.subject.caller, own.as_ref(), &minted)?;
         self.check_replay(&idem).await?;
         let id = ApiKeyId::new(self.ids.ulid());
         self.gate_network(
@@ -332,6 +398,13 @@ where
             (FeatureId::ScopedPolicies, &req.policies),
         )
         .await?;
+        self.gate_names(
+            actor,
+            target.org,
+            id,
+            (FeatureId::EnforcedParams, &req.enforced_params),
+        )
+        .await?;
         let k = NewKey {
             id,
             team: req.team,
@@ -352,6 +425,7 @@ where
             allowed_routes,
             agent,
             allowed_cache_controls: req.allowed_cache_controls,
+            enforced_params: req.enforced_params,
             kind: KeyKind::Standard,
             origin: KeyOrigin::Manual,
         };
@@ -369,15 +443,23 @@ where
     /// hour to live, bound by the owner's own budgets and limits. Only a signed-in console user
     /// asks, for themselves and for a team they could issue their own key in; every other caller,
     /// and a team they cannot see, is refused. The caller's earlier playground key for the team
-    /// is revoked in the same transaction, so at most one is ever live.
+    /// is revoked in the same transaction, so at most one is ever live. With `idem_key` a retry
+    /// of the same request answers `SecretAlreadyIssued` with the first key (§8.11).
     pub async fn issue_playground(
         &self,
         actor: &Actor,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> Result<PlaygroundKey, KeyError> {
         let Caller::Session { user } = actor.subject.caller else {
             return Err(KeyError::Forbidden);
         };
+        let idem = session_key_record(
+            actor,
+            "playground-keys-create",
+            idem_key,
+            &serde_json::json!({"team_id": team.to_string()}),
+        )?;
         let now = self.clock.now();
         let place = self
             .tenancy
@@ -393,7 +475,9 @@ where
             return Err(KeyError::Forbidden);
         }
         let expires_at = now
-            .checked_add(PLAYGROUND_TTL)
+            .checked_add(
+                gateway_lifetime(&self.tenancy, self.max_duration, PLAYGROUND_TTL, team).await?,
+            )
             .map_err(|e| KeyError::Validation(e.to_string()))?;
         let id = ApiKeyId::new(self.ids.ulid());
         let key = user_key(
@@ -409,7 +493,14 @@ where
         let next_write = || self.write(actor, now);
         let revoked = self
             .repo
-            .replace_session_key(&next_write(), &key, &s, ReplaceScope::SameTeam, &next_write)
+            .replace_session_key(
+                &next_write(),
+                &key,
+                &s,
+                ReplaceScope::SameTeam,
+                &next_write,
+                idem.as_ref(),
+            )
             .await?;
         tracing::info!(
             event = "playground_key_issued", key = %id, prefix = %s.prefix,
@@ -429,16 +520,28 @@ where
     /// OAuth access token of the CLI login flow asks, for themselves and for a team they could
     /// issue their own key in; a virtual key, the master key or any other external caller is
     /// refused. The user's earlier key of that name, in any team, is revoked in the same
-    /// transaction, and the key expires after the configured lifetime.
+    /// transaction, and the key expires after the configured lifetime. With `idem_key` a retry of
+    /// the same request answers `SecretAlreadyIssued` with the first key (§8.11).
     pub async fn issue_cli_login(
         &self,
         actor: &Actor,
         team: TeamId,
         name: &str,
         admin_read: bool,
+        idem_key: Option<&str>,
     ) -> Result<CliLoginKey, KeyError> {
         let user = cli_login_user(&actor.subject.caller).ok_or(KeyError::Forbidden)?;
         validate_integration_name(name)?;
+        let idem = session_key_record(
+            actor,
+            "cli-keys-create",
+            idem_key,
+            &serde_json::json!({
+                "team_id": team.to_string(),
+                "name": name,
+                "admin_read": admin_read,
+            }),
+        )?;
         let now = self.clock.now();
         let place = self
             .tenancy
@@ -455,7 +558,10 @@ where
         }
         let scopes = cli_login_scopes(actor, user, &target, admin_read)?;
         let expires_at = now
-            .checked_add(self.cli_login_ttl)
+            .checked_add(
+                gateway_lifetime(&self.tenancy, self.max_duration, self.cli_login_ttl, team)
+                    .await?,
+            )
             .map_err(|e| KeyError::Validation(e.to_string()))?;
         let id = ApiKeyId::new(self.ids.ulid());
         let key = user_key(
@@ -471,7 +577,14 @@ where
         let next_write = || self.write(actor, now);
         let replaced = self
             .repo
-            .replace_session_key(&next_write(), &key, &s, ReplaceScope::AnyTeam, &next_write)
+            .replace_session_key(
+                &next_write(),
+                &key,
+                &s,
+                ReplaceScope::AnyTeam,
+                &next_write,
+                idem.as_ref(),
+            )
             .await?;
         tracing::info!(
             event = "cli_login_key_issued", key = %id, prefix = %s.prefix, user = %user,
@@ -503,7 +616,8 @@ where
         self.check_owner(actor, &stored.owner, &stored.target)
             .await?;
         self.check_stored_tags(actor, &stored).await?;
-        self.check_stored_network(actor, &stored).await?;
+        self.check_successor(actor, predecessor, &stored.owner, now)
+            .await?;
         self.check_replay(&idem).await?;
         let id = ApiKeyId::new(self.ids.ulid());
         let (secret, s) = self.render()?;
@@ -545,7 +659,14 @@ where
         permit_key(actor, Action::ClaimKey, &target)?;
         self.check_owner(actor, &stored.owner, &target).await?;
         self.check_stored_tags(actor, &stored).await?;
-        self.check_stored_network(actor, &stored).await?;
+        // The pending successor is a copy of its predecessor, which still holds a secret.
+        self.check_successor(
+            actor,
+            stored.predecessor.ok_or(KeyError::Forbidden)?,
+            &stored.owner,
+            now,
+        )
+        .await?;
         self.check_replay(&idem).await?;
         let (secret, s) = self.render()?;
         let grace_until = grace_until(now, &self.policy)?;
@@ -726,36 +847,68 @@ where
             .await
     }
 
-    /// The network controls of the key `actor` calls with; unrestricted for any other caller.
-    async fn caller_network(&self, actor: &Actor) -> Result<KeyNetwork, KeyError> {
+    /// The ceiling of the key `actor` calls with; `None` for any other caller. A calling key that
+    /// is gone is refused.
+    async fn own_ceiling(&self, actor: &Actor) -> Result<Option<KeyCeiling>, KeyError> {
         let Caller::Key { key, .. } = &actor.subject.caller else {
-            return Ok(KeyNetwork::default());
+            return Ok(None);
         };
-        let caller = self.load(actor, *key).await?;
-        Ok(KeyNetwork {
-            cidrs: caller.allowed_cidrs,
-            routes: caller.allowed_routes,
-            ..KeyNetwork::default()
-        })
+        match self.repo.ceiling(*key).await {
+            Ok(own) => Ok(Some(own)),
+            Err(KeyError::NotFound) => Err(KeyError::Forbidden),
+            Err(e) => Err(e),
+        }
     }
 
-    /// A successor copies the network controls of `stored`; a restricted issuing key may only copy
-    /// controls inside its own.
-    async fn check_stored_network(
+    /// A successor (rotation or claim) copies everything `source` may do, its expiry included, and
+    /// its secret goes to the actor, so the lifetime cap (ruling 262) and the mint ceiling hold for
+    /// it as for a new key.
+    async fn check_successor(
         &self,
         actor: &Actor,
-        stored: &StoredKey,
+        source: ApiKeyId,
+        owner: &KeyOwner,
+        now: Timestamp,
     ) -> Result<(), KeyError> {
-        let caller = self.caller_network(actor).await?;
-        let KeyNetwork { cidrs, routes, .. } = confine(
-            &caller,
-            stored.allowed_cidrs.clone(),
-            stored.allowed_routes.clone(),
-        )?;
-        if cidrs == stored.allowed_cidrs && routes == stored.allowed_routes {
-            Ok(())
-        } else {
-            Err(KeyError::NetworkExceedsCaller)
+        let minted = self
+            .repo
+            .ceiling(source)
+            .await
+            .map_err(|e| hide(actor, e))?;
+        check_key_write_ceilings(
+            &self.tenancy,
+            None,
+            &actor.subject.caller,
+            KeyWriteBounds {
+                limit: None,
+                lifetime: Some(self.lifetime(owner, minted.team, minted.expires_at, now)),
+            },
+        )
+        .await?;
+        if matches!(
+            actor.subject.caller,
+            Caller::Session { .. } | Caller::MasterKey
+        ) {
+            return Ok(());
+        }
+        let own = self.own_ceiling(actor).await?;
+        check_mint_ceiling(&actor.subject.caller, own.as_ref(), &minted)
+    }
+
+    /// The lifetime a write leaves a key of `owner` in `team` with: the team's member cap binds a
+    /// user's key, the platform cap every key.
+    fn lifetime(
+        &self,
+        owner: &KeyOwner,
+        team: TeamId,
+        expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> KeyLifetime {
+        KeyLifetime {
+            expires_at,
+            now,
+            platform_max: self.max_duration,
+            member_team: matches!(owner, KeyOwner::User(_)).then_some(team),
         }
     }
 
@@ -798,9 +951,9 @@ where
         Ok(())
     }
 
-    /// Runs the license gate for the names (prompts or policies) a new key is bound to; a key bound
-    /// to none is core and never asks. A rotation or claim copies the list from its predecessor and
-    /// never asks either.
+    /// Runs the license gate for the names (prompts, policies or enforced parameters) a new key
+    /// carries; a key bound to none is core and never asks. A rotation or claim copies the list
+    /// from its predecessor and never asks either.
     async fn gate_names(
         &self,
         actor: &Actor,
@@ -904,6 +1057,280 @@ fn confine(
     })
 }
 
+/// The mint ceiling (design §8.11.3, plan P10 Task 13), the one rule for issuing, rotating,
+/// claiming and editing a key: a caller never yields a key that may do more than itself. A session
+/// and the master key are bounded by their roles alone; an external caller's scopes bound the
+/// key's scopes. A key (`own` is its ceiling, required) bounds everything: the key stays in the
+/// caller's own team (and project, when the caller has one); its scopes are the caller's
+/// (`key:claim_self`, which every ServiceAccount key carries, aside); a model or search tool list
+/// of the caller is never widened (empty, which is unrestricted, included); prompts, cache
+/// controls, passthrough routes, agents and vector stores are subsets of the caller's; the
+/// caller's policies, enforced parameters and denied passthrough routes are kept; the limit is
+/// within the caller's lineage limit; it expires and rotates no later than the caller. Network
+/// controls beyond the caller's are `NetworkExceedsCaller`, everything else `Forbidden`.
+pub fn check_mint_ceiling(
+    caller: &Caller,
+    own: Option<&KeyCeiling>,
+    minted: &KeyCeiling,
+) -> Result<(), KeyError> {
+    let scopes = match caller {
+        Caller::Session { .. } | Caller::MasterKey => return Ok(()),
+        Caller::External { scopes, .. } => {
+            return if scopes_within(&minted.scopes, scopes) {
+                Ok(())
+            } else {
+                Err(KeyError::Forbidden)
+            };
+        }
+        Caller::Key { scopes, .. } => scopes,
+    };
+    let own = own.ok_or(KeyError::Forbidden)?;
+    let place = minted.team == own.team && own.project.is_none_or(|p| minted.project == Some(p));
+    if !(place
+        && scopes_within(&minted.scopes, scopes)
+        && grants_within(minted, own)
+        && limits_within(minted, own))
+    {
+        return Err(KeyError::Forbidden);
+    }
+    let cidrs = own.allowed_cidrs.as_ref().is_none_or(|own| {
+        minted
+            .allowed_cidrs
+            .as_ref()
+            .is_some_and(|nets| cidrs_within(nets, own))
+    });
+    let routes = own.allowed_routes.as_ref().is_none_or(|own| {
+        minted
+            .allowed_routes
+            .as_ref()
+            .is_some_and(|patterns| patterns.iter().all(|p| route_pattern_within(p, own)))
+    });
+    if cidrs && routes {
+        Ok(())
+    } else {
+        Err(KeyError::NetworkExceedsCaller)
+    }
+}
+
+/// Every scope but `key:claim_self` is one the caller holds.
+fn scopes_within(minted: &BTreeSet<KeyScope>, caller: &BTreeSet<KeyScope>) -> bool {
+    minted
+        .iter()
+        .all(|s| *s == KeyScope::KeyClaimSelf || caller.contains(s))
+}
+
+/// The model and object permissions of `minted` lie inside `own`'s.
+fn grants_within(minted: &KeyCeiling, own: &KeyCeiling) -> bool {
+    open_list_within(&minted.allowed_models, &own.allowed_models)
+        && open_list_within(&minted.allowed_search_tools, &own.allowed_search_tools)
+        && subset(&minted.allowed_prompts, &own.allowed_prompts)
+        && subset(&own.policies, &minted.policies)
+        && subset(&own.enforced_params, &minted.enforced_params)
+        && optional_within(
+            minted.allowed_cache_controls.as_deref(),
+            own.allowed_cache_controls.as_deref(),
+        )
+        && optional_within(
+            minted.allowed_passthrough_routes.as_deref(),
+            own.allowed_passthrough_routes.as_deref(),
+        )
+        && own.denied_passthrough_routes.as_ref().is_none_or(|denied| {
+            subset(
+                denied,
+                minted
+                    .denied_passthrough_routes
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+        })
+        && optional_within(
+            minted.allowed_agents.as_deref(),
+            own.allowed_agents.as_deref(),
+        )
+        && optional_within(
+            minted.allowed_vector_stores.as_deref(),
+            own.allowed_vector_stores.as_deref(),
+        )
+}
+
+/// The limit, lifetime and rotation of `minted` are no wider than `own`'s: a key without a limit
+/// is unlimited, without an expiry lives forever, without a rotation interval never rotates.
+fn limits_within(minted: &KeyCeiling, own: &KeyCeiling) -> bool {
+    limit_within(minted.limit_policy.as_ref(), own.limit_policy.as_ref())
+        && own
+            .expires_at
+            .is_none_or(|own| minted.expires_at.is_some_and(|at| at <= own))
+        && own
+            .rotation_interval
+            .is_none_or(|own| minted.rotation_interval.is_some_and(|every| every <= own))
+}
+
+/// The limit part of the mint ceiling, shared by [`check_mint_ceiling`] and
+/// [`check_key_write_ceilings`]: the limit a key is left with (`None` is no limit, so a cleared
+/// limit is unlimited) binds at least as tightly as the caller's lineage limit (`None`: the caller
+/// is unlimited and every limit fits).
+fn limit_within(minted: Option<&LimitPolicy>, own: Option<&LimitPolicy>) -> bool {
+    own.is_none_or(|parent| minted.cloned().unwrap_or_default().within(parent))
+}
+
+/// What a key write sets, for [`check_key_write_ceilings`]; a part the write leaves alone is `None`
+/// and is not judged.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyWriteBounds<'a> {
+    /// The limit the key is left with: the inline policy, the template's policy, or `Some(None)`
+    /// (no limit).
+    pub(crate) limit: Option<Option<&'a LimitPolicy>>,
+    /// The lifetime the key is left with.
+    pub(crate) lifetime: Option<KeyLifetime>,
+}
+
+impl<'a> KeyWriteBounds<'a> {
+    /// A write of the key's limit alone.
+    pub(crate) fn limit(minted: Option<&'a LimitPolicy>) -> Self {
+        Self {
+            limit: Some(minted),
+            lifetime: None,
+        }
+    }
+}
+
+/// The lifetime a key write leaves a key with (ruling 262).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyLifetime {
+    /// When the key expires; `None` never.
+    pub(crate) expires_at: Option<Timestamp>,
+    /// The time of the write.
+    pub(crate) now: Timestamp,
+    /// `[keys] max_duration`; `None` is no platform cap.
+    pub(crate) platform_max: Option<Duration>,
+    /// The team whose `member_key_max_duration` binds the key: the team of a user's key (a team
+    /// member's), `None` for a ServiceAccount's key.
+    pub(crate) member_team: Option<TeamId>,
+}
+
+/// The longest lifetime a key may have (ruling 262): the shorter of `[keys] max_duration` and, for
+/// a member's key, its team's `member_key_max_duration`; `None` when neither is set.
+pub(crate) async fn key_lifetime_cap<T: TenancyRepo>(
+    tenancy: &T,
+    platform_max: Option<Duration>,
+    member_team: Option<TeamId>,
+) -> Result<Option<Duration>, TenancyError> {
+    let team = match member_team {
+        Some(team) => tenancy.member_key_max_duration(team).await?,
+        None => None,
+    };
+    Ok(match (platform_max, team) {
+        (Some(platform), Some(team)) => Some(platform.min(team)),
+        (platform, team) => platform.or(team),
+    })
+}
+
+/// The lifetime of a member's key whose lifetime the gateway sets (playground, CLI login, the
+/// proxy API `oauth_session` key): `ttl`, or the key lifetime cap of a member's key in `team` when
+/// that is shorter. The caller asked for no lifetime, so there is no requested value to refuse.
+pub(crate) async fn gateway_lifetime<T: TenancyRepo>(
+    tenancy: &T,
+    platform_max: Option<Duration>,
+    ttl: Duration,
+    team: TeamId,
+) -> Result<Duration, TenancyError> {
+    let cap = key_lifetime_cap(tenancy, platform_max, Some(team)).await?;
+    Ok(cap.map_or(ttl, |cap| ttl.min(cap)))
+}
+
+/// A key the write leaves expiring later than the cap allows, or never, is refused, never clamped.
+async fn check_key_lifetime<T: TenancyRepo>(
+    tenancy: &T,
+    lifetime: KeyLifetime,
+) -> Result<(), TenancyError> {
+    let Some(cap) = key_lifetime_cap(tenancy, lifetime.platform_max, lifetime.member_team).await?
+    else {
+        return Ok(());
+    };
+    let within = match (lifetime.expires_at, lifetime.now.checked_add(cap)) {
+        (None, _) => false,
+        // A cap reaching past the last representable instant holds every expiry.
+        (Some(_), Err(_)) => true,
+        (Some(at), Ok(latest)) => at <= latest,
+    };
+    if within {
+        Ok(())
+    } else {
+        Err(TenancyError::Validation(format!(
+            "the key must expire within {} seconds (the shorter of `[keys] max_duration` and the team's `member_key_max_duration`); a later or no expiry is refused",
+            cap.as_secs()
+        )))
+    }
+}
+
+/// The one check of every write of a key's limit and lifetime: issuing (`Keys::create`), rotating
+/// and claiming (lifetime only), `Tenancy::set_limit_policy` (inline policy or none) and
+/// `LimitTemplateAdmin::assign_limit_source` (inline, template or none), and a template edit a live
+/// key refers to (design §8.11.3, rulings 257 and 262, A.3.14). The lifetime the write leaves
+/// (`bounds.lifetime`) must end within the key lifetime cap ([`key_lifetime_cap`]); a later or no
+/// expiry is a validation error, never clamped. The limit the key is left with (`bounds.limit`) is
+/// judged in two dimensions, the parents first:
+///
+/// - parents (`Some((team, project))`, legacy `upperbound_key_generate_params` and the `ceiling`
+///   mode of `self_serve_budget_policy`): every limit the key sets is no looser than the same
+///   limit of its team (own or template), project and organization
+///   ([`LimitPolicy::no_wider_than`]); a wider policy is refused as a validation error, never
+///   clamped. A limit the key leaves unset stays bound by the levels above at admission (§8.2).
+/// - issuer: a calling key (`Caller::Key`) leaves no key, itself and its lineage included, with a
+///   limit wider than its own lineage limit as admission enforces it (`limit_within`, the limit
+///   part of [`check_mint_ceiling`]); a calling key that is gone is refused. A session, the master
+///   key and an external caller (no key, hence no limit of its own) are bounded by their roles and
+///   scopes alone, as in [`check_mint_ceiling`].
+pub(crate) async fn check_key_write_ceilings<T: TenancyRepo>(
+    tenancy: &T,
+    parents: Option<(TeamId, Option<ProjectId>)>,
+    issuer: &Caller,
+    bounds: KeyWriteBounds<'_>,
+) -> Result<(), TenancyError> {
+    if let Some(lifetime) = bounds.lifetime {
+        check_key_lifetime(tenancy, lifetime).await?;
+    }
+    let Some(minted) = bounds.limit else {
+        return Ok(());
+    };
+    if let (Some((team, project)), Some(policy)) = (parents, minted) {
+        let ceilings = tenancy.key_limit_ceilings(team, project).await?;
+        if !ceilings.iter().all(|ceiling| policy.no_wider_than(ceiling)) {
+            return Err(TenancyError::Validation(
+                "limit_policy is wider than the limit policy of the key's team, project or organization"
+                    .to_owned(),
+            ));
+        }
+    }
+    let Caller::Key { key, .. } = issuer else {
+        return Ok(());
+    };
+    let own = tenancy.key_lineage_limit(*key).await.map_err(|e| match e {
+        TenancyError::NotFound => TenancyError::Forbidden,
+        other => other,
+    })?;
+    if limit_within(minted, own.as_ref()) {
+        Ok(())
+    } else {
+        Err(TenancyError::Forbidden)
+    }
+}
+
+/// `small` holds nothing `large` does not.
+fn subset<T: PartialEq>(small: &[T], large: &[T]) -> bool {
+    small.iter().all(|x| large.contains(x))
+}
+
+/// A list where empty means unrestricted: a restricted caller yields a non-empty subset.
+fn open_list_within(minted: &[String], own: &[String]) -> bool {
+    own.is_empty() || (!minted.is_empty() && subset(minted, own))
+}
+
+/// A list where `None` means unrestricted: a restricted caller yields a list inside its own.
+fn optional_within<T: PartialEq>(minted: Option<&[T]>, own: Option<&[T]>) -> bool {
+    own.is_none_or(|own| minted.is_some_and(|m| subset(m, own)))
+}
+
 fn gate_error(e: LicenseError) -> KeyError {
     match e {
         LicenseError::LicenseRequired { feature } => KeyError::LicenseRequired { feature },
@@ -941,6 +1368,7 @@ fn user_key(
         allowed_routes: None,
         agent: None,
         allowed_cache_controls: None,
+        enforced_params: Vec::new(),
         kind: KeyKind::Standard,
         origin,
     }
@@ -1048,6 +1476,22 @@ fn grace_until(now: Timestamp, policy: &RotationPolicy) -> Result<Timestamp, Key
         .map_err(|e| KeyError::Validation(e.to_string()))
 }
 
+/// Refuses a key name outside the platform's key name format when one is configured (legacy
+/// `key_alias_pattern`, 422); a gateway-chosen name (playground, CLI login) is never checked.
+pub(crate) fn check_name_pattern(
+    pattern: Option<&KeyNamePattern>,
+    name: &str,
+) -> Result<(), KeyError> {
+    match pattern {
+        Some(pattern) if !pattern.admits(name) => Err(KeyError::Validation(format!(
+            "the key name must be at most {KEY_NAME_MAX_CHARS} characters and match the configured \
+             pattern `{}`",
+            pattern.source()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn validate_request(req: &KeyRequest, now: Timestamp) -> Result<(), KeyError> {
     let invalid = |why: String| Err(KeyError::Validation(why));
     if req.name.trim().is_empty() {
@@ -1086,6 +1530,8 @@ fn validate_request(req: &KeyRequest, now: Timestamp) -> Result<(), KeyError> {
     {
         return invalid(format!("`{bad}` is not a cache control"));
     }
+    validate_enforced_params(&req.enforced_params)
+        .map_err(|e| KeyError::Validation(e.to_string()))?;
     for tag in req.allowed_tags.iter().chain(&req.default_tags) {
         validate_tag_name(tag).map_err(|e| KeyError::Validation(e.to_string()))?;
     }
@@ -1137,6 +1583,17 @@ fn idempotency_key(
         key,
         request_sha256: request_digest(op, target.as_deref(), request),
     })
+}
+
+/// The optional idempotency record of a session-issued key (playground, CLI login): `None`
+/// without a header; the digest covers the written fields, never the secret (D28).
+fn session_key_record(
+    actor: &Actor,
+    op: &str,
+    idem_key: Option<&str>,
+    request: &serde_json::Value,
+) -> Result<Option<IdempotencyKey>, KeyError> {
+    create_key(actor, op, idem_key, request).map_err(|e| KeyError::Validation(e.to_string()))
 }
 
 impl<R, I, T, S, C, G, L> GatedConfigSource for Keys<R, I, T, S, C, G, L>

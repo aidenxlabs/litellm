@@ -21,6 +21,7 @@ use litellm_domain::license::select::{
 };
 use litellm_domain::state::license::{LicenseState, evaluate_state, grace_end};
 use litellm_ports::license::{LicenseInputs, LicenseRepo, LicenseVerifier};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -143,8 +144,14 @@ impl<R: LicenseRepo, V: LicenseVerifier> LicenseEvaluator<R, V> {
     }
 
     /// Re-evaluates every 60 s and at once on a global invalidation. A failure is a warning:
-    /// the previous evaluation stays published (L-1).
-    pub async fn run(&self, snapshot: SnapshotHandle, shutdown: CancellationToken) {
+    /// the previous evaluation stays published (L-1). Every evaluation is reported to `loops`
+    /// as `license_evaluate` (§8.9).
+    pub async fn run(
+        &self,
+        snapshot: SnapshotHandle,
+        loops: Arc<dyn LoopMetrics>,
+        shutdown: CancellationToken,
+    ) {
         let mut invalidations = snapshot.subscribe_invalidations();
         let mut tick = tokio::time::interval(EVALUATION_PERIOD);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -158,9 +165,11 @@ impl<R: LicenseRepo, V: LicenseVerifier> LicenseEvaluator<R, V> {
                     }
                 }
             }
-            if let Err(error) = self.evaluate_once().await {
+            let evaluated = self.evaluate_once().await;
+            if let Err(error) = &evaluated {
                 tracing::warn!(%error, "license evaluation failed; the previous evaluation stays in force");
             }
+            loops.pass(LoopName::LicenseEvaluate, evaluated.is_ok());
         }
     }
 }

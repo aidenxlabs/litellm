@@ -13,7 +13,9 @@ use crate::repo::git_text;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RcReport {
     pub source_tip: String,
-    pub head_at_report: String,
+    /// Null when the rc report came from a dirty tree: such a report never seeds the cutover
+    /// ratchet (ruling 218).
+    pub head_at_report: Option<String>,
 }
 
 pub fn load_rc_report(path: &Path) -> Result<RcReport, XtaskError> {

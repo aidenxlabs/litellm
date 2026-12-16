@@ -405,7 +405,7 @@ pub const SCHEMA_DIR: &str = "crates/infra-integrations-core/schemas";
 const SCHEMA_SUFFIX: &str = ".schema.json";
 const SCHEMA_DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
-const SCHEMA_KEYWORDS: [&str; 7] = [
+const SCHEMA_KEYWORDS: [&str; 9] = [
     "type",
     "properties",
     "additionalProperties",
@@ -413,6 +413,8 @@ const SCHEMA_KEYWORDS: [&str; 7] = [
     "enum",
     "required",
     "description",
+    "minimum",
+    "maximum",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -602,7 +604,7 @@ fn parse_bytes(text: &str) -> Option<u64> {
 
 fn check_batch(id: &str, batch: &Batch) -> Result<(), XtaskError> {
     let bytes = parse_bytes(&batch.max_bytes).filter(|bytes| *bytes > 0);
-    let linger = humantime::parse_duration(&batch.max_linger).ok();
+    let linger = litellm_util::duration::parse_duration(&batch.max_linger).ok();
     if batch.max_events == 0 || bytes.is_none() || linger.is_none_or(|d| d.is_zero()) {
         return Err(bad(
             id,
@@ -657,7 +659,8 @@ fn check_schema(id: &str, node: &Value, path: &str) -> Result<(), XtaskError> {
         ],
         "array" => &["type", "items", "description"],
         "string" => &["type", "enum", "description"],
-        "integer" | "number" | "boolean" => &["type", "description"],
+        "integer" | "number" => &["type", "minimum", "maximum", "description"],
+        "boolean" => &["type", "description"],
         _ => return Err(bad(id, &format!("schema at `{at}` needs a supported type"))),
     };
     if let Some(key) = map.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -676,7 +679,32 @@ fn check_schema(id: &str, node: &Value, path: &str) -> Result<(), XtaskError> {
             None => Err(bad(id, &format!("array schema at `{at}` needs items"))),
         },
         "string" => check_enum(id, map.get("enum"), at),
+        "integer" | "number" => check_range(id, map, kind, at),
         _ => Ok(()),
+    }
+}
+
+/// [协调方按推荐裁定 2026-12-08：ruling 214] A numeric field carries both `minimum` and
+/// `maximum`, numbers of its own type with the minimum not above the maximum, so every numeric
+/// key an admin writes is refused outside its range rather than clamped by a driver.
+fn check_range(
+    id: &str,
+    map: &serde_json::Map<String, Value>,
+    kind: &str,
+    at: &str,
+) -> Result<(), XtaskError> {
+    let bound = |name: &str| {
+        map.get(name)
+            .filter(|value| kind == "number" || value.is_i64() || value.is_u64())
+            .and_then(Value::as_f64)
+    };
+    match (bound("minimum"), bound("maximum")) {
+        (Some(min), Some(max)) if min <= max => Ok(()),
+        (Some(_), Some(_)) => Err(bad(id, &format!("minimum at `{at}` is above its maximum"))),
+        _ => Err(bad(
+            id,
+            &format!("{kind} schema at `{at}` needs both a minimum and a maximum of its type"),
+        )),
     }
 }
 

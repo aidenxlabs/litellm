@@ -22,7 +22,7 @@ Status: Accepted
 
 **积压隔离（D9、E-T10-4）。** `billing_backlog(org_id, deployment_id, uncertain_count)` 在进入/离开 uncertain 的同一事务中增减，恢复与结算走同一结算引擎维护计数。准入不在 PG 事务中读取它（不增加语句）：每实例 `BacklogGuard` 每 10 s 加载被阻断的 `(org, deployment)` 与 deployment 集合（阈值默认 100 与 1000），准入前在内存判定，越线返回 503 `billing_backlog_exceeded`。阻断生效延迟 ≤ 10 s，是安全阀而非财务约束；单个租户不能让全局共享 deployment 对其他租户停用
 
-**超出契约上界的上游用量（R8、E-T10-1 ⑪）。** 结算照实记账；domain `cost::bound::exceeds` 按上游上限族比较（不比较 requests 与 server-tool 次数），仅在 `Authoritative` + `metered` 契约 + 有 deployment 时判超额；超额时在 S4 同语句写 `contract_overage` outbox 与 `deployment_contract_pauses`，`BacklogGuard` 加载暂停集合，只拒绝带硬预算作用域的准入，直至管理员 `clear_contract_pause`（无暂停时为无审计的 no-op）
+**超出契约上界的上游用量（R8、E-T10-1 ⑪）。** 结算照实记账；domain `cost::bound::exceeds` 按上游上限族比较（不比较 requests 与 server-tool 次数），仅在 `Authoritative` + `metered` 契约 + 有 deployment 时判超额；超额时在 S4 同语句写 `contract_overage` outbox 与 `deployment_contract_pauses`，`BacklogGuard` 加载暂停集合，只拒绝带硬预算作用域的准入，直至管理员 `clear_contract_pause`（无暂停时为无审计的 no-op）。**[用户裁定 261，2026-12-12]** 是否暂停按 operation 的 `charge_policy` 在 `settle::overage` 一处判定：只有 `Billable` 写暂停行；`MeteredOnly`（订阅覆盖、`guardrail_cost_in_spend = false`）不进预算账户，超界只照实记账、写 `contract_overage` outbox 证据并告警（`metadata.alert_type = contract_overage`，运维告警类型 `contract_overage`）。
 
 **崩溃时点测试（D10、D11）。** test-suite 的 `[[bin]] billing_probe` 在 reserved、dispatched、上游完成三个时点打印 `READY` 后阻塞，测试以 SIGKILL 终止它；PG 连接中断在本地以只终止本用例后端的方式模拟，真实同步副本故障切换与 Redis 主从切换为 live 组
 

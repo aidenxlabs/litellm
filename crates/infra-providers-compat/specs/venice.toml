@@ -1,5 +1,8 @@
 # Venice (plan P5 Task 26, batch C3). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/venice (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL follows the reference; veniceai is an alias.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): E1 = https://docs.venice.ai/api-reference/endpoint/chat/completions.md. max_tokens: "The maximum number of tokens that can be generated in the chat completion. This value can be used to control costs for text generated via API. Values of 0 or less are ignored and the model will use its default maximum."; only max_completion_tokens is said to include reasoning tokens [E1]. No text says generation stops at the cap and this spec renames max_completion_tokens to max_tokens, so output_cap_enforced stays false (matrix unverified). Web search, scraping and X search are billed on top (https://docs.venice.ai/pricing.md).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.venice.ai/api-reference/endpoint/chat/completions.md, max_tokens: "This value is now deprecated in favor of max_completion_tokens."; max_completion_tokens: "An upper bound for the number of tokens that can be generated for a completion, including visible output tokens and reasoning tokens." The chat cap is sent as max_completion_tokens. No text says generation stops at it: output_cap_enforced stays false (矩阵未核实).
+# Streamed usage (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.venice.ai/api-reference/endpoint/chat/completions.md, stream_options.include_usage: "Whether to include usage information in the stream." So chat stream_usage = "stream_options".
 schema_version = 1
 id = "venice"
 aliases = ["veniceai"]
@@ -20,19 +23,19 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# Streamed usage comes with stream_options.include_usage (header, checked 2026-12-12).
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "stream_options"
 
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "parallel_tool_calls", "response_format", "seed", "user", "logprobs", "top_logprobs", "logit_bias",
   "presence_penalty", "frequency_penalty",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [usage]
 source = "upstream"

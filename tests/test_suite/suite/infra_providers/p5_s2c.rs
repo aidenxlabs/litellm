@@ -1116,3 +1116,451 @@ async fn duckduckgo_answer_without_topics_is_an_empty_result_list() {
     let (response, _) = rig.search(json!({"query": "q"})).await.unwrap();
     assert_eq!(response.results.get(), "[]");
 }
+
+/// One search rig of `id` whose stored key is `key` rather than the shared test secret.
+async fn keyed_rig(id: &str, key: &str) -> Rig {
+    let rig = rig_for(id).await;
+    let creds = rig
+        .adapter
+        .credentials_for(None, &SecretValue::new(key))
+        .unwrap();
+    Rig { creds, ..rig }
+}
+
+/// Plan P5 Task 41: Google PSE takes its key in the query string; the key reaches the vendor
+/// there and appears in no log line, span field or error, whether the vendor answers, refuses the
+/// key quoting it, answers what is not a result list, or cannot be reached at all.
+#[tokio::test]
+async fn google_pse_key_in_query_never_reaches_logs_or_errors() {
+    const KEY: &str = "pse-key-canary-5f0c2a91";
+    let (logs, _guard) = crate::support::capture_traces();
+    let mut shown = String::new();
+    for answer in [
+        Reply::json(
+            200,
+            &json!({"items": [{"title": "A", "link": "https://a.test"}]}),
+        ),
+        Reply::json(
+            403,
+            &json!({"error": {"code": 403, "message": format!("API key {KEY} not valid"), "status": "PERMISSION_DENIED"}}),
+        ),
+        Reply::json(200, &json!({"items": "none"})),
+    ] {
+        let rig = keyed_rig("google_pse", KEY).await;
+        rig.server.queue(answer);
+        if let Err(error) = rig.search(json!({"query": "q", "cx": "engine-1"})).await {
+            shown.push_str(&format!(" {error} {error:?}"));
+        }
+        let sent = rig.server.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            pairs(sent[0].query.as_deref())
+                .get("key")
+                .map(String::as_str),
+            Some(KEY)
+        );
+    }
+    let mut unreachable = keyed_rig("google_pse", KEY).await;
+    unreachable.target = Target::new("google_pse", "http://127.0.0.1:1", "search");
+    let error = unreachable
+        .search(json!({"query": "q", "cx": "engine-1"}))
+        .await
+        .unwrap_err();
+    shown.push_str(&format!(" {error} {error:?}"));
+    let text = format!("{}{shown}", logs.text());
+    assert!(!text.contains(KEY), "{text}");
+}
+
+/// Plan P5 Task 41: DataForSEO takes Basic credentials; they reach the vendor in the
+/// `Authorization` header and appear in no log line, span field or error, whether the vendor
+/// answers, refuses them over HTTP or in its body status, or cannot be reached at all.
+#[tokio::test]
+async fn dataforseo_basic_credentials_are_not_logged() {
+    const CREDENTIALS: &str = "ZGZzLWxvZ2luOmRmcy1wYXNzd29yZC1jYW5hcnk=";
+    let (logs, _guard) = crate::support::capture_traces();
+    let mut shown = String::new();
+    for answer in [
+        Reply::json(
+            200,
+            &dataforseo_answer(json!([
+                {"type": "organic", "title": "a", "url": "https://a.test", "description": "d"}
+            ])),
+        ),
+        Reply::json(
+            401,
+            &json!({"status_code": 40100, "status_message": format!("bad credentials {CREDENTIALS}")}),
+        ),
+        Reply::json(
+            200,
+            &json!({"status_code": 40101, "status_message": format!("not authorized {CREDENTIALS}"), "tasks": []}),
+        ),
+    ] {
+        let rig = keyed_rig("dataforseo", CREDENTIALS).await;
+        rig.server.queue(answer);
+        if let Err(error) = rig.search(json!({"query": "q"})).await {
+            shown.push_str(&format!(" {error} {error:?}"));
+        }
+        let sent = rig.server.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].header("authorization"),
+            Some(format!("Basic {CREDENTIALS}").as_str())
+        );
+    }
+    let mut unreachable = keyed_rig("dataforseo", CREDENTIALS).await;
+    unreachable.target = Target::new("dataforseo", "http://127.0.0.1:1", "search");
+    let error = unreachable.search(json!({"query": "q"})).await.unwrap_err();
+    shown.push_str(&format!(" {error} {error:?} {:?}", unreachable.creds));
+    let text = format!("{}{shown}", logs.text());
+    assert!(!text.contains(CREDENTIALS), "{text}");
+}
+
+/// The search vendors against their real APIs (plan P9 live table, search vendors; perplexity and
+/// xai are `e2e::provider_families_live`): one query through the shipped spec's search service, at
+/// the spec's base URL unless `LITELLM_TEST_SEARCH_<ID>_API_BASE` names another, over the production
+/// outbound client. Each answers a result list and bills one query. Without the variables a case is
+/// skipped and recorded in `skipped.tsv`; each is a debt in `docs/parity/live_debts.toml` until it
+/// runs.
+mod live {
+    use std::time::Duration;
+
+    use litellm_domain::router::Timeouts;
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    const QUERY: &str = "Rust programming language";
+
+    /// A real service answers within a minute; the suite's bounds are for local peers.
+    fn live_timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            ttft: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            total_non_stream: Duration::from_secs(90),
+        }
+    }
+
+    /// The base URL an operator's deployment of `id` would carry: the override, else the spec's.
+    fn base_of(id: &str, text: &str) -> String {
+        live::optional(&format!(
+            "LITELLM_TEST_SEARCH_{}_API_BASE",
+            id.to_uppercase()
+        ))
+        .unwrap()
+        .unwrap_or_else(|| {
+            let spec: toml::Value = toml::from_str(text).unwrap();
+            spec["endpoint"]["base_url"].as_str().unwrap().to_owned()
+        })
+    }
+
+    async fn search_for_real(id: &str, key: Option<&str>, request: Value) {
+        let text = BUILTIN_SPECS
+            .iter()
+            .find(|(spec, _)| *spec == id)
+            .map(|(_, text)| *text)
+            .unwrap();
+        let adapter = adapter(text);
+        let credentials = key.map_or(ResolvedCredentials::None, |key| {
+            adapter
+                .credentials_for(None, &SecretValue::new(key))
+                .unwrap()
+        });
+        let model = live::optional(&format!("LITELLM_TEST_SEARCH_{}_MODEL", id.to_uppercase()))
+            .unwrap()
+            .unwrap_or_else(|| "search".to_owned());
+        let target = Target::new(id, &base_of(id, text), &model);
+        let view = target.view();
+        let span = tracing::Span::none();
+        let request: search::Request = serde_json::from_value(request).unwrap();
+        let mut query = call(request, &view, &credentials, &span);
+        query.timeouts = live_timeouts();
+        let (response, usage) = adapter.search(query).await.unwrap();
+        assert_eq!(
+            queries(&usage),
+            Some(Decimal::ONE),
+            "{id}: one query is billed"
+        );
+        let results = serde_json::from_str::<Value>(response.results.get()).unwrap();
+        assert!(
+            results.is_array() || results.is_object(),
+            "{id}: the answer is a result list: {results}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apiserpent_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_APISERPENT_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "apiserpent",
+            Some(&env["LITELLM_TEST_SEARCH_APISERPENT_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn brave_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_BRAVE_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "brave",
+            Some(&env["LITELLM_TEST_SEARCH_BRAVE_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    /// The key is the base64 of `login:password`, sent after `Basic`.
+    #[tokio::test]
+    async fn dataforseo_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_DATAFORSEO_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "dataforseo",
+            Some(&env["LITELLM_TEST_SEARCH_DATAFORSEO_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn deepseek_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_DEEPSEEK_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "deepseek",
+            Some(&env["LITELLM_TEST_SEARCH_DEEPSEEK_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    /// No key: the API is free and the spec sends none, so only network access gates the case.
+    #[tokio::test]
+    async fn duckduckgo_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(_) = live::require(&case, &[litellm_test_suite::live::NETWORK]).unwrap() else {
+            return;
+        };
+        search_for_real("duckduckgo", None, json!({"query": QUERY})).await;
+    }
+
+    #[tokio::test]
+    async fn exa_ai_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_EXA_AI_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "exa_ai",
+            Some(&env["LITELLM_TEST_SEARCH_EXA_AI_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn fastcrw_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_FASTCRW_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "fastcrw",
+            Some(&env["LITELLM_TEST_SEARCH_FASTCRW_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn firecrawl_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_FIRECRAWL_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "firecrawl",
+            Some(&env["LITELLM_TEST_SEARCH_FIRECRAWL_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    /// The engine id (`cx`) is a field of the call.
+    #[tokio::test]
+    async fn google_pse_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(
+            &case,
+            &[
+                "LITELLM_TEST_SEARCH_GOOGLE_PSE_API_KEY",
+                "LITELLM_TEST_SEARCH_GOOGLE_PSE_CX",
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        search_for_real(
+            "google_pse",
+            Some(&env["LITELLM_TEST_SEARCH_GOOGLE_PSE_API_KEY"]),
+            json!({"query": QUERY, "cx": env["LITELLM_TEST_SEARCH_GOOGLE_PSE_CX"]}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn linkup_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_LINKUP_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "linkup",
+            Some(&env["LITELLM_TEST_SEARCH_LINKUP_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn nimble_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_NIMBLE_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "nimble",
+            Some(&env["LITELLM_TEST_SEARCH_NIMBLE_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn parallel_ai_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_PARALLEL_AI_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "parallel_ai",
+            Some(&env["LITELLM_TEST_SEARCH_PARALLEL_AI_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn searchapi_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_SEARCHAPI_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "searchapi",
+            Some(&env["LITELLM_TEST_SEARCH_SEARCHAPI_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    /// A self-hosted server: the base is required and the key is sent only when one is set.
+    #[tokio::test]
+    async fn searxng_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(_env) = live::require(&case, &["LITELLM_TEST_SEARCH_SEARXNG_API_BASE"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "searxng",
+            live::optional("LITELLM_TEST_SEARCH_SEARXNG_API_KEY")
+                .unwrap()
+                .as_deref(),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn serper_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_SERPER_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "serper",
+            Some(&env["LITELLM_TEST_SEARCH_SERPER_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tavily_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_TAVILY_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "tavily",
+            Some(&env["LITELLM_TEST_SEARCH_TAVILY_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tinyfish_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_TINYFISH_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "tinyfish",
+            Some(&env["LITELLM_TEST_SEARCH_TINYFISH_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn you_com_answers_a_real_query_billed_as_one() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &["LITELLM_TEST_SEARCH_YOU_COM_API_KEY"]).unwrap()
+        else {
+            return;
+        };
+        search_for_real(
+            "you_com",
+            Some(&env["LITELLM_TEST_SEARCH_YOU_COM_API_KEY"]),
+            json!({"query": QUERY}),
+        )
+        .await;
+    }
+}

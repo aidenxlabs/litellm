@@ -1,0 +1,103 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, owner_org, provider, budget_limit, time_period,\n                      (extract(epoch from created_at) * 1000000)::bigint AS \"created_us!\",\n                      (extract(epoch from updated_at) * 1000000)::bigint AS \"updated_us!\",\n                      version\n                 FROM provider_budgets WHERE $1 OR owner_org = ANY($2) ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "owner_org"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "budget_limit",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "budget_limit"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "time_period",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "time_period"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_us!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "updated_us!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "provider_budgets",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "f3943c1375ce9e0361c7c1928261afdf92e5b4ae356ca29f466218546e2db3d6"
+}

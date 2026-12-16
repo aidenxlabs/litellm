@@ -15,8 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use litellm_domain::authz::{AuthMethod, KeyScope};
-use litellm_domain::identity::jwt::JwtRejection;
+use litellm_domain::authz::{AuthMethod, JwtSubject, KeyScope};
 use litellm_domain::identity::login::VerifiedAssertion;
 use litellm_domain::identity::provider::{
     IntrospectionConfig, JwtConfig, ProviderConfig, Unregistered,
@@ -156,7 +155,7 @@ where
         generation: u64,
         now: Timestamp,
     ) -> Result<Selection, AuthError> {
-        let Some(provider) = audiences
+        let Some((provider, cfg)) = audiences
             .iter()
             .find_map(|audience| self.directory.jwt_provider_for(issuer, audience))
         else {
@@ -167,18 +166,15 @@ where
             );
             return Err(AuthError::Unauthenticated);
         };
-        let ProviderConfig::Jwt(cfg) = &provider.config else {
-            return Err(AuthError::Unauthenticated);
-        };
         self.licensed(FeatureId::JwtAuth, &provider)?;
         let slot = slot_of("jwt", provider.row.id, token, generation);
         if let Some(decided) = self.decided(&slot, now).await {
             return decided;
         }
-        let verified = match self.jwks.verify_jwt(&provider.row, cfg, token, now).await {
+        let verified = match self.jwks.verify_jwt(&provider.row, &cfg, token, now).await {
             Ok(verified) => verified,
-            Err(JwtRejection::JwksUnavailable) => {
-                tracing::error!(event = "jwt_keys_unavailable", provider = %provider.row.id);
+            Err(rejection) if rejection.unavailable() => {
+                tracing::error!(event = "jwt_provider_unavailable", check = ?rejection, provider = %provider.row.id);
                 return Err(AuthError::Unavailable);
             }
             Err(rejection) => {
@@ -187,7 +183,7 @@ where
                 return Err(AuthError::Unauthenticated);
             }
         };
-        let selection = self.jwt_selection(&provider, cfg, &verified).await?;
+        let selection = self.jwt_selection(&provider, &cfg, &verified).await?;
         let ttl = until(verified.expires_at, now);
         self.remember(&slot, Verdict::Allow(selection.clone()), ttl, now)
             .await;
@@ -205,7 +201,17 @@ where
         };
         if let Some(key) = self.mapped_key(provider, &verified.claims).await? {
             tracing::info!(event = "jwt_key_mapped", provider = %provider.row.id, actor = %verified.subject, key = %key);
-            return Ok(Selection::inference(method, Selected::Key(key)));
+            let jwt_subject = JwtSubject {
+                provider: provider.row.id,
+                subject: verified.subject.clone(),
+            };
+            return Ok(Selection::inference(
+                method,
+                Selected::Key {
+                    key,
+                    jwt_subject: Some(jwt_subject),
+                },
+            ));
         }
         let user = self
             .resolver

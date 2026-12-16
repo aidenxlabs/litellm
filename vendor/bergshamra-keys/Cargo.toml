@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88"
 name = "bergshamra-keys"
-version = "0.11.1"
+version = "0.12.2"
 build = false
 autolib = false
 autobins = false
@@ -37,6 +37,7 @@ default = [
     "rustcrypto",
     "legacy-algorithms",
     "post-quantum",
+    "slh-dsa",
     "pkcs11",
 ]
 fips = [
@@ -56,6 +57,7 @@ pkcs11 = [
     "bergshamra-crypto/pkcs11",
 ]
 post-quantum = [
+    "tsp-ltv/post-quantum",
     "kryptering/post-quantum",
     "bergshamra-crypto/post-quantum",
 ]
@@ -77,12 +79,16 @@ rustcrypto = [
     "dep:num-traits",
     "dep:signature",
     "dep:ml-dsa",
-    "dep:slh-dsa",
     "dep:pkcs8-pq",
     "dep:const-oid-pq",
     "pkcs8/encryption",
     "pkcs8/3des",
     "pkcs8/sha1-insecure",
+]
+slh-dsa = [
+    "post-quantum",
+    "dep:slh-dsa",
+    "kryptering/slh-dsa",
 ]
 
 [lib]
@@ -90,18 +96,18 @@ name = "bergshamra_keys"
 path = "src/lib.rs"
 
 [dependencies.base64]
-version = "0.22"
+version = "0.23.1"
 
 [dependencies.bergshamra-core]
-version = "0.11.1"
+version = "0.12.2"
 default-features = false
 
 [dependencies.bergshamra-crypto]
-version = "0.11.1"
+version = "0.12.2"
 default-features = false
 
 [dependencies.bergshamra-pkcs12]
-version = "0.11.1"
+version = "0.12.2"
 default-features = false
 
 [dependencies.const-oid-pq]
@@ -122,7 +128,7 @@ version = "0.17"
 optional = true
 
 [dependencies.ed25519-dalek]
-version = "2.1"
+version = "3"
 features = [
     "pkcs8",
     "rand_core",
@@ -130,11 +136,11 @@ features = [
 optional = true
 
 [dependencies.kryptering]
-version = "0.7.0"
+version = "0.7.1"
 default-features = false
 
 [dependencies.ml-dsa]
-version = "0.1.1"
+version = "0.1.2"
 features = [
     "pkcs8",
     "rand_core",
@@ -142,7 +148,7 @@ features = [
 optional = true
 
 [dependencies.num-bigint-dig]
-version = "0.8"
+version = "0.9"
 features = ["prime"]
 optional = true
 
@@ -176,10 +182,11 @@ features = [
 optional = true
 
 [dependencies.pem-rfc7468]
-version = "0.7"
+version = "1"
+features = ["alloc"]
 
 [dependencies.pkcs1]
-version = "0.7"
+version = "0.8"
 optional = true
 
 [dependencies.pkcs8]
@@ -195,7 +202,7 @@ optional = true
 package = "pkcs8"
 
 [dependencies.rsa]
-version = "0.9"
+version = "0.10"
 optional = true
 
 [dependencies.signature]
@@ -210,14 +217,14 @@ optional = true
 version = "0.7"
 
 [dependencies.tsp-ltv]
-version = "0.6.0"
+version = "0.7.0"
 default-features = false
 
 [dependencies.uppsala]
-version = "0.12.0"
+version = "0.12.1"
 
 [dependencies.x25519-dalek]
-version = "2.0"
+version = "3"
 features = ["static_secrets"]
 optional = true
 

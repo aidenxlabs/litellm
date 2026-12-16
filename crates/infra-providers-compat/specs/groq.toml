@@ -1,6 +1,27 @@
 # Groq (design §7.3.8 row 12, cost-bound matrix row "groq · chat",
 # evidence Q1 = https://console.groq.com/docs/api-reference, Q2 = https://console.groq.com/docs/errors,
 # Q3 = https://console.groq.com/docs/reasoning, checked 2026-11-02).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): Q1 max_completion_tokens:
+# "The maximum number of tokens that can be generated in the chat completion. The total length of input
+# tokens and generated tokens is limited by the model's context length."; the page explains no
+# finish_reason value (only an example "finish_reason" : "stop"); Q3 max_completion_tokens: "Maximum
+# length of model's response." No text that generation stops at the cap: output_cap_enforced is false
+# (矩阵未核实), a hard budget refuses the call. Q2 (https://console.groq.com/docs/errors): 498 "the
+# request won't be processed"; "Server Error Codes You will not be charged for requests that return
+# server error codes." (500, 502, 503). proven_zero keeps the design §7.3.8 "rejected before execution
+# 4xx" value, none of its codes is said not to be billed; the explicitly free 5xx are listed in
+# proven_zero_5xx (裁定 260 and 262, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12: Q2 = https://console.groq.com/docs/errors: "400 Bad Request : The
+# server could not understand the request due to invalid syntax."; "401 Unauthorized : The request was not successful
+# because it lacks valid authentication credentials for the requested resource."; "403 Forbidden : The request is not
+# allowed due to permission restrictions."; "404 Not Found : The requested resource could not be found."; "413 Request
+# Entity Too Large : The request body is too large."; "429 Too Many Requests : Too many requests were sent in a given
+# timeframe."; "498 Custom: Flex Tier Capacity Exceeded : ... the flex tier is at capacity and the request won't be
+# processed."
+# proven_zero_5xx (user rulings 260 and 262, 2026-12-12): explicit no-billing class (明文类). Source read 2026-12-12: Q2 =
+# https://console.groq.com/docs/errors: "Server Error Codes You will not be charged for requests that return server error
+# codes." followed by "500 Internal Server Error", "502 Bad Gateway" and "503 Service Unavailable"; the same text is the
+# spec's contract_evidence below. No other 5xx is listed on the page, so none is added.
 schema_version = 1
 id = "groq"
 display_name = "Groq"
@@ -53,12 +74,18 @@ class = "Overloaded"
 # Q2: 422 ("model hallucinations"), 424 and 499 may follow execution and are excluded.
 [settlement]
 proven_zero = [400, 401, 403, 404, 413, 429, 498]
+proven_zero_5xx = [500, 502, 503]
 
-# Matrix: max_completion_tokens enforced [Q1], reasoning not declared to count toward it [Q3];
-# compound models and built-in tools are unboundable.
+[[settlement.contract_evidence]]
+url = "https://console.groq.com/docs/errors"
+checked_on = "2026-12-12"
+quote = "Server Error Codes You will not be charged for requests that return server error codes. 500 Internal Server Error ... 502 Bad Gateway ... 503 Service Unavailable"
+
+# Matrix: max_completion_tokens has no stop text [Q1] (recheck 2026-12-12, 矩阵未核实), reasoning not
+# declared to count toward it [Q3]; compound models and built-in tools are unboundable.
 [cost_bound]
 input = "context_window"
-output_cap_enforced = true
+output_cap_enforced = false
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"

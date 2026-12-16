@@ -1,6 +1,7 @@
 //! Alert writers on the data plane (plan Task 65, design §8.22.2): a cooldown alerts once per
 //! opening the store hands to this instance.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -266,6 +267,156 @@ async fn health_view_counts_server_errors_and_slow_attempts_into_the_windows() {
             (WindowKind::Slow, deployment.to_string(), 2, 30_000),
         ]
     );
+}
+
+/// A health store that counts its calls; each one is a round trip to Redis.
+#[derive(Default)]
+struct CountingStore {
+    reports: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl HealthStore for CountingStore {
+    fn snapshot<'a>(
+        &'a self,
+        keys: &'a [HealthKey],
+    ) -> BoxFuture<'a, Result<Vec<HealthState>, HealthError>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(vec![HealthState::Healthy; keys.len()]) })
+    }
+
+    fn report<'a>(
+        &'a self,
+        _batch: &'a [HealthReport],
+    ) -> BoxFuture<'a, Result<Vec<CooldownOpened>, HealthError>> {
+        self.reports.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn usage<'a>(
+        &'a self,
+        keys: &'a [HealthKey],
+    ) -> BoxFuture<'a, Result<Vec<MinuteUsage>, HealthError>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(vec![MinuteUsage::default(); keys.len()]) })
+    }
+
+    fn try_probe<'a>(
+        &'a self,
+        _k: &'a HealthKey,
+        _ttl: Duration,
+    ) -> BoxFuture<'a, Result<bool, HealthError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn affinity_get<'a>(
+        &'a self,
+        _key: &'a AffinityKey,
+        _group: ModelGroupId,
+    ) -> BoxFuture<'a, Result<Option<DeploymentId>, HealthError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn affinity_set<'a>(
+        &'a self,
+        _key: &'a AffinityKey,
+        _group: ModelGroupId,
+        _deployment: DeploymentId,
+        _ttl: Duration,
+    ) -> BoxFuture<'a, Result<(), HealthError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One fixed instant, so every attempt of a case falls in the same window minute.
+struct FixedNow;
+
+impl Clock for FixedNow {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(1_800_000_000).unwrap()
+    }
+}
+
+/// Counting an error or a slow attempt into the alert windows adds no Redis command to the
+/// request path: the attempt is counted in memory and the counts ride the health report's own
+/// per-second flush, one window write per cell however many attempts it holds, while the report
+/// itself stays one call per flush as it is without alert windows.
+#[tokio::test]
+async fn increment_shares_the_health_report_pipeline_without_an_extra_round_trip() {
+    const ATTEMPTS: u64 = 50;
+    let mut world = World::new();
+    let group = world.group("g", RoutingPolicy::default());
+    let deployment =
+        world.deployment_with(group, "openai", |row| row.region = Some("eu".to_owned()));
+    let snapshot = world.publish().await;
+    let k = HealthKey {
+        deployment,
+        captured: None,
+        org: None,
+    };
+    let attempts = |view: &HealthView| {
+        for _ in 0..ATTEMPTS {
+            view.record(
+                &k,
+                Outcome::Failure {
+                    failure: status_failure(503),
+                    probe: false,
+                },
+            );
+            view.record_latency(&k, Duration::from_secs(30));
+        }
+    };
+    let clock: Arc<dyn Clock> = Arc::new(FixedNow);
+
+    let plain_store = Arc::new(CountingStore::default());
+    let plain = HealthView::new(plain_store.clone(), Arc::clone(&clock));
+    attempts(&plain);
+    plain.flush().await;
+
+    let store = Arc::new(CountingStore::default());
+    let windows = Arc::new(RecordingWindows::default());
+    let fed = HealthView::new(store.clone(), Arc::clone(&clock)).with_alert_windows(
+        windows.clone(),
+        snapshot,
+        Duration::from_secs(10),
+    );
+    attempts(&fed);
+    assert!(
+        windows.0.lock().unwrap().is_empty(),
+        "recording an attempt sends nothing to the windows"
+    );
+    assert_eq!(store.reports.load(Ordering::SeqCst), 0);
+    fed.flush().await;
+    let calls = |s: &CountingStore| {
+        (
+            s.reports.load(Ordering::SeqCst),
+            s.reads.load(Ordering::SeqCst),
+        )
+    };
+    assert_eq!(calls(&plain_store), (1, 0));
+    assert_eq!(
+        calls(&store),
+        calls(&plain_store),
+        "the alert windows add no health store call"
+    );
+    let mut written = windows.0.lock().unwrap().clone();
+    written.sort_by_key(|(kind, ..)| format!("{kind:?}"));
+    assert_eq!(
+        written,
+        [
+            (WindowKind::Err5xx, deployment.to_string(), ATTEMPTS, 1),
+            (WindowKind::RegionErr, "openai:eu".to_owned(), ATTEMPTS, 1),
+            (WindowKind::Slow, deployment.to_string(), ATTEMPTS, 30_000),
+        ],
+        "one write per window cell, not one per attempt"
+    );
+    fed.flush().await;
+    assert_eq!(
+        windows.0.lock().unwrap().len(),
+        3,
+        "an empty flush writes nothing"
+    );
+    assert_eq!(calls(&store), (1, 0));
 }
 
 #[tokio::test]

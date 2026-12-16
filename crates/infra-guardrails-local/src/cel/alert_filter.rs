@@ -6,12 +6,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cel_interpreter::{Context, Value};
-use cel_parser::Parser;
-use cel_parser::ast::{Expr, IdedExpr, operators};
-use cel_parser::reference::Val;
+use cel::Value;
+use cel::common::ast::{Expr, IdedExpr, LiteralValue, operators};
+use cel::parser::Parser;
 use litellm_domain::alerting::{Alert, Level};
 use litellm_ports::alerting::{AlertFilter, FilterRejection};
+
+use super::functions::standard_context;
+use super::strict_logic;
 
 const MAX_SOURCE_BYTES: usize = 512;
 const MAX_NODES: usize = 64;
@@ -22,7 +24,7 @@ const STRING_TESTS: [&str; 3] = ["startsWith", "endsWith", "contains"];
 
 #[derive(Default)]
 pub struct CelAlertFilter {
-    parsed: Mutex<HashMap<String, Arc<IdedExpr>>>,
+    parsed: Mutex<HashMap<String, Result<Arc<IdedExpr>, FilterRejection>>>,
 }
 
 impl CelAlertFilter {
@@ -34,12 +36,15 @@ impl CelAlertFilter {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(FilterRejection::TooLong(MAX_SOURCE_BYTES));
         }
-        let expr = parse_contained(source)?;
+        let mut expr = parse_contained(source)?;
         let mut nodes = 0;
         admit(&expr, &mut nodes)?;
+        strict_logic(&mut expr);
         Ok(expr)
     }
 
+    /// The stored filter, checked again with the checks it was saved under when it is first
+    /// loaded (ruling 190). A refusal is remembered, logged once and never passes.
     fn program(&self, source: &str) -> Result<Arc<IdedExpr>, FilterRejection> {
         if let Some(found) = self
             .parsed
@@ -47,15 +52,23 @@ impl CelAlertFilter {
             .unwrap_or_else(PoisonError::into_inner)
             .get(source)
         {
-            return Ok(Arc::clone(found));
+            return found.clone();
         }
-        let expr = Arc::new(Self::parse(source)?);
+        let loaded = Self::parse(source).map(Arc::new);
+        if let Err(rejection) = &loaded {
+            tracing::error!(
+                event = "cel_stored_expression_refused",
+                filter = source,
+                reason = %rejection,
+                "a stored alert filter fails the checks of the current CEL engine"
+            );
+        }
         let mut cache = self.parsed.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() >= MAX_CACHED {
             cache.clear();
         }
-        cache.insert(source.to_owned(), Arc::clone(&expr));
-        Ok(expr)
+        cache.insert(source.to_owned(), loaded.clone());
+        loaded
     }
 }
 
@@ -77,7 +90,7 @@ fn parse_contained(source: &str) -> Result<IdedExpr, FilterRejection> {
 }
 
 fn literal_string(expr: &IdedExpr) -> bool {
-    matches!(&expr.expr, Expr::Literal(Val::String(_)))
+    matches!(&expr.expr, Expr::Literal(LiteralValue::String(_)))
 }
 
 fn admit(expr: &IdedExpr, nodes: &mut usize) -> Result<(), FilterRejection> {
@@ -86,7 +99,7 @@ fn admit(expr: &IdedExpr, nodes: &mut usize) -> Result<(), FilterRejection> {
         return Err(FilterRejection::TooLarge(MAX_NODES));
     }
     match &expr.expr {
-        Expr::Literal(Val::String(_) | Val::Boolean(_)) => Ok(()),
+        Expr::Literal(LiteralValue::String(_) | LiteralValue::Boolean(_)) => Ok(()),
         Expr::Ident(name) if VARIABLES.contains(&name.as_str()) => Ok(()),
         Expr::Ident(_) => Err(FilterRejection::UnknownVariable),
         Expr::List(list) => {
@@ -142,7 +155,7 @@ impl AlertFilter for CelAlertFilter {
         let Ok(expr) = self.program(source) else {
             return false;
         };
-        let mut ctx = Context::default();
+        let mut ctx = standard_context();
         ctx.add_variable_from_value("alert_type", text(alert.alert_type.name().to_owned()));
         ctx.add_variable_from_value("level", text(level_name(alert.level).to_owned()));
         ctx.add_variable_from_value(

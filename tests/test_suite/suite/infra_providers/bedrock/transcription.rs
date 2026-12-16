@@ -232,5 +232,8 @@ fn transcription_bound_refuses_a_model_without_a_per_second_price() {
     let refused = claude
         .bound(staged("anthropic.claude-3-haiku-20240307-v1:0"), None)
         .unwrap_err();
-    assert_eq!(refused.reason, "protocol_not_served");
+    // Ruling 118: the per-second price a transcription bills is checked before the protocol, so a
+    // chat model with no such rate is refused for its price, under every scope.
+    assert_eq!(refused.reason, "price_missing");
+    assert!(refused.refused_under_every_scope());
 }

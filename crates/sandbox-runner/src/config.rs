@@ -9,6 +9,7 @@ use litellm_domain::sandbox::quota::Quotas;
 
 use crate::code_exec::CodeExecConfig;
 use crate::harness::HarnessConfig;
+use litellm_util::error::value_free_de_message;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 
@@ -114,8 +115,8 @@ pub enum ConfigError {
 
 impl RunnerConfig {
     pub fn parse(text: &str) -> Result<RunnerConfig, ConfigError> {
-        let config: RunnerConfig =
-            toml::from_str(text).map_err(|e| ConfigError::Parse(e.message().to_owned()))?;
+        let config: RunnerConfig = toml::from_str(text)
+            .map_err(|e| ConfigError::Parse(value_free_de_message(e.message())))?;
         config.validate()?;
         Ok(config)
     }

@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- 工具链 `1.98.0`、edition 2024。一切 cargo 命令带 `--profile release-fast`，并沿用 P8 的约定以 `lockf -k /Users/aidenpan/RustroverProjects/litellm/.worktrees/.cargo-compile.lock` 为前缀（同一时刻只有一个编译）。
+- 工具链 `1.98.0`、edition 2024。一切 cargo 命令带 `--profile release-fast`（编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复）。
 - 唯一测试入口 `cargo test --profile release-fast --test test_suite`。测试只在 `tests/test_suite/`，生产代码无 `#[cfg(test)]`，临时目录在 `dist/test_suite/<用例名>/`。门禁产物放 `dist/release/`。
 - 不用模拟数据。parity 抽取器的测试直接读真实的设计文档，libtest 输出解析的夹具取自本仓真实运行的输出（文件头注明命令与日期）。压测数据集是合成租户（adr_007 §4），不含真实租户数据，不属于测试数据，不得用于功能验收。
 - `xtask` 不含 sqlx `query!`（P3 E-T31-3，否则 `xtask sqlx-prepare` 无法离线重建）。访问 PG 的驱动放 test-suite 的 `[[bin]]`，沿用 `bench_hot_account` 的 sqlx 用法，`xtask sqlx-prepare --check` 必须通过。
@@ -158,7 +158,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 
 ### Task 0: 开工前检查点（只提问，不产生提交）
 
-- [ ] **Step 1: 向用户提问并记录答复**（一次只问一个，按此顺序）：U1 与 OD-3（CI 平台与 runner、夜间 canary 调度），U7 与 OD-7（对等冻结日与目标切换日），U6（录制人、审阅人、批准人名单，写入 Task 3 的 `docs/parity/approvers.toml`），U5（canary 凭证与预算）。未答复的项，依赖它的任务保持阻塞并在任务报告中列出，不得替用户决定。
+- [x] **Step 1: 向用户提问并记录答复**（作废 2026-12-07：U1/OD-3 由 UD-02/03 2026-11-16 定为 CI 推迟、不再询问；U6 由用户裁定 57 定为唯一审批人 `aidenpan`（`docs/parity/approvers.toml`）；U7/OD-7 由用户裁定 58/66 定日期（`docs/release/replay-schedule.md`、`docs/release/cutover-runbook.md`）；U5 随 canary 平台一并推迟）（一次只问一个，按此顺序）：U1 与 OD-3（CI 平台与 runner、夜间 canary 调度），U7 与 OD-7（对等冻结日与目标切换日），U6（录制人、审阅人、批准人名单，写入 Task 3 的 `docs/parity/approvers.toml`），U5（canary 凭证与预算）。未答复的项，依赖它的任务保持阻塞并在任务报告中列出，不得替用户决定。
 
 ### Task 1: 附录 A.1 与 A.2 行抽取器
 
@@ -330,7 +330,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
   - `release::plan(profile: Profile) -> Vec<Stage>`、`release::check_test_args(args: &[String]) -> Result<(), XtaskError>`（拒绝 `--skip`、`--exact`、过滤串、`--ignored`、`--include-ignored`）、`release::check_skipped(run: &Run, allowed_reason: &str) -> Vec<ParityFinding>`、`release::path_has_python(path: &OsStr) -> Option<PathBuf>`（扫描 `PATH` 中名为 `python`、`python3`、`python3.*`、`pip`、`pip3` 的可执行文件）。
   - CLI：`xtask release-gate --profile rc|cutover --out dist/release [--runs <dir>...] [--rc-report <file>] [--images <tar>...]`。各阶段失败不中断，全部执行后汇总，任一失败退出码 1。每次运行写 `dist/release/<run-id>/{list.txt, run.txt, skipped.tsv, report.json}`（D12 的 canary 产物形态）。
 
-阶段顺序固定：Preconditions（工作树干净、对子进程强制 `LITELLM_TEST_MODE=release`、取源码 tip 与 `HEAD`、删除陈旧的 `dist/test_suite/skipped.tsv`、核对 `cargo llvm-cov` 版本与 `llvm-tools-preview` 组件已安装，`cutover` 档另加"`PATH` 中没有 python"，对应设计 §11"构建与测试在不含 Python 解释器的镜像中执行"）、Static（`cargo fmt --all -- --check`、`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`（含 P11 的 client crate 级 `clippy.toml` TLS 禁令）、`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps` 单独运行、`xtask replay-scan`、`xtask openapi-client --check`、`xtask release-check`）、Build（`cargo build --profile release-fast --all-features`）、StrictRun（D5）、Coverage（`cargo llvm-cov report`，Task 10）、其余阶段读各自产物。ImageScan 对每个 `--images` 的 tar 运行 `xtask zero-python --image`。LiveDebts 见 Task 40b。
+阶段顺序固定：Preconditions（工作树干净、对子进程强制 `LITELLM_TEST_MODE=release`、取源码 tip 与 `HEAD`、删除陈旧的 `dist/test_suite/skipped.tsv`、核对 `cargo llvm-cov` 版本与 `llvm-tools-preview` 组件已安装，`cutover` 档另加"`PATH` 中没有 python"，对应设计 §11"构建与测试在不含 Python 解释器的镜像中执行"）、Static（`cargo fmt --all -- --check`、`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`（含 P11 的 client crate 级 `clippy.toml` TLS 禁令）、`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps` 单独运行、`xtask replay-scan`、`xtask openapi-client --check`、`xtask release-check`）、Build（`cargo build --profile release-fast --all-features`，无 warning（**[用户裁定 2026-12-11：ruling 249]** 唯一例外：macOS ld64 对 `litellm-server` 的链接器提示 `__eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table`（cargo 记为 1 个 warning，lint `linker_messages`），是已知平台链接器提示，不是 rustc 警告，与代码正确性无关，Linux 发布构建不出现；其他任何 warning（含其他链接器提示）仍不允许；不改代码、不加 `-no_compact_unwind`、不改 panic 策略；见 `docs/release/ci-jobs.md`））、StrictRun（D5）、Coverage（`cargo llvm-cov report`，Task 10）、其余阶段读各自产物。ImageScan 对每个 `--images` 的 tar 运行 `xtask zero-python --image`。LiveDebts 见 Task 40b。
 
 **实现期回写（release-gates，协调者裁定 2026-12-03）**：（a）DrillRecords 阶段读取 `docs/release/drills/<yyyy-mm-dd>.toml`（字段 `source_tip`、`environment`、`date`、`[[drills]] { case, artifact }`，文件名等于 `date`，`artifact` 须是仓库内已提交的文件，未知键拒绝，格式见 `docs/release/drills/README.md`）；`source_tip` 对 HEAD 无效（D10）的记录不覆盖任何用例；`docs/parity/required_drills.toml` 列出须被有效记录覆盖的用例（需一次性环境的三个演练：PG 故障切换、Redis 集群切换、Redis 全损）。缺覆盖在 `cutover` 下阻断、在 `rc` 下只报告；记录格式错误或 artifact 缺失在两档都失败。（b）Parity 与 LiveDebts 阶段把进行中的运行作为证据，起始时间与源码 tip 由门禁自己提供（`report.json` 要到 Report 阶段才写，之前读取它是缺陷）。（c）`xtask live-debts --list` 打印欠账清单。
 
@@ -367,10 +367,10 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Consumes: Task 8 的 StrictRun 以 `cargo llvm-cov --no-report` 运行（D5），覆盖率数据来自 `cargo llvm-cov report`，不是第二次测试运行。前置声明：`cargo-llvm-cov` 与 `llvm-tools-preview` 组件须预装，版本钉死并记入 `docs/release/ci-jobs.md`（Task 11）。
 - Produces: `coverage_gate::Thresholds`（设计 §11：`litellm-domain` 100%、`app::admission`、`app::billing`、`app::router` 100%、`litellm-app` 其余 90%）；`coverage_gate::check(summary: &serde_json::Value, thresholds: &Thresholds, exceptions: &[Exception]) -> Vec<ParityFinding>`；`Exception { pub path: String, pub lines: Vec<u32>, pub reason: String }`（P2 E-T25-1 已接受的 9 行例外是首批来源，逐条抄入并引用该裁定）。CLI：`xtask coverage-gate --summary <json> [--exceptions <toml>]`。
 
-- [ ] **Step 1: 生成夹具**：在本仓真实运行 `cargo llvm-cov --no-report --profile release-fast --test test_suite` 后 `cargo llvm-cov report --json --summary-only`，保存输出与 `SOURCE.md`。
-- [ ] **Step 2: 写失败测试**：`coverage_gate::domain_below_100_fails`、`coverage_gate::admission_billing_router_modules_must_be_100`、`coverage_gate::other_app_modules_need_90`、`coverage_gate::listed_exception_lines_are_subtracted_and_unlisted_ones_are_not`、`coverage_gate::exception_without_reason_is_rejected`。
-- [ ] **Step 3: 运行确认失败，实现，运行确认通过**。
-- [ ] **Step 4: 提交** `feat(xtask): add the coverage gate from design section 11`。
+- [x] **Step 1: 生成夹具**：在本仓真实运行 `cargo llvm-cov --no-report --profile release-fast --test test_suite` 后 `cargo llvm-cov report --json --summary-only`，保存输出与 `SOURCE.md`。（2026-12-11 核对：夹具 `tests/test_suite/fixtures/xtask/llvm_cov_summary.json` 为本仓真实采集（af8f6e3900b，采集 tip 11be934c8ca），`SOURCE.md` 与 `CAPTURE.md` 有记录；采集方式按 ruling 205a/205b/205d/205f（release 档 + cfg 覆盖，llvm-cov export 测试二进制在前）与 238（按 segments 计行）取代计划字面的 `--profile release-fast` 与 `--summary-only`）
+- [x] **Step 2: 写失败测试**：`coverage_gate::domain_below_100_fails`、`coverage_gate::admission_billing_router_modules_must_be_100`、`coverage_gate::other_app_modules_need_90`、`coverage_gate::listed_exception_lines_are_subtracted_and_unlisted_ones_are_not`、`coverage_gate::exception_without_reason_is_rejected`。
+- [x] **Step 3: 运行确认失败，实现，运行确认通过**。
+- [x] **Step 4: 提交** `feat(xtask): add the coverage gate from design section 11`。
 
 ### Task 11: CI 作业说明（平台无关）
 
@@ -378,9 +378,9 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Create: `docs/release/ci-jobs.md`
 - Test: 无（文档任务，评审按下列条目核对）
 
-- [ ] **Step 1: 写文档**，包含四个作业，每个只写调用的命令与前置环境：`strict-release`（`xtask release-gate --profile cutover --rc-report <file> --runs <dir>...`，Linux x86_64，PG、Redis 与全部 live 变量）、`canary`（每晚运行 `xtask release-gate --profile rc`，D12：与 strict-release 是同一条命令的全量运行，产物目录保留不少于 7 天，调度由 U1 决定）、`record`（`LITELLM_TEST_MODE=record`，同样严格，产物是回放样本，不是门禁作业）、`pre-commit`（`xtask zero-python --staged`、`xtask strict-scan`）。写明 `record` 与 `release` 的区别：前者运行 live 并保存出站请求与原始上游响应，后者读回放。写明 `cargo-llvm-cov` 与 `llvm-tools-preview` 的钉死版本、"不得为让作业变绿而给 `release-gate` 加参数"、7 天档日程为 [待设计方决定]（D12）。
-- [ ] **Step 2: 若 OD-3 已选 B**，追加平台配置文件，并在文档注明文件位置。未选则本步跳过，文档开头注明"平台待用户指定（OD-3）"。
-- [ ] **Step 3: 提交** `docs(release): describe the strict release, canary and record jobs`。
+- [x] **Step 1: 写文档**，包含四个作业，每个只写调用的命令与前置环境：`strict-release`（`xtask release-gate --profile cutover --rc-report <file> --runs <dir>...`，Linux x86_64，PG、Redis 与全部 live 变量）、`canary`（每晚运行 `xtask release-gate --profile rc`，D12：与 strict-release 是同一条命令的全量运行，产物目录保留不少于 7 天，调度由 U1 决定）、`record`（`LITELLM_TEST_MODE=record`，同样严格，产物是回放样本，不是门禁作业）、`pre-commit`（`xtask zero-python --staged`、`xtask strict-scan`）。写明 `record` 与 `release` 的区别：前者运行 live 并保存出站请求与原始上游响应，后者读回放。写明 `cargo-llvm-cov` 与 `llvm-tools-preview` 的钉死版本、"不得为让作业变绿而给 `release-gate` 加参数"、7 天档日程为 [待设计方决定]（D12）。
+- [x] **Step 2: 若 OD-3 已选 B**（作废 2026-12-07：OD-3 未选 B，UD-02/03 2026-11-16 CI 推迟，`docs/release/ci-jobs.md` 开头已注明），追加平台配置文件，并在文档注明文件位置。未选则本步跳过，文档开头注明"平台待用户指定（OD-3）"。
+- [x] **Step 3: 提交** `docs(release): describe the strict release, canary and record jobs`。
 
 
 ## Part B：压测与性能（adr_007 G1 至 G9）
@@ -557,7 +557,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 
 - [ ] **Step 1**：按 P2 计划 Task 9 Step 6 的流程运行，三次全新状态，`--environment-attestation` 与 `--calibration` 来自 U2 的真实测量，输出与原始样本入 `docs/bench/results/<date>/`。
 - [ ] **Step 2**：`xtask bench-verdict` 得 G3 吞吐结论。通过则写 `docs/bench/2026-p2-g3-hot-account.md`。失败按 adr_007 §7：效率小于 0.7 先修实现，大于等于 0.7 停止并向用户发起 §15 账户分片评审，不得继续后续运行层任务。
-- [ ] **Step 3**：环境未到位时本任务不执行，在欠账总表登记 U2 为阻塞项，并在发布报告中保持"G3 吞吐：未测量"。
+- [x] **Step 3**：环境未到位时本任务不执行，在欠账总表登记 U2 为阻塞项，并在发布报告中保持"G3 吞吐：未测量"。
 - [ ] **Step 4: 提交** `docs(bench): record the formal g3 hot account measurement`（仅在有结果时）。
 
 ### Task 24: [运行] G1 至 G9 完整混合负载正式测量与 G3 延迟定稿
@@ -571,7 +571,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - [ ] **Step 1**：用 `bench_seed`、`mixed.js`、`bench_outbox`（总流入补足到 5,000 events/s，速率按 P3 Task 31 E-T31-3 的推导式）、`ttfb-probe`、`bench_sql_checks` 与 P8 Task 10 的 `bench_sequencer`（G6a、G6b），对 G1 至 G9 各跑三次全新状态，G5 以 `RATE_FACTOR=0.5` 运行 `mixed.js`。校准工具 `sockperf`、`memtier_benchmark`、`pgbench` 的原始输出入 `calibration/`。
 - [ ] **Step 2**：`xtask bench-verdict` 与 `xtask bench-compare`（对 P3 的临时结论文件 `docs/bench/2026-p3-g3-k6.md` 的记录）。
 - [ ] **Step 3**：把结论写入结果文档，并在 `adr_035` 状态行加注记。失败按 adr_007 §7，不得改数、改方法或异步记账绕过。
-- [ ] **Step 4**：环境未到位则不执行，发布报告保持"G1 至 G9：未测量"，阻塞 `cutover`。
+- [x] **Step 4**：环境未到位则不执行，发布报告保持"G1 至 G9：未测量"，阻塞 `cutover`。
 - [ ] **Step 5: 提交** `docs(bench): record the formal adr_007 gate runs and finalize g3`（仅在有结果时）。
 
 ---
@@ -638,19 +638,19 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 **Interfaces:**
 - Produces: `replay_gate::Rehearsal { pub source_tip: String, pub environment: String, pub date: jiff::civil::Date, pub families: Vec<RehearsalFamily> }`，`RehearsalFamily { pub family: String, pub provider: String, pub lifecycle_steps: Vec<String>, pub test_ids: Vec<String> }`，`replay_gate::load_rehearsal(path) -> Result<Rehearsal, XtaskError>`。覆盖 adr_010 §2 列出的有状态族：Responses 续接与 background、WebSocket Responses、realtime 与 Live、MCP 会话、files、vector stores 与其 search、RAG、assistants 与 runs、containers、evals、skills、batches、fine-tuning、video、passthrough 会话。每个 `(族, 原生声明该族的 provider)` 至少一个完整生命周期：create、use、query、continue 或 poll、cancel、delete 或 expire，加上 §11 表中该族的失败步骤。
 
-- [ ] **Step 1: 写失败测试**：`replay_gate::rehearsal_with_a_missing_lifecycle_step_fails`、`replay_gate::rehearsal_for_a_family_without_a_provider_pair_is_incomplete`、`replay_gate::rehearsal_test_ids_must_be_ok_in_the_record_mode_run`。
-- [ ] **Step 2: 运行确认失败，实现，运行确认通过**，写流程文档（比较口径取 adr_010 §8，F1 至 F4、不含内容值的 F5、F6 对照同一捕获交换里 provider 上报的 usage、F7 为 `Σ lines` 精确值、F8、F9 的 a c d e f 项、终态机）。
-- [ ] **Step 3: 提交** `feat(xtask): add the stateful rehearsal record and its procedure`。
+- [x] **Step 1: 写失败测试**：`replay_gate::rehearsal_with_a_missing_lifecycle_step_fails`、`replay_gate::rehearsal_for_a_family_without_a_provider_pair_is_incomplete`、`replay_gate::rehearsal_test_ids_must_be_ok_in_the_record_mode_run`。
+- [x] **Step 2: 运行确认失败，实现，运行确认通过**，写流程文档（比较口径取 adr_010 §8，F1 至 F4、不含内容值的 F5、F6 对照同一捕获交换里 provider 上报的 usage、F7 为 `Σ lines` 精确值、F8、F9 的 a c d e f 项、终态机）。
+- [x] **Step 3: 提交** `feat(xtask): add the stateful rehearsal record and its procedure`。
 
 ### Task 29: [运行] 录制批次排期与执行
 
 **Files:**
 - Create: `docs/release/replay-schedule.md`
 
-- [ ] **Step 1**：按 OD-7 的两个日期倒排：对等冻结日（设计 §13，之后上游新增能力不再进入门禁）、录制窗口（切换日前 90 天内、冻结日之后）、O2 导出读取不早于批次窗口结束后 72 小时（adr_010 §5）、批次静默期各 10 分钟。无日期时本文件只写公式与检查命令（`xtask replay-gate --as-of`），不写日历。
+- [x] **Step 1**：按 OD-7 的两个日期倒排：对等冻结日（设计 §13，之后上游新增能力不再进入门禁）、录制窗口（切换日前 90 天内、冻结日之后）、O2 导出读取不早于批次窗口结束后 72 小时（adr_010 §5）、批次静默期各 10 分钟。无日期时本文件只写公式与检查命令（`xtask replay-gate --as-of`），不写日历。
 - [ ] **Step 2**：按 P3 Task 33 的批次流程（`tests/test_suite/fixtures/replay/README.md`，该文件由 P3 Task 33 创建，本计划不重复其内容）以 `LITELLM_TEST_MODE=record` 运行，经 `xtask replay-import` 入库，`xtask replay-scan` 门禁，`manifest.toml` 补对账记录。折扣或非美元计价账户的 O2 对账按 adr_010 §5（只记价格页与核对日期）。
-- [ ] **Step 3**：凭证与导出未到位的 provider，其 cell 在 `replay-gate` 中保持缺失并阻塞 `cutover`。
-- [ ] **Step 4: 提交** `docs(release): schedule the replay recording window against the parity freeze date`。
+- [x] **Step 3**：凭证与导出未到位的 provider，其 cell 在 `replay-gate` 中保持缺失并阻塞 `cutover`。
+- [x] **Step 4: 提交** `docs(release): schedule the replay recording window against the parity freeze date`。
 
 ---
 
@@ -681,10 +681,10 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Consumes: `app::billing::live::pg_failover_long_stream`（既有，P2 Task 11）与其变量 `LITELLM_TEST_PG_FAILOVER_ADMIN_URL`、`LITELLM_TEST_PG_FAILOVER_CMD`，Task 30。
 - Produces: 用例 `e2e::drills::pg_failover_under_load_meets_the_frozen_rto_and_rpo`：在混合负载（`mixed.js` 的 30% 档）下触发 `LITELLM_TEST_PG_FAILOVER_CMD`，断言：RPO 为 0（`ledger-check` 无缺行）、网关在失败窗口内对新计费调用返回 503 而不发新上游调用（§13.1，§4.1）、在途长流在 `lease_ttl` 内以原 `lease_generation` 正常结算或被接管后经 `submit_evidence` 转 `settled`（设计 §11 表"PG 故障切换期间的在途长流"）、RTO 不超过设计 §13.1 冻结值 120 s（用户裁定 2026-12-05 第 64 条，等于 `billing.pg_failover_rto` 默认值）、`lease_ttl > pg_failover_rto` 的启动校验在演练配置里为真、恢复后无非预期 `uncertain`。变量缺失按 `live::require` 处理，`release` 失败。
 
-- [ ] **Step 1: 写测试**（上述用例，缺变量时 skip）与 `dr-drills.md` 的 PG 一节：步骤、停止条件、证据、回退（演练后一次性实例销毁）。
-- [ ] **Step 2: 本地运行**确认缺变量时按 `skipped.tsv` 记录且编译通过，过滤 `e2e::drills::pg_failover`。
+- [x] **Step 1: 写测试**（上述用例，缺变量时 skip）与 `dr-drills.md` 的 PG 一节：步骤、停止条件、证据、回退（演练后一次性实例销毁）。
+- [x] **Step 2: 本地运行**确认缺变量时按 `skipped.tsv` 记录且编译通过，过滤 `e2e::drills::pg_failover`。
 - [ ] **Step 3: [运行]** U4 到位后以 `LITELLM_TEST_MODE=release` 运行，结果文件作为 `kind = "drill"` 的 evidence 产物。
-- [ ] **Step 4: 提交** `test(e2e): add the pg failover drill under load`。
+- [x] **Step 4: 提交** `test(e2e): add the pg failover drill under load`。
 
 ### Task 32: Redis 全丢与主从切换演练
 
@@ -695,10 +695,10 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Consumes: 既有 `app::admission::e2e::redis_flush_does_not_change_financial_truth`（本地，前缀内删除）、`app::admission::live::redis_replica_switch_long_stream`，变量 `LITELLM_TEST_REDIS_CLUSTER_URLS` 与 `LITELLM_TEST_REDIS_FAILOVER_CMD`。
 - Produces: 用例 `e2e::drills::redis_total_loss_degrades_per_section_13_1`，断言设计 §13.1 表中 Redis 一行列出的全部后果：限流窗口与并发许可清零、cooldown 与亲和重建、缓存冷启动、UI 会话失效须重新登录、MCP 会话元数据与事件缓存丢失、账本与预算不变（前后账本总额逐项相等）。`[ratelimit] fail_open` 为 false 时新请求按 fail_closed 拒绝（设计 §11"Redis 主从切换期间的长流"），在途流不被取消。RTO 不超过设计 §13.1 冻结值：全部丢失后 30 s 内 ready（用户裁定 2026-12-05 第 64 条）。
 
-- [ ] **Step 1: 写测试与文档一节**，缺变量按 `live::require` 处理。
-- [ ] **Step 2: 本地运行确认编译与 skip 记录**，过滤 `e2e::drills::redis`。
+- [x] **Step 1: 写测试与文档一节**，缺变量按 `live::require` 处理。
+- [x] **Step 2: 本地运行确认编译与 skip 记录**，过滤 `e2e::drills::redis`。
 - [ ] **Step 3: [运行]** U4 到位后运行，产物作 `drill` evidence。
-- [ ] **Step 4: 提交** `test(e2e): add the redis loss and failover drill`。
+- [x] **Step 4: 提交** `test(e2e): add the redis loss and failover drill`。
 
 ### Task 33: 滚动发布与 drain 演练
 
@@ -832,7 +832,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 **Files:**
 - Modify: `docs/release/cleanup-attestation.toml`、`docs/release/cutover-runbook.md`
 
-- [ ] **Step 1**：`cleanup-attestation.toml` 的记录形态：`[[environment]] name`、`checked_by`、`checked_at`、`python_instances = 0`、`python_images = 0`、`python_deploy_configs = 0`、`python_ops_scripts = 0`。`release-gate --profile cutover` 要求每个已知环境一条。**[用户裁定 2026-12-06：ruling 90]** 改为 T-0 之后的 `xtask post-cutover-check` 要求每个已知环境一条，未通过即阻断上线收尾；不再是 `release-gate --profile cutover` 的条件。
+- [x] **Step 1**：`cleanup-attestation.toml` 的记录形态：`[[environment]] name`、`checked_by`、`checked_at`、`python_instances = 0`、`python_images = 0`、`python_deploy_configs = 0`、`python_ops_scripts = 0`。`release-gate --profile cutover` 要求每个已知环境一条。**[用户裁定 2026-12-06：ruling 90]** 改为 T-0 之后的 `xtask post-cutover-check` 要求每个已知环境一条，未通过即阻断上线收尾；不再是 `release-gate --profile cutover` 的条件。
 - [ ] **Step 2**：该任务在切换后执行，设计 §13 的"清理"是上线的收尾。切换前只交付文件骨架与检查。
 - [ ] **Step 3: 提交** `docs(release): add the post-cutover cleanup attestation`（骨架部分随 Task 39 提交，本任务只在切换后追加记录）。
 
@@ -846,7 +846,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Consumes: P11 的 `xtask release-check`（断言 `litellm-client` 主版本等于 `crates/client/openapi/admin-v1.json` 路径前缀 `/admin/v<N>` 的 `N`，`0.y.z` 阶段视为通过并打印 OD-12 提示，P11 Task 12 与 42b 相关）。
 - Produces: GA 时 `litellm-client`、`litellm-cli` 与 server 同步为 `1.0.0`。`release-gate --profile cutover` 在 Preconditions 里要求 `release-check` 不再打印"0.y.z 预发布"提示，即版本已切换。
 
-- [ ] **Step 1: 写失败测试**：`release::cutover_precondition_fails_while_the_client_version_is_pre_1_0`、`release::cutover_precondition_passes_when_client_major_equals_the_admin_api_major`。（两名不存在：主版本一致由 `xtask::release_check::the_client_major_must_equal_the_api_path_major_from_ga_on` 覆盖（`0.1.0` 报 `PreRelease`、`2.0.0` 对 `/admin/v1` 拒绝）；"客户端为 1.0 之前时 cutover 前置条件失败"没有用例，列给 lane closure-tests）[closure-docs 2026-12-06，复审 2026-12-06c T15]
+- [x] **Step 1: 写失败测试**：`release::cutover_precondition_fails_while_the_client_version_is_pre_1_0`、`release::cutover_precondition_passes_when_client_major_equals_the_admin_api_major`。（两名不存在：主版本一致由 `xtask::release_check::the_client_major_must_equal_the_api_path_major_from_ga_on` 覆盖（`0.1.0` 报 `PreRelease`、`2.0.0` 对 `/admin/v1` 拒绝）；"客户端为 1.0 之前时 cutover 前置条件失败"没有用例，列给 lane closure-tests）[closure-docs 2026-12-06，复审 2026-12-06c T15]（2026-12-08 docs-ledger-sync 核对：两名现已存在，`8f4a8218d3e` 加入 `xtask::release::cutover_precondition_fails_while_the_client_version_is_pre_1_0` 与 `xtask::release::cutover_precondition_passes_when_client_major_equals_the_admin_api_major`，run3（`8bef26d63c3`，2026-12-08 release-fast 全量） 均通过）
 - [ ] **Step 2: 运行确认失败，切换版本，运行确认通过**（过滤 `release::cutover_precondition`，`xtask release-check` 与 `xtask deps` 各运行一次）。版本切换在 `rc` 报告之后、`cutover` 之前完成，属于源码改动，故其后需要重新运行 `release-gate`（D10）。**[用户裁定 2026-12-06：ruling 90]** 版本切换在冻结发布候选 tip 之前提交，该提交即发布候选 tip；基准、演练、预发演练与 cutover 门禁都在其上产生记录，源码 tip 有效性规则不变（用例 `xtask::release::records_on_the_bumped_rc_tip_stay_valid_and_records_from_before_the_bump_are_stale`）。
 - [ ] **Step 3: 提交** `chore(release): bump the client, cli and server to 1.0.0 for ga`。
 
@@ -861,10 +861,10 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 - Produces: `docs/parity/live_debts.toml` 抄录登记册第 2 节的 51 个已写入的 live 用例 id（G1 至 G13 与 G15 的用例，P3 Task 32 落地后的 Ollama 用例并入），每条 `{ test = "<完整 test id>", group = "G9", waived_by = "" }`，`waived_by` 非空时必须指向 `waivers.toml` 中一条经设计允许的"不适用"记录。`release::live_debts_stage(debts: &LiveDebts, runs: &[RunArtifact], waivers: &[Waiver]) -> Vec<ParityFinding>`。cutover 的 Preconditions 加"登记册全部 skip 已清偿或有设计允许的不适用"：每个 id 须在某次有效运行中为 `ok`，否则失败。
 - 清偿任务（每组一个检查项，不装系统库，凭据缺失的标"需用户提供"，U10 与既有 U2 至 U4）：G1 开 `LITELLM_TEST_NETWORK=1`（含 node 与 npm，无费用）。G2 至 G4 云凭证（AWS 的 RDS IAM 一项最贵）。G5 Vault 开发实例。G6 Conjur。G7 Redis Cluster 与切换命令。G8 一次性主备 PG 与切换命令。**G9 Keycloak 26 与 JDK 21（需用户提供，可提前）**。G10 Entra 租户。G11 测试域名与 TXT。G12 Okta 与 Entra 的 SCIM 录制（登记册第 6 节记录：录制变量与驱动在代码里尚不存在，需 P6 补驱动后才能录制，列入同步清单）。G13 SoftHSM2 与 Ed25519 测试 key。**G15 Ollama 与模型（需用户提供，可提前）**，对应 P3 Task 32 的 live 用例与 SDK 流式用例。
 
-- [ ] **Step 1: 写失败测试**：`release::every_live_debt_test_id_must_be_ok_in_a_valid_run`、`release::live_debt_ids_must_exist_in_the_test_list`、`release::a_waived_debt_needs_a_matching_waiver_record`、`release::live_debt_stage_is_blocking_in_cutover_and_reporting_in_rc`。
-- [ ] **Step 2: 运行确认失败，实现，运行确认通过**，抄录 51 个 id（以登记册第 2 节与 `--list` 输出核对，不凭记忆）。**实现期回写**：实际 id 数为 60（登记册第 2 节第 1 至 48 行与第 51 行共 49 个，第 52 至 54 行 3 个，G15 的 8 个 Ollama 用例；第 49、50 行 SCIM 回放用例已不再 skip，不计入欠账），`waived_by` 指向 `waivers.toml` 记录的 `row`，阶段接受 profile 参数（cutover 阻断、rc 只报告）。
+- [x] **Step 1: 写失败测试**：`release::every_live_debt_test_id_must_be_ok_in_a_valid_run`、`release::live_debt_ids_must_exist_in_the_test_list`、`release::a_waived_debt_needs_a_matching_waiver_record`、`release::live_debt_stage_is_blocking_in_cutover_and_reporting_in_rc`。
+- [x] **Step 2: 运行确认失败，实现，运行确认通过**，抄录 51 个 id（以登记册第 2 节与 `--list` 输出核对，不凭记忆）。**实现期回写**：实际 id 数为 60（登记册第 2 节第 1 至 48 行与第 51 行共 49 个，第 52 至 54 行 3 个，G15 的 8 个 Ollama 用例；第 49、50 行 SCIM 回放用例已不再 skip，不计入欠账），`waived_by` 指向 `waivers.toml` 记录的 `row`，阶段接受 profile 参数（cutover 阻断、rc 只报告）。
 - [ ] **Step 3: [运行]** 用户提供各组环境后，以 `LITELLM_TEST_MODE=release` 清偿，每清偿一组在登记册把该组改为已清偿并附运行产物路径。
-- [ ] **Step 4: 提交** `feat(xtask): add the live debt stage and the live debt list`。
+- [x] **Step 4: 提交** `feat(xtask): add the live debt stage and the live debt list`。
 
 ---
 
@@ -873,25 +873,25 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 回填的规则：每个任务只为**当前设计中状态已是"已验收"**的行写 evidence，其余行不写，由 `xtask parity` 报告为 open。evidence 的 test id 必须取自各阶段计划与代码里真实存在的用例，第一步先用 `xtask`（Task 4 的 `--list` 输出）核对存在性。
 
 ### Task 42a: 回填 A.1（215 个 provider 行）
-**Files:** `docs/parity/ledger.toml`。依据 P5 的 `provider_ledger.toml` 与各批 live 用例（`e2e::p5_<batch>_live::*`），一个家族一条 evidence，`kind = "replay"`（回放）加一条 `kind = "live"`（`fresh = "hours72"`，batch、fine-tune、video 族用 `days7`）。- [ ] **Step 1** 写 `parity::ledger_covers_every_a1_row_that_the_design_marks_accepted`（不存在：同一规则由通用用例 `xtask::parity::accepted_row_without_evidence_fails` 断言，门禁对已验收而无 evidence 的行报 R3）[closure-docs 2026-12-06，复审 2026-12-06c T15]；- [ ] **Step 2** 回填并运行；- [ ] **Step 3** 提交 `chore(parity): backfill the ledger for appendix a1`。
+**Files:** `docs/parity/ledger.toml`。依据 P5 的 `provider_ledger.toml` 与各批 live 用例（`e2e::p5_<batch>_live::*`），一个家族一条 evidence，`kind = "replay"`（回放）加一条 `kind = "live"`（`fresh = "hours72"`，batch、fine-tune、video 族用 `days7`）。- [x] **Step 1** 写 `parity::ledger_covers_every_a1_row_that_the_design_marks_accepted`（作废：同一规则由通用用例 `xtask::parity::gate_rules::accepted_row_without_evidence_fails` 断言，run3（`8bef26d63c3`，2026-12-08 release-fast 全量） 通过；[协调方按推荐裁定 2026-12-08：专用用例不另写，以通用用例为准]）（原注：不存在：同一规则由通用用例 `xtask::parity::accepted_row_without_evidence_fails` 断言，门禁对已验收而无 evidence 的行报 R3）[closure-docs 2026-12-06，复审 2026-12-06c T15]；- [x] **Step 2** 回填并运行（`40f7d857658`；run3（`8bef26d63c3`，2026-12-08 release-fast 全量） 中 `xtask::parity` 的门禁用例通过，已验收而无 evidence 的行重算为 0，2026-12-08 docs-ledger-sync 核对）；- [x] **Step 3** 提交 `chore(parity): backfill the ledger for appendix a1`（`40f7d857658`）。
 
 ### Task 42b: 回填 A.2 的 g01 至 g12
-**Files:** `docs/parity/ledger.toml`。覆盖 Chat、Responses 与 Realtime、Messages、Google 原生、Images 与 Audio 与 Video 与 OCR、Files 与 Batches 与 Fine-tuning、Vector stores、Assistants 与 Containers 与 Evals、Skills、utils、Passthrough、Claude Code 网关。P3、P4、P5 的验收用例，`p4_exit.rs` 中的具名用例（如 `responses_cache_returns_distinct_ids`）。- [ ] **Step 1** 测试 `parity::ledger_covers_every_a2_g01_to_g12_row_marked_accepted`（不存在：同一规则由通用用例 `xtask::parity::accepted_row_without_evidence_fails` 断言，门禁对已验收而无 evidence 的行报 R3）[closure-docs 2026-12-06，复审 2026-12-06c T15]；- [ ] **Step 2** 回填；- [ ] **Step 3** 提交 `chore(parity): backfill the ledger for appendix a2 g01 to g12`。
+**Files:** `docs/parity/ledger.toml`。覆盖 Chat、Responses 与 Realtime、Messages、Google 原生、Images 与 Audio 与 Video 与 OCR、Files 与 Batches 与 Fine-tuning、Vector stores、Assistants 与 Containers 与 Evals、Skills、utils、Passthrough、Claude Code 网关。P3、P4、P5 的验收用例，`p4_exit.rs` 中的具名用例（如 `responses_cache_returns_distinct_ids`）。- [x] **Step 1** 测试 `parity::ledger_covers_every_a2_g01_to_g12_row_marked_accepted`（作废：同一规则由通用用例 `xtask::parity::gate_rules::accepted_row_without_evidence_fails` 断言，run3（`8bef26d63c3`，2026-12-08 release-fast 全量） 通过；[协调方按推荐裁定 2026-12-08：专用用例不另写，以通用用例为准]）（原注：不存在：同一规则由通用用例 `xtask::parity::accepted_row_without_evidence_fails` 断言，门禁对已验收而无 evidence 的行报 R3）[closure-docs 2026-12-06，复审 2026-12-06c T15]；- [x] **Step 2** 回填（`96376c9b1fd`，其后各 lane 续绑；已验收而无 evidence 的 A.2 行重算为 0，2026-12-08 docs-ledger-sync 核对）；- [x] **Step 3**（`96376c9b1fd` `chore(parity): backfill the ledger and the appendix a2 status cells from route tests`）提交 `chore(parity): backfill the ledger for appendix a2 g01 to g12`。
 
 ### Task 42c: 回填 A.2 的 g13 至 g25
-**Files:** `docs/parity/ledger.toml`。覆盖 Claude Code 插件市场、MCP（93 行，P7）、A2A、Agent traces、Workflows、Memory、Decisions、Guardrails（P8）、Policies、Prompts、Tool 管理、SSO 与 SCIM（P6）、Onboarding。其中 MCP 互操作矩阵（5 个协议版本乘 3 种传输）的用例用域选择器时必须带 `reviewer`。- [ ] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g13 to g25`。
+**Files:** `docs/parity/ledger.toml`。覆盖 Claude Code 插件市场、MCP（93 行，P7）、A2A、Agent traces、Workflows、Memory、Decisions、Guardrails（P8）、Policies、Prompts、Tool 管理、SSO 与 SCIM（P6）、Onboarding。其中 MCP 互操作矩阵（5 个协议版本乘 3 种传输）的用例用域选择器时必须带 `reviewer`。- [x] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g13 to g25`（随 `96376c9b1fd` 一并回填 g01 至 g49，其后各 lane 续绑；g13 至 g25 已验收而无 evidence 的行重算为 0，2026-12-08 docs-ledger-sync 核对）。
 
 ### Task 42d1: 回填 A.2 的 g26 至 g37
-**Files:** `docs/parity/ledger.toml`。覆盖 Keys、Users 与 Teams 与 Orgs、Models、模型目录、Anthropic beta headers、智能路由、Router 设置、Spend 与 Analytics 与 Audit、Budgets 与 Tags、成本设置、FinOps 导出、Subscription accounts（按设计 A.2 的出现序 g26 至 g37，第一步核对每个域号对应的标题）。- [ ] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g26 to g37`。
+**Files:** `docs/parity/ledger.toml`。覆盖 Keys、Users 与 Teams 与 Orgs、Models、模型目录、Anthropic beta headers、智能路由、Router 设置、Spend 与 Analytics 与 Audit、Budgets 与 Tags、成本设置、FinOps 导出、Subscription accounts（按设计 A.2 的出现序 g26 至 g37，第一步核对每个域号对应的标题）。- [x] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g26 to g37`（随 `96376c9b1fd` 一并回填，其后各 lane 续绑；g26 至 g37 已验收而无 evidence 的行重算为 0，2026-12-08 docs-ledger-sync 核对）。
 
 ### Task 42d2: 回填 A.2 的 g38 至 g49
-**Files:** `docs/parity/ledger.toml`。覆盖 Cache 管理至 Health（g38 至 g49，P2、P3、P8、P9、P10）。`/health/*` 行按 P1 D24 的分配：P1 验收 6 行，其余分属 P3、P6、P8、P10。- [ ] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g38 to g49`。
+**Files:** `docs/parity/ledger.toml`。覆盖 Cache 管理至 Health（g38 至 g49，P2、P3、P8、P9、P10）。`/health/*` 行按 P1 D24 的分配：P1 验收 6 行，其余分属 P3、P6、P8、P10。- [x] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a2 g38 to g49`（随 `96376c9b1fd` 一并回填，其后各 lane 续绑；g38 至 g49 已验收而无 evidence 的行重算为 0，2026-12-08 docs-ledger-sync 核对）。
 
 ### Task 42e: 回填 A.3 与 §11 场景表
-**Files:** `docs/parity/ledger.toml`。A.3 各清单的状态已在设计的表里（Task 2a），这里只绑定 evidence。§11 场景表每行绑定：本地用例、live 用例或 `drill` 产物，P12 自己的演练行绑定 Task 31 至 35 的用例。A.3.3.1 的 D-* 行按 P3 验收后的状态。- [x] Step 1 写 `parity::gate_rules::every_s11_row_has_an_evidence_entry_or_is_reported_open`（2026-12-06，lane parity-s11：真实设计与真实台账，`rc`、无运行、产物一律无效；有 evidence 的 §11 行不在 open 且必有 R3，没有的只报 R2 并列入 open，测试把 open 清单打印到 stderr）；- [ ] Step 2 回填；- [ ] Step 3 提交 `chore(parity): backfill the ledger for appendix a3 and the section 11 matrix`。
+**Files:** `docs/parity/ledger.toml`。A.3 各清单的状态已在设计的表里（Task 2a），这里只绑定 evidence。§11 场景表每行绑定：本地用例、live 用例或 `drill` 产物，P12 自己的演练行绑定 Task 31 至 35 的用例。A.3.3.1 的 D-* 行按 P3 验收后的状态。- [x] Step 1 写 `parity::gate_rules::every_s11_row_has_an_evidence_entry_or_is_reported_open`（2026-12-06，lane parity-s11：真实设计与真实台账，`rc`、无运行、产物一律无效；有 evidence 的 §11 行不在 open 且必有 R3，没有的只报 R2 并列入 open，测试把 open 清单打印到 stderr）；- [x] Step 2 回填（`3e5ebe46717`：§11 的 61 行绑定 60 行，A.3 沿用既有绑定；唯一未绑定的 §11 "桥接矩阵…" 行无合格 evidence（`recorded_bN` 无样本即 skip，P3 T33 S2），按规则报 open，2026-12-08 docs-ledger-sync）；- [x] Step 3 提交 `chore(parity): backfill the ledger for appendix a3 and the section 11 matrix`（以 `3e5ebe46717` 完成）。
 
 ### Task 42f: 回填 A.4 与 A.4.1
-**Files:** `docs/parity/ledger.toml`。依据 P11（CLI、VS Code 扩展、Terraform provider、镜像、Helm、compose、Homebrew）的验收用例。`不适用` 行的理由由设计原文携带，不重复。- [ ] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a4`。
+**Files:** `docs/parity/ledger.toml`。依据 P11（CLI、VS Code 扩展、Terraform provider、镜像、Helm、compose、Homebrew）的验收用例。`不适用` 行的理由由设计原文携带，不重复。- [x] Step 1 至 3 同上，提交 `chore(parity): backfill the ledger for appendix a4`（`734bf3b6780`；A.4.1 第 1 行于 `3e5ebe46717` 补绑，2026-12-08 docs-ledger-sync 核对）。
 
 ### Task 42g: 无路由、无处置的 A.2 与 A.3.12 行（[用户裁定 2026-12-06：ruling 91]）
 
@@ -912,7 +912,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 **Files:**
 - Modify: `docs/superpowers/plans/2026-11-01-rust-rewrite-roadmap.md`（P12 节状态、`xtask parity` 已落地、ADR 归属表 P12 行、live 欠账表追加 U1、U5 至 U7、U9、U10 的非环境项，环境项沿用 G7、G8、G9、G14 至 G17 既有号；P12 入口句改为"工具层在 P8 退出后可开工，运行层需 P0 至 P11 全部退出与用户环境"，D7）、`docs/superpowers/live-acceptance-register.md`（追加 P12 行，环境项沿用既有 G 号，不新开）、设计 `docs/superpowers/specs/2026-10-31-rust-rewrite-design.md`（§11 回写 D1 至 D5、D10、D12 与 `xtask parity`、`release-gate`、`strict-scan` 的实现事实，其中分层门禁一句改为"canary 即同一条 release-gate 命令的全量运行，消费其产物并校验源码 tip"，7 天档日程标 [待设计方决定]；§13 补一句"带审阅理由的不适用须有 waiver 或设计方决定标记，rc 档只报告 open 行"；§13.1 回写 OD-5 的取值并补维护开关与导入机制（OD-4 方案 B，与 P2、P10 同步）；附录 A 序言说明状态只在设计表里，台账只做证据映射）、`tests/test_suite/ENVIRONMENT.md`（`LITELLM_TEST_PREVIOUS_SERVER_BIN` 与 drill 变量）、本计划（执行期裁定与对照表回写）、`docs/adrs/adr_050_*.md`（编号由控制方预分配：parity 台账、源码 tip 规则与严格发布模式，取代路线图中"P12 落地前用人工核对清单"的临时做法）
 
-- [ ] **Step 1: 阶段收尾验证**（各一次）：`cargo fmt --all -- --check`、`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`、`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps`（单独）、`cargo build --profile release-fast --all-features`、`cargo test --profile release-fast --test test_suite`，期望全部通过，`dist/test_suite/skipped.tsv` 只含欠账总表内的 live 项加本计划新增的 U 类项。
+- [ ] **Step 1: 阶段收尾验证**（各一次）：`cargo fmt --all -- --check`、`cargo clippy --profile release-fast --workspace --all-targets -- -D warnings`、`xtask sqlx-prepare --check`、`xtask zero-python`、`xtask deps`（单独）、`cargo build --profile release-fast --all-features`、`cargo test --profile release-fast --test test_suite`，期望全部通过，`dist/test_suite/skipped.tsv` 只含欠账总表内的 live 项加本计划新增的 U 类项。（2026-12-11 closeout-gates 核对：未勾（全量测试未达 0 failed）：fmt、clippy、sqlx-prepare --check、zero-python、deps 均 rc 0，`cargo build --profile release-fast --all-features` rc 0，唯一输出为 litellm-server 的链接器提示 `ld: __eh_frame section too large (max 16MB) ... compact unwind table`（cargo 记为 1 warning，非 rustc 诊断）；三次全量（`LITELLM_TEST_NETWORK=1 LITELLM_TEST_BROWSER=1`，release-fast，0 ignored）：run1（ead4c24124d）15311 passed / 2 failed，run2（0ab2e7df6c0）15261 / 52，run3（e32ae0929e0）15277 / 36；两个持续失败为测试缺陷，已修（5cea674cea5 `sdk::stream_anthropic_parses_events` 的 deployment 用了目录无价的 `claude-sonnet-4-20250514`；9a97ee45add `sdk::stream_post_commit_error_anthropic` 的截断点在提交点前），其余失败全部为负载超时（`test body exceeded 45s`、PoolTimedOut；run3 期间另一项目在本机编译），逐条单独重跑全部通过；**没有一次全量做到 0 failed**；`dist/test_suite/skipped.tsv`（run3，副本 `.superpowers/resume-2026-12-03/closeout-1211-skipped.tsv`）429 行：385 行在 `docs/parity/live_debts.toml`，44 行是 `e2e::recorded::*` 与 `app::bridge::recorded_b1_b5::*` 的录制回放单元（adr_010，U3 录制环境），全部是 live 或录制依赖，console 与 SDK 半段无一 skip（录制单元归 U3）；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
 - [ ] **Step 2**：`xtask parity --profile rc` 对真实设计与台账运行，期望只有 open 行报告（`rc` 不因此失败），没有 R1、R3、R4、R5、R9、R10、R11 类的结构性 finding，把 open 行数写入提交正文。
 - [ ] **Step 3**：回写设计、路线图、欠账总表与本计划，设计 ↔ 计划对照表同步更新。设计、计划、代码三者不一致时禁止合并。
 - [ ] **Step 4: 提交** `docs(plan): write back the p12 results to the design, roadmap and register`。
@@ -948,7 +948,7 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 | §13 门禁 1（[用户裁定 2026-12-05：ruling 57]） | `approvers.toml` 只列用户一人；单人名单下一人可兼任提议、批准、引入提交、录制与审阅，两人以上恢复两两不同（adr_050 决定 7） | 3（`Approvers::holds_every_role`、`parse_waivers`）、5（R4）、6（作者校验）、26（`RecorderIsReviewer`、`WaiverApproverIsProposer`） |
 | §13 门禁 2 | 零 Python | 8、39 |
 | §13 门禁 3 | 严格发布模式全部通过，含压测、SDK 契约与故障注入 | 8、21、23、24、31 至 36、40b |
-| §11 Provider 与发布门禁（live-debt-gate 回写 2026-12-06） | skip 行 id 等于 libtest id（`test_id!()` 派生）；live skip 无欠账行或 id 不在测试清单即阻断（rc 与 cutover） | 8、40b（`live_skip_findings`，`live_debts.toml` 215 条（208 条加 2026-12-06 与并行 lane 对账的 +8、-1；`suite/xtask/release.rs` 断言 215）） |
+| §11 Provider 与发布门禁（live-debt-gate 回写 2026-12-06） | skip 行 id 等于 libtest id（`test_id!()` 派生）；live skip 无欠账行或 id 不在测试清单即阻断（rc 与 cutover） | 8、40b（`live_skip_findings`，`live_debts.toml` 215 条（208 条加 2026-12-06 与并行 lane 对账的 +8、-1；`suite/xtask/release.rs` 断言 215）（2026-12-08 docs-ledger-sync 核对：现为 343 条，`suite/xtask/release.rs` 不再写死条数，以 `load_live_debts` 的长度为准）） |
 | §13 门禁 3（live-debt-gate 回写 2026-12-06） | 基准裁决须恰含 G1–G9 全部门槛（g6a、g6b、g6c 与 g6 聚合），缺少、重复或未知即不通过 | 8、21（`Verdict::gate_set_problems`、`bench_verdicts_stage`） |
 | §13 清理（[用户裁定 2026-12-06：ruling 90]） | 清理核验移出切换门禁，T-0 之后由 `post-cutover-check` 校验并阻断上线收尾 | 39（`Cutover` 九项）、41（`post_cutover_check`） |
 | §13 上线（[用户裁定 2026-12-06：ruling 90]） | 1.0.0 版本号在冻结发布候选 tip 之前提交，记录在该 tip 上产生且保持有效 | 39b、40b |
@@ -1421,3 +1421,533 @@ Part A（Task 0 至 11）内部串行：2a 先于 2，5 依赖 1 至 4，6 依�
 | §8.21.14 `ClampedClientValue`、`ActorScopeHelperCopy` 清单 | 删除已合入修复的项：realtime `asked.min(cap)`，以及 `agents/service.rs`、`policy/{admin,preview,templates}.rs` 的 actor 助手 | `CLAMP_ALLOWLIST`、`ACTOR_SCOPE_HELPER_ALLOWLIST`；用例 `xtask::strict_scan::the_real_repository_has_zero_violations` |
 
 **双向审查结论**：核对范围为设计 §8.21.14 骨架约定段的 merge-1206c 回写与本次收尾提交。正向，回写的三项各有一行；反向，提交只改 `xtask/src/strict_scan.rs`、其 suite 文件与上述设计句，全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（[协调方按推荐裁定 2026-12-07：ruling 141]，parity-routes-docs lane）
+
+来源：复审 2026-12-07 parity（`reaudit-2026-12-07-parity.md`）P1、P2、P3、P4、P9、P10、P11。上文各表不变。翻转规则沿用 ruling 128：只有用例在 `e4bbc59ed1` 有记录的全量运行的树中、且读过用例体确认请求本行路由时才写"已验收"。
+
+| 设计条目 | 要求 | 任务 / 实现 |
+|---|---|---|
+| 附录 A.2 g24 `GET /jwt/key/mapping/info`（P1）：单条读取 | `GET /admin/v1/jwt-key-mappings/{id}`，与 PATCH/DELETE 同一授权目标，不存在的 id 按 `hide_missing` 隐藏；utoipa TABLE_ROUTES、矩阵 4 行、样例步骤、拒绝用例；状态"实现中"直到 slot 运行 | 42c；`ProviderAdmin::get_jwt_key_mapping`、`ProviderFlows::get_jwt_key_mapping`、`api_http::admin::identity::get_jwt_mapping`；用例 `http_identity::admin_identity::a_jwt_key_mapping_read_outside_the_callers_reach_is_refused_like_an_unknown_id`；台账 `g24-jwt-mapping-read` |
+| §8.21.14 授权矩阵：新读取规则的矩阵行（P1） | `JwtKeyMappings` read 行：platform_admin allow，org_admin 他组织/平台 provider deny，team_admin deny | 42c；`tests/test_suite/fixtures/admin/authz_matrix.toml` |
+| 附录 A.2 g09 `GET /v1/skills/{skill_id}/archive`（P2） | 数据面文档三个前缀改 `GET` | 42b；`crates/api-http/src/data_plane_openapi.rs`；用例 `api_http::skills_routes::the_data_plane_document_lists_the_skill_archive_as_a_get_under_every_prefix` |
+| 附录 A.2 g14 `GET /v1/mcp/server/submissions`（P3） | 状态格改指 `GET /admin/v1/mcp-servers?org_id=`；fixture `g14-mcp.toml` 增行 | 42c |
+| 附录 A.2 g10、g24、g25、g39、g49 共 55 个未引用用例的已验收行（P4） | 每行写入读过用例体、在记录运行树中的用例 id；已有 evidence 块，`/jwt/key/mapping/info` 增块 | 42b、42c、42d2 |
+| 附录 A.2 g24 `/sso/cli/*` 3 行、g49 `/health/test_connection`、探活别名 6 行、`/health/services`、运行时注册路由表 `GET /health`（独立 metrics 端口）（P9） | fixture 与状态格一致：`route` 对已验收；OPTIONS 别名 3 行改"不适用"加 waiver；`/health/services` 改指 `api_http::integrations::health_services_row_is_covered_by_the_test_endpoint`（台账 `g49-services-test-endpoint`）；g50 `GET /health` 记 `not_applicable`（ruling 111） | 42c、42d2 |
+| 附录 A.2 g12 `GET /claude_code_gateway/managed/settings`（P10） | "不适用"加理由与 waiver，删去陈旧分支说明 | 42b |
+| 附录 A.2 g37 `POST /subscription_accounts/new`、`GET /subscription_accounts/usage`（P11） | 状态格写新路径；新 fixture `g37-subscription-accounts.toml`（4 行），由 `api_http::legacy_route_parity::legacy_route_mappings_of_the_ledger_groups_name_served_operations` 校验 | 42d1 |
+
+反向（任务 -> 设计条目）。
+
+| 任务 | 来源 |
+|---|---|
+| 42b | 附录 A.2 g09 archive、g10 `/utils/model_info`、g12 managed settings |
+| 42c | 附录 A.2 g14 submissions、g24 jwt 映射与 SSO/SCIM/登录行、g25 邀请与 onboarding；§8.21.14 矩阵行 |
+| 42d1 | 附录 A.2 g37 subscription accounts |
+| 42d2 | 附录 A.2 g39 `/v1/rust_control_plane/logs`、g49 健康行与运行时注册路由表 `GET /health` |
+
+### 双向审查结论（ruling 141，parity-routes-docs lane）
+
+**核对范围**：复审 P1、P2、P3、P4（附录 P-A 的 55 行逐行读用例体）、P9（12 行）、P10、P11；`xtask/src/parity/gate.rs` 的 R3、R4；`api_http::legacy_route_parity`、`http_identity::admin_parity::check`、`p10_closure` 的 fixture 校验。**正向**：上表每个条目都落在 Part F 回填任务上。**反向**：本 lane 的代码改动（`crates/app/src/identity/providers.rs`、`crates/api-http/src/admin/{identity,openapi}.rs`、`crates/api-http/src/data_plane_openapi.rs`）、fixture、矩阵、台账与 waiver 的每一处都追溯到上表一行。
+
+**不匹配清单与处理**：
+- [不匹配] 附录 A.2 g24 `GET /jwt/key/mapping/info` 已验收 ↔ 路由未注册：处理：补路由与用例，状态改"实现中"，slot 运行通过后转已验收。
+- [不匹配] 附录 A.2 g49 OPTIONS 探活别名 3 行已验收 ↔ fixture `not_applicable`，且 `OPTIONS /health/live` 不是数据面文档操作：处理：改"不适用"加 waiver，同名 GET 行改 `route`。
+
+结论：双向无未处理项。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 144 C6，复审 2026-12-07 D19、D20、D21、D24，lane test-hygiene）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md
+
+主表沿用上文，未改动。
+
+| 设计条目 | 内容 | 任务 |
+|---|---|---|
+| §11 测试策略，live-debt-gate 回写之后的 test-hygiene 回写（ruling 144 C6） | 每个会 skip 的用例 id 都是 `live_debts.toml` 欠账行；新增 20 行（247），登记册新节列出录制格；`overload_before_commit_retried` 经 `live::skip_opportunistic`，不入欠账 | Task 40b；`docs/parity/live_debts.toml`、`docs/superpowers/live-acceptance-register.md`；用例 `xtask::release::committed_live_debts_are_transcribed_from_the_register`（计数 247） |
+| §11 同上：已入库文件缺失属回归，不 skip | `console::supply_chain::generated_api_types_match_the_committed_openapi` 改为断言失败 | Task 40b；该用例 |
+| §11 同上：录制不得伪造 | `tests/test_suite/fixtures/replay/` 只有 README，登记册列出所需录制格与批次流程，不写任何样本 | Task 40b；不在计划内实施录制（G16、G17 用户环境欠账） |
+| §11 同上：strict-scan 机械校验 | 规则提案（skip id 无欠账、裸 sleep）只写文字，本轮 `xtask/src/strict_scan.rs` 归 lane refusal-assertions | 不在计划内：本 lane 不改 strict_scan.rs，提案见 progress.md 本 lane 一节 |
+| §11 测试质量：等待条件而非固定 sleep（复审 D19） | 共享 `litellm_test_suite::wait::{until, holds_for}`；104 个裸 sleep 用例中 79 个改为等待条件或整窗口断言，其余保留并逐条写明原因 | Task 7 测试卫生；`tests/test_suite/src/wait.rs` 与 60 个 suite 文件 |
+| §11 测试质量：无重复用例（复审 D21） | 删除 `xtask::gen_guardrails::the_committed_manifest_parses_and_the_generated_files_are_current`，保留 `xtask::gen_integrations::the_committed_integration_files_are_current` | Task 7 测试卫生 |
+| §11 测试质量：每个用例有断言（复审 D24） | `app::p8_ports::noop_service_metrics_reads_back_no_dropped_records_after_samples_through_the_trait_object` 断言 noop 的丢弃计数读回 0 | Task 7 测试卫生 |
+
+**双向审查结论**：核对范围为复审 D19、D20、D21、D24 与 ruling 144 C6，以及本 lane 的 10 个提交。正向，五项复审条目与 C6 的三个要点各有一行，strict-scan 一项写明不在计划内及原因；反向，提交只改 `tests/test_suite`（含 `src/wait.rs`）、`live_debts.toml`、登记册、设计 §11 一段与本表、progress.md，全部追溯到上表。不匹配清单：无（D20 中 2 个 id 不入欠账：opportunistic 用例按 adr_010 §2 豁免，terraform 用例无 skip 路径，均写入登记册新节）。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 144 C7、C10，复审 2026-12-07 D18、D22，lane refusal-assertions）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md
+
+主表沿用上文，未改动。
+
+| 设计条目 | 内容 | 任务 |
+|---|---|---|
+| §8.21.14 拒绝码登记与拒绝断言：登记表（ruling 144 C10） | `crates/api-http/src/refusal_codes.rs` 每个 wire 错误码一个 `pub const`（302 个），`cost::bound` 三个 reason 再导出不重写 | Task 7；`xtask/src/refusal_codes.rs`；用例 `xtask::strict_scan::registry_codes_are_registered_produced_and_tested`、`the_cost_bound_reasons_are_registry_codes_that_need_a_test` |
+| §8.21.14 同上：登记完整、无陈旧、有测试 | `UnregisteredRefusalCode`、`StaleRefusalCode`、`UntestedRefusalCode`；不可触达的码列 `UNTESTED_ALLOWLIST` 并写理由（`license_limit`、`provider_kind`、`source_kind_not_supported`，均为死分支） | Task 7；用例同上与 `every_untested_allowlist_entry_names_a_code_and_a_reason`、`the_real_repository_has_zero_violations` |
+| §8.21.14 同上：缺测试的码补拒绝用例（复审 D22） | 101 个未被测试命名的码（审计下界 55 个的超集）中 98 个补了断言状态与 wire 码的拒绝用例 | Task 7；`tests/test_suite` 53 个文件（提交 `7af0131fccb`） |
+| §8.21.14 同上：只断言 `is_err()` 的用例被拒（ruling 144 C7） | `IsErrOnlyAssertion`，`IS_ERR_ONLY_ALLOWLIST` 写理由（当前为空） | Task 7；用例 `a_test_whose_only_assertion_is_a_bare_is_err_is_rejected_and_a_pinned_one_is_not`、`every_is_err_only_allowlist_entry_names_a_test_file_a_test_and_a_reason` |
+| §8.21.14 同上：修复现有弱断言（复审 D18） | 审计 146 个加规则多抓出的 13 个，共 159 个用例改为钉住变体、消息或状态加码 | Task 7；提交 `a2ff0878c8b` 与 `7af0131fccb` |
+| §8.21.14 同上：test-hygiene 提案的两条规则 | `SkipWithoutDebt`（`SKIP_ID_ALLOWLIST` 写理由）、`BareSleep`（行尾 `// scenario sleep: <理由>`） | Task 7；用例 `a_skip_id_without_a_debt_or_naming_another_test_is_rejected`、`every_skip_id_allowlist_entry_names_a_suite_test_and_a_reason`、`a_bare_sleep_is_rejected_and_poll_loops_markers_and_helpers_are_not`；仓库零违规依赖 test-hygiene 合入与 scenario sleep 标记（见 progress.md 本 lane 一节） |
+
+**双向审查结论**：核对范围为复审 D18、D22 与 ruling 144 C7、C10，以及协调方转来的 test-hygiene 两条规则提案，本 lane 4 个提交。正向，每项各有一行；反向，提交只改 `xtask/src/{strict_scan,refusal_codes,lib}.rs`、`crates/api-http/src/{refusal_codes,lib}.rs`、`tests/test_suite`、设计 §8.21.14 一条与本表、progress.md，全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（lane sleep-markers，承接 refusal-assertions 合入说明与 D18、D22 遗留项）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md
+
+主表沿用上文，未改动。
+
+| 设计条目 | 内容 | 任务 |
+|---|---|---|
+| §8.21.14 `BareSleep` 仓库零违规 | 147 个裸 sleep：76 个改为 `wait::until`/`holds_for`，69 个是场景本身并在 `sleep(` 行尾写 `// scenario sleep: <理由>`，2 个是只记录等待的 fake（改名 `record`）；不删断言 | Task 7；`tests/test_suite` 约 80 个文件；用例 `xtask::strict_scan::the_real_repository_has_zero_violations` |
+| §8.21.14 拒绝断言：拒绝须由被测条件产生（D18 遗留） | p5_c1 `chat_bound` 改用目录有价模型，两个兄弟用例钉住 `output_cap_not_enforced`，不再先被 `price_missing` 拒绝 | Task 7；用例 `infra_providers::p5_c1::a_hard_budget_refuses_a_provider_whose_output_cap_is_not_documented_as_enforced`、`bytez_declares_no_cap_enforcement_so_a_hard_budget_refuses`、`only_the_c6_spec_that_documents_an_enforced_cap_is_bounded_under_a_hard_budget` |
+| §8.21.14 无死代码（D22 遗留） | `responses::Item::Other` 携带 `kind`，删除 b7 非流式 `output_item` 与 b5 `input` 两处不可达回退名；序列化不变 | Task 7；`crates/protocol/src/responses.rs`、`crates/app/src/bridge/{b5,b6,b7}.rs`、`crates/infra-providers-core/src/bound.rs`；用例 `protocol::openai`（`other.kind`） |
+
+**双向审查结论**：核对范围为 refusal-assertions 合入说明（BareSleep 清单）与其 D18、D22 遗留的三项，本 lane 7 个提交。正向，三项各有一行；反向，提交只改 `tests/test_suite`、上述四个 crate 文件、本表与 progress.md，全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 143，lane config-key-table）
+
+复审 2026-12-07 P7、P8：旧配置键没有逐键处置表，S3 自适应上传并发没有处置。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §A.3.14 前言：232 键清单与提取方法（5 条规则、范围、排除项） | `tests/test_suite/fixtures/legacy_config_keys.txt`（清单与方法注释） | 用例 `xtask::config_keys::the_committed_key_list_holds_as_many_keys_as_a_3_14_states` |
+| §A.3.14 处置规则：`承接` 必须给出 file:line 与设计位置 | `xtask/src/config_keys.rs::row_findings`（`ServedWithoutEvidence`） | 用例 `xtask::config_keys::a_served_row_without_a_file_line_is_refused`、`xtask::config_keys::a_served_row_without_a_design_location_is_refused` |
+| §A.3.14 处置规则：状态与处置相符（承接 已验收/实现中，不适用（理由），CODE GAP 未开始） | `xtask/src/config_keys.rs::row_findings`（`StatusMismatch`） | 用例 `xtask::config_keys::a_status_that_does_not_fit_the_disposition_is_refused` |
+| §A.3.14 处置规则：CODE GAP 写明缺口与代码范围 | `xtask/src/config_keys.rs::row_findings`（`CodeGapWithoutDetail`） | 用例 `xtask::config_keys::a_code_gap_row_without_detail_is_refused` |
+| §A.3.14 处置规则：处置只取三种之一 | `Disposition::parse`（`InvalidDisposition`） | 用例 `xtask::config_keys::an_unknown_disposition_is_refused` |
+| §A.3.14 门禁：清单与表第一列逐一相等，每键一行 | `xtask/src/config_keys.rs::check`（`MissingRow`、`OrphanRow`、`DuplicateRow`），`xtask config-keys` 子命令（`xtask/src/main.rs`），release 静态阶段 `XTASK_STATIC`（`xtask/src/release.rs`） | 用例 `xtask::config_keys::a_listed_key_without_a_row_is_reported_missing`、`xtask::config_keys::a_row_for_an_unlisted_key_is_reported_orphan`、`xtask::config_keys::two_rows_for_one_key_are_reported_duplicate`、`xtask::config_keys::the_release_gate_runs_config_keys_in_its_static_stage` |
+| §A.3.14 门禁：清单是提交的文本，不读参考、不运行 Python | `parse_key_list`（格式、分节、重复检查） | 用例 `xtask::config_keys::a_malformed_or_repeated_key_list_line_is_an_error`、`xtask::config_keys::a_design_without_the_a_3_14_table_is_an_error` |
+| §A.3.14 表：232 行，每行一个处置（承接 164、不适用 46、CODE GAP 22） | 设计附录 A.3.14 表；不适用行的 waiver 46 条（`docs/parity/waivers.toml`） | 用例 `xtask::config_keys::the_committed_key_list_and_design_table_agree_with_no_finding`、`xtask::config_keys::every_file_line_a_committed_row_cites_exists_in_the_workspace`、`xtask::config_keys::cited_file_lines_reads_each_root_path_with_its_line` |
+| §A.3.14 表：22 个 CODE GAP 行 | 不在本计划内：ruling 143 要求实现，代码车道按 lane 报告中的文件范围另开 | 行状态 `未开始（CODE GAP）`，cutover 前由 parity 门禁 R2 报为未验收 |
+| §A.3.14 表：承接行的键级验收用例 | 不在本计划内：parity 台账车道逐键绑定用例后改为 `已验收` | 行状态 `实现中（键级用例待绑定）`；2026-12-11 lane gap-parity-a314 已逐键绑定，见文末"lane gap-parity-a314"补行 |
+| §A.3.1 s3 行：自适应上传并发不适用（固定宽度 `put_concurrency`） | 设计 A.3.1 s3 行与 §8.19.2 s3_v2 行的并发描述 | 引用 `crates/infra-integrations-sinks/src/s3.rs:39-40,185-187` |
+
+**双向审查结论**：核对范围为设计 §A.3.14 全节（前言、提取方法、处置规则、表）、§A.3.1 s3 行与 §8.19.2 s3_v2 行的本次改写，以及本 lane 的全部提交。正向：前言、提取方法、四条处置规则、门禁与表各有一行，CODE GAP 与键级用例两项写明不在本计划内及原因。反向：本 lane 改动的文件（设计、清单 fixture、`xtask/src/config_keys.rs`、`xtask/src/lib.rs`、`xtask/src/main.rs`、`xtask/src/release.rs`、`xtask/src/parity/rows.rs` 的可见性、suite 文件、waivers）全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表（ruling 144 C3、C4、C9 与重审 D15、D16、D17，lane config-rules，2026-12-07）
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §8.12 取值规则：`body_days` 超过 `body_retention_cap_days` 拒绝不截断（D15） | `PlatformRetentionSection::check` | 用例 `server::config_rules::body_days_above_the_body_retention_cap_is_refused_not_clamped` |
+| §8.12 取值规则：每个数值键有界（D17、C9）：`[retention]` 各键、`sandbox_client.max_{cpu_millis,memory_mib,pids,tmp_disk_mib,lifetime,idle_ttl}`、`request_log.{write_retries,drop_warning_threshold}`、`redis.health_interval`、`telemetry.prometheus.max_series_per_metric`、`policy.{draft_cache_ttl,cel_deadline}`；`router.queue_default_priority` 由 u8 类型限定 | `within(...)`（`config.rs`） | 用例 `server::config_rules::{retention_days_out_of_range_are_refused_naming_the_key, stdio_spec_ceilings_out_of_range_are_refused_without_a_runner, counts_and_intervals_without_a_range_before_are_refused_out_of_range}` |
+| §8.12 取值规则：每条跨键规则有拒绝用例（C9）；新增 `postgres.rds_iam.retry_interval < refresh_before` | `PostgresSection::check` | 用例 `server::config_rules::cross_key_rules_without_a_refusal_test_before_are_refused`；其余跨键规则的既有用例见 `server::{config,p3_wiring,p6_wiring,p9_wiring,metrics_port}` |
+| §8.12 秘密键只接受 `secret://`（C3，修订 l.3128 `drain_token`） | 九个键改为 `SecretRef`；长度与非空在 `secrets_kek` 对解析值校验（`resolve_drain_token`、`resolve_master_key`、`resolve_openai_bill_key`）；`probe.rs` 只读 env/file 引用 | 用例 `server::config_rules::{inline_plaintext_in_a_secret_key_is_refused_naming_only_the_key, a_resolved_secret_that_breaks_its_rule_exits_2_without_echo}`、`server::p2_wiring::inline_or_short_master_key_or_unknown_auth_key_exits_2_without_echo`、`infra_telemetry::platform_otel` 的 `inline_header` 分支；装置改用 `secret://file/`（`server::case_secret_ref`） |
+| §8.18、§8.12 `[realtime] max_turns` 始终为上限（C4，经 ruling 149 修订：默认 1000，1 至 1000000，0 拒绝，无不限模式） | `RealtimeSection.max_turns: u32`（默认 1000），`de_max_turns` | 用例 `server::p4_wiring::realtime_max_turns_defaults_to_1000_and_zero_or_above_the_range_is_refused` |
+| §8.12 未命名键表（D16） | 设计 §8.12 补表；`config/litellm.example.toml` 补全全部键与默认值 | 用例 `server::config::check_config_reports_errors_with_key_paths`（示例文件通过 `check-config`） |
+
+**双向审查结论**：核对范围为 ruling 144 的 C3、C4、C9 与重审 D15、D16、D17。正向，每条各有一行；反向，提交只改 `crates/server/src/{config,startup,probe,p9_wiring,cli}.rs`、`config/litellm.example.toml`、设计 §8.12 与 §8.18 的回写句及上列测试，全部追溯到上表。不匹配清单：无。未纳入：把"每个 Deserialize 字段都出现在示例与 §8.12"做成 xtask 规则（重审 D16 的检查建议）只作提议，留给 strict-scan 车道。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 145，lane tx-audit-tasks）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md
+
+主表沿用上文，未改动。条目来自 reaudit-2026-12-07-concurrency 的 X4、X5、X6、X8、X9、X10、X11 与决定 C3。
+
+| 设计条目 | 内容 | 任务 |
+|---|---|---|
+| §8.7 管理写操作审计写入各自业务事务（X4） | key storage 的 target 写入、组织启用、停用在仓储事务内写 `audit_log` 与 `admin_audit` outbox（`KeyStorageRepo` 方法带审计参数，`KeyStorageAdmin` 不再持有 `AuditSink`）；被拒的写入不留审计行 | `4f7d93a5f14`；用例 `app::key_storage::admin_writes_commit_their_audit_and_outbox_event_and_refused_writes_record_none` |
+| §8.7 同上（X5，vector store 管理删除） | `ResourceRepo::transition_audited` 在状态转换事务内写审计与 outbox；`VectorStores::delete_as`、`ManagedResourceService::delete_as` 带可选审计；版本竞争失败不写审计 | `92fbf7af11d`；用例 `infra_postgres::resources::an_audited_transition_commits_its_audit_and_outbox_event_and_a_lost_race_writes_neither`、`app::resources::vector_stores::an_org_admin_lists_reads_and_deletes_the_stores_of_its_own_organization`（改为读 PG） |
+| §8.7 同上（C3，手动健康检查审计移入结算事务；user approved the settle.rs edit 2026-12-07） | 新 `SettleEffect::RecordAudit`（`settle.rs::prepare` 接受、`effects.rs` 执行，按 id 去重，`apply_effects` 拒绝）；`DeploymentProbe::check` 接收审计行，`ActiveProbe::check_now` 随结算提交；删除 `HealthAdmin` 的尽力而为写入与 `HealthParts::audit`；结算失败答 `Failed` 且无审计行；`tenancy::write_audit_entry` 为审计条目到审计语句的唯一转换 | `a64a6669da5`；用例 `infra_postgres::billing::effects::a_check_audit_commits_with_its_settlement_and_a_replay_writes_it_once`、`infra_postgres::billing::effects::a_failed_settlement_writes_no_check_audit`、`infra_postgres::billing::effects::an_audit_effect_without_its_settlement_is_refused`、`app::jobs_p3::manual_check_creates_an_operation_billed_to_the_system_team`、`app::jobs_p3::a_manual_check_whose_settlement_fails_answers_failed_and_writes_no_audit_row`、`app::admin::health_admin::a_manual_check_hands_one_audit_row_to_the_probe_and_a_refused_one_none`、`http_identity::admin_samples`（deployments 样例） |
+| 共享服务：管道在 `TaskTracker` 内运行并结算、关停 join（X6） | REST 工具调用与 listen 许可归还在推理服务 tracker 上运行 | `a89300c6521`；用例 `http_mcp::rest::a_rest_tool_call_whose_client_left_runs_on_the_call_tracker_and_shutdown_waits_for_it`、`app::admission::refusals::a_dropped_listen_returns_its_permit_on_the_call_tracker` |
+| §8.11.2 可自助加入的 team：并发加入（X8） | 唯一键冲突答 409 `conflict`，审计随事务回滚；路由声明 409 | `dbaf424ef10`；用例 `http_identity::admin_teams::a_join_that_loses_the_race_to_a_concurrent_join_answers_conflict` |
+| §8.24.8 预算窗口计数周期读取（X9） | `BudgetWindows::sync` 带停止令牌，由服务器 `JoinSet` 持有 | `7dacd04bad5`；用例 `app::router::budget_window::the_budget_sync_refreshes_every_period_and_ends_when_stopped` |
+| §8.3 `stream_write_timeout` 与有界通道（X10） | 工具循环通道容量 `LOOP_BACKLOG`，遇满拒绝并停止循环；enrichment 通道容量 `ENRICH_BACKLOG`，遇满拒绝事件，任务在 tracker 上运行、读端离开即停止 | `5425ae0c7a6`；用例 `app::mcp::round::a_full_client_backlog_refuses_the_next_event_and_stops_the_loop`、`http_identity::admin_policy_templates::enrich_stream_refuses_the_events_that_find_the_backlog_full`、`http_identity::admin_policy_templates::enrich_stream_whose_reader_left_stops_the_enrichment_and_its_model_calls` |
+| 无设计条目（X11，CLAUDE.md 异步规则） | console 资源查找经 `spawn_blocking`，不在异步 worker 上读文件 | `f9b07f2de79`；用例 `console::serving::a_blocking_asset_lookup_runs_off_the_async_worker` |
+
+**双向审查结论**：核对范围为 ruling 145 中 C3 与附带各项、设计 §8.7（2040 行附近）、§8.3（1838 行）、共享服务（3825 行）、§8.11.2（OD-18）、§8.24.8 的回写。正向：每项（含 C3）各有提交与用例。反向：本 lane 提交只改上表列出的端口、仓储、服务、路由、接线与测试，外加设计回写与本节，全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 146 C1/C3，lane error-causes）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md
+
+主表沿用上文，未改动。本表登记 reaudit-2026-12-07-silent-failures 的 S7、S8、S9、S10、S11、S12、S13、S14、S15 与新 xtask 检查。
+
+| 设计条目 | 内容 | 任务 |
+|---|---|---|
+| §6.5 ruling 146 C1：原因只记一次 | `litellm_ports::cause::{report, transient, unexpected}`（`event = failure_cause`，WARN/ERROR），每个错误族一个 `from_cause`/`from_fault` 构造函数，替换 app、api-http、server、infra、sandbox-runner 中 awaited 调用后的 `map_err(\|_\| ..)`（S9） | Task 7 补丁：`crates/ports/src/cause.rs` 与各错误族；用例 `app::oauth::flows::a_flow_store_outage_is_temporarily_unavailable_and_logs_its_cause_once` |
+| §6.5 ruling 146 C1：机械检查 | `xtask cause-scan`（`xtask/src/cause_scan.rs`，`CAUSE_ALLOWLIST` 带理由）拒绝 `crates/` 中 awaited 调用后的 `map_err(\|_\| ..)`，计时器与就地记录除外 | Task 7 补丁；用例 `xtask::cause_scan::*`，含 `xtask::cause_scan::the_workspace_has_no_cause_dropping_mapping_after_an_awaited_call` |
+| §6.5 ruling 146 C3：管理面存储失败透传（S7） | `grants.rs` / `tenancy.rs` 的 `load_target`、`key_views.rs` 的 `keys.load` 与 `member_grants` 不再映射为 NotFound/Forbidden | 用例 `app::admin::tenancy_orgs::a_store_failure_on_a_read_passes_through_as_persistence_and_is_logged` |
+| §6.5 ruling 146 C3：MCP 授权数据不可用（S8） | `BridgeMcp::principal` 返回 `McpDenied`，`Unavailable` 为 500，其余为 400 | 用例 `app::mcp::round::unavailable_mcp_authorization_data_is_a_server_fault_not_a_client_refusal`、`app::mcp::round::an_unknown_mcp_scope_stays_an_invalid_request` |
+| §6.5 ruling 146 C3：MCP 路由的 AuthError（S13） | Conflict/Validation 取 `auth_status_and_code`（409/400），Persistence 503 并写 `log_internal` | 用例 `http_mcp::downstream::an_auth_conflict_or_validation_failure_is_a_client_fault_on_the_mcp_route`、`http_mcp::downstream::an_auth_storage_failure_on_the_mcp_route_is_503_and_logged` |
+| §6.5 ruling 146 C3：OAuth 会话存储失败（S15）与 flow store 日志 | `session_user` 对 NotReady/Unavailable/Persistence 返回 `temporarily_unavailable` 页面 | `crates/api-http/src/oauth.rs`；路由级用例缺失（见 progress.md） |
+| §6.5 ruling 146 C1：配置读取、订阅存储、个人凭证、清理日志（S10、S11、S12、S14） | UI 配置记录存储失败与不可解码设置；订阅列表读失败不再当作空集；个人凭证 open 失败记 ERROR；沙箱清理失败记 WARN | `identity_wiring.rs`、`mcp/features.rs`、`provider_connections.rs`、`ops_wiring.rs`、`code_exec.rs`；无专项用例（见 progress.md） |
+
+**双向审查结论**：核对范围为设计 §6.5 的两段 ruling 146 回写与 lane error-causes 的提交。正向，C1（构造函数、机械检查）与 C3（S7、S8、S13、S15 及许可证门与 key storage 的映射）各有一行；反向，每个提交的文件都追溯到上表某行。不匹配清单：S15、S10、S11、S12、S14 缺专项用例，处理为记入 progress.md 交给后续测试 lane；设计条目与任务无其他偏差。
+
+## 设计 ↔ 计划对照表（ruling 147 C4-01 至 C4-10，lane dos-limits，2026-12-07）
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §4.1 l.3128 `[server.inbound]` 每个请求体受 `body_idle_timeout`/`body_read_timeout` 约束，408，释放并发槽（C4-01） | `api-http/src/inbound.rs` `TimedBody`、`limit_body`；`session::read_body` 与推理读取把 `BodyTimeout` 映射为 408 | 用例 `api_http::stalled_body_on_a_public_route_is_cut_off_with_408_and_releases_its_slot`、`api_http::silent_body_on_an_authenticated_route_is_cut_off_at_the_idle_limit`、`api_http::trickled_body_is_cut_off_at_the_total_limit_although_never_silent` |
+| §4.1 l.3128 新键 `public_body_timeout`，公开路由（SAML ACS、登录、OAuth 注册与 token、onboarding claim）收紧总时限（C4-01） | `inbound::public_body` 标记 `auth_v1`、`oauth`、`onboarding` 路由；`InboundSection.public_body_timeout`、`de_public_body_timeout` | 用例 `server::config::public_body_timeout_outside_one_to_sixty_seconds_is_refused`、上行第一个用例 |
+| §4.1 豁免判定在认证之前（C4-06）：multipart 豁免不豁免时限；透传未命中恢复体积上限 | `limit_body`（multipart 用 `[uploads]` 时限）、`inbound::restore_limit`、`passthrough::intercept` 未命中分支 | 用例 `api_http::multipart_body_on_a_public_route_keeps_the_public_time_limit`、`api_http::pass_through_miss_restores_inbound_limit`；部分：multipart 的体积豁免仍按 content-type 判定（各 handler 自带上限） |
+| §8.10.12 l.2675 注册按 IP 限流：共享 Redis `AuthFailureScope`，IPv6 /64，DCR 独立预算（C4-02） | `ports::limits::IpBucket`、`OAuthIp`/`OAuthRegisterIp`；`ops::edge::IpThrottle`/`IpCounter`（合并 EventLog/Anonymous/Skills 三份实现）；`oauth::OAuthGates`；`[oauth] routes_per_minute`/`register_per_minute` | 用例 `infra_redis::limiter::ipv6_addresses_in_one_slash64_share_a_window`、`http_mcp::oauth::registration_counts_in_a_budget_apart_from_the_other_routes`、`http_mcp::oauth::registration_is_ip_rate_limited`、`server::config::oauth_per_minute_budgets_outside_one_to_100000_are_refused` |
+| §8.18.2 l.3925 passthrough 上限：org admin 不得高于路由默认，platform_admin 上调，绝对上限拒绝（C4-03） | `admin::passthrough::EndpointBodyLimits`、`check_body_limit`；`Action::RaiseBodyLimit`（`body_limits:raise`）；`[passthrough] max_body_limit_bytes` | 用例 `http_identity::admin_passthrough::org_admin_cannot_raise_body_limit_above_route_default`、`server::config::passthrough_body_ceiling_outside_its_range_or_below_the_route_default_is_refused`；authz 矩阵 `raise_body_limit` 7 行（`domain::authz_matrix`） |
+| §8.18.2 passthrough "流式转发"（design:3938） | 设计符合性任务，不在本 lane 实现：请求体改为流式转发 | 不在计划内（ruling 147 只要求记录） |
+| §8.23.8 l.6209 未配置 worker 须 `rag.pdf_in_process = true`（C4-04） | `RagSection.pdf_in_process`、`RagSection::check`；启动 WARN `pdf_extraction_in_process`；示例、compose、helm、terraform 声明确认 | 用例 `server::p9_wiring::rag_without_pdf_worker_requires_explicit_in_process_ack`、`server::p9_wiring::startup_without_the_pdf_worker_or_its_acknowledgment_is_refused`；live 欠账：deflate 炸弹在 worker 中的运行 |
+| §8.20.10 l.4877 租户正则线性时间、1 MiB 上限（C4-05） | `content_filter::matcher::compile_tenant`、`tenant_count` | 用例 `infra_guardrails::content_filter::matching::tenant_pattern_with_lookaround_is_refused` |
+| 运行时资源：runner 客户端读取有界（C4-07） | `infra-http/src/runner.rs` `read_capped`，`MtlsClient::new(.., max_body_bytes)` | 无新用例（runner 的 mTLS 装置不在本 lane）；变异候选 |
+| l.4877 `tag_regex` 带上限编译、数量与长度上限（C4-08） | `tag_filter::tag_pattern`、`PolicyError::TagRegexTooLarge`；关键词遮蔽正则构建时编译 | 用例 `domain::router::policy::tag_regex_past_its_count_length_or_size_limit_is_refused`；部分：路由时每请求编译仍存在（带上限） |
+| D35 失败标记缓存有界（C4-09） | `FailureThrottle.marks` `max_capacity(LOCAL_SCOPES_CAP)` | 无新用例 |
+| ruling 145 无界通道改有界（C4-10） | `mcp/round.rs` `LOOP_STREAM_FRAMES`；合并时与 X10 的同一实现合一为 `LOOP_BACKLOG`（32，遇满拒绝并停止循环，收尾帧等待 `stream_write_timeout`），本 lane 的 1024 常量删除 | 无新用例；X10 用例 `app::mcp::round::a_full_client_backlog_refuses_the_next_event_and_stops_the_loop` 覆盖 |
+
+**双向审查结论**：核对范围为 reaudit-2026-12-07-security 的 C4-01 至 C4-10 与 ruling 147 的 C4 部分。正向，每条各有一行；反向，本 lane 提交只改上表所列文件、设计 l.2675、l.3128、l.3938 下方、l.4877、l.6209 的回写句与对应测试，全部追溯到上表。不匹配清单：C4-06 multipart 体积豁免、C4-08 路由时编译为部分完成，已在表中标明。
+
+## 设计 ↔ 计划对照表（ruling 147 C1、C3、C5，lane secrets-auth-crypto，2026-12-07）
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §6.1 `credentials.credential_kind`、§8.13 凭证类型、§8.22.3 渠道 `credential_ref`（design:7506）：Slack/Teams webhook URL 移入 `webhook_url` 凭证（C1-1） | `scripts/schema.sql` 种类与两条 CHECK；`domain::credential::{WebhookUrlPayload, webhook_url, check_webhook_origin}`；`binding::{check_owner, origin_allowed}`；`IntegrationSecrets::open_webhook_url`；`alerting::env`、`alerting::admin::check_webhook_channel`；`infra-alerting` `post_to_webhook_url` | 用例 `api_http::alerting::channel_view_never_returns_webhook_path`、`app::alerting::admin::slack_or_teams_channel_with_an_endpoint_or_without_a_webhook_credential_is_refused`、`infra_alerting::basic::slack_and_teams_channels_send_to_their_credentials_url_and_fail_closed_without_it`、`infra_alerting::basic::slack_or_teams_config_with_an_endpoint_or_unknown_key_is_refused_before_any_request`、`domain::credential::webhook_url_is_https_without_userinfo_or_fragment_and_on_an_allowed_origin` |
+| §8.23.7 kill switch 回复摘录写审计前脱敏（C1-2） | `agents::kill_switch::reply_excerpt`（屏蔽已发送凭证值、`try_redact_internal`、截断） | 用例 `app::agents::service::kill_switch_echoed_credential_never_reaches_the_reply_or_the_audit_row` |
+| §8.9 l.2158 审计 `details` 唯一写入接缝脱敏（C1-3） | `infra-postgres::audit::scrubbed`（`write_audit_details`、`PgAuditSink`、restore gate）；`SecretRedactor::redact_json` + `JsonKeys`；删除 `AuditDetails::scrub` 与 billing_ops 的 `redact_json` 副本 | 用例 `infra_postgres::tenancy::audit_seam::audit_details_with_a_secret_shape_are_stored_without_it`、`util::redaction::redact_json_keeping_keys_scrubs_every_string_at_any_depth_and_keeps_scalars`、`util::redaction::redact_json_by_key_replaces_values_under_sensitive_names_and_keeps_counts` |
+| §5.2 sandbox-runner 依赖表、l.2158（C1-4） | runner 用 `infra_telemetry::init_global`；`RunnerConfig::parse` 经 `value_free_de_message`；`xtask/src/deps.rs` 放行 `infra-telemetry` | 用例 `sandbox_runner::security::config_type_error_never_echoes_value`、`sandbox_runner::binary::runner_binary_log_never_contains_a_sealed_secret_or_its_envelope` |
+| l.1896、l.2158 Debug 不含头值与会话 id（C1-5） | `McpRequest`、`CallerScope`、`SessionId` 手写 Debug | 用例 `app::mcp::authz::mcp_request_debug_shows_header_names_and_never_their_values`、`app::mcp::stdio_inputs::caller_scope_debug_never_shows_the_session_or_header_values`、`domain::mcp_session::session_id_debug_shows_only_a_prefix` |
+| l.2158 CLI 与生成客户端的秘密字段（C1-6） | CLI：`TokenReply`、`DeviceStart`、`ProfileData`、`OAuthData` 手写 Debug；生成客户端 9 个类型：部分（DESIGN-GAP，见 lane 报告） | 无新用例（CLI 类型未被格式化）；部分 |
+| l.2601 MCP server url query 不得带凭证（C1-7） | `domain::mcp::server::check_url` `CredentialInUrlQuery`；`util::redaction::is_credential_query_name` | 用例 `domain::mcp::url_with_key_query_refused` |
+| §3 l.144 CORS origin 形状（C3-1） | `server::config::Origin` 反序列化 | 用例 `server::config::cors_origin_wildcard_and_null_are_rejected_at_load` |
+| l.1700 SCIM token 常量时间再确认（C3-2） | `ScimTokenRow.token_hash`、`token_lookup` 查询加列、`Scim::authenticate` `hash_matches` | 用例 `infra_postgres::scim::token_lookup_stamps_last_used_at_once_a_minute`（断言 hash）；变异候选 |
+| l.1702 D35 管理 key 前缀锁定（D-C3a） | `Authenticator::authenticate_key_admin` 先 `find`，未命中才检查并计入前缀；`count_miss` 单一计数规则 | 用例 `app::auth::admin_key_still_authenticates_after_twenty_bad_keys_with_its_prefix` |
+| l.2683 `/callback` 绑定 Lax flow handle 与存储用户（C3-3、D-C3b） | `AuthorizeService::upstream_callback(handle, Option<UserId>, ..)`、`load`/`read_flow` 可选用户；`api-http::oauth::callback`、`continue_to_flow` | 用例 `app::oauth::flows::upstream_state_is_a_flow_bound_single_use_handle`、`http_mcp::oauth::connect_and_callback_store_the_users_own_server_credential_only_for_the_flow_that_started_it`（他人会话被拒、仅 handle 成功）；live 欠账：真实浏览器 e2e |
+| deny.toml RUSTSEC-2023-0071，RSA-OAEP 盲化（C5-01） | `util::envelope::open` `decrypt_blinded`；`clippy.toml` 禁用 `RsaPrivateKey::decrypt`（2026-12-10 rsa 0.10 后为 `rsa::PrivateKey::decrypt`，deny.toml 两条忽略已删除） | `sandbox_runner::backends::envelope_opens_only_with_the_matching_key_and_associated_data`（既有） |
+| deny.toml RUSTSEC-2026-0387 P-256 站点清单（C5-02） | `deny.toml` 说明列出全部 P-256 签名站点，jwt_signer 仅 RS256 | 审阅 |
+| l.369 SecretRng = OsRng（C5-03） | SAML AuthnRequest id、CLI PKCE 改用 `OsRng` | 既有 SAML 与 CLI 登录用例 |
+
+**双向审查结论**：核对范围为 reaudit-2026-12-07-security 的 C1-1 至 C1-7、C3-1 至 C3-3 与 D-C3a、C5-01 至 C5-03，以及 ruling 147 的对应条目。正向，每条各有一行；反向，本 lane 的 16 个提交只改上表所列文件、设计 l.144、l.1700、l.1702、l.2158、l.2601、l.2683、§5.2、§8.13、design:7506 的回写句、deny.toml、clippy.toml 与对应测试，全部追溯到上表。不匹配清单：C1-6 生成客户端部分完成（DESIGN-GAP），C3-3 真实浏览器验收记为 live 欠账。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 152，lane config-gaps-security）
+
+lane config-key-table 在 A.3.14 记为 CODE GAP 的安全类旧配置键，按 ruling 152 实现（失败关闭默认值）。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.21.10 本地凭证：密码字符类要求（可选，默认关闭） | `crates/domain/src/identity/password.rs`（`PasswordPolicy` 四个 `require_*`、`check_password`、四个拒绝原因） | 用例 `domain::identity::each_required_character_class_refuses_a_password_without_it_and_is_off_by_default`、`app::identity::onboarding::a_required_character_class_from_platform_settings_refuses_the_claim` |
+| §8.18.2 multipart 流式：按路由扩展名白名单（只收窄，无黑名单） | `BodyLimits::set_allowed_extensions`、`BodyLimits::check_file`（`crates/app/src/uploads.rs`），`[uploads.allowed_extensions]`（`crates/server/src/config.rs`），上传入口 `media.rs`、`video.rs`、`files.rs` | 用例 `app::uploads::a_route_extension_allowlist_only_narrows_and_refuses_what_it_leaves_out`、`server::p4_wiring::an_upload_extension_allowlist_that_widens_or_is_empty_is_a_startup_error` |
+| §6.1 EndUser 识别来源：`teams.end_user_required` | DDL `teams.end_user_required`；`require_end_user`（`crates/app/src/admission/mod.rs`）、`effective_sources`（`crates/app/src/end_users.rs`）；team PATCH 与详情 | 用例 `app::admission::e2e::a_team_that_requires_an_end_user_refuses_an_inference_request_without_one`、`app::admission::failures_read_as_their_messages`、`api_http::error`（`end_user_required` 行） |
+| §8.17.4 表 C `enforced_params`：team 字段、缺参 400、许可门控 | DDL `teams.enforced_params`；`crates/domain/src/admission/enforced_params.rs`；`require_params`（`crates/app/src/inference/pipeline.rs`）；`gate_enforced_params`（`crates/app/src/admin/tenancy.rs`） | 用例 `domain::admission::enforced_params_find_the_first_missing_top_level_or_nested_field`、`domain::admission::enforced_params_lists_are_bounded_and_well_formed`、`app::admin::tenancy_orgs::enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not`、`app::inference::request_control_effects::a_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream` |
+| §8.23.7 `agent_access_default_deny` 组织开关 | DDL `organizations.agent_access_default_deny`；`OrgPatch`、组织视图；`AgentGrantFacts.default_deny`（`PgAgentGrants` 同一次读取）；`granted_agents` | 用例 `app::agents::call::default_deny_refuses_a_caller_whose_key_and_team_leave_agents_unrestricted`、`app::agents::service::an_organization_that_denies_agents_by_default_lists_only_explicitly_granted_ones`、`app::admin::tenancy_orgs::agent_access_default_deny_is_a_platform_setting_an_org_admin_cannot_change` |
+| §8.23 vector store：`vector_store_deny_by_default` | 不在本计划内：设计没有每层 vector store 授权清单（DESIGN-GAP，见 lane 报告），A.3.14 行保持 CODE GAP（**[协调方按推荐裁定 2026-12-11]** 已由下文 ruling 157 一节关闭：§8.18.7.4 实现，A.3.14 行先改为承接，2026-12-11 绑定键级用例改为已验收，台账 `a3-14-vector-store-deny-by-default`） | — |
+| §8.27.1 CLI 登录：`verification_uri_complete` 默认不返回 | `oauth.device_verification_uri_complete`（`crates/server/src/config.rs`），`OAuthConfig::with_device_verification_uri_complete`，`DeviceService::start` | 用例 `app::oauth::flows::device_start_omits_the_code_filled_link_unless_the_deployment_turns_it_on`、`http_mcp::oauth::cli_login::device_login_over_http_is_polled_pending_approved_then_redeemed_once`（应答无该字段） |
+| §8.26.4 正文保留策略：`store_client_ip`（只能收窄） | `RequestLoggingSettings.store_client_ip`、`tighten`、`loosens`（`crates/domain/src/request_log/retention.rs`），`address_kept`（`crates/app/src/request_log/hook.rs`） | 用例 `domain::request_log::the_client_address_is_stored_by_default_and_any_layer_may_only_turn_it_off`、`app::request_log::hook::a_policy_with_store_client_ip_off_keeps_no_address_and_the_default_keeps_it`、`http_identity::admin_settings::an_org_override_cannot_store_the_client_address_the_platform_turned_off` |
+| §8.17.4 表 C：删除不适用的 `custom_public_routes`、`worker_registry`、`team_metadata_validation_hook` | `crates/domain/src/license/feature.rs`（40 个 id） | 用例 `domain::license::feature_ids_match_design_table_c`、`app::license::enterprise_capability_rows_are_refused_or_skipped_unlicensed_and_served_licensed` |
+| §A.3.14 表：上述键的行改为承接或不适用 | 不在本分支：A.3.14 属 config-key-table 分支，单独提交 `b99ce35b561`（分支 `feature/config-gaps-security-a314`，从 `feature/config-key-table` 切出，含 2 条 waiver） | `xtask::config_keys` 全部用例 |
+
+**双向审查结论**：核对范围为 ruling 152 的 8 项与本 lane 的全部提交。正向：每项各有一行，`vector_store_deny_by_default` 与 A.3.14 两项写明不在本计划内及原因。反向：本 lane 改动的生产文件（identity/password、oauth、license/feature、request_log、agents、admission、end_users、uploads、pipeline、tenancy 与对应 ports、infra-postgres、api-http、server/config、schema.sql、示例配置）全部追溯到上表各行。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 152，lane config-gaps-features）
+
+复审 2026-12-07 / lane config-key-table 的 A.3.14 非安全 CODE GAP：`key_alias_pattern`、`mcp_required_fields`、`model_list_healthy_only`、`request_tag_mappings`、`max_response_size_mb`、`safeguards_classifier_model`、`context_management_summary_{model,max_tokens}`。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.11.3 key 名称格式：签发与改名 255 字符内整串匹配，422 | `domain::keys::KeyNamePattern`；`app::admin::keys::check_name_pattern`，`Keys::with_name_pattern`、`KeyViews::with_name_pattern`；装配 `crates/server/src/identity_wiring.rs` | 用例 `app::keys::key_name_outside_the_configured_pattern_is_refused_at_issue_and_rename`、`domain::keys::key_name_pattern_matches_the_whole_name_within_255_characters` |
+| §8.11.3 key 名称格式：改名不变不再检查；网关自定名称不检查 | `KeyViews::update`（与当前名比较）；playground、CLI 登录不走 `check_name_pattern` | 用例 `app::keys::key_name_outside_the_configured_pattern_is_refused_at_issue_and_rename`（旧 key 原名编辑通过） |
+| §8.11.3 key 名称格式：空或不能编译的正则拒绝配置文件 | `crates/server/src/config.rs::de_key_name_pattern`（`[keys] name_pattern`） | 用例 `server::config::check_config_refuses_a_key_name_pattern_that_does_not_compile`、`domain::keys::key_name_pattern_that_does_not_compile_is_an_error` |
+| §8.10.15 提交必填字段：封闭集合、缺失判定、422 `missing_required_fields` 且不写行 | `app::mcp::servers::{SubmissionField, missing_submission_fields}`、`ServerService::with_required_fields`、`ServerAdminError::MissingRequiredFields` 与 HTTP 映射；装配 `crates/server/src/mcp_wiring.rs` | 用例 `http_mcp::admin_servers::a_submission_missing_a_configured_required_field_is_refused_with_422_naming_it`、`http_mcp::admin_servers::submission_required_field_names_are_a_closed_snake_case_set` |
+| §8.10.15 提交必填字段：未知字段名拒绝配置文件；管理员创建不受影响 | `[mcp] submission_required_fields`（serde 封闭枚举） | 用例 `server::config::check_config_refuses_an_unknown_mcp_submission_required_field`；上一行用例的管理员创建断言 |
+| §8.4.2.4 只列健康模型：全部 deployment 冷却才隐去，`{id}` 404，失败开放 | `app::inference::models::Models::with_healthy_only`、`all_cooling_down`；`[router] model_list_healthy_only`；装配 `crates/server/src/startup.rs` | 用例 `app::models::healthy_only_listing_hides_a_model_whose_every_deployment_is_cooling_down` |
+| §6.1 baggage 映射：规则校验与解析（精确优先、唯一成员、可打印、头上限） | `domain::admission::tag_mapping::{RequestTagMappings, TagMappingRule}` | 用例 `domain::tag_mapping::*`（8 个） |
+| §6.1 baggage 映射：映射 tag 经 `allowed_tags` 判定，不可越过 allowlist | `crates/app/src/inference/pipeline.rs::map_baggage_tags`（并入 `controls.tags`，准入 `with_tags` 判定）；`PipelineServices.tag_mappings` | 用例 `domain::tag_mapping::a_mapped_tag_the_key_may_not_use_is_refused_by_the_tag_rules` |
+| §6.1 baggage 映射：`required`、`require_budgeted_tag`、`MAX_TAGS` 拒绝 400；只作用于客户端调用 | `map_baggage_tags`（快照组织 tag 的 `limit_policy`）；`execute_as` 中 `internal.is_none()` | 用例 `domain::tag_mapping::an_unusable_or_unmapped_value_is_skipped_unless_the_key_is_required`、`domain::tag_mapping::the_budget_flag_travels_with_the_mapped_tag`；管道端到端用例不在本计划内（rig 无映射配置入口，见 progress） |
+| §6.1 baggage 映射：非法规则拒绝配置文件 | `[inference] request_tag_mappings`（`de_tag_mappings`） | 用例 `server::config::check_config_refuses_an_invalid_request_tag_mapping`、`domain::tag_mapping::invalid_rules_are_refused` |
+| §8.4 上游响应读取上限：1 至 256 MiB，越界拒绝不夹取 | `[providers] max_response_size_mb`（`de_max_response_size_mb`）；`CompatDeps.max_response_bytes`、`DEFAULT_MAX_RESPONSE_BYTES`、`MAX_RESPONSE_BYTES_CEILING` | 用例 `server::config::check_config_bounds_the_upstream_response_cap_without_clamping` |
+| §8.4 上游响应读取上限：超限使尝试失败；流式不计入 | `CompatAdapter::exchange`（`bytes_limited(self.max_response_bytes)`） | 用例 `infra_providers::compat_response::a_non_streaming_answer_above_the_configured_response_cap_fails_the_attempt`、`infra_providers::p5_services_media::an_oversized_service_response_is_cut_and_fails` |
+| §8.18.11 共同规则、safeguards 分类器、context_management 填补 | 不在本计划内：契约与实现计划已写入设计，实现需 `/v1/messages` 管道钩子与编译，另开车道（§8.18.11 DESIGN-GAP 结论）；[协调方按推荐裁定 2026-12-07：rulings 152、158] 已由 lane messages-safeguards 实现，见下文该 lane 的补行 | 无 |
+| §A.3.14 八行的处置与状态 | 单独提交于分支 `feature/config-gaps-features-a314`（基于 `feature/config-key-table`），config-key-table 合入后拣选 | 用例 `xtask::config_keys::the_committed_key_list_and_design_table_agree_with_no_finding` |
+
+**双向审查结论**：核对范围为设计 §6.1 baggage 映射、§8.4 上游响应读取上限、§8.4.2.4 只列健康模型、§8.10.15 提交必填字段、§8.11.3 key 名称格式、§8.18.11 全节的本次回写，以及本 lane 全部提交。正向：每个回写条目的规则、拒绝路径与配置校验各有一行，§8.18.11 与管道端到端用例写明不在本计划内及原因。反向：本 lane 改动的生产文件（`crates/domain/src/keys.rs`、`crates/domain/src/admission/{mod,tag_mapping}.rs`、`crates/app/src/admin/{keys,key_views}.rs`、`crates/app/src/mcp/servers.rs`、`crates/api-http/src/admin/mcp_servers.rs`、`crates/app/src/inference/{models,pipeline,services}.rs`、`crates/infra-providers-core/src/adapter.rs`、`crates/infra-providers-aws/src/responses.rs`、`crates/server/src/{config,identity_wiring,mcp_wiring,startup}.rs`、`config/litellm.example.toml`）与测试文件全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 157，lane vector-store-allowlist）
+
+ruling 157 关闭上一节 `vector_store_deny_by_default` 的 DESIGN-GAP（设计先写入 §8.18.7.4），并要求 team 的 `end_user_sources` 在写入时校验。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.18.7.4 vector store 授权列表：数据（三层 `allowed_vector_stores`、组织开关） | DDL `api_keys`、`teams`、`users` 的 `allowed_vector_stores text[]`，`organizations.vector_store_deny_by_default`（`scripts/schema.sql`） | 下列用例经真实 PG 读写这些列 |
+| §8.18.7.4 规则：交集与默认拒绝（唯一实现） | `VectorStoreGrants::allows`、`admits_unlisted`（`crates/domain/src/managed/ownership.rs`），`vector_store_id`（`crates/domain/src/managed/mod.rs`） | 用例 `domain::managed::ownership::vector_store_grants_without_lists_allow_every_store_unless_the_org_denies_by_default`、`vector_store_grants_intersect_every_layer_that_lists_stores`、`vector_store_id_accepts_only_a_vector_store_gateway_id` |
+| §8.18.7.4 读取：每请求读取，读不到拒绝 | 端口 `VectorStoreGrantReader`（`crates/ports/src/resources.rs`），`PgVectorStoreGrants`（`crates/infra-postgres/src/resources.rs`），装配 `startup.rs`、`p9_wiring.rs` | 同下列 app 用例（真实 PG） |
+| §8.18.7.4 执行点：可见范围 SSOT（get、list、update、delete、resolve_refs 与全部数据面路径） | `ManagedResourceService::granted`、`vector_store_grants`、`resolve_refs_as`（`crates/app/src/resources/service.rs`）；`VectorStores::delete` 先经 `store_row` | 用例 `app::resources::vector_stores::deny_by_default_refuses_an_unlisted_store_and_the_list_shows_only_listed_ones`、`a_store_outside_the_key_team_or_user_list_is_not_found_on_every_path` |
+| §8.18.7.4 创建：不受列表限制，带 `file_ids` 需能到达未列出的 store | `VectorStores::create`（`crates/app/src/resources/vector_stores.rs`） | 用例 `app::resources::vector_stores::creating_with_files_under_restricted_grants_is_refused_before_any_provider_call` |
+| §8.18.7.4 写入：key、team PATCH，user 只由平台写，组织开关属平台写，id 与数量校验，读回 | `vector_store_list`（`crates/api-http/src/admin/mod.rs`）；keys、teams、users、organizations 的 HTTP 体与视图；`key_views::validate`、`TenancyAdmin::update_team`、`update_org`、`Users::check_patch`；infra `admin_keys`、`admin_tenancy`、`admin_users` | 用例 `app::admin::tenancy_orgs::vector_store_deny_by_default_is_a_platform_setting_an_org_admin_cannot_change`、`team_allowed_vector_stores_round_trips_and_refuses_too_many`；`app::admin::tenancy_users::user_allowed_vector_stores_is_a_platform_setting` |
+| §8.18.7.4 key 轮换复制该列（不放宽） | 轮换 `INSERT ... SELECT`（`crates/infra-postgres/src/keys.rs`） | 用例 `app::keys::a_rotated_key_keeps_its_predecessors_vector_store_list` |
+| §8.18.7.4 授权矩阵：无新 RBAC 动作 | 不在本计划内：沿用 `keys:write`、`teams:write`、`users:write`、`organizations:write`，矩阵不增行 | — |
+| §6.1 EndUser 识别来源：team `end_user_sources` 写入校验 | `end_user_sources_of`（`crates/api-http/src/admin/teams.rs`），`TeamPatch.end_user_sources: Vec<EndUserSource>`（`crates/ports/src/tenancy.rs`），`admin_tenancy::update_team` | 用例 `http_identity::admin_tenancy::team_patch_with_an_unknown_end_user_source_is_422_naming_the_field_and_writes_nothing` |
+| §A.3.14 `vector_store_deny_by_default` 行改为承接 | 不在本分支：A.3.14 属 config-key-table 分支，单独提交 `29ac6cbcbf7`（分支 `feature/vector-store-allowlist-a314`，从 `feature/config-key-table` 切出） | `xtask::config_keys` 全部用例 |
+| §A.3.14 `vector_store_deny_by_default` 行改为已验收（[协调方按推荐裁定 2026-12-11]，code-gaps lane） | `docs/parity/ledger.toml` 条目 `a3-14-vector-store-deny-by-default` 绑定键级用例 | 用例 `app::resources::vector_stores::deny_by_default_refuses_an_unlisted_store_and_the_list_shows_only_listed_ones`、`app::resources::vector_stores::a_store_outside_the_key_team_or_user_list_is_not_found_on_every_path`、`app::admin::tenancy_orgs::vector_store_deny_by_default_is_a_platform_setting_an_org_admin_cannot_change`、`domain::managed::ownership::vector_store_grants_without_lists_allow_every_store_unless_the_org_denies_by_default` |
+
+**双向审查结论**：核对范围为 ruling 157 的三项与本 lane 的全部提交。正向：设计 §8.18.7.4 新段的数据、规则、读取、执行点、创建、写入、轮换、矩阵各有一行，§6.1 的写入校验与 A.3.14 各一行。反向：本 lane 改动的生产文件（domain managed、limits，ports resources、keys、tenancy，infra resources、admin_keys、admin_tenancy、admin_users、keys，app resources service、vector_stores、admin key_views、tenancy、users，api-http admin keys、teams、users、organizations、openapi、mod，server startup、p9_wiring，schema.sql）全部追溯到上表各行。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：rulings 152、158，lane messages-safeguards）
+
+实现 §8.18.11（取代上一节"不在本计划内"那一行）。编译车道：代码与用例全部写完后等 GO 再编译。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.18.11 共同规则：子调用以调用方身份经管道准入（价格先行）、独立结算，主调用不预占、不吸收 | `SubCallRunner::messages`/`chat`（`crates/app/src/subcall/runner.rs`），`messages_polyfill::{summarize, ask_classifier}`；`UsageOrigin::SafeguardClassifier` 与 DDL CHECK（`scripts/schema.sql`） | 用例 `app::inference::messages_polyfill::a_classified_tool_use_carries_the_verdict_and_the_classifier_is_booked_as_a_child`、`a_compaction_summary_replaces_the_history_and_both_calls_are_billed` |
+| §8.18.11 共同规则：配置两节，越界拒绝配置文件 | `MessagesSafeguardsSection`、`ContextManagementSection`（`crates/server/src/config.rs`），`PipelineServices.messages_polyfill`，`config/litellm.example.toml` | 用例 `server::config::check_config_bounds_the_context_management_summary_cap_without_clamping` |
+| §8.18.11 safeguards：触发、字段移除（ruling 122）、白名单上下文、对话裁剪 | `domain::messages::safeguards::{requested, render_context, render_transcript}`；`messages_polyfill::safeguards_job` | 用例 `domain::messages_polyfill::the_classifier_context_keeps_only_allowlisted_fields`、`a_transcript_over_the_budget_keeps_the_newest_lines_with_a_marker`、app 用例断言上游未收到 `safeguards` 与 `api_key` |
+| §8.18.11 safeguards：结论解析与失败关闭（只有显式 false 才是 `not_flagged`） | `safeguards::{parse_verdicts, safeguard_results}` | 用例 `domain::messages_polyfill::only_an_explicit_false_verdict_is_not_flagged`、`an_unparsable_answer_leaves_every_tool_use_unavailable`、`a_failed_classifier_reports_its_reason_for_every_tool_use` |
+| §8.18.11 safeguards：缺价或被拒 → 不发起、不计费、每个 `tool_use` `unavailable/error`（ruling 158） | `messages_polyfill::outcome_of_failure` | 用例 `app::inference::messages_polyfill::an_unpriced_classifier_is_not_run_and_every_tool_use_is_unavailable` |
+| §8.18.11 safeguards：调用方不可用的分类器 → `unsupported` | 同上 | 用例 `app::inference::messages_polyfill::a_classifier_the_caller_may_not_use_makes_the_safeguard_unsupported`、`domain::messages_polyfill::a_classifier_the_caller_may_not_use_makes_the_safeguard_unsupported` |
+| §8.18.11 safeguards：`max_tokens` 截断与流式不完整 JSON → `truncated` | `pending_of_response`、`StreamedToolUses` | 用例 `domain::messages_polyfill::the_last_tool_use_of_a_max_tokens_response_is_truncated`、`a_streamed_tool_use_with_incomplete_json_is_truncated` |
+| §8.18.11 safeguards：位置（非流式改写；流式最后 `message_delta`，同一消息一次） | `CallEndpoint::{finish_response, finish_stream}`，`messages_polyfill::{finish_response, finish_stream, Decorated}`；`pipeline.rs::execute_as` | 用例 `app::inference::messages_polyfill::a_streamed_response_gets_the_verdicts_on_its_final_message_delta` |
+| §8.18.11 context_management：触发（可达部署非全原生）、字段移除、原生透传 | `CallEndpoint::gateway_fields`（`pipeline.rs::freeze`，`bound_rows` 之后、上界之前），`messages_polyfill::{prepare, every_row_native}` | 用例 `app::inference::messages_polyfill::a_group_served_natively_gets_context_management_as_the_client_sent_it` |
+| §8.18.11 context_management：编辑按序、未知类型 400、所有编辑先校验 | `domain::messages::context_management::edits_of`、`clear_tool_uses::check`、`compact::check` | 用例 `domain::messages_polyfill::an_unknown_edit_type_refuses_the_request`、`a_malformed_clear_edit_field_refuses_the_request`、`a_compact_trigger_below_the_minimum_refuses_the_request`、`app::inference::messages_polyfill::an_unknown_edit_refuses_the_request_before_any_call` |
+| §8.18.11 `clear_tool_uses_20250919`：选择规则、tokenizer 计数，无法计数即 400 | `clear_tool_uses::apply`，`messages_polyfill::run_counted` | 用例 `domain::messages_polyfill::clear_tool_uses_clears_the_oldest_results_and_keeps_the_newest`、`clear_tool_uses_under_its_trigger_changes_nothing`、`a_request_the_tokenizer_cannot_count_is_refused`、`app::inference::messages_polyfill::clear_tool_uses_clears_the_oldest_results_before_a_bridged_call` |
+| §8.18.11 `compact_20260112`：客户端 compaction 块切片、摘要并入 system、只留最新问题 | `compact::{plan, finish, extract_summary}` | 用例 `domain::messages_polyfill::a_client_compaction_block_moves_its_summary_into_the_system`、`a_conversation_over_the_trigger_is_summarised_into_the_system` |
+| §8.18.11 `compact_20260112`：摘要缺价 → 拒绝码沿用、主调用不准入不计费；无摘要 → 503 | `messages_polyfill::summarize`，`AppError::ContextManagementUnavailable`（app、api-http、stream 映射） | 用例 `app::inference::messages_polyfill::an_unpriced_summary_model_refuses_the_request_and_the_main_call_is_never_admitted`、`a_summary_without_its_tags_refuses_the_request_with_503`、`api_http::error` 行表 |
+| §8.18.11 响应：compaction 块、`applied_edits`、`usage.iterations`（非流式与流式） | `Applied::decorate_response`、`StreamDecorator` | 用例 `domain::messages_polyfill::a_complete_response_carries_the_compaction_block_and_applied_edits`、`a_stream_gets_the_compaction_block_first_and_its_later_blocks_move_up` |
+| §8.18.11 实现期回写：摘要子调用不带父关联（账本 orphan 拒绝） | `GatewayCx::parent(origin, linked)` | 摘要用例按 origin `compaction` 断言结算 |
+| §A.3.14 三行改为承接 | 设计 A.3.14 表（本分支直接改，三行状态"实现中（待编译验收）"） | `xtask::config_keys` 全部用例 |
+
+**双向审查结论**：核对范围为设计 §8.18.11 全节（含本次 rulings 152、158 回写）与本 lane 的全部提交。正向：共同规则、safeguards（触发、输入、结论、失败、位置）、context_management（触发、两种编辑、失败、计费顺序、响应）、配置与 A.3.14 各有一行。反向：本 lane 改动的生产文件（`crates/domain/src/messages/**`、`crates/domain/src/{lib.rs,billing/roles.rs}`、`scripts/schema.sql`、`crates/app/src/inference/{mod,messages,messages_polyfill,pipeline,services,stream}.rs`、`crates/app/src/subcall/runner.rs`、`crates/app/src/error.rs`、`crates/api-http/src/error.rs`、`crates/server/src/{config,startup}.rs`、`config/litellm.example.toml`）与测试文件全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表（协调方按推荐裁定 2026-12-07：ruling 154，lane dos-followups）
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §4.1 入站保护 ruling 154 C4-06：豁免只推迟体积上限，首读时截断，除非 handler 在认证后声明有界读取（`inbound::lift_size_limit`）；`restore_limit` 删除 | `api-http/src/inbound.rs`（`ReadBounds`、`TimedBody::settle`、`lift_size_limit`）；声明点 `files.rs`、`media.rs`、`jobs.rs`（videos 流）、`rag.rs`、`skills_local.rs`、`passthrough.rs`；`server/src/p4_wiring.rs` 注释 | 用例 `api_http::pass_through_miss_restores_inbound_limit`、`api_http::multipart_body_on_a_route_without_an_upload_parser_is_bounded_at_the_inbound_limit` |
+| §4.1 ruling 154 C4-06：`[uploads]` 上传时限只用于已声明的 multipart 上传 | `TimedBody::settle` 在首读时切换时限 | 用例 `api_http::multipart_body_on_a_route_without_an_upload_parser_keeps_the_request_time_limit` |
+| §8.18.6（design 第 4425 行）透传命中豁免改为认证后解除 | `passthrough::intercept` 在读取前 `lift_size_limit`，未命中直接交下一层 | 同第一行 |
+| l.4877 ruling 154 C4-08：`tag_regex` 在 snapshot 加载时编译一次（`TagPatterns`），越限拒绝不截断 | `domain/src/router/tag_filter.rs` `TagPatterns`；`policy.rs` `DeploymentTagRouting.tag_regex`、`validate` | 用例 `domain::router::tag_regex_compiled_once_with_size_limit`、既有 `domain::router::policy::tag_regex_past_its_count_length_or_size_limit_is_refused` |
+| §8.23.8 l.6209 ruling 154：worker 中的 deflate 炸弹记 live 欠账 | `tests/.../infra_documents/pdf_worker.rs`、`docs/parity/live_debts.toml`（G25）、live 登记表 | live 用例 `infra_documents::pdf_worker::a_deflate_bomb_pdf_is_stopped_by_the_worker_memory_limit` |
+| ruling 154：部署镜像内置 `litellm-pdf-worker`（compose/helm/terraform 的 `pdf_worker_path`） | 不在计划内：等用户的 production-compose-deploy 合并后另行跟进（ruling 154 原文）；merge-1207 时已由 lane pdf-worker-image 承接 | — |
+
+**双向审查结论**：核对范围为 ruling 154 的三项后续（C4-06、C4-08、deflate 炸弹欠账）与本 lane 的 3 个提交（5aabe6d90a0、39b0f1c06d3、f567cd73ae4）。正向：每项各有对应行，C4-06 拆成体积、时限、透传三行；dos-limits 表中 C4-06、C4-08 的"部分"至此完成。反向：改动文件全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表（协调方按推荐裁定 2026-12-07：ruling 174，lane dos-followups）
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §8.18.3 containers 行下 ruling 174：`POST /v1/containers/{id}/files` 的 multipart 表单在认证后读取，解除入站上限 | `api-http/src/resources.rs` `upload_container_file`、`attach_container_uploads`；`inbound::is_multipart`；`server/src/p4_wiring.rs` 挂载 | 用例 `app::resources::misc::a_multipart_container_file_is_streamed_whole_to_the_containers_deployment` |
+| ruling 174：只收一个 `file` 部分、无文本部分，按 `container_files` 限额与类型判定，越限 413 不截断，迟到的拒绝删除已建文件 | `app::resources::misc::ContainerFileUploads`、`uploads::Fanout::single`、`UploadRoute::ContainerFiles` 部分名 | 用例 `…::a_multipart_container_file_over_the_route_limit_is_refused_and_leaves_no_file`、`…::a_multipart_container_file_with_a_text_part_a_second_file_or_no_file_is_refused` |
+| ruling 174：OpenAI 实机 | live 欠账 `e2e::p4_openai_live::container_file_multipart_upload_roundtrip`（G16），登记表一节 | `docs/parity/live_debts.toml` |
+| §4.1 l.3198 ruling 174：`UploadRoute::VectorStoreFiles` 与 `vector_store_files` 配置键删除（无 multipart 路由） | `app/src/uploads.rs`、`server/src/config.rs`、`config/litellm.example.toml`、`tests/.../app/uploads.rs` | 既有 `app::uploads::` 用例（ALL 迭代）；`server::config` 未知键拒绝 |
+
+**双向审查结论**：核对范围为 ruling 174 的两项（container files 读取器、vector store files 变体）与本 lane 对应提交。正向：读取、限额与拒绝、live 欠账、变体删除各一行。反向：改动文件全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 157、ruling 144，lane key-enforced-params）
+
+ruling 157 把 key 级 `enforced_params` 记为后续项；复审 2026-12-07 合并后 `UNTESTED_ALLOWLIST` 留有三个死分支码（ruling 144 C10）。设计回写见 §8.17.4 `enforced_params` 承接段之后的 ruling 157 段与 §8.21.14 拒绝码登记之后的 ruling 144 段。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.17.4 key 级 `enforced_params`：数据 | DDL `api_keys.enforced_params text[] NOT NULL DEFAULT '{}'`（`scripts/schema.sql`）；`NewKey`、`KeyRow`、`KeyPatch`（`crates/ports/src/keys.rs`）、`KeyRecord`（`crates/ports/src/auth.rs`） | 下列用例经真实 PG 读写该列 |
+| §8.17.4 key 级 `enforced_params`：创建写入、校验 422、许可 403 | `KeyRequest.enforced_params`、`validate_request`、`gate_names(EnforcedParams, ..)`（`crates/app/src/admin/keys.rs`）；`CreateBody`（`crates/api-http/src/admin/keys.rs`）；`insert_key`（`crates/infra-postgres/src/keys.rs`） | 用例 `app::keys::key_enforced_params_are_validated_and_a_non_empty_list_needs_the_license_at_issue`、`app::keys::a_licensed_key_stores_its_enforced_params_and_its_principal_carries_them` |
+| §8.17.4 key 级 `enforced_params`：PATCH 与 bulk-update、清空免许可、读回 | `PatchBody`、`key_json`、`KeyView`（`crates/api-http/src/admin/{keys,openapi}.rs`）；`key_views::validate`、`KeyViews::update` 的许可循环；`PgKeyAdminRepo::{list,get_key,update_key}` | 用例 `app::keys::key_patch_enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not` |
+| §8.17.4 key 级 `enforced_params`：轮换与 claim 复制 | 轮换 `INSERT ... SELECT`（`crates/infra-postgres/src/keys.rs`） | 用例 `app::keys::a_rotated_key_keeps_its_predecessors_enforced_params` |
+| §8.17.4 key 级 `enforced_params`：认证读取 | `lookup`、`lookup_id`（`crates/infra-postgres/src/auth.rs`）；`KeyAdmission.enforced_params`、`assemble`（`crates/app/src/auth/mod.rs`） | 用例 `app::keys::a_licensed_key_stores_its_enforced_params_and_its_principal_carries_them` |
+| §8.17.4 key 级 `enforced_params`：推理取 team 与 key 并集，缺参 400 且不到上游 | `enforced_params_of`、`require_params`（`crates/app/src/inference/pipeline.rs`） | 用例 `app::inference::request_control_effects::a_request_missing_a_parameter_its_key_or_team_enforces_is_400_and_reaches_no_upstream` |
+| §8.17.4 key 级：授权矩阵 | 不在本计划内：无新 RBAC 动作，沿用 `keys:write`，矩阵不增行；许可拒绝由上列用例钉住 | — |
+| §6.1 `end_user_required` 的 key 级对应项 | 不在本计划内：旧实现只有 `general_settings.enforce_user_param`（`P/auth/auth_checks.py:875`），没有 key 级形态 | — |
+| §A.3.14 `general_settings.enforced_params` 行补 key 级 | 设计 A.3.14 该行状态列一句回写 | 用例同上 |
+| §8.21.14 未测试码白名单清空：`license_limit` | `admin::scope::failure` 并入存储故障分支；删除 `AdminFailure::LicenseLimit` 及其映射（`crates/app/src/admin/{scope,failure}.rs`、`crates/api-http/src/admin/error.rs`） | 用例 `app::admin::scope::repository_failures_map_without_leaking_their_cause` |
+| §8.21.14 未测试码白名单清空：`provider_kind` | `IdentityDirectory::jwt_provider_for` 返回 JWT 配置（`crates/app/src/identity/directory.rs`）；删除 `oauth/exchange.rs`、`identity/bearer.rs` 的非 JWT 分支 | 用例 `app::identity::providers`（follower 读到该 provider 的 JWT 配置）及现有 JWT 认证、ID-JAG 用例 |
+| §8.21.14 未测试码白名单清空：`source_kind_not_supported` | `PromptService::create_sourced` 一律 `InvalidSource`；删除 `PromptError::SourceKindNotSupported` 与 400 映射 | 用例 `domain::prompt`（`SourceInvalid::NotExternal`）及现有外部来源用例 |
+| §8.21.14 登记表与白名单 | `crates/api-http/src/refusal_codes.rs` 删去三个常量；`xtask/src/refusal_codes.rs` `UNTESTED_ALLOWLIST` 为空 | 用例 `xtask::strict_scan::the_real_repository_has_zero_violations`、`every_untested_allowlist_entry_names_a_code_and_a_reason` |
+
+**双向审查结论**：核对范围为 ruling 157 的 key 级后续项、`end_user_required` 的 key 级核对、ruling 144 C10 白名单中的三个码，以及本 lane 的全部提交。正向：§8.17.4 新段的数据、创建、PATCH、轮换、认证、推理、矩阵各有一行，`end_user_required` 与 A.3.14 各一行，§8.21.14 新段的三个码与登记表各一行。反向：本 lane 改动的生产文件（`scripts/schema.sql`，ports keys、auth，infra auth、keys、admin_keys，app admin keys、key_views、scope、failure、auth、inference pipeline、sandbox session、identity directory、bearer、oauth exchange、prompts service，api-http admin keys、openapi、error、prompts、refusal_codes，xtask refusal_codes）与测试全部追溯到上表。不匹配清单：无。
+
+### 补行（协调方按推荐裁定 2026-12-07：ruling 175，同 lane key-enforced-params）
+
+ruling 175 要求本 lane 修复报告中的两个发现：auto router 能力计数（§8.17.9 硬执行点）与 b7.rs 非流 `output_item` 死分支。设计回写见 §8.17.9 表后的 ruling 175 段、§8.24.1 `AutoRouter` 门控与 availability 两处子条目、§8.21.14 ruling 144 段中 `license_limit` 的订正。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.17.9 计数：`auto_router:<capability>` 四行预置 | `scripts/schema.sql` `license_usage` 种子行 | 用例 `infra_postgres::schema`（种子行断言）、下列用例 |
+| §8.17.9 表"新建 auto router 占用某种能力"：硬执行点、同事务增减 | `RouterProfileAdmin::claims`（`LimitPoint::AutoRouterCreate`，`crates/app/src/router/smart/admin.rs`）；`CapabilityClaims`、`RouterProfileStoreError::LicenseLimit`（`crates/ports/src/router_profiles.rs`）；`apply_claims`（`crates/infra-postgres/src/admin_router_profiles.rs`，先释放后占用） | 用例 `http_identity::admin_routing_subscriptions::unlicensed_capabilities_allow_one_router_each_and_the_counters_follow_every_write`（创建、编辑增减、删除释放） |
+| §8.17.9 未授权上限 1 硬拒绝、有授权不限仍计数、失效后收窄通过 | 同上；拒绝码 403 `license_limit_exceeded`（`AdminFailure::LicenseLimit`，`crates/api-http/src/admin/error.rs`），`admin::scope::failure` 同一映射 | 同上用例；`app::admin::scope::repository_failures_map_without_leaking_their_cause` |
+| §8.17.4 表 C `auto_router`：只禁止超出上限的新建（取代 §8.24.1 `Gate::check_write(AutoRouter)` 写入门控） | 删除 `RouterProfileAdmin::gate_capabilities` | 同上用例（未授权第一个能力 profile 201） |
+| §8.24.1 availability 读当前计数 | `RouterProfileAdminRepo::capability_usage`；`RouterProfileInsight::availability` | 同上用例（`remaining`、`available`、授权后 `limit` 为 null）、`availability_lists_the_gated_capabilities_and_needs_a_writer` |
+| §8.17.9 每日对账覆盖能力计数 | `count_capabilities`、`reconcile_usage`（`crates/infra-postgres/src/license.rs`） | 用例 `infra_postgres::license::reconcile_recounts_the_auto_router_capability_counters_from_the_live_profiles`、`reconcile_fixes_drift`（不再改写能力行） |
+| §8.21.14 拒绝码：`license_limit` 订正为 `license_limit_exceeded` 唯一硬限制码 | 登记表沿用 `LICENSE_LIMIT_EXCEEDED`，不新增常量 | `xtask::strict_scan::the_real_repository_has_zero_violations` |
+| D22 b7.rs 非流 `output_item` 回退 | 不在本计划内：main 上 `8cb1d807b04` 已删除（`responses::Item::Other` 携带 `OtherItem.kind`，无 type 的 item 解析为 message），流式分支 `refuse_stream(.., "output_item")` 可达且有用例 | 用例 `app::bridge::recorded_b6_b9::a_stream_output_item_without_a_type_is_refused_or_reported_as_output_item` |
+
+**双向审查结论（ruling 175）**：核对范围为 ruling 175 两项与本 lane 的 `a46d91006cd`、`e691dc314a3`。正向：§8.17.9 的计数、硬执行点、上限与授权、对账，§8.17.4 表 C 的门控方式，§8.24.1 availability，§8.21.14 拒绝码各一行；b7.rs 项写明已由 main 完成及证据。反向：两次提交只改上表所列文件（schema、ports router_profiles、infra admin_router_profiles 与 license、app router admin 与 insight、admin failure 与 scope、api-http admin error）与对应测试。不匹配清单：§8.24.1 门控一项由 ruling 175a 订正（保留 2026-12-02 用户裁定的门控），见下一小节。
+
+### 补行（协调方按推荐裁定 2026-12-07：ruling 175a，同 lane key-enforced-params）
+
+ruling 175a：协调方裁定不得放宽用户裁定。§8.24.1 的 `Gate::check_write(AutoRouter)` 写入门控（用户裁定 2026-12-02）恢复；§8.17.9 的能力计数保留为只记账，未授权额度 0、有授权不限，没有有限上限，因此删除硬执行点与 `AdminFailure::LicenseLimit`。上一小节中"未授权上限 1 硬拒绝""`license_limit_exceeded` 唯一硬限制码""删除 `gate_capabilities`"三行由下表取代。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §8.24.1 `AutoRouter` 门控（用户裁定 2026-12-02）：未授权新增能力 403 `license_required`，默认与收窄通过 | `RouterProfileAdmin::gate_capabilities` 恢复，创建与更新在计数前调用 | 用例 `http_identity::admin_routing_subscriptions::gated_router_capabilities_need_auto_router_and_the_counters_follow_every_write` |
+| §8.17.9 表"新建 auto router 占用某种能力"：只计数，未授权额度 0，有授权不限 | `capability_claims`（`crates/app/src/router/smart/admin.rs`）；`CapabilityClaims { claimed, released }`（`LimitCounter`）；`move_capability_counters`（`crates/infra-postgres/src/license.rs`）；`UNLICENSED_AUTO_ROUTER_CAP = 0`、`core_cap`、`counter_cap`（`crates/domain/src/license/limits.rs`） | 同上用例（创建、交换能力、删除、失效后收窄的计数）；`domain::license::limit_points_follow_design_table` |
+| §8.17.9 无有限每能力上限：删除硬执行点 | 删除 `LimitPoint::AutoRouterCreate`、`LimitContext.auto_router_entitled`、`UsageAfter.auto_router`、`RouterProfileStoreError::LicenseLimit`、`AdminFailure::LicenseLimit`；`limit_outcome` 只判核心计数 | `domain::license::limit_points_follow_design_table`、`app::admin::scope::repository_failures_map_without_leaking_their_cause`、`xtask::strict_scan::the_real_repository_has_zero_violations` |
+| §8.24.1 availability：未授权 `limit` 0、有授权 null，读当前计数 | `RouterProfileInsight::availability`（不变）、`capability_usage` | `availability_lists_the_gated_capabilities_and_needs_a_writer`（未授权全部 0 且不可用）、上列用例 |
+| §8.17.9 对账覆盖能力计数 | 不变 | `infra_postgres::license::reconcile_recounts_the_auto_router_capability_counters_from_the_live_profiles` |
+
+**双向审查结论（ruling 175a）**：核对范围为 ruling 175a 与提交 `987d24bc32c`。正向：门控、只记账计数、删除硬执行点、availability、对账各一行。反向：提交只改上表文件与 LimitContext 的构造点（tenancy、login、onboarding、scim、infra auth 与对应测试），均因删除 `auto_router_entitled` 字段。不匹配清单：无；设计已无"待用户确认"项。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 186，lane config-keys-43）
+
+lane deps-batch-cap 按 A.3.14 提取方法第 6 条找到的 43 个经变量间接读取的旧配置键（`general_settings` 22、`litellm_settings` 21）逐键处置；两个 CODE GAP 按参考实现。分支 `feature/config-keys-43`（从 `feature/deps-batch-cap` 切出）。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §A.3.14 前言：键数 278（`共 278 项`）与第 6 条之后的 ruling 186 计数注 | 设计 A.3.14 前言与第 6 条段落 | 用例 `xtask::config_keys::the_committed_key_list_holds_as_many_keys_as_a_3_14_states` |
+| §A.3.14 清单：43 键进 `legacy_config_keys.txt` | `tests/test_suite/fixtures/legacy_config_keys.txt`（按键序插入） | 用例 `xtask::config_keys::the_committed_key_list_and_design_table_agree_with_no_finding` |
+| §A.3.14 表：43 行，承接 38、不适用 5，无 CODE GAP 余留 | 设计 A.3.14 表（按键序插入） | 同上；`xtask::config_keys::every_file_line_a_committed_row_cites_exists_in_the_workspace` |
+| §A.3.14 不适用 5 行的 waiver | 不在本计划内：approver 只能是用户（ruling 57），清单见 `.superpowers/resume-2026-12-03/waivers-pending-user-2026-12-07b.md` | 用户批准前 `xtask parity` 对这 5 行报 R4NoWaiver |
+| §A.3.14 承接行的键级验收用例 | 不在本计划内：parity 台账车道逐键绑定 | 行状态 `实现中（键级用例待绑定）` |
+| §8.11.4 ruling 186 `[admin.required_capacity]`：判定顺序（group 名精确键、最具体 `*` 模式、provider、default）与参考的模式排序 | `RequiredCapacity::required`、`most_specific_pattern`、`pattern_specificity`、`wildcard_matches`（`crates/domain/src/admission/priority.rs`） | 用例 `domain::admission::required_capacity_takes_the_model_entry_then_the_provider_then_the_default`、`domain::admission::the_most_specific_pattern_wins_and_a_pattern_matches_from_the_start_only` |
+| §8.11.4 ruling 186：新建要求全部字段，修改只查新增要求且不得清除已声明的要求字段，422 指名字段 | `RequiredCapacity::missing`、`ModelsAdmin::check_deployment`（`before` 参数）、`ModelsAdmin::with_required_capacity`（`crates/app/src/admin/models.rs`） | 用例 `domain::admission::a_new_deployment_declares_every_required_field_and_a_change_what_it_newly_requires_or_clears`、`app::admin::models_admin::a_deployment_without_the_capacity_the_rule_requires_is_refused_naming_the_field`、`app::admin::models_admin::without_the_rule_a_deployment_needs_no_capacity` |
+| §8.11.4 ruling 186：group 改名逐页检查其 deployment，缺少即以 `name` 拒绝 | `ModelsAdmin::check_renamed_capacity`（`update_group` 调用） | 用例 `app::admin::models_admin::renaming_a_group_into_a_stricter_entry_needs_its_deployments_to_declare_it` |
+| §8.11.4 ruling 186：未知字段与非 rpm/tpm 名拒绝配置文件；未知 provider id 启动失败（退出码 2） | `AdminSection.required_capacity`（`crates/server/src/config.rs`）；`crates/server/src/models_wiring.rs`（`required_capacity_invalid`）；示例 `config/litellm.example.toml` | 用例 `server::config::required_capacity_loads_its_entries_and_refuses_unknown_fields_or_names`；启动失败分支无用例（需起整个服务，见 lane 报告） |
+| §8.5 ruling 186 `cache_policy.system_messages_first`：system 与 developer 前移，两类各保持顺序，已按序不重编码 | `domain::cache::instruction_messages_first`、`CachePolicy.system_messages_first`（`crates/domain/src/cache.rs`） | 用例 `domain::cache_control_injection::instruction_messages_move_before_the_others_and_each_kind_keeps_its_order`、`domain::cache_control_injection::messages_whose_instructions_already_lead_are_left_as_they_are`、`domain::cache_control_injection::a_group_moves_no_message_unless_its_policy_says_so` |
+| §8.5 ruling 186：只有 chat 端点实现，messages 不改 | `CallEndpoint::instruction_messages_first`（默认不改，`crates/app/src/inference/mod.rs`），`ChatEndpoint` 实现（`crates/app/src/inference/chat.rs`） | 用例 `app::inference::cache_control::chat_request_moves_its_instruction_messages_first_and_says_whether_it_did`、`app::inference::cache_control::messages_request_is_never_reordered` |
+| §8.5 ruling 186：只对 provider 为 openai、azure 的尝试，先于 breakpoint 注入 | `SYSTEM_FIRST_PROVIDERS` 与 `CallPipeline::prepare`（`crates/app/src/inference/attempt.rs`） | 用例 `app::inference::cache_control::an_openai_attempt_of_a_group_that_asks_for_it_sends_the_system_message_first`、`app::inference::cache_control::the_order_is_kept_without_the_policy_or_on_a_provider_outside_openai_and_azure` |
+| §8.5 ruling 186：管理 API 文档字段 | `CachePolicyBody.system_messages_first`（`crates/api-http/src/admin/routing.rs`） | 生成物待重生成：`console/openapi/admin.json`、`console/src/api/schema.d.ts`、`crates/client`；用例 `api_http::openapi_doc::the_committed_console_copy_is_what_the_code_produces` |
+
+**双向审查结论**：核对范围为设计 §A.3.14（前言计数、第 6 条段落、43 个新行）、§8.5 新条目与 §8.11.4 新段落，以及本 lane 的全部提交。正向：A.3.14 的计数、清单、表、waiver、键级用例各有一行，后两项写明不在本计划内及原因；§8.11.4 的判定、新建与修改、改名、配置与启动校验各有一行；§8.5 的纯逻辑、端点、管道与 API 文档各有一行。反向：本 lane 改动的生产文件（`crates/domain/src/admission/priority.rs`、`crates/domain/src/cache.rs`、`crates/app/src/admin/models.rs`、`crates/app/src/inference/{attempt,chat,mod}.rs`、`crates/api-http/src/admin/routing.rs`、`crates/server/src/{config,models_wiring}.rs`、`config/litellm.example.toml`）与测试文件都能追溯到上表某一行，无超范围改动。无未处理项。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 193、194，lane config-keys-43）
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §A.3.14 RBAC 四行（`disable_*_for_internal_users`、`allow_*_for_team_admins`）：ruling 193 取选项 (a)，角色权限表承接 | 设计 A.3.14 四行说明列；待批清单删去该设计问题 | `xtask::config_keys::the_committed_key_list_and_design_table_agree_with_no_finding` |
+| §8.11.9 settings namespace 枚举与"影响请求"列表去掉 `pricing`（ruling 194） | `Namespace`（`crates/app/src/admin/settings.rs`）删 `Pricing`；`PricingSettings` 删除（`crates/domain/src/admin/settings.rs`）；DDL `settings.namespace` CHECK 去掉 `pricing`（`scripts/schema.sql`）；API 文档描述（`crates/api-http/src/admin/settings.rs`） | 用例 `http_identity::admin_settings::the_removed_unpriced_model_switch_is_refused_and_stores_nothing`、`infra_postgres::schema_admin::settings_key_is_namespace_org_team_with_nulls_not_distinct`；无价仍拒绝：`app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget` |
+| §8.25 `cost-tracking` 页去掉"无价格模型拒绝"开关 | `console/src/pages/specs/models.ts`、`console/pages.json`、`console/src/i18n/locales/en.json` | console vitest `pages_models`（cost-tracking 页） |
+| 附录 A.2 g35 两行 `/config/block_requests_for_models_without_pricing` 改为不适用 | `tests/test_suite/fixtures/admin/parity/g35-pricing.toml`；台账删 evidence `g35-01`；waiver 待用户批准 | `p10_closure::admin_parity_every_group_row_has_exactly_one_entry_and_route_rows_exist_in_openapi`、`http_identity::admin_pricing::legacy_pricing_and_catalog_route_parity` |
+| 附录 A.2 g42 `GET /settings` 的用例改名 | `http_identity::admin_settings::a_setting_round_trips_with_version_and_etag`（observability namespace）；台账 `g42-01` | 同名用例 |
+| §A.3.14 `block_requests_for_models_without_pricing` 行：始终拒绝，设置已删除 | 设计 A.3.14 该行 | `xtask::config_keys::every_file_line_a_committed_row_cites_exists_in_the_workspace` |
+
+**双向审查结论**：核对范围为 ruling 193、194 触及的设计条目（§8.11.9 表与存储段、§8.25 cost-tracking 行、附录 A.2 g35 两行与 g42 一行、附录 A.3 console 行、A.3.14 五行）与本次提交。正向：每个条目各有一行。反向：删除涉及的生产文件（domain/app/api-http settings、schema.sql、console 三个文件）、测试与台账、fixture 都能追溯到上表。p10 计划中的历史条目（Task 33、cost-tracking 功能列表）不回改，以本节为准。无未处理项。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 163 至 166、187，lane gate-hardening）
+
+计划审计 2026-12-07 P11P12-G1 至 G5 的修正，设计回写见 §11 "实现期回写（gate-hardening 通道）"。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §11 发布门禁：ReplayGate 阶段的参数取自本次运行（ruling 163，Task 8、26、29 Step 3） | `release::replay_gate_args`、`replay_gate_stage`（进程内 `replay_gate::run`）；StrictRun 复制 `replay_results.json` 到运行目录，Preconditions 删除陈旧文件；`--rehearsal-run`（`xtask/src/main.rs`） | 用例 `xtask::release::replay_gate_args_come_from_the_run_the_newest_rehearsal_and_the_rehearsal_run` |
+| §11 发布门禁：ReplayGate 输入缺失两档都失败并写明缺失项（ruling 163） | `replay_gate_stage` 的 `missing input` 分支 | 用例 `xtask::release::replay_gate_stage_fails_closed_naming_every_missing_input_in_every_profile` |
+| §11 零 Python 门禁、§13 门禁 2：无 `--images` 时 ImageScan 两档都失败，`python_free_path` 为假（ruling 164，Task 8） | `release::image_scan_stage` | 用例 `xtask::release::image_scan_without_an_image_fails_in_every_profile_and_fails_python_free_path` |
+| §5.2 依赖规则：`cargo deny check advisories bans licenses` 入 Static 阶段，Preconditions 核对 `cargo-deny`（ruling 165，P11 Task 4） | `release::CARGO_STATIC`、`preconditions` | 用例 `xtask::release::the_static_stage_checks_advisories_bans_and_licenses_with_cargo_deny` |
+| §5.2 依赖规则：`deny.toml` ignore 与带理由的 `[bans] skip` 须有未过期的复审日期 `Review by <yyyy-mm-dd>`（ruling 165，P11 Task 4 Step 1） | `tests/test_suite/suite/deploy/audit.rs` | 用例 `deploy::audit::every_deny_ignore_entry_has_reason_and_review_date`、`deploy::audit::every_deny_bans_skip_entry_with_a_reason_has_a_review_date`、`deploy::audit::a_review_date_is_read_only_after_its_marker` |
+| §11 发布报告"每项实际执行结果"：`waivers`、`n_min`、`replay_samples`（ruling 166，Task 9） | `release::StageOutputs`、`ReplayFigures`、`waiver_lines`、`assemble_report` | 用例 `xtask::release::the_report_lists_the_committed_waivers_and_the_replay_gate_figures` |
+| §11 canary 与切换命令（实现期回写 D10、D12 的（1））：命令带 `--out`、`--images`、`--rehearsal-run`，工具版本固定（P11P12-G4，Task 11） | `docs/release/ci-jobs.md`、`cutover-runbook.md`、`replay-schedule.md` | 文档核对（无用例） |
+| §11 回放发现在 rc 只报告、在 cutover 阻断，输入缺失两档失败（ruling 187） | `release::replay_gate_result`（`replay_gate_stage` 调用） | 用例 `xtask::release::replay_findings_report_in_rc_and_block_in_cutover_and_a_gate_error_fails_both`、`xtask::release::replay_gate_stage_fails_closed_naming_every_missing_input_in_every_profile` |
+
+**双向审查结论**：核对范围为 ruling 163 至 166 与审计 P11P12-G4 的设计回写（§11 gate-hardening 段、§5.2 引用）以及本 lane 的 xtask、测试与发布文档提交。正向：每条裁定（含 ruling 187 的 rc/cutover 回放发现处置）的执行点、失败路径与报告字段各有一行。反向：改动的 `xtask/src/release.rs`、`xtask/src/replay_gate/mod.rs`、`xtask/src/main.rs`、`tests/test_suite/suite/xtask/{release,gates}.rs`、`tests/test_suite/suite/deploy/{audit,mod}.rs` 与 `docs/release/*.md` 全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 214，审计 C1、C5，lane config-bounds）
+
+[协调方按推荐裁定 2026-12-08：ruling 214] 每个数值引导键有上下界，每界写明依据；越界拒绝（`check-config` 退出码 2），不截断。设计回写见 §8.12 ruling 214 表与 `[secrets.*]` 行。
+
+| 设计条目 | 任务 / 实现 | 证据 |
+|---|---|---|
+| §8.12 ruling 214：时长键上下界（server、inbound、postgres pools、watchdog、auth、billing、keys、config_sync、readiness、inference、guardrails、cache、compression、code_exec、telemetry、mcp、uploads、http 可选键），错误 `<键路径>: must be between <min> and <max>`，人读时长 | `BootstrapConfig::{check_bounds, duration_bounds}`、`within_duration`（`crates/server/src/config.rs`） | 用例 `server::config_rules::duration_keys_outside_their_range_are_refused_naming_the_key_and_range` |
+| §8.12 ruling 214：计数与字节键上下界（http2、inbound、六个连接池、auth、billing、inference、guardrails、cache、compression、passthrough、spend_events、semantic、object） | `BootstrapConfig::count_bounds`、`within`；`MAX_POOL_CONNECTIONS` | 用例 `server::config_rules::count_and_size_keys_outside_their_range_are_refused_naming_the_key_and_range` |
+| §8.12 ruling 214：可选段与转换段（`[cache.semantic]`、`[spend_events.object]`、`heartbeat`、`catalog`）的上下界 | `HeartbeatConfig`、`CatalogConfig` 的 `TryFrom`；`[server.http1] max_buf_size` 8192 至 1048576（`de_http1_buf`） | 用例 `server::config_rules::keys_of_optional_and_converted_sections_outside_their_range_are_refused` |
+| §8.12 ruling 214：`[admin]` 与 `[request_log]` 计数和时长改用同一 `within` 报错格式 | `AdminSection::check`、`RequestLogSection::check` | 同上两个用例 |
+| §8.12 ruling 214：边界值本身被接受（闭区间） | `within`、`within_duration` | 用例 `server::config_rules::numeric_keys_at_the_edges_of_their_range_are_accepted` |
+| §8.12、§9 ruling 214：`statement_timeout` 为整毫秒，0 表示不限，上限 INT_MAX 毫秒，因此 1 ms 至 2147483647 ms | `statement_timeout_ms`、`MAX_STATEMENT_TIMEOUT`（`crates/infra-postgres/src/pools.rs`） | 用例 `infra_postgres::pools::statement_timeouts_under_a_millisecond_or_above_the_postgres_int_are_refused` |
+| §8.12 `[secrets.*]` 行：`cache_ttl`（300 s；1 s 至 1 h，审计 C5）补入键表 | 设计 `[secrets.*]` 行；`duration_bounds` 的 `secrets.cache_ttl` 条 | 用例 `server::config_rules::duration_keys_outside_their_range_are_refused_naming_the_key_and_range`（`secrets.cache_ttl` 两例） |
+| §A.3.14 引用 `crates/server/src/config.rs:<行>` 的行号 | 本 lane 插入代码后行号后移 | 不在计划内：`xtask::config_keys` 门禁在 GO 编译时报出陈旧行号，由合并时统一刷新 |
+
+**双向审查结论**：核对范围为 ruling 214 中审计 C1、C5 两项与 §8.12 的回写（ruling 214 表、`[secrets.*]` 与 `[server.http1]` 两行）。正向：时长、计数、可选段、既有段改格式、边界接受、`statement_timeout`、`secrets.cache_ttl` 各一行。反向：提交 f5d85625c7f 只改 `crates/server/src/config.rs`、`crates/infra-postgres/src/pools.rs`、设计 §8.12 与上列两个 suite 文件，全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 218，lane gate-hardening-3）
+
+计划审计 2026-12-08（`audit-p0p1p2.md` F1、F2、F3、F7、F9、F10、F11、F12、C6、A1；`audit-p11p12.md` G2 至 G6、G13）的修正，设计回写见 §11 "实现期回写（gate-hardening-3 通道）" 与 §6.5 cause-scan 段末句。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §11 零 Python 门禁：rc 档与 cutover 一样拒绝 PATH 上的 Python（ruling 218，审计 F10） | `release::preconditions` 对每个档位调用 `path_has_python`，删除 `interpreter_violation` | 用例 `xtask::release::an_interpreter_on_the_path_is_found`、`xtask::release::a_versioned_interpreter_on_the_path_is_found` |
+| §11 实现期回写 D10（2）演练记录：artifact 为严格运行目录并带 `run.txt` 的 sha256，运行须显示用例通过（ruling 218，G5） | `release::DrillEntry.sha256`、`DRILL_RUN_FILES`、`is_run_directory`、`check_drill_records`；`docs/release/drills/README.md` | 用例 `xtask::release::a_drill_run_on_a_stale_source_tip_does_not_cover_its_case` 与畸形记录用例（artifact 为文件、摘要不符、用例未通过） |
+| §11 清理证明 `expected = ["production"]`，空列表拒绝（ruling 218，G6） | `release::check_cleanup_attestation`；`docs/release/cleanup-attestation.toml` | 用例 `xtask::release::cutover_state::a_cleanup_attestation_with_an_empty_expected_list_is_refused`、`xtask::release::cutover_state::the_committed_cleanup_attestation_expects_production` |
+| §11 覆盖率例外逐行核对，受门禁前缀缺失即失败（ruling 218，G2、G3） | `coverage_gate::line_counts`、`verified_exceptions`；`release::coverage_report_command` 去掉 `--summary-only` | 用例 `xtask::coverage_gate::verified_exception_lines_count_as_covered_and_an_absent_file_is_a_finding`、`an_exception_matches_its_file_by_exact_path_not_by_suffix`、`an_excepted_line_that_is_covered_or_not_instrumented_is_a_finding`、`exception_lines_are_judged_with_the_llvm_cov_line_rules`、`a_file_without_per_line_data_is_an_error_even_without_exceptions`（ruling 238 起任何无分段数据的文件即为错误）、`a_gated_prefix_missing_from_the_report_fails` |
+| §11 覆盖率：`crates/` 整体 ≥ 85%，`infra-postgres` billing ≥ 90%（审计 F9） | `coverage_gate::OVERALL_MIN_PERCENT`、阈值表 | 用例 `xtask::coverage_gate::overall_coverage_of_the_crates_below_85_fails`、`xtask::coverage_gate::infra_postgres_billing_needs_90` |
+| §11 覆盖率 **[用户裁定 265]**：业务层每个 crate 总计 ≥ 85%（`src/` 整体无逐文件门槛的 crate），工具层 `crates/util/src/` 每文件 ≥ 80%（lane gap-cov-tier-1，2026-12-13） | `coverage_gate::BUSINESS_CRATE_MIN_PERCENT`、`Thresholds::business_crate`、阈值表加 `crates/util/src/` 80%；同一个 `check` | 用例 `xtask::coverage_gate::a_business_crate_below_85_in_total_fails_and_at_85_passes`、`business_crates_are_judged_one_by_one`、`only_crates_wholly_under_a_per_file_tier_are_left_out_of_the_business_tier`、`a_util_file_needs_80`、`verified_exception_lines_count_toward_a_business_crate_total`、`a_business_file_is_judged_through_its_crate_total_not_on_its_own`（原 `paths_outside_the_gated_crates_are_not_judged`，其前提被本裁定取代） |
+| §11 实现期回写 D10（2）产物有效性：对等台账 evidence 产物核对记录的源码 tip（ruling 218，G4） | `parity::cli::recorded_source_tip`、`artifact_validity`；`repo::inside_repo` | 用例 `xtask::parity::git_rules::an_evidence_artifact_counts_only_on_a_valid_recorded_source_tip` |
+| §11 发布报告：脏工作树的 rc 报告 `head_at_report = null`，不作 cutover 基线（ruling 218，G13） | `release::tree_dirty`、`StageOutputs.tree_clean`、`Report.head_at_report`；`parity::ratchet::RcReport`、`parity::cli::ratchet_findings` | 用例 `xtask::release::an_rc_report_from_a_dirty_tree_has_a_null_head_at_report`、`xtask::parity::git_rules::an_rc_report_with_a_null_head_cannot_seed_the_cutover_ratchet` |
+| §6.5 拒绝码注册表：`fn code()` 字面量登记，"已测试"按断言可达（审计 F1） | `xtask/src/refusal_codes.rs`（`code_fn_codes`、`CODE_FN_NOT_WIRE`、`asserted_test_bodies`）；`strict_scan::functions`；`crates/api-http/src/refusal_codes.rs` 新增 52 个常量 | 用例 `xtask::strict_scan::fn_code_strings_are_registered_and_tested_only_where_an_asserting_test_reaches`、`infra_mcp::oauth::exchange_errors_answer_their_registered_codes`、`platform_errors` 两行 agent backend |
+| 用户规范"拒绝测试断言 code"：拒绝测试目录中每个裸 `is_err` 断言是违规（审计 F2） | `strict_scan::REFUSAL_TEST_DIRS` | 用例 `xtask::strict_scan::a_bare_is_err_assertion_in_a_refusal_test_directory_is_a_violation_on_its_own` |
+| §5 配置不走环境变量：每个 crate 文件只读钉住的环境变量（审计 F11） | `strict_scan::CRATE_ENV_READ_CALLS`、`env_read_calls` | 用例 `xtask::strict_scan::a_listed_crate_file_reading_another_variable_within_its_count_is_rejected`、`xtask::strict_scan::every_crate_env_read_call_belongs_to_a_listed_file_and_every_listed_file_has_its_calls` |
+| §11 test-hygiene（C6）skip 欠账：辅助函数中的 skip 调用同样核对（审计 F12） | `strict_scan::skip_debt_violations`、`forwarded_param`、`skip_needles` | 用例 `xtask::strict_scan::a_skip_call_in_a_helper_is_checked_where_the_helper_and_its_callers_name_the_id` |
+| §6.5 cause-scan：`.await.ok()` 与 awaited `match` 的 `Err(_) =>` 分支（审计 F7） | `cause_scan::dropped_cause`、`awaited_match` | 用例 `xtask::cause_scan::a_discarded_error_of_an_awaited_call_is_refused_with_or_without_a_question_mark`、`a_discarded_error_of_a_conversion_that_is_not_awaited_is_accepted`、`a_catch_all_err_arm_of_a_match_on_an_awaited_call_is_refused`、`a_catch_all_err_arm_that_logs_or_matches_a_value_that_is_not_awaited_is_accepted` |
+| §6.6 状态列与 domain 枚举一致：schema-lint 逐列核对（审计 F3） | `schema_lint` 交叉核对 99 列，`UNMAPPED_ENUM_COLUMNS` 47 列带理由 | 用例 `xtask::schema_lint::an_enum_column_neither_cross_checked_nor_listed_is_reported`、`an_unmapped_entry_for_a_cross_checked_or_unchecked_column_is_stale`、`state_machine_and_ledger_columns_are_cross_checked_against_the_domain` |
+| ruling 144 C2 封闭枚举列加 CHECK：`identity_providers.created_by_role`、`request_rollups.client_kind`（审计 C6） | `scripts/schema.sql`；测试种子改用 `ClientKind` 名 | 用例 `http_identity::admin_request_logs`、`http_identity::admin_spend_legacy_routes`（种子） |
+| §8.11 幂等键不符统一为 `idempotency_mismatch`（审计 A1） | `crates/api-http/src/integrations.rs`；注册表删除重复常量 | 用例 `api_http::integrations`（幂等不符断言） |
+
+**双向审查结论**：核对范围为 ruling 218 的六个分句、审计 2026-12-08 F1、F2、F3、F7、F9、F10、F11、F12、C6、A1 与 G2 至 G6、G13，以及本 lane 的全部提交。正向：每个分句与每个审计项各有一行（G2、G3 合为逐行例外一行，ruling 218 的"覆盖率例外"分句即二者）。反向：改动的 `xtask/src/{release,coverage_gate,refusal_codes,strict_scan,cause_scan,schema_lint,repo}.rs`、`xtask/src/parity/{cli,ratchet}.rs`、`crates/api-http/src/{refusal_codes,integrations}.rs`、`scripts/schema.sql`、`docs/release/{cleanup-attestation.toml,drills/README.md}` 与对应测试全部追溯到上表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 248，审计 G4-07 方案 A，lane gap-test-config）
+
+测试夹具与 `xtask` 不再从环境变量读取设置（全局规则 15、裁定 40）。设计回写见 §11 "入口"下的"测试配置"条与 §11 "实现期回写（ruling 248，release-gate 的运行设置）"；P12 拥有 release-gate 与 strict-scan。本计划正文中写作环境变量的历史步骤不回改，以本节为准。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §11 发布门禁严格模式：StrictRun 不再对子进程设 `LITELLM_TEST_MODE=release`，改写运行设置 `<target>/release/test-env.run.toml`（0600，结束即删） | `xtask::release::{RunSettings, strict_run_profile_dir, child_command}`、`strict_run_stage` | 用例 `xtask::release::{children_get_no_setting_through_the_environment, run_settings_are_the_machine_settings_in_release_mode_and_leave_with_the_run, run_settings_without_a_machine_file_are_release_mode_alone, a_machine_settings_file_that_does_not_parse_fails_before_the_run, the_suite_finds_the_run_settings_where_the_strict_run_writes_them}` |
+| §5 配置不走环境变量（全局规则 15）：`tests`、`xtask` 的环境读取按文件与调用逐条放行，不含任何设置 | `xtask::strict_scan::ENV_ALLOWLIST` 改为 `(文件, 调用, 理由)` 22 条，删除设置读取文件与两条过期条目（`cli/chat.rs`、`cli/updown.rs`） | 用例 `xtask::strict_scan::{an_allowlisted_file_may_make_only_its_listed_reads, every_allowlist_entry_names_a_call_and_a_reason, the_repository_reads_no_setting_from_the_environment}` |
+| §11 测试配置：唯一来源 `tests/test_suite/test-env.toml`（git 忽略），模板 `test-env.example.toml`；文件不存在 = 原"未设置"语义；解析失败、未知键、非法 `[live]` 名失败关闭且不回显值 | `xtask::db::{TestSettings, TEST_SETTINGS_PATH}` 唯一解析器；`litellm_test_suite::env::{settings, settings_path, run_settings_path}` 唯一入口；`.gitignore`；删除 `tests/test_suite/environment.toml`（其 `[drills]` 并入） | 用例 `harness::settings::{an_absent_settings_file_is_local_mode_with_nothing_set, every_key_of_the_settings_file_is_read, the_committed_template_parses_to_the_defaults, the_machine_settings_file_is_not_committed, an_unknown_key_fails_closed_naming_the_line, a_refused_value_is_never_shown, a_live_name_that_is_not_an_upper_case_setting_name_fails_closed, an_unreadable_settings_file_is_an_error_not_unset, the_settings_path_is_the_machine_file_outside_a_strict_run}` |
+| §11 文档与命令：标准命令 `cargo test --profile release-fast --test test_suite`（无变量前缀），`record` 由设置文件 `mode = "record"` 选择 | `tests/test_suite/ENVIRONMENT.md`、`docs/release/{ci-jobs,dr-drills,rehearsal-procedure,replay-schedule}.md`、`tests/test_suite/fixtures/{replay/README.md,xtask/CAPTURE.md}`、`docs/parity/live_debts.toml` 理由文字、`docs/superpowers/{live-acceptance-register,verification-checklist-merge-all}.md` | 文档核对；`harness::settings::the_committed_template_parses_to_the_defaults` |
+
+**双向审查结论**：核对范围为 ruling 248、审计 G4-07 与本 lane 的全部提交（P12 范围：StrictRun 的严格模式与 strict-scan 环境规则）。正向：测试配置的来源、缺省语义、失败关闭、live 门控、本地服务、xtask 三处、发布门禁运行设置与守卫各有一行。反向：本 lane 改动的文件（`xtask/src/{db,lib,main,license_keys,ttfb_probe,release,strict_scan}.rs`、`tests/test_suite/src/{env,live,lib,console,sdk,keycloak}.rs`、`tests/test_suite/bin/bench_hot_account.rs`、suite 中的门控与 xtask 用例、新用例文件 `suite/harness/settings.rs`、模板与文档）都追溯到上表。不匹配清单：无。不在本 lane 内：其他 lane 与集成线在合入前仍用环境变量方式运行；node、vitest、Playwright 子进程经清空后的环境接收 harness 每次生成的 base URL、key 与种子（被测环境，不是设置，见设计 §11 边界），未改。
+
+## 计划用例名 → 实际测试 id 对照表（实现期回写 2026-12-11，审计 g4 G4-05，gap-docs lane）
+
+已勾选步骤点名、但仓库中没有同名 `fn` 的用例逐条列出（机械比对：反引号标识末段含至少 3 个下划线，与全仓库 `fn` 名比对，删除线内的名字不计；再逐条读测试体人工核对）。测试名以 `tests/test_suite` 为准，计划正文里的名字表示验收意图，正文不逐条改。判定：改名（同一行为换了名字）；合并（被更宽的用例一并断言）；作废（有裁定或计划、设计注明不做）；非测试名（错误码、配置键、指标名等）；无对应用例（没有断言该行为的用例，是测试缺口，已单独列出交协调方，没有勉强配对）。"部分"表示用例只断言了计划意图的一部分，缺的部分写在说明列。console 与 VS Code 用例写作 `文件::用例名`。
+
+本节共 29 项：改名 13、合并 11、作废 2、非测试名 3、无对应用例 0。
+
+| 计划行 | 计划用例名 | 判定 | 实际测试 id 或依据 | 证据与说明 |
+|---|---|---|---|---|
+| 248 | `list_parser_reads_every_harness_test_id` | 改名 | `xtask::parity::results_parsing::list_parser_reads_only_test_entries`；`xtask::parity::results_parsing::the_captured_list_output_names_every_harness_test` | xtask/parity.rs:647,675 |
+| 248 | `ignored_and_filtered_out_tests_are_not_passes` | 合并 | `xtask::parity::results_parsing::filtered_out_tests_are_absent_from_the_outcomes`；`xtask::parity::gate_rules::failed_or_ignored_outcomes_are_not_passes` | xtask/parity.rs:740,932 |
+| 273 | `accepted_row_with_unlisted_test_id_fails` | 合并 | `xtask::parity::gate_rules::accepted_row_whose_test_is_missing_from_the_list_fails` | xtask/parity.rs:909（evidence 的 test id 不在 list → R3TestNotPassed） |
+| 273 | `not_applicable_with_a_valid_waiver_passes` | 改名 | `xtask::parity::gate_rules::not_applicable_with_a_valid_waiver_or_marker_passes` | xtask/parity.rs |
+| 273 | `rc_reports_open_rows_without_failing` | 合并 | `xtask::parity::gate_rules::rc_reports_open_rows_without_failing_and_cutover_fails` | xtask/parity.rs |
+| 273 | `cutover_fails_on_open_rows` | 合并 | `xtask::parity::gate_rules::rc_reports_open_rows_without_failing_and_cutover_fails` | xtask/parity.rs |
+| 273 | `enterprise_row_without_a_license_gate_evidence_fails` | 改名 | `xtask::parity::gate_rules::enterprise_row_needs_a_license_gate_evidence` | xtask/parity.rs |
+| 273 | `selector_for_an_a2_row_is_refused_in_cutover` | 改名 | `xtask::parity::gate_rules::selector_for_an_a2_row_is_refused_in_cutover_and_allowed_in_rc` | xtask/parity.rs |
+| 293 | `shrunk_evidence_against_the_rc_head_fails` | 合并 | `xtask::parity::gate_rules::shrunk_evidence_against_the_baseline_fails_and_added_evidence_does_not`；`xtask::parity::git_rules::cutover_has_no_against_argument_and_uses_the_rc_report_head` | xtask/parity.rs:1507 |
+| 293 | `cutover_requires_an_rc_report` | 改名 | `xtask::parity::gate_rules::cutover_requires_an_rc_report_and_refuses_against` | xtask/parity.rs |
+| 293 | `waiver_introduced_by_its_proposer_is_rejected` | 改名 | `xtask::parity::git_rules::waiver_introduced_by_its_proposer_passes_only_when_the_proposer_is_the_single_approver` | xtask/parity.rs:1677（多审批人时仍拒绝；单人名单例外为 ruling 57，P12:90） |
+| 293 | `approver_outside_the_approvers_list_is_rejected` | 改名 | `xtask::parity::gate_rules::waiver_from_an_unlisted_approver_does_not_count` | xtask/parity.rs:1064 |
+| 293 | `removed_waiver_entry_fails` | 改名 | `xtask::parity::gate_rules::removed_waiver_entry_fails_the_ratchet` | xtask/parity.rs |
+| 293 | `added_evidence_never_fails_the_ratchet` | 合并 | `xtask::parity::gate_rules::shrunk_evidence_against_the_baseline_fails_and_added_evidence_does_not`；`xtask::parity::gate_rules::s11_row_that_loses_its_evidence_or_a_test_fails_the_ratchet_and_gaining_evidence_does_not` | xtask/parity.rs:1507 |
+| 312 | `skipped_tsv_literal_outside_live_is_rejected` | 改名 | `xtask::strict_scan::skipped_tsv_literal_outside_the_gate_module_is_rejected_but_prose_is_not` | xtask/strict_scan.rs:121 |
+| 312 | `a_live_test_without_a_live_call_is_rejected` | 改名 | `xtask::strict_scan::a_gated_test_without_a_gate_call_is_rejected` | xtask/strict_scan.rs:148 |
+| 338 | `cutover_precondition_fails_when_python_is_on_path` | 合并 | `xtask::release::an_interpreter_on_the_path_is_found`；`xtask::release::a_versioned_interpreter_on_the_path_is_found`；`xtask::release::cutover_state::every_condition_is_read_from_its_own_stage_and_a_missing_stage_is_not_ok` | P12:338 已改名、P12:1857（ruling 218）；xtask/release.rs:378,741 |
+| 338 | `cutover_precondition_fails_when_an_interpreter_is_on_the_path` | 合并 | `xtask::release::an_interpreter_on_the_path_is_found`；`xtask::release::a_versioned_interpreter_on_the_path_is_found`；`xtask::release::cutover_state::every_condition_is_read_from_its_own_stage_and_a_missing_stage_is_not_ok` | P12:1857（ruling 218，删除 interpreter_violation）；xtask/release.rs:378,741 |
+| 338 | `rc_profile_does_not_require_python_free_path` | 作废 | ruling 218（审计 F10）：rc 档与 cutover 一样拒绝 PATH 上的 Python，原“rc 不要求”作废 | P12:1857 |
+| 371 | `listed_exception_lines_are_subtracted_and_unlisted_ones_are_not` | 改名 | `xtask::coverage_gate::verified_exception_lines_count_as_covered_and_an_absent_file_is_a_finding` | xtask/coverage_gate.rs:150 |
+| 427 | `report_never_contains_a_database_url` | 改名 | `bench::seeder::seeding_writes_authenticating_secrets_and_a_report_without_the_url` | bench.rs:725 |
+| 496 | `owned_test_case_policy_accepts_a_case_database_and_refuses_the_maintenance_database` | 合并 | `bench::sql_checks::owned_test_case_policy_reads_a_case_database`；`bench::sql_checks::bench_policy_refuses_a_case_database_and_the_maintenance_database` | bench.rs:304,335 |
+| 627 | `a_single_mismatching_sample_fails_the_whole_run_and_is_named` | 合并 | `e2e::replay_all::a_sample_that_does_not_load_or_has_no_gateway_group_fails_by_name_and_batches_are_skipped`；`e2e::replay_all::every_sample_replays_against_its_expectation` | e2e/replay_all.rs:819,895（失败样本按名记录、整体断言失败；用不可加载样本而非字节不匹配样本） |
+| 627 | `results_json_has_one_entry_per_sample` | 合并 | `e2e::replay_all::a_sample_that_does_not_load_or_has_no_gateway_group_fails_by_name_and_batches_are_skipped` | e2e/replay_all.rs:895（每样本一条结果、batches 跳过）；JSON 写出在 every_sample_replays_against_its_expectation |
+| 786 | `rds_iam_and_watchdog_rules` | 改名 | `server::p3_wiring::rds_iam_and_watchdog_rules_exit_2_and_iam_without_tls_refuses_to_start` | P12:786 为过滤前缀；server/p3_wiring.rs:1725 |
+| 799 | `litellm_request_failures_total` | 非测试名 | Prometheus 指标名 litellm_request_failures_total | P12:799；design spec:2188 |
+| 799 | `litellm_request_duration_seconds` | 非测试名 | Prometheus 指标名 litellm_request_duration_seconds | P12:799；design spec:2188 |
+| 799 | `litellm_gateway_overhead_seconds` | 非测试名 | Prometheus 指标名 litellm_gateway_overhead_seconds | P12:799；design spec:2188 |
+| 816 | `cutover_profile_fails_without_a_cleanup_attestation` | 作废 | ruling 90：cleanup_attested 移出 Cutover，用例由 xtask::release::cutover_conditions_do_not_include_the_cleanup_attestation 与 xtask::release::post_cutover_check_blocks_without_a_complete_cleanup_attestation 取代 | P12:814 |
+
+### 无对应用例（测试缺口，交协调方）
+
+无。
+
+## 设计 ↔ 计划对照表补行（lane gap-parity-a314，2026-12-11：A.3.14 键级用例绑定，审计 2026-12-11 G4-12）
+
+**Spec:** docs/superpowers/specs/2026-10-31-rust-rewrite-design.md（附录 A.3.14 "实现期回写（2026-12-11，lane gap-parity-a314，键级用例绑定）"段与表）
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §A.3.14 承接行：键级用例绑定后改为 `已验收`（218 行） | `docs/parity/ledger.toml` 每键一条 `a3-14-<键名>`（`kind = "local"`，`fresh = "hours72"`）；设计 A.3.14 状态列 `已验收（台账 …）` | `xtask config-keys` 无 finding；`xtask parity`（不带 runs）无 R5、R9 与解析错误，A.3.14 无"键级用例待绑定"行 |
+| §A.3.14 `general_settings.disable_fallbacks_on_per_model_rate_limits`、`enforce_project_model_quota` 补用例 | `tests/test_suite/suite/app/inference/budget_fallbacks.rs`、`tests/test_suite/suite/domain/admission.rs` | 用例 `app::inference::budget_fallbacks::a_per_model_rate_limit_is_429_and_no_fallback_chain_answers_it`、`domain::admission::a_project_model_rate_limit_adds_the_project_model_scope_for_that_group_only` |
+| §A.3.14 `general_settings.context_management_summary_model`、`context_management_summary_max_tokens` 补用例 | rig 的 `MessagesPolyfillConfig` 改由 `Setup.messages_polyfill` 提供（`app/admission/e2e.rs`、`app/inference/rig.rs`）；`app/inference/messages_polyfill_edges.rs` | 用例 `app::inference::messages_polyfill_edges::without_a_summary_model_a_compaction_that_needs_one_is_refused_before_any_call`、`app::inference::messages_polyfill_edges::a_configured_summary_max_tokens_caps_the_summary_call_and_not_the_main_call` |
+| §A.3.14 `general_settings.database_extra_connection_params` 补用例 | `tests/test_suite/suite/infra_postgres/pools.rs` | 用例 `infra_postgres::pools::connection_parameters_of_the_url_reach_every_pool` |
+| §A.3.14 `general_settings.disable_model_info_refresh` 补用例 | `tests/test_suite/suite/server/config.rs` | 用例 `server::config::the_model_info_loop_runs_by_default_and_model_info_refresh_false_leaves_it_out` |
+| §A.3.14 `general_settings.maximum_spend_logs_cleanup_max_batches`、`maximum_spend_logs_cleanup_run_budget` 补用例 | `tests/test_suite/suite/app/request_log/jobs.rs`（无尽积压的维护仓库桩） | 用例 `app::request_log::jobs::one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_team_and_the_next_run_continues`、`app::request_log::jobs::one_erasure_run_stops_at_the_batch_bound_and_leaves_the_request_running` |
+| §A.3.14 `general_settings.alerting_args`、`alerting_threshold`；§8.22.6 `alert-detectors` 存储行作用到探测器 | 映射从 `crates/server/src/p8_wiring.rs` 私有函数移到 `DetectorSettings::from_rows`（`crates/app/src/alerting/detectors.rs`，唯一实现）；`tests/test_suite/suite/app/alerting/detectors_a.rs` | 用例 `app::alerting::detectors_a::platform_detector_rows_override_defaults_and_org_rows_or_non_numbers_do_not`、`app::alerting::detectors_a::stored_hanging_after_s_alerts_operations_past_it_and_not_those_short_of_it` |
+| §A.3.14 `general_settings.apply_user_budget_to_team_keys`（成员级限额恒生效） | `tests/test_suite/suite/app/admission/e2e.rs` | 用例 `app::admission::e2e::an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_peers` |
+| §A.3.14 `general_settings.mcp_prefer_client_id_metadata_document`（恒开） | `tests/test_suite/suite/http_mcp/oauth.rs` | 用例 `http_mcp::oauth::authorization_server_metadata_always_declares_client_id_metadata_documents` |
+| §A.3.14 `general_settings.require_key_mcp_access_defined`、`require_end_user_mcp_access_defined`（默认 `visibility = granted`） | `tests/test_suite/suite/http_mcp/admin_servers.rs` | 用例 `http_mcp::admin_servers::a_server_created_without_a_visibility_reads_back_as_granted` |
+| §A.3.14 `general_settings.request_tag_mappings`（管道级 baggage 映射） | rig 的 `RequestTagMappings` 改由 `Setup.tag_mappings` 提供；`tests/test_suite/suite/app/inference/request_control_effects.rs` | 用例 `app::inference::request_control_effects::a_baggage_mapped_tag_the_key_may_not_use_or_a_missing_required_key_is_400_and_reaches_no_upstream` |
+| §A.3.14 `general_settings.service_account_settings`（随 `enforced_params` 承接） | `tests/test_suite/suite/app/inference/request_control_effects.rs` | 用例 `app::inference::request_control_effects::a_service_account_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream` |
+| §A.3.14 `general_settings.user_api_key_cache_max_size`（`auth.cache_capacity` 生效） | `tests/test_suite/suite/app/auth.rs` | 用例 `app::auth::keys_over_the_cache_capacity_are_looked_up_again_and_keys_within_it_are_not` |
+| §A.3.14 6 行承接声明与代码不符，改为 `CODE GAP`（`spend_logs_metadata_fields`、`use_team_public_model_name`、`self_serve_budget_policy`、`s3_audit_callback_params`、`upperbound_key_generate_params`、`websearch_interception_params`） | 不在本计划内：ruling 143 规定 CODE GAP 由代码车道按说明列的文件范围实现或另行裁定，本表车道不实现 | 行状态 `未开始（CODE GAP）`，cutover 前由 parity 门禁 R2 报为未验收；`upperbound_key_generate_params` 的 `duration` 部分按用户裁定 262 由 lane gap-keyduration 实现（2026-12-12，P10 计划对照表"key 有效期上限"行），台账 `a3-14-upperbound-key-generate-params` 已绑定 |
+| §A.3.14 `general_settings.tracing` 归属去掉 Lens 代理（§16.1 第 2 项） | 设计 A.3.14 该行 | 台账 `a3-14-tracing` |
+
+**双向审查结论**：核对范围为设计附录 A.3.14 的本次回写段与 224 个原"实现中"行、审计 2026-12-11 G4-12，以及本 lane 的全部改动。正向：回写段的每一项（绑定改已验收、17 键补用例、6 行 CODE GAP、tracing 归属、`alert-detectors` 映射上移）各有一行，6 行 CODE GAP 写明不在本计划内及原因。反向：本 lane 改动的文件（设计 A.3.14、`docs/parity/ledger.toml`、本计划、`crates/app/src/alerting/detectors.rs`、`crates/server/src/p8_wiring.rs` 与上表所列 suite 文件）全部追溯到上表。不匹配清单：无。

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use litellm_domain::ids::{ApiKeyId, ShadowEvalJobId, TeamId, UserId};
 use litellm_ports::shadow_evals::{ActiveLeg, LegFunnel, ShadowEvalRunRepo, TargetKind};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
@@ -155,20 +156,34 @@ impl FunnelCounters {
 pub struct FunnelFlusher<R> {
     counters: Arc<FunnelCounters>,
     repo: R,
+    loops: Arc<dyn LoopMetrics>,
 }
 
 impl<R: ShadowEvalRunRepo> FunnelFlusher<R> {
-    pub fn new(counters: Arc<FunnelCounters>, repo: R) -> FunnelFlusher<R> {
-        FunnelFlusher { counters, repo }
+    pub fn new(
+        counters: Arc<FunnelCounters>,
+        repo: R,
+        loops: Arc<dyn LoopMetrics>,
+    ) -> FunnelFlusher<R> {
+        FunnelFlusher {
+            counters,
+            repo,
+            loops,
+        }
     }
 
-    /// One flush. A failed flush keeps its counts for the next one.
+    /// One flush. A failed flush keeps its counts for the next one. Every flush is reported to
+    /// `loops` as `shadow_eval_funnel_flush` (§8.9); one with nothing to add is a success.
     pub async fn flush_once(&self) {
         let batch = self.counters.take();
         if batch.is_empty() {
+            self.loops.pass(LoopName::ShadowEvalFunnelFlush, true);
             return;
         }
-        if let Err(error) = self.repo.add_funnel(&batch).await {
+        let added = self.repo.add_funnel(&batch).await;
+        self.loops
+            .pass(LoopName::ShadowEvalFunnelFlush, added.is_ok());
+        if let Err(error) = added {
             tracing::error!(event = "shadow_eval_funnel_flush_failed", %error);
             self.counters.restore(batch);
         }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE spend_events s\n             SET baseline_cost = d.baseline_cost, saved_spend = d.saved_spend\n             FROM unnest($1::int8[], $2::uuid[], $3::numeric[], $4::numeric[])\n                  AS d(event_us, event_id, baseline_cost, saved_spend)\n             WHERE s.event_at = timestamptz 'epoch' + d.event_us * interval '1 microsecond'\n               AND s.event_id = d.event_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "UuidArray",
+        "NumericArray",
+        "NumericArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "29bbcb6de50802d63deb526839557c08650e3226bb9ab2fce2bfabe80e3084fb"
+}

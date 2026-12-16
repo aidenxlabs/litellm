@@ -1,5 +1,14 @@
 # Inferenceapis (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): N1 = https://inferenceapis.com/docs. Chat completions
+# parameter table, max_tokens row: "Counts reasoning tokens too. Use a few hundred or more on reasoning models", and "If
+# max_tokens is too small the budget is spent on thinking and content comes back empty." The chat cap is enforced and counts
+# reasoning tokens [N1]. Responses (max_output_tokens) and messages (max_tokens) appear only in example requests, so their
+# caps are not documented as enforced (output_cap_unenforced). Streaming: "The last chunk before [DONE] has an empty choices
+# array and the usage object" and "You do not need to set stream_options." Billing: "A request that fails with a 4xx is not
+# charged." with the error table listing 400, 401, 402, 404, 413 and 429 ("We do not meter your requests" on 429).
+# proven_zero (user ruling 260, 2026-12-12): explicit no-billing class (明文类): N1 (https://inferenceapis.com/docs, read
+# 2026-12-11) states "A request that fails with a 4xx is not charged." for 400, 401, 402, 404, 413 and 429.
 schema_version = 1
 id = "inferenceapis"
 display_name = "Inferenceapis"
@@ -21,10 +30,10 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# The chat stream always ends with a usage chunk [N1]; the other streams are estimated until recorded.
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
 
 [protocols.responses]
 stream = true
@@ -62,20 +71,21 @@ mapping = "openai_chat"
 [errors]
 retry_after_headers = ["retry-after"]
 
-# No documented status proves the request did not run: nothing settles at zero on a status alone.
+# N1: a request that fails with a 4xx is not charged; the documented 4xx statuses settle at zero.
 [settlement]
-proven_zero = []
+proven_zero = [400, 401, 402, 404, 413, 429]
 
-# The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# Matrix: chat max_tokens enforced, reasoning counted [N1]; responses and messages caps undocumented.
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
-reasoning_in_cap = false
+reasoning_in_cap = true
 server_tools = "unbounded"
 file_input = "unbounded"
+output_cap_unenforced = ["responses", "messages"]
 
 [capabilities]
 tools = true

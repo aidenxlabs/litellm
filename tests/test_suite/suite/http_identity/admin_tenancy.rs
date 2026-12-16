@@ -2,6 +2,7 @@
 //! roles, `If-Match`, hidden foreign ids, cascade conflicts and the organization update route.
 
 use http::{Method, StatusCode};
+use litellm_api_http::admin::paging::encode_cursor;
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{OrgId, ProjectId, TeamId, UserId};
 use litellm_infra_postgres::ids::to_uuid;
@@ -242,6 +243,8 @@ async fn teams_crud_block_and_cascade_conflict_lists_the_blocker() {
 #[tokio::test]
 async fn projects_members_and_limit_policy_versions() {
     let rig = AdminRig::new("tenancy_http_projects").await;
+    // A new project needs the licensed `projects` feature (design §8.17 table).
+    rig.base.grant(&["projects"]).await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
     let team = rig.base.team.to_string();
     let (status, created) = send(
@@ -357,6 +360,7 @@ async fn member_and_viewer_are_read_only_and_cross_org_ids_look_missing() {
                     project: None,
                     role,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -549,6 +553,7 @@ async fn bulk_team_member_above_the_callers_ceiling_refuses_the_request_and_writ
                 project: None,
                 role: Role::TeamAdmin,
             },
+            None,
         )
         .await
         .unwrap();
@@ -568,6 +573,7 @@ async fn bulk_team_member_above_the_callers_ceiling_refuses_the_request_and_writ
                 project: None,
                 role: Role::OrgAdmin,
             },
+            None,
         )
         .await
         .unwrap();
@@ -617,6 +623,7 @@ async fn bulk_team_member_above_the_callers_ceiling_refuses_the_request_and_writ
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -634,6 +641,82 @@ async fn bulk_team_member_above_the_callers_ceiling_refuses_the_request_and_writ
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(team_memberships(&rig, spare, base.team).await, 0);
+}
+
+#[tokio::test]
+async fn projects_write_is_gated_by_projects_feature() {
+    // Design §8.17 table: `projects` is deny_new_config. Unlicensed, a new project is 403
+    // `license_required` naming the feature and nothing is stored, while an existing project is
+    // still changed and deleted; once licensed the same creation is 201.
+    let rig = AdminRig::new("tenancy_http_projects_gate").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let team = rig.base.team.to_string();
+    let existing = rig
+        .base
+        .tenancy
+        .create_project(
+            &rig.base.root,
+            litellm_ports::tenancy::NewProject {
+                team: rig.base.team,
+                name: "existing".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let (status, refused) = send(
+        &rig,
+        &boss,
+        Method::POST,
+        "/admin/v1/projects",
+        None,
+        json!({"team_id": team, "name": "p1"}),
+    )
+    .await;
+    assert_eq!(
+        (status, code(&refused)),
+        (StatusCode::FORBIDDEN, "license_required"),
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["details"]["feature_id"], "projects");
+    let (_, listed) = fetch(&rig, &boss, "/admin/v1/projects").await;
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![existing.to_string()],
+        "the refused creation stored nothing"
+    );
+    let uri = format!("/admin/v1/projects/{existing}");
+    let (_, read) = fetch(&rig, &boss, &uri).await;
+    let (status, updated) = send(
+        &rig,
+        &boss,
+        Method::PATCH,
+        &uri,
+        Some(read["version"].as_u64().unwrap()),
+        json!({"name": "renamed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, _) = send(&rig, &boss, Method::DELETE, &uri, None, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(project_deleted(&rig, existing).await);
+    rig.base.grant(&["projects"]).await;
+    let (status, created) = send(
+        &rig,
+        &boss,
+        Method::POST,
+        "/admin/v1/projects",
+        None,
+        json!({"team_id": team, "name": "p1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert!(created["id"].as_str().is_some());
 }
 
 async fn project_deleted(rig: &AdminRig, project: ProjectId) -> bool {
@@ -683,6 +766,7 @@ async fn project_delete_is_for_platform_and_org_admins_and_refused_while_active_
                     project: None,
                     role,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -813,4 +897,182 @@ async fn teams_list_filters_by_organization_inside_the_callers_visible_scope() {
     // An organization id that is not one is a request error, not an empty page.
     let (status, bad) = fetch(&rig, &root, "/admin/v1/teams?org_id=nope").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+}
+
+#[tokio::test]
+async fn team_patch_with_an_unknown_end_user_source_is_422_naming_the_field_and_writes_nothing() {
+    let rig = AdminRig::new("tenancy_http_end_user_sources").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let uri = format!("/admin/v1/teams/{}", rig.base.team);
+    let (status, before) = fetch(&rig, &boss, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let version = before["version"].as_u64().unwrap();
+    let (status, body) = send(
+        &rig,
+        &boss,
+        Method::PATCH,
+        &uri,
+        Some(version),
+        json!({"end_user_sources": ["header", "cookie"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+        "{body}"
+    );
+    assert_eq!(
+        body["error"]["details"]["fields"][0]["path"],
+        json!("end_user_sources")
+    );
+    let (_, after) = fetch(&rig, &boss, &uri).await;
+    assert_eq!(
+        after["version"].as_u64().unwrap(),
+        version,
+        "nothing was written"
+    );
+    assert_eq!(after["end_user_sources"], before["end_user_sources"]);
+    let (status, updated) = send(
+        &rig,
+        &boss,
+        Method::PATCH,
+        &uri,
+        Some(version),
+        json!({"end_user_sources": ["safety_identifier", "header"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (_, read) = fetch(&rig, &boss, &uri).await;
+    assert_eq!(
+        read["end_user_sources"],
+        json!(["safety_identifier", "header"])
+    );
+}
+
+fn ids_of(listed: &Value) -> Vec<String> {
+    listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn tampered_cursor_cannot_widen_listing() {
+    // A cursor edited by hand moves where a page starts and never what the caller may see: one
+    // pointing before every row, or at a row of another organization, lists only the caller's
+    // own organizations, teams and projects.
+    let rig = AdminRig::new("tenancy_http_tampered_cursor").await;
+    let base = &rig.base;
+    let foreign_org = base
+        .tenancy
+        .create_org(
+            &base.root,
+            NewOrg {
+                name: "foreign".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let foreign_team = base
+        .tenancy
+        .create_team(
+            &base.root,
+            NewTeam {
+                org: foreign_org,
+                name: "aaa-foreign".into(),
+                limit_policy: None,
+                allowed_models: None,
+            },
+        )
+        .await
+        .unwrap();
+    let foreign_project = base
+        .tenancy
+        .create_project(
+            &base.root,
+            litellm_ports::tenancy::NewProject {
+                team: foreign_team,
+                name: "foreign-project".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let own_project = base
+        .tenancy
+        .create_project(
+            &base.root,
+            litellm_ports::tenancy::NewProject {
+                team: base.team,
+                name: "own-project".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let nil = ulid::Ulid::nil();
+
+    let earliest_org = encode_cursor(&(), &OrgId::new(nil).to_string());
+    let on_foreign_org = encode_cursor(&(), &foreign_org.to_string());
+    for cursor in [&earliest_org, &on_foreign_org] {
+        let (status, listed) = fetch(
+            &rig,
+            &boss,
+            &format!("/admin/v1/organizations?cursor={cursor}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let ids = ids_of(&listed);
+        assert!(ids.iter().all(|id| *id == base.org.to_string()), "{ids:?}");
+    }
+    let (_, from_start) = fetch(
+        &rig,
+        &boss,
+        &format!("/admin/v1/organizations?cursor={earliest_org}"),
+    )
+    .await;
+    assert_eq!(ids_of(&from_start), [base.org.to_string()]);
+
+    let (_, honest) = fetch(&rig, &boss, "/admin/v1/teams").await;
+    let earliest_team = encode_cursor(&String::new(), &TeamId::new(nil).to_string());
+    let on_foreign_team = encode_cursor(&"aaa-foreign".to_owned(), &foreign_team.to_string());
+    for cursor in [&earliest_team, &on_foreign_team] {
+        let (status, listed) =
+            fetch(&rig, &boss, &format!("/admin/v1/teams?cursor={cursor}")).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        for team in listed["items"].as_array().unwrap() {
+            assert_eq!(team["org_id"], json!(base.org.to_string()), "{listed}");
+        }
+        assert!(!ids_of(&listed).contains(&foreign_team.to_string()));
+    }
+    let (_, from_start) = fetch(
+        &rig,
+        &boss,
+        &format!("/admin/v1/teams?cursor={earliest_team}"),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&from_start),
+        ids_of(&honest),
+        "the earliest position lists exactly the visible teams"
+    );
+
+    let earliest_project = encode_cursor(&(), &ProjectId::new(nil).to_string());
+    let on_foreign_project = encode_cursor(&(), &foreign_project.to_string());
+    for cursor in [&earliest_project, &on_foreign_project] {
+        let (status, listed) =
+            fetch(&rig, &boss, &format!("/admin/v1/projects?cursor={cursor}")).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        for project in listed["items"].as_array().unwrap() {
+            assert_eq!(project["org_id"], json!(base.org.to_string()), "{listed}");
+        }
+    }
+    let (_, from_start) = fetch(
+        &rig,
+        &boss,
+        &format!("/admin/v1/projects?cursor={earliest_project}"),
+    )
+    .await;
+    assert_eq!(ids_of(&from_start), [own_project.to_string()]);
 }

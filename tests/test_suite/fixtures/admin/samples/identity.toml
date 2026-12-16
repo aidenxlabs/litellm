@@ -133,6 +133,13 @@ status = 200
 audit_rows = 1
 
 [[step]]
+method = "GET"
+path = "/admin/v1/jwt-key-mappings/${idn_jwt_mapping}"
+caller = "platform"
+status = 200
+audit_rows = 0
+
+[[step]]
 method = "DELETE"
 path = "/admin/v1/jwt-key-mappings/${idn_jwt_mapping}"
 caller = "platform"

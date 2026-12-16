@@ -510,6 +510,7 @@ fn params_apply_rename_clamp_fixed() {
             clamped: vec!["temperature".to_owned()],
             fixed: vec!["store".to_owned()],
             dropped: Vec::new(),
+            omitted: Vec::new(),
         }
     );
     assert_eq!(req.temperature, Some(1.99));
@@ -638,7 +639,9 @@ fn deployment_may_only_narrow() {
     assert_eq!(pinned.base_url(&own).map(Url::as_str), Ok(own.as_str()));
 }
 
-const MODEL: &str = "deepseek/deepseek-chat";
+/// A text model the catalog does not mark `supports_reasoning` (the legacy DeepSeek names are
+/// marked since 2026-12-12: their reasoning mode is unconfirmed, fail closed).
+const MODEL: &str = "bedrock/us-gov-west-1/amazon.nova-micro-v1:0";
 /// A model the catalog marks `supports_reasoning`.
 const REASONER: &str = "deepseek/deepseek-reasoner";
 
@@ -780,6 +783,7 @@ fn bound_by(bound: &SpecCostBound, f: Frozen) -> Result<UpperBound, Unboundable>
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &provider,
         flags: None,
     };
@@ -1612,15 +1616,24 @@ fn a_declared_extra_parameter_of_the_wrong_type_or_outside_its_range_is_refused(
     let spec = with_extra(
         "[params.chat.extra.diffusing]\ntype = \"boolean\"\n\n[params.chat.extra.k]\ntype = \"integer\"\nmin = 1\nmax = 10",
     );
-    let refused = |body: &str| {
+    let refused = |body: &str, name: &str| {
         let outcome = apply_extra(&spec, body, UnsupportedPolicy::Drop);
-        assert!(outcome.is_err(), "{body}");
+        assert_eq!(
+            outcome,
+            Err(UnsupportedParam {
+                name: name.to_owned()
+            }),
+            "{body}"
+        );
     };
-    refused(r#"{"model":"m","messages":[],"diffusing":"yes"}"#);
-    refused(r#"{"model":"m","messages":[],"k":0}"#);
-    refused(r#"{"model":"m","messages":[],"k":11}"#);
-    refused(r#"{"model":"m","messages":[],"k":5.5}"#);
-    refused(r#"{"model":"m","messages":[],"k":"5"}"#);
+    refused(
+        r#"{"model":"m","messages":[],"diffusing":"yes"}"#,
+        "diffusing",
+    );
+    refused(r#"{"model":"m","messages":[],"k":0}"#, "k");
+    refused(r#"{"model":"m","messages":[],"k":11}"#, "k");
+    refused(r#"{"model":"m","messages":[],"k":5.5}"#, "k");
+    refused(r#"{"model":"m","messages":[],"k":"5"}"#, "k");
     for k in [1, 5, 10] {
         let body = format!(r#"{{"model":"m","messages":[],"k":{k}}}"#);
         assert!(

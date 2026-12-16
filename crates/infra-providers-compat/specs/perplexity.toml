@@ -1,5 +1,8 @@
-# Perplexity Agent API (plan P5 follow-up to Task 32). Evidence: litellm/llms/perplexity/responses/transformation.py (reference gateway, read 2026-11-27, not recorded) for POST https://api.perplexity.ai/v1/responses, Authorization: Bearer, the supported fields and the 200 answer whose status is failed. The ledger note says Sonar chat support ended 2026-09-27, so chat, embeddings and search are not declared. Decisions (plan P9 Task 15b, design §8.23.3) are on the SystemOne wire at POST {server root}/v1/decisions (evidence: reference litellm/llms/perplexity/decisions/transformation.py, no vendor documentation was read; a base ending in /v1 is read as the server root); images are not taken and the cost bound is the catalog context window in and the questions out.
+# Perplexity Agent API (plan P5 follow-up to Task 32). Evidence: litellm/llms/perplexity/responses/transformation.py (reference gateway, read 2026-11-27, not recorded) for POST https://api.perplexity.ai/v1/responses, Authorization: Bearer, the supported fields and the 200 answer whose status is failed. The ledger note says Sonar chat support ended 2026-09-27, so chat is not declared (see the A.1 waiver). Decisions (plan P9 Task 15b, design §8.23.3) are on the SystemOne wire at POST {server root}/v1/decisions (evidence: reference litellm/llms/perplexity/decisions/transformation.py, no vendor documentation was read; a base ending in /v1 is read as the server root); images are not taken and the cost bound is the catalog context window in and the questions out.
+# Search [协调方按推荐裁定 2026-12-07：ruling 142] follows litellm/llms/perplexity/search/transformation.py (read 2026-12-07, not recorded): POST {server root}/search (a base ending in /v1 is read as the server root) with the gateway search request as it is (query, max_results up to 20, search_domain_filter up to 20 domains, max_tokens, max_tokens_per_page, country, search_recency_filter), answered with results and id. One query is one billed unit at the catalog perplexity/search rate (0.005); several queries in one call, a count above 20 and any other field are refused before sending.
+# Embeddings [协调方按推荐裁定 2026-12-07：ruling 142] follow litellm/llms/perplexity/embedding/transformation.py (read 2026-12-07, not recorded): POST {base}/embeddings with model, input and dimensions; each data[].embedding the vendor answers as base64 signed int8 is decoded by the perplexity hook to floats (value / 127), an undecodable one fails as malformed; usage.prompt_tokens is the billed input, the pplx-embed models are priced per token in the catalog.
 # The supported fields are the reference's list: max_output_tokens, stream, temperature, top_p, tools, reasoning, instructions and models. The gateway always calls responses with store = false. An answer with status failed arrives as HTTP 200 and fails closed as a server failure. The usage fields were not read beyond the OpenAI shape, the vendor adds a cost object that is kept as an extra and never read. The reference's preset/ model prefix (sent as a preset field instead of a model) is not rewritten, the model name goes out as it is, and a preset field from the client is refused. Nothing settles at zero and the cap is not treated as enforced.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://docs.perplexity.ai/api-reference/agent-post.md. Conclusion: no public evidence (2026-12-11). max_output_tokens is "Optional total output-token budget across the run, including for Anthropic models. When neither the request nor its effort level or saved profile supplies a budget, each generation can produce up to 128,000 output tokens, capped by the model's supported limit." A budget across a multi-step run is not stated to be a hard ceiling. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "perplexity"
 display_name = "Perplexity"
@@ -13,7 +16,9 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 responses = "/responses"
+embeddings = "/embeddings"
 decisions = "/v1/decisions"
+search = "/search"
 
 [auth]
 kind = "header"
@@ -23,12 +28,18 @@ format = "Bearer {key}"
 [protocols.responses]
 stream = true
 
+[protocols.embeddings]
+
 [params.responses]
 output_cap = "max_output_tokens"
 supported = ["max_output_tokens", "stream", "temperature", "top_p", "tools", "reasoning", "instructions", "store"]
 
 [params.responses.extra.models]
 type = "array"
+
+# embedding/transformation.py: dimensions; the vendor answers base64 signed int8 by default and the hook decodes it to floats, so a client encoding_format is refused.
+[params.embeddings]
+supported = ["dimensions"]
 
 [usage]
 source = "upstream"
@@ -52,6 +63,10 @@ file_input = "unbounded"
 
 [capabilities]
 tools = true
+
+[services.search]
+units = "queries"
+native = "perplexity_search"
 
 [services.decisions]
 units = "tokens"

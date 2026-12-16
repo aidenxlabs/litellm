@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 
 use litellm_infra_http::{
-    Egress, HttpClients, HttpError, PoolKey, TlsProfile, TrustRoots, UrlPolicy,
+    Egress, HttpClients, HttpError, PoolKey, TargetScope, TlsProfile, TrustRoots, UrlPolicy,
 };
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -20,31 +20,31 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const DEFAULT_LIFETIME: SignedDuration = SignedDuration::from_secs(300);
 const MAX_LIFETIME: SignedDuration = SignedDuration::from_hours(24);
 
-/// Where token requests may go. Plain `http` is accepted only when `policy` names private
-/// networks, which is the operator's statement that the path to them is trusted.
+/// Where token requests may go, decided by who owns the credential (`EgressRules::decide`,
+/// ruling 147): a platform credential's endpoint under the platform policy, an organization's as a
+/// tenant target (public addresses, direct). Plain `http` is accepted only for a platform scope
+/// whose policy names private networks, which is the operator's statement that the path to them
+/// is trusted.
 #[derive(Clone)]
 pub struct TokenEgress {
     http: HttpClients,
-    policy: UrlPolicy,
-    egress: Egress,
+    scope: TargetScope,
     tls: TlsProfile,
 }
 
 impl std::fmt::Debug for TokenEgress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenEgress")
-            .field("policy", &self.policy)
-            .field("egress", &self.egress)
+            .field("scope", &self.scope)
             .finish_non_exhaustive()
     }
 }
 
 impl TokenEgress {
-    pub fn new(http: HttpClients, policy: UrlPolicy, egress: Egress) -> TokenEgress {
+    pub fn new(http: HttpClients, scope: TargetScope) -> TokenEgress {
         TokenEgress {
             http,
-            policy,
-            egress,
+            scope,
             tls: TlsProfile::Default,
         }
     }
@@ -56,13 +56,24 @@ impl TokenEgress {
     }
 
     pub(crate) fn check_endpoint(&self, endpoint: &Url) -> Result<(), CloudAuthError> {
-        let secure = endpoint.scheme() == "https"
-            || (endpoint.scheme() == "http" && !self.policy.allow_private.is_empty());
+        let operator_private = matches!(
+            &self.scope,
+            TargetScope::Platform(policy) if !policy.allow_private.is_empty()
+        );
+        let secure =
+            endpoint.scheme() == "https" || (endpoint.scheme() == "http" && operator_private);
         if !secure {
             return Err(token_error("the token endpoint must use https"));
         }
-        self.policy
+        self.route(endpoint)?
+            .0
             .check_url(endpoint)
+            .map_err(|_| token_error("the token endpoint is refused by the url policy"))
+    }
+
+    fn route(&self, endpoint: &Url) -> Result<(UrlPolicy, Egress), CloudAuthError> {
+        self.http
+            .egress_for(&self.scope, endpoint)
             .map_err(|_| token_error("the token endpoint is refused by the url policy"))
     }
 
@@ -82,16 +93,17 @@ impl TokenEgress {
             tls: self.tls.clone(),
             credential: Some(purpose.to_owned()),
         };
+        let (policy, egress) = self.route(&url)?;
         let client = self
             .http
             .client_with(
                 key,
-                self.policy.clone(),
+                policy,
                 litellm_infra_http::ClientTimeouts {
                     connect: std::time::Duration::from_secs(10),
                     total: Some(std::time::Duration::from_secs(30)),
                 },
-                self.egress,
+                egress,
             )
             .map_err(transport_error)?;
         let issued_at = Timestamp::now();

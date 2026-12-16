@@ -600,6 +600,14 @@ rows = [
   ["team_admin", "own_team", "ingest_external_logs", "-", "deny"],
   ["member", "own_object", "ingest_external_logs", "-", "deny"],
   ["viewer", "own_team", "ingest_external_logs", "-", "deny"],
+  # body limits above the route default (design 8.18.2 l.3922, ruling 147 C4-03): platform_admin only
+  ["platform_admin", "platform", "raise_body_limit", "-", "allow"],
+  ["platform_viewer", "platform", "raise_body_limit", "-", "deny"],
+  ["billing_admin", "platform", "raise_body_limit", "-", "deny"],
+  ["org_admin", "own_org", "raise_body_limit", "-", "deny"],
+  ["team_admin", "own_team", "raise_body_limit", "-", "deny"],
+  ["member", "own_object", "raise_body_limit", "-", "deny"],
+  ["viewer", "own_team", "raise_body_limit", "-", "deny"],
   # egress-ips (I76, ruling 139): readable with System read OR with McpServers write in some
   # organization (to allowlist upstreams). The McpServers write cells of that second rule:
   ["org_admin", "own_org", "McpServers", "write", "allow"],
@@ -837,6 +845,12 @@ rows = [
   ["member", "own_object", "JwtKeyMappings", "read", "deny"],
   ["viewer", "own_team", "JwtKeyMappings", "read", "deny"],
   ["billing_admin", "platform_provider", "JwtKeyMappings", "read", "deny"],
+  # the single read GET /admin/v1/jwt-key-mappings/{id} (ruling 141): Read(JwtKeyMappings) at the
+  # mapped key's target, the same target its PATCH and DELETE check
+  ["platform_admin", "platform_provider", "JwtKeyMappings", "read", "allow"],
+  ["org_admin", "other_org_provider", "JwtKeyMappings", "read", "deny"],
+  ["org_admin", "platform_provider", "JwtKeyMappings", "read", "deny"],
+  ["team_admin", "own_team", "JwtKeyMappings", "read", "deny"],
 
   # user identities (design 8.21.12: all for platform_admin, read for platform_viewer, org_admin the
   # identities of its organization's users linked by its organization's providers, every user its

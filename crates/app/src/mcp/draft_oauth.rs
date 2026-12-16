@@ -24,6 +24,7 @@ use litellm_domain::ids::{EventId, McpServerId, OrgId, UserId};
 use litellm_domain::mcp::server::McpServerDef;
 use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::clock::Clock;
+use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, PendingRecords};
 use litellm_ports::mcp::{CredentialUser, CredentialUsers, TokenLock};
 pub use litellm_ports::mcp_server_ops::RelayFault;
 use litellm_ports::mcp_server_ops::{
@@ -43,6 +44,7 @@ use zeroize::Zeroizing;
 
 use super::server_ops::{DraftContents, DraftOAuthToken, ServerOpsFlows};
 use super::servers::ServerAdminError;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::oauth::authorize::UpstreamResult;
 use crate::oauth::{OAuthConfig, OAuthError, Sealer, sha256_hex};
@@ -173,6 +175,25 @@ pub enum DraftOAuthError {
     /// authorization to, so the flow is not started.
     #[error("the console callback page is not served")]
     NoConsoleCallback,
+    /// The `Idempotency-Key` was used with a different registration (422).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
+    /// A registration under the `Idempotency-Key` is pending or its outcome is unknown (409).
+    #[error("a registration with this idempotency key is still pending")]
+    IdempotencyInProgress,
+}
+
+impl DraftOAuthError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`DraftOAuthError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> DraftOAuthError {
+        litellm_ports::cause::report(
+            "draft_oauth",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        DraftOAuthError::Unavailable
+    }
 }
 
 impl From<ServerAdminError> for DraftOAuthError {
@@ -200,14 +221,53 @@ pub struct ClientRequest {
     pub application_type: Option<String>,
 }
 
-/// The registered client as the creator sees it: never the secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The registered client as the creator sees it: never the secret. It is also the reply a
+/// finished pending record of the registration stores and replays (ruling 150).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisteredView {
     pub issuer: String,
     pub client_id: String,
     pub redirect_uris: Vec<String>,
     pub token_endpoint_auth_method: Option<String>,
     pub has_secret: bool,
+}
+
+/// What the pending record of a registration said (ruling 150).
+enum Held {
+    /// Register, then settle or release the record of this key (none without a key).
+    Run(Option<IdempotencyKey>),
+    /// The same request already registered this client.
+    Replay(RegisteredView),
+}
+
+/// A failed registration, and whether the upstream may hold a client because of it: then the
+/// pending record is kept, so a retry under the key never registers a second client.
+struct Failed {
+    error: DraftOAuthError,
+    upstream_may_hold: bool,
+}
+
+impl Failed {
+    /// A failure of the upstream registration call: only an answer whose outcome is unknown may
+    /// have left a client upstream.
+    fn of_upstream(error: DraftOAuthError) -> Failed {
+        let upstream_may_hold = matches!(
+            error,
+            DraftOAuthError::Upstream(RelayFault::UpstreamFault(_) | RelayFault::Unavailable)
+        );
+        Failed {
+            error,
+            upstream_may_hold,
+        }
+    }
+
+    /// A failure after the upstream registered the client.
+    fn after_upstream(error: DraftOAuthError) -> Failed {
+        Failed {
+            error,
+            upstream_may_hold: true,
+        }
+    }
 }
 
 /// The parameters of an authorization of a draft. `return_to` is a path of the console the
@@ -221,21 +281,25 @@ pub struct DraftAuthorize {
 
 /// What the management routes ask of the relay.
 pub trait DraftOAuthFlows: Send + Sync + 'static {
+    /// Registers a client for the draft `id`; with `idem_key` under a pending record (ruling 150).
     fn register(
         &self,
         actor: &Actor,
         id: &str,
         def: &McpServerDef,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<RegisteredView, DraftOAuthError>> + Send;
 
     /// Registers a client at the upstream of the saved server `id` and stores it as the server's
-    /// client, the way saving a draft stores the client of the draft.
+    /// client, the way saving a draft stores the client of the draft; with `idem_key` under a
+    /// pending record (ruling 150).
     fn register_saved(
         &self,
         actor: &Actor,
         id: McpServerId,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<RegisteredView, DraftOAuthError>> + Send;
 
     /// The upstream authorization URL the creator's browser is sent to.
@@ -312,6 +376,9 @@ pub struct DraftOAuth<H, Up, F, L, U, A, K> {
     oauth: Arc<OAuthConfig>,
     cfg: DraftOAuthConfig,
     audit: Arc<dyn AuditSink>,
+    /// The pending records of registrations sent with an `Idempotency-Key`; without them such a
+    /// registration is refused (fail closed), never run unguarded.
+    records: Option<Arc<dyn PendingRecords>>,
 }
 
 impl<H, Up, F, L, U, A, K> DraftOAuth<H, Up, F, L, U, A, K>
@@ -346,7 +413,14 @@ where
             oauth,
             cfg,
             audit,
+            records: None,
         }
+    }
+
+    /// Guards registrations sent with an `Idempotency-Key` by pending records (ruling 150).
+    pub fn with_pending_records(mut self, records: Arc<dyn PendingRecords>) -> Self {
+        self.records = Some(records);
+        self
     }
 }
 
@@ -384,6 +458,23 @@ fn back_to(return_to: &str, outcome: &str) -> String {
 
 fn flow_key(state: &str) -> String {
     format!("draft-flow-{}", sha256_hex(state))
+}
+
+/// What a registration under an `Idempotency-Key` is digested over: its target and what the
+/// caller said about the client.
+fn registration_digest(mut target: Value, request: &ClientRequest) -> Value {
+    if let Some(fields) = target.as_object_mut() {
+        fields.insert("client_name".to_owned(), json!(request.client_name));
+        fields.insert(
+            "token_endpoint_auth_method".to_owned(),
+            json!(request.token_endpoint_auth_method),
+        );
+        fields.insert(
+            "application_type".to_owned(),
+            json!(request.application_type),
+        );
+    }
+    target
 }
 
 fn nonempty(value: Option<String>) -> Option<String> {
@@ -457,6 +548,7 @@ where
             id: base.id,
             actor_kind: base.actor_kind,
             actor_id: base.actor_id,
+            jwt_subject: base.jwt_subject,
             action,
             target_kind: "mcp_server_draft",
             target_id: draft.to_owned(),
@@ -472,7 +564,7 @@ where
         self.users
             .resolve(id)
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)?
+            .map_err(|e| DraftOAuthError::from_cause(&e))?
             .ok_or(DraftOAuthError::Forbidden)
     }
 
@@ -503,7 +595,7 @@ where
             .flows
             .peek(FlowKind::McpDraft, &key)
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)?
+            .map_err(|e| DraftOAuthError::from_cause(&e))?
         else {
             return Ok(None);
         };
@@ -525,7 +617,92 @@ where
                 DRAFT_TTL,
             )
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)
+            .map_err(|e| DraftOAuthError::from_cause(&e))
+    }
+
+    /// Takes the pending record of a registration sent with `idem_key` (ruling 150); `body` is
+    /// what the registration is digested over.
+    async fn hold(
+        &self,
+        actor: &Actor,
+        op: &str,
+        idem_key: Option<&str>,
+        body: &Value,
+    ) -> Result<Held, DraftOAuthError> {
+        let Some(k) = create_key(actor, op, idem_key, body)
+            .map_err(|_| DraftOAuthError::Invalid("`Idempotency-Key` must be 1 to 255 bytes"))?
+        else {
+            return Ok(Held::Run(None));
+        };
+        let Some(records) = &self.records else {
+            tracing::error!(event = "mcp_oauth_register_pending_records_unwired", op);
+            return Err(DraftOAuthError::Unavailable);
+        };
+        match records.hold(&k).await {
+            Err(error) => {
+                tracing::error!(event = "mcp_oauth_register_hold_failed", op, %error);
+                Err(DraftOAuthError::Unavailable)
+            }
+            Ok(IdemOutcome::Fresh) => Ok(Held::Run(Some(k))),
+            Ok(IdemOutcome::Mismatch) => Err(DraftOAuthError::IdempotencyMismatch),
+            Ok(IdemOutcome::Replay {
+                body: Some(body), ..
+            }) => serde_json::from_value(body).map(Held::Replay).map_err(|_| {
+                tracing::error!(event = "mcp_oauth_register_record_unreadable", op);
+                DraftOAuthError::Unavailable
+            }),
+            Ok(IdemOutcome::Replay { body: None, .. }) => {
+                Err(DraftOAuthError::IdempotencyInProgress)
+            }
+        }
+    }
+
+    /// Settles the pending record of `held` with the registered client, or releases it after a
+    /// registration that left nothing upstream; a record whose registration may have left a
+    /// client upstream stays pending until it expires (ruling 150).
+    async fn conclude(
+        &self,
+        held: Option<IdempotencyKey>,
+        outcome: Result<RegisteredView, Failed>,
+    ) -> Result<RegisteredView, DraftOAuthError> {
+        let (Some(k), Some(records)) = (held, &self.records) else {
+            return outcome.map_err(|failed| failed.error);
+        };
+        match outcome {
+            Ok(view) => {
+                let settled = match serde_json::to_value(&view) {
+                    Ok(body) => records.settle(&k, &view.client_id, &body).await,
+                    Err(error) => Err(litellm_ports::keys::KeyError::Persistence(
+                        error.to_string(),
+                    )),
+                };
+                if let Err(error) = settled {
+                    tracing::error!(
+                        event = "mcp_oauth_register_settle_failed",
+                        %error,
+                        "the client is registered; the key stays pending until it expires"
+                    );
+                }
+                Ok(view)
+            }
+            Err(Failed {
+                error,
+                upstream_may_hold: false,
+            }) => {
+                if let Err(release) = records.release(&k).await {
+                    tracing::error!(event = "mcp_oauth_register_release_failed", error = %release);
+                }
+                Err(error)
+            }
+            Err(Failed { error, .. }) => {
+                tracing::warn!(
+                    event = "mcp_oauth_register_pending_kept",
+                    %error,
+                    "the upstream may hold a client; the key stays pending until it expires"
+                );
+                Err(error)
+            }
+        }
     }
 
     /// The RFC 7591 metadata of a client of `def` registered with `redirect_uris`.
@@ -558,16 +735,14 @@ where
         })
     }
 
-    /// Registers a client for `def` at its upstream authorization server and returns what was
-    /// registered, as stored with a draft or a saved server, with the redirect the upstream
-    /// recorded (the requested `redirect_uris` when it echoes none).
+    /// Registers a client for `def` at its upstream authorization server with the checked
+    /// `registration` and returns what was registered, as stored with a draft or a saved server,
+    /// with the redirect the upstream recorded (the requested `redirect_uris` when it echoes none).
     async fn register_upstream(
         &self,
         def: &McpServerDef,
-        request: ClientRequest,
-        redirect_uris: Vec<String>,
+        registration: UpstreamRegistration,
     ) -> Result<(UpstreamClient, DraftOAuthClient), DraftOAuthError> {
-        let registration = Self::registration(def, request, redirect_uris)?;
         let client = self.upstream.register(def, &registration).await?;
         let redirect_uris = if client.redirect_uris.is_empty() {
             registration.redirect_uris
@@ -608,6 +783,7 @@ where
         id: &str,
         def: &McpServerDef,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> Result<RegisteredView, DraftOAuthError> {
         // The draft flow sends the console page; the gateway's own callback is registered too, for
         // the per-user authorization of the server the draft becomes when it is saved.
@@ -616,12 +792,46 @@ where
             self.callback_url()?.to_string(),
         ];
         let (_, creator) = self.contents(actor, id, def).await?;
-        let (client, stored) = self.register_upstream(def, request, redirect_uris).await?;
+        let digested = registration_digest(json!({"draft": id}), &request);
+        let registration = Self::registration(def, request, redirect_uris)?;
+        let held = match self
+            .hold(
+                actor,
+                "mcp-server-drafts-oauth-register",
+                idem_key,
+                &digested,
+            )
+            .await?
+        {
+            Held::Replay(view) => return Ok(view),
+            Held::Run(held) => held,
+        };
+        let outcome = self
+            .register_draft_upstream(actor, id, def, creator, registration)
+            .await;
+        self.conclude(held, outcome).await
+    }
+
+    /// The upstream registration of a draft's client and its attachment to the draft.
+    async fn register_draft_upstream(
+        &self,
+        actor: &Actor,
+        id: &str,
+        def: &McpServerDef,
+        creator: UserId,
+        registration: UpstreamRegistration,
+    ) -> Result<RegisteredView, Failed> {
+        let (client, stored) = self
+            .register_upstream(def, registration)
+            .await
+            .map_err(Failed::of_upstream)?;
         self.park_client(id, creator, &ParkedClient::of(&client))
-            .await?;
+            .await
+            .map_err(Failed::after_upstream)?;
         self.drafts
             .attach(actor, id, Some(stored.clone()), None)
-            .await?;
+            .await
+            .map_err(|error| Failed::after_upstream(error.into()))?;
         self.record_step(
             actor,
             "mcp_server_draft.oauth_register",
@@ -646,14 +856,71 @@ where
         actor: &Actor,
         id: McpServerId,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> Result<RegisteredView, DraftOAuthError> {
         let creator = acting_user(actor).ok_or(DraftOAuthError::Forbidden)?;
-        let def = self.drafts.server_target(actor, id).await?;
         let redirect_uris = vec![self.callback_url()?.to_string()];
-        let (client, stored) = self.register_upstream(&def, request, redirect_uris).await?;
+        let digested = registration_digest(json!({"server": id.to_string()}), &request);
+        // The record is read before the "already has a client" check: the retry of a finished
+        // registration answers its reply (ruling 150), while the caller must still reach the server.
+        let held = match self
+            .hold(
+                actor,
+                "mcp-servers-oauth-client-register",
+                idem_key,
+                &digested,
+            )
+            .await?
+        {
+            Held::Replay(view) => {
+                return match self.drafts.server_target(actor, id).await {
+                    Ok(_) | Err(ServerAdminError::OauthClientExists) => Ok(view),
+                    Err(error) => Err(error.into()),
+                };
+            }
+            Held::Run(held) => held,
+        };
+        let prepared = match self.drafts.server_target(actor, id).await {
+            Ok(def) => Self::registration(&def, request, redirect_uris).map(|r| (def, r)),
+            Err(error) => Err(error.into()),
+        };
+        let (def, registration) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return self
+                    .conclude(
+                        held,
+                        Err(Failed {
+                            error,
+                            upstream_may_hold: false,
+                        }),
+                    )
+                    .await;
+            }
+        };
+        let outcome = self
+            .register_server_upstream(actor, id, &def, creator, registration)
+            .await;
+        self.conclude(held, outcome).await
+    }
+
+    /// The upstream registration of a saved server's client and its storage as the server's.
+    async fn register_server_upstream(
+        &self,
+        actor: &Actor,
+        id: McpServerId,
+        def: &McpServerDef,
+        creator: UserId,
+        registration: UpstreamRegistration,
+    ) -> Result<RegisteredView, Failed> {
+        let (client, stored) = self
+            .register_upstream(def, registration)
+            .await
+            .map_err(Failed::of_upstream)?;
         self.drafts
             .store_server_client(actor, id, stored.clone())
-            .await?;
+            .await
+            .map_err(|error| Failed::after_upstream(error.into()))?;
         tracing::info!(
             event = "mcp_server_client_registered",
             server = %id,
@@ -682,7 +949,7 @@ where
                 .lock
                 .try_acquire(&name, self.cfg.lock_ttl)
                 .await
-                .map_err(|_| DraftOAuthError::Unavailable)?;
+                .map_err(|e| DraftOAuthError::from_cause(&e))?;
             if let Some(holder) = held {
                 let minted = self.mint_ephemeral(id, creator, def).await;
                 if self.lock.release(&name, &holder).await.is_err() {
@@ -712,7 +979,7 @@ where
             .flows
             .peek(FlowKind::McpCache, &format!("draft-ephemeral-{id}"))
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)?
+            .map_err(|e| DraftOAuthError::from_cause(&e))?
         else {
             return Ok(None);
         };
@@ -754,7 +1021,7 @@ where
                 self.cfg.ephemeral_ttl,
             )
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)?;
+            .map_err(|e| DraftOAuthError::from_cause(&e))?;
         tracing::info!(event = "mcp_draft_ephemeral_client_minted", draft = id, user = %creator);
         Ok(parked)
     }
@@ -841,7 +1108,7 @@ where
         self.flows
             .put(FlowKind::OAuthFlow, &key, &sealed, self.cfg.state_ttl)
             .await
-            .map_err(|_| DraftOAuthError::Unavailable)?;
+            .map_err(|e| DraftOAuthError::from_cause(&e))?;
         self.record_step(
             actor,
             "mcp_server_draft.oauth_authorize",
@@ -921,7 +1188,7 @@ where
             .flows
             .peek(FlowKind::OAuthFlow, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         if parked.is_none() {
             return Ok(None);
         }
@@ -930,7 +1197,7 @@ where
             .flows
             .take(FlowKind::OAuthFlow, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(ended)?;
         let record: FlowRecord = self
             .open(&format!("{FLOW_AAD}{key}"), &sealed)
@@ -976,8 +1243,9 @@ where
         id: &str,
         def: &McpServerDef,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<RegisteredView, DraftOAuthError>> + Send {
-        self.register_client(actor, id, def, request)
+        self.register_client(actor, id, def, request, idem_key)
     }
 
     fn register_saved(
@@ -985,8 +1253,9 @@ where
         actor: &Actor,
         id: McpServerId,
         request: ClientRequest,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<RegisteredView, DraftOAuthError>> + Send {
-        self.register_saved_server(actor, id, request)
+        self.register_saved_server(actor, id, request, idem_key)
     }
 
     fn authorize(

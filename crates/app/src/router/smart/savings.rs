@@ -7,19 +7,24 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
-use litellm_domain::cost::apply::{PricingContext, apply_peak};
+use litellm_domain::cost::apply::{CostBreakdown, PricingContext, apply, apply_peak};
 use litellm_domain::cost::meter::Meter;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::money::Money;
 use litellm_domain::router::policy::CAPTURE_PLACEHOLDER;
+use litellm_domain::smart_routing::baseline::Provenance;
+use litellm_domain::smart_routing::decision::RoutingDecision;
 use litellm_domain::smart_routing::profile::{ComplexityCfg, ComplexityTier, RouterProfileConfig};
 use litellm_domain::smart_routing::savings_baseline::{
     Baseline, BaselineCache, Candidate, PriceCatalogView, REFERENCE_CACHE_READ_TOKENS,
-    REFERENCE_CACHE_WRITE_TOKENS, REFERENCE_COMPLETION_TOKENS, REFERENCE_PROMPT_TOKENS, derive,
+    REFERENCE_CACHE_WRITE_TOKENS, REFERENCE_COMPLETION_TOKENS, REFERENCE_PROMPT_TOKENS, Savings,
+    SettledCost, derive, price_comparison, token_cost,
 };
 use litellm_domain::usage::{Usage, UsageSource};
+use litellm_ports::autorouter_baseline::BaselinePricer;
 use litellm_ports::config::{DeploymentRow, ModelGroupRow, RouterProfileRow};
 use litellm_ports::provider::upstream_model_of;
+use rust_decimal::Decimal;
 
 use crate::config::Snapshot;
 
@@ -274,4 +279,143 @@ pub fn input_cost_per_token(snapshot: &Snapshot, rows: &[DeploymentRow]) -> Opti
         .amount()
         .to_f64()
         .map(|total| total / PRICE_VIEW_INPUT_TOKENS as f64)
+}
+
+/// The token buckets of `usage` with its service tier and region: what a baseline comparison
+/// prices. Tool calls and request surcharges are not the model's and are left out.
+fn tokens_of(usage: &Usage) -> Usage {
+    Usage {
+        input_uncached: usage.input_uncached,
+        cache_read: usage.cache_read,
+        cache_write_5m: usage.cache_write_5m,
+        cache_write_1h: usage.cache_write_1h,
+        cache_write_12h: usage.cache_write_12h,
+        output_text: usage.output_text,
+        output_reasoning: usage.output_reasoning,
+        service_tier: usage.service_tier,
+        region_class: usage.region_class,
+        usage_source: usage.usage_source,
+        ..Usage::default()
+    }
+}
+
+/// `usage` with the cache buckets the baseline has no price for moved to plain input: a missing
+/// cache rate is not a free bucket, the baseline pays its input rate for those tokens.
+fn fold_unpriced_cache(usage: &Usage, reads: bool, writes: bool) -> Usage {
+    let mut folded = usage.clone();
+    if reads {
+        folded.input_uncached = folded.input_uncached.saturating_add(folded.cache_read);
+        folded.cache_read = 0;
+    }
+    if writes {
+        folded.input_uncached = folded
+            .input_uncached
+            .saturating_add(folded.cache_write_5m)
+            .saturating_add(folded.cache_write_1h)
+            .saturating_add(folded.cache_write_12h);
+        folded.cache_write_5m = 0;
+        folded.cache_write_1h = 0;
+        folded.cache_write_12h = 0;
+    }
+    folded
+}
+
+/// What the tokens of `usage` would have cost on the savings baseline of `decision` (design
+/// §8.24.7), priced at `at` the way a call of the baseline deployment is: its deployment's catalog
+/// entry and cost adjustment, or for a baseline that names no deployment its `provider/model`
+/// entry. Cache buckets the baseline has no rate for are priced as input. `None` without a
+/// baseline, an active catalog or a price for every meter: an unpriced baseline is never 0.
+pub fn baseline_token_cost(
+    snapshot: &Snapshot,
+    org: litellm_domain::ids::OrgId,
+    decision: &RoutingDecision,
+    usage: &Usage,
+    at: jiff::Timestamp,
+) -> Option<Decimal> {
+    let entry = match decision.savings_baseline_deployment_id {
+        Some(id) => {
+            let (row, _) = snapshot.deployment(org, id)?;
+            snapshot.priced_entry(row, &upstream_model_of(row, None), at)?
+        }
+        None => snapshot.entry_for(None, "", decision.savings_baseline_model.as_deref()?, None)?,
+    };
+    let ctx = PricingContext {
+        at,
+        explicit_cache: false,
+        price_version: version_of(snapshot)?,
+    };
+    let price = |usage: &Usage| {
+        apply(
+            &entry.lowered.prices,
+            &entry.lowered.adjustments,
+            usage,
+            &ctx,
+        )
+        .ok()
+    };
+    let usage = tokens_of(usage);
+    let mut cost = price(&usage)?;
+    let reads = cost
+        .price_missing
+        .iter()
+        .any(|meter| matches!(meter, Meter::CacheRead { .. }));
+    let writes = cost
+        .price_missing
+        .iter()
+        .any(|meter| matches!(meter, Meter::CacheWrite { .. }));
+    if reads || writes {
+        cost = price(&fold_unpriced_cache(&usage, reads, writes))?;
+    }
+    token_cost(&cost)
+}
+
+/// The saving a settled user turn records when it settles (design §8.24.7): only for a decision
+/// that carries a savings baseline, and only when the turn touched no cache, since without the
+/// baseline's own usage the cache it would have had is unknown (`None`, never 0). A turn the
+/// baseline comparison observes is corrected when its comparison is published.
+pub fn settled_savings(
+    snapshot: &Snapshot,
+    org: litellm_domain::ids::OrgId,
+    decision: &RoutingDecision,
+    usage: &Usage,
+    cost: &CostBreakdown,
+    at: jiff::Timestamp,
+) -> Option<Savings> {
+    decision.savings_baseline_model.as_ref()?;
+    let cached = usage.cache_read > 0
+        || usage.cache_write_5m > 0
+        || usage.cache_write_1h > 0
+        || usage.cache_write_12h > 0;
+    if cached {
+        return None;
+    }
+    let settled = SettledCost::of(cost, decision.classifier_cost);
+    price_comparison(
+        &settled,
+        Provenance::Modeled,
+        baseline_token_cost(snapshot, org, decision, usage, at),
+    )
+}
+
+/// Prices baseline usage from the running snapshot, for the publication of the comparisons.
+pub struct SnapshotBaselinePricer {
+    snapshot: crate::config::SnapshotHandle,
+}
+
+impl SnapshotBaselinePricer {
+    pub fn new(snapshot: crate::config::SnapshotHandle) -> SnapshotBaselinePricer {
+        SnapshotBaselinePricer { snapshot }
+    }
+}
+
+impl BaselinePricer for SnapshotBaselinePricer {
+    fn baseline_token_cost(
+        &self,
+        org: litellm_domain::ids::OrgId,
+        at: jiff::Timestamp,
+        decision: &RoutingDecision,
+        usage: &Usage,
+    ) -> Option<Decimal> {
+        baseline_token_cost(&self.snapshot.load(), org, decision, usage, at)
+    }
 }

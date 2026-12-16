@@ -14,7 +14,7 @@ use litellm_test_suite::billing::StopAfter;
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::server::run;
 use litellm_test_suite::tenant::TenantFixture;
-use serial_test::serial;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use super::p3_wiring::{Live, Setup};
@@ -39,8 +39,8 @@ async fn operation_count(pool: &sqlx::PgPool) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn maintenance_true_refuses_new_billable_calls_with_503_and_creates_no_operation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p10_maintenance_refuses",
         Setup {
@@ -66,8 +66,8 @@ async fn maintenance_true_refuses_new_billable_calls_with_503_and_creates_no_ope
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ready_endpoint_reports_maintenance_and_not_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_maintenance_ready");
     let mut config = fx.config();
     maintenance_on(&mut config);
@@ -99,8 +99,8 @@ async fn ready_endpoint_reports_maintenance_and_not_ready() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn billing_recovery_replay_is_paused_in_maintenance() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let l = Ledger::open("server_p10_maintenance_recovery", 2).await;
     let deployment = l.deployment().await;
     // Its lease (3 s) has expired by the time the server's recovery would run.
@@ -130,7 +130,22 @@ async fn billing_recovery_replay_is_paused_in_maintenance() {
         .await
         .unwrap();
     // Several recovery periods later the expired reservation is untouched.
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    let (held_pool, held_op) = (&pool, to_uuid(op.ulid()));
+    wait::holds_for(
+        "the expired reservation untouched in maintenance mode",
+        Duration::from_secs(6),
+        move || async move {
+            let state = sqlx::query_scalar!(
+                "SELECT state FROM billing_operations WHERE id = $1",
+                held_op
+            )
+            .fetch_one(held_pool)
+            .await
+            .unwrap();
+            state == "reserved"
+        },
+    )
+    .await;
     let state = sqlx::query_scalar!(
         "SELECT state FROM billing_operations WHERE id = $1",
         to_uuid(op.ulid())
@@ -143,8 +158,8 @@ async fn billing_recovery_replay_is_paused_in_maintenance() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn leaving_maintenance_resumes_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open(
         "server_p10_maintenance_leave",
         Setup {
@@ -227,8 +242,8 @@ fn output_text(out: &Output) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cli_import_is_refused_outside_maintenance_mode() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_import_cli_live");
     let (config, file) = cli_files("server_p10_import_cli_live", &fx.config(), None);
     let out = run_cli(&config, &file, "root@example.test");
@@ -241,8 +256,8 @@ async fn cli_import_is_refused_outside_maintenance_mode() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cli_requires_an_active_platform_admin_actor() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_import_cli_actor");
     let pool = fx.db.pool().await.unwrap();
     sqlx::query!(
@@ -269,8 +284,8 @@ async fn cli_requires_an_active_platform_admin_actor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cli_imports_a_file_in_maintenance_and_a_second_run_changes_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let case = "server_p10_import_cli_twice";
     let fx = Fixture::new(case);
     let catalog = activate_embedded_catalog(&fx.db).await;

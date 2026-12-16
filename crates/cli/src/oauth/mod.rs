@@ -74,17 +74,28 @@ struct Registered {
     client_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct TokenReply {
-    access_token: String,
+    access_token: SecretValue,
     #[serde(default)]
-    refresh_token: Option<String>,
+    refresh_token: Option<SecretValue>,
     expires_in: u64,
 }
 
-#[derive(Debug, Deserialize)]
+/// The tokens never appear in `Debug` (security re-audit C1-6).
+impl std::fmt::Debug for TokenReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenReply")
+            .field("refresh_token", &self.refresh_token.is_some())
+            .field("expires_in", &self.expires_in)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `device_code` is the polling secret: `Debug` leaves it out (security re-audit C1-6).
+#[derive(Deserialize)]
 pub struct DeviceStart {
-    pub device_code: String,
+    pub device_code: SecretValue,
     pub user_code: String,
     pub verification_uri: String,
     #[serde(default)]
@@ -92,6 +103,18 @@ pub struct DeviceStart {
     pub expires_in: u64,
     #[serde(default)]
     pub interval: Option<u64>,
+}
+
+impl std::fmt::Debug for DeviceStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceStart")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("verification_uri_complete", &self.verification_uri_complete)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn now_seconds() -> u64 {
@@ -188,8 +211,8 @@ fn credentials(
 ) -> StoredCredentials {
     StoredCredentials {
         client_id,
-        access_token: SecretValue::new(reply.access_token),
-        refresh_token: reply.refresh_token.map(SecretValue::new),
+        access_token: reply.access_token,
+        refresh_token: reply.refresh_token,
         expires_at: now_seconds() + reply.expires_in,
         subject: previous_subject.unwrap_or_default(),
     }
@@ -382,7 +405,7 @@ pub async fn login_device(
                 &token_path,
                 &[
                     ("grant_type", DEVICE_GRANT),
-                    ("device_code", &start.device_code),
+                    ("device_code", start.device_code.expose()),
                     ("client_id", &client_id),
                 ],
             )

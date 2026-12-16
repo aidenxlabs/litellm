@@ -19,14 +19,12 @@ use litellm_domain::resource::ResourceKind;
 use litellm_ports::billing_import::{BillingImportRepo, ImportError, ImportOutcome};
 pub use litellm_ports::billing_import::{EXTRA_SCOPE_KINDS, ImportedOperation, ImportedScope};
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{
-    IdemOutcome, IdempotencyKey, IdempotencyLedger, RequiredPolicy, principal_id,
-};
+use litellm_ports::idempotency::{IdempotencyKey, IdempotencyRepo, RequiredPolicy, principal_id};
 use litellm_ports::tenancy::Actor;
 use serde_json::{Value, json};
 
 use super::failure::AdminFailure;
-use super::idempotent::{request_digest, resolve};
+use super::idempotent::{recorded, request_digest, resolve};
 use super::tenancy::audit_entry;
 
 /// What importing one record came to.
@@ -98,7 +96,7 @@ pub trait BillingImportFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<Value, BillingImportError>> + Send;
 }
 
-impl<R: BillingImportRepo, I: IdempotencyLedger, G: IdGen> BillingImport<R, I, G> {
+impl<R: BillingImportRepo, I: IdempotencyRepo, G: IdGen> BillingImport<R, I, G> {
     pub fn new(repo: R, idempotency: I, ids: G, maintenance: bool, max_items: usize) -> Self {
         Self {
             repo,
@@ -298,7 +296,7 @@ fn price_rules(
 impl<R, I, G> BillingImportFlows for BillingImport<R, I, G>
 where
     R: BillingImportRepo + 'static,
-    I: IdempotencyLedger + 'static,
+    I: IdempotencyRepo + 'static,
     G: IdGen + 'static,
 {
     async fn import(
@@ -316,50 +314,15 @@ where
             key,
             request_sha256: request_digest("billing-import", None, request),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a billing import failed");
-                return Err(AdminFailure::Persistence.into());
-            }
-            Ok(IdemOutcome::Fresh) => {}
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch.into()),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress.into());
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => return Ok(body),
-            Ok(IdemOutcome::Replay { body: None, .. }) => {
-                return Err(AdminFailure::Persistence.into());
-            }
-        }
-        let results = match BillingImport::import(self, actor, &batch).await {
-            Ok(results) => results,
-            Err(error) => {
-                self.abandon(&record).await;
-                return Err(error);
-            }
+        // Every record is written in its own transaction and deduped by its operation and event
+        // ids, so a retry after a lost reply finds the written ones `already_imported`.
+        let work = async {
+            let results = BillingImport::import(self, actor, &batch).await?;
+            Ok::<_, BillingImportError>(json!({
+                "results": results.iter().map(ImportItemResult::to_json).collect::<Vec<_>>()
+            }))
         };
-        let reply =
-            json!({"results": results.iter().map(ImportItemResult::to_json).collect::<Vec<_>>()});
-        if let Err(error) = self.idempotency.complete(&record, 200, &reply).await {
-            tracing::error!(%error, "the idempotency record of a billing import was not completed");
-            self.abandon(&record).await;
-            return Err(AdminFailure::Persistence.into());
-        }
+        let (reply, _) = recorded(&self.idempotency, &record, work).await?;
         Ok(reply)
-    }
-}
-
-impl<R, I, G> BillingImport<R, I, G>
-where
-    I: IdempotencyLedger,
-{
-    /// Hands the key back when the request could not be answered; a retry then runs again and
-    /// finds every written record `already_imported`.
-    async fn abandon(&self, record: &IdempotencyKey) {
-        if let Err(error) = self.idempotency.abandon(record).await {
-            tracing::error!(%error, "an idempotency record could not be released");
-        }
     }
 }

@@ -11,9 +11,11 @@ use litellm_ports::budget_window::{
     NewProviderBudget, ProviderBudgetRepo, ProviderBudgetRepoError, ProviderBudgetSettings,
 };
 use litellm_ports::clock::IdGen;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::tenancy::{Actor, AuditEntry};
 use rust_decimal::Decimal;
 
+use super::idempotent::create_key;
 use super::tenancy::audit_entry;
 use crate::platform::{admin_reach, allowed};
 
@@ -38,6 +40,12 @@ pub enum ProviderBudgetError {
     UnknownOrganization,
     #[error("the provider budget changed since it was read")]
     VersionConflict,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    InvalidIdempotencyKey,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -151,10 +159,13 @@ impl<R: ProviderBudgetRepo, G: IdGen> ProviderBudgetService<R, G> {
         }
     }
 
+    /// Creates a budget; with `idem_key` a retry of the same request answers the first budget and
+    /// writes nothing, another request under the key is a mismatch (§8.11).
     pub async fn create(
         &self,
         actor: &Actor,
         request: CreateProviderBudget,
+        idem_key: Option<&str>,
     ) -> Result<StoredProviderBudget, ProviderBudgetError> {
         if !allowed(
             actor,
@@ -167,6 +178,18 @@ impl<R: ProviderBudgetRepo, G: IdGen> ProviderBudgetService<R, G> {
             return Err(ProviderBudgetError::InvalidProvider);
         }
         let settings = settings(request.budget_limit, &request.time_period)?;
+        let idem = create_key(
+            actor,
+            "provider-budgets-create",
+            idem_key,
+            &serde_json::json!({
+                "owner_org_id": request.owner_org.map(|org| org.to_string()),
+                "provider": request.provider,
+                "budget_limit": settings.budget_limit.map(|limit| limit.to_string()),
+                "time_period": settings.period.to_string(),
+            }),
+        )
+        .map_err(|_| ProviderBudgetError::InvalidIdempotencyKey)?;
         let new = NewProviderBudget {
             id: ProviderBudgetId::new(self.ids.ulid()),
             owner_org: request.owner_org,
@@ -174,7 +197,14 @@ impl<R: ProviderBudgetRepo, G: IdGen> ProviderBudgetService<R, G> {
             budget_limit: settings.budget_limit,
             period: settings.period,
         };
-        Ok(self.repo.create(&self.audit(actor), &new).await?)
+        match self
+            .repo
+            .create(&self.audit(actor), &new, idem.as_ref())
+            .await?
+        {
+            Guarded::New(budget) | Guarded::Replay(budget) => Ok(budget),
+            Guarded::Mismatch => Err(ProviderBudgetError::IdempotencyMismatch),
+        }
     }
 
     pub async fn get(
@@ -233,7 +263,7 @@ flows! {
     ProviderBudgetFlows for ProviderBudgetService<R, G>,
     impl [R: ProviderBudgetRepo + 'static, G: IdGen + 'static]
     where [] {
-        fn create(&self, actor: &Actor, request: CreateProviderBudget) -> Result<StoredProviderBudget, ProviderBudgetError>;
+        fn create(&self, actor: &Actor, request: CreateProviderBudget, idem_key: Option<&str>) -> Result<StoredProviderBudget, ProviderBudgetError>;
         fn get(&self, actor: &Actor, id: ProviderBudgetId) -> Result<StoredProviderBudget, ProviderBudgetError>;
         fn list(&self, actor: &Actor) -> Result<Vec<StoredProviderBudget>, ProviderBudgetError>;
         fn update(&self, actor: &Actor, id: ProviderBudgetId, expected_version: u64, update: ProviderBudgetUpdate) -> Result<u64, ProviderBudgetError>;

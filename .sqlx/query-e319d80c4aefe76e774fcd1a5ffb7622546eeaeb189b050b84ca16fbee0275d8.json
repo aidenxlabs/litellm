@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE billing_operations SET last_stale_write_at = clock_timestamp()\n          WHERE id = ANY($1) AND lease_generation > $2 AND taken_over_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e319d80c4aefe76e774fcd1a5ffb7622546eeaeb189b050b84ca16fbee0275d8"
+}

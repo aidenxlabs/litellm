@@ -12,6 +12,7 @@ use litellm_domain::controls::MockControls;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::commit::EventKind;
 use litellm_domain::router::policy::DeploymentParams;
+use litellm_domain::usage::{Usage, UsageSource};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, FrozenBody, Outcome, Protocol, ProviderPorts, UpstreamError,
 };
@@ -271,6 +272,27 @@ impl CallEndpoint for EmbeddingsEndpoint {
 
     fn estimate_text(req: &Request) -> String {
         serde_json::to_string(&req.input).unwrap_or_default()
+    }
+
+    /// [协调方按推荐裁定 2026-12-07：ruling 195] An upstream that reports no input count (a
+    /// gateway-counted spec, or an unreadable count a spec settles as estimated) settles on the
+    /// gateway's count of the input at admission, never at 0.
+    fn gateway_counted(usage: Usage, counted_input: u64) -> Usage {
+        let uncounted = usage.usage_source == UsageSource::Estimated
+            && usage.prompt_total().is_ok_and(|total| total == 0);
+        if !uncounted {
+            return usage;
+        }
+        tracing::info!(
+            event = "embeddings_settled_on_the_gateway_count",
+            tokens = counted_input,
+            "the upstream reported no input count"
+        );
+        Usage {
+            input_uncached: counted_input,
+            requests: usage.requests.max(1),
+            ..usage
+        }
     }
 
     fn invoke<'a>(

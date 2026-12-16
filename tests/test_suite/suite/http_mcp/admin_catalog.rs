@@ -342,6 +342,24 @@ impl World {
         if_match: Option<u64>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.send(method, path, actor, if_match, None, body).await
+    }
+
+    /// A POST of `body` under the `Idempotency-Key` `key`.
+    async fn keyed(&self, path: &str, actor: &str, key: &str, body: Value) -> (StatusCode, Value) {
+        self.send("POST", path, actor, None, Some(key), Some(body))
+            .await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        actor: &str,
+        if_match: Option<u64>,
+        idem: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
@@ -350,6 +368,9 @@ impl World {
             .header("x-user", self.admin.to_string());
         if let Some(version) = if_match {
             builder = builder.header("if-match", version.to_string());
+        }
+        if let Some(key) = idem {
+            builder = builder.header("idempotency-key", key);
         }
         let body = match body {
             Some(body) => {
@@ -1006,8 +1027,10 @@ async fn a_reviewer_changes_a_proposed_price_before_approval_and_the_approved_se
             .mcp
             .servers
             .iter()
-            .all(|row| row.id != server),
-        "a pending server is not served"
+            .filter(|row| row.id == server)
+            .all(|row| row.def.approval_status
+                == litellm_domain::mcp::server::ApprovalStatus::PendingReview),
+        "a pending server is loaded only as pending, and every serving path takes active rows"
     );
 
     // The member who proposed the price cannot change it.
@@ -1282,6 +1305,105 @@ async fn tool_policy_allow_deny_require_approval_roundtrip_and_override_per_key_
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    w.close().await;
+}
+
+/// A retried override under its `Idempotency-Key` answers the override it wrote, without bumping
+/// its version again; another body under the key is 422 `idempotency_mismatch` (design §8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_override_replays_under_the_same_key_and_refuses_another_body() {
+    let w = world("http_mcp_catalog_override_idempotent").await;
+    let global = w.server("global_one", None).await;
+    w.seen_tool(&global, "search").await;
+    let search = w.tool_id("search").await;
+    let overrides = format!("/admin/v1/tools/{search}/overrides");
+    let deny = json!({"team_id": w.team_a1.to_string(), "policy": "deny"});
+    let (status, first) = w.keyed(&overrides, "platform", "ov-1", deny.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = w.keyed(&overrides, "platform", "ov-1", deny).await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(
+        replay, first,
+        "the retry answers the first override, version unchanged"
+    );
+    let allow = json!({"team_id": w.team_a1.to_string(), "policy": "allow"});
+    let (status, reply) = w.keyed(&overrides, "platform", "ov-1", allow).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "idempotency_mismatch");
+    w.close().await;
+}
+
+/// A retried grant under its `Idempotency-Key` answers the first grant and writes nothing; another
+/// body under the key is 422 `idempotency_mismatch` (design §8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn grant_create_replays_under_the_same_key_and_refuses_another_body() {
+    let w = world("http_mcp_catalog_grant_idempotent").await;
+    let global = w.server("global_one", None).await;
+    let grant = |team: TeamId| json!({"mcp_server_id": global, "team_id": team.to_string()});
+    let (status, first) = w
+        .keyed("/admin/v1/mcp-grants", "platform", "gr-1", grant(w.team_a1))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = w
+        .keyed("/admin/v1/mcp-grants", "platform", "gr-1", grant(w.team_a1))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay, first, "the retry answers the first grant");
+    let (status, reply) = w
+        .keyed("/admin/v1/mcp-grants", "platform", "gr-1", grant(w.team_a2))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "idempotency_mismatch");
+    let (status, listed) = w
+        .call(
+            "GET",
+            &format!("/admin/v1/mcp-grants?mcp_server_id={global}"),
+            "platform",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["items"].as_array().unwrap().len(),
+        1,
+        "the replay wrote nothing"
+    );
+    w.close().await;
+}
+
+/// A retried toolset create under its `Idempotency-Key` answers the first toolset (201, not the
+/// name conflict) and writes nothing; another body under the key is 422 (design §8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn toolset_create_replays_under_the_same_key_and_refuses_another_body() {
+    let w = world("http_mcp_catalog_toolset_idempotent").await;
+    let global = w.server("global_one", None).await;
+    let body = |name: &str| json!({"name": name, "tools": {global.as_str(): ["search"]}});
+    let (status, first) = w
+        .keyed("/admin/v1/mcp-toolsets", "platform", "ts-1", body("set"))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = w
+        .keyed("/admin/v1/mcp-toolsets", "platform", "ts-1", body("set"))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(
+        replay["id"], first["id"],
+        "the retry answers the first toolset"
+    );
+    let (status, reply) = w
+        .keyed("/admin/v1/mcp-toolsets", "platform", "ts-1", body("other"))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "idempotency_mismatch");
+    let (status, listed) = w
+        .call("GET", "/admin/v1/mcp-toolsets", "platform", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["items"].as_array().unwrap().len(),
+        1,
+        "the replay wrote nothing"
+    );
     w.close().await;
 }
 

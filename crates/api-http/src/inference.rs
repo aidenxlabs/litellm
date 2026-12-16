@@ -42,7 +42,8 @@ use litellm_app::inference::{
     ResponseBody, ResponseHeaders, ResponsesEndpoint,
 };
 use litellm_app::mcp::round::{ToolLoopEntry, ToolLoopReply, ToolWire};
-use litellm_app::ops::edge::{EventLogGate, EventLogVerdict, SharedStatus};
+use litellm_app::ops::edge::{IpGate, IpVerdict, SharedStatus};
+use litellm_app::platform::error::PlatformError;
 use litellm_domain::identity::network::{
     HARNESS_CHAT, HARNESS_COMPLETIONS, HARNESS_COUNT_TOKENS, HARNESS_EMBEDDINGS, HARNESS_MESSAGES,
     HARNESS_MODEL, HARNESS_MODELS, HARNESS_RESPONSES,
@@ -58,6 +59,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument;
 
 use crate::auth::{credentials, is_websocket_upgrade, websocket_credentials};
+use crate::capability_switch::{EndpointFamily, is_off, refusal};
 use crate::client_ip::{TrustedProxies, request_context};
 use crate::error::{ErrorProtocol, ratelimit_headers, render};
 use crate::ops::{DrainState, InFlightGuard, inference_health, json_response};
@@ -119,15 +121,25 @@ impl ToolLoopSlot {
 /// through the tool loop when the definition offers MCP servers and through the pipeline
 /// otherwise, so the caller's key is authenticated, admitted, limited and billed for it like any
 /// chat call. A definition asks for no stream, and a streamed answer is refused, never relayed
-/// unsettled.
+/// unsettled. With the MCP family switched off (`[endpoints] disabled`), a definition that offers
+/// MCP servers fails closed as one whose servers are out of the caller's reach.
 pub struct PipelineAgentModels<A: ApiAuthentication> {
     svc: Arc<PipelineServices<A>>,
     tool_loop: ToolLoopSlot,
+    mcp_switched_off: bool,
 }
 
 impl<A: ApiAuthentication> PipelineAgentModels<A> {
-    pub fn new(svc: Arc<PipelineServices<A>>, tool_loop: ToolLoopSlot) -> PipelineAgentModels<A> {
-        PipelineAgentModels { svc, tool_loop }
+    pub fn new(
+        svc: Arc<PipelineServices<A>>,
+        tool_loop: ToolLoopSlot,
+        mcp_switched_off: bool,
+    ) -> PipelineAgentModels<A> {
+        PipelineAgentModels {
+            svc,
+            tool_loop,
+            mcp_switched_off,
+        }
     }
 }
 
@@ -142,6 +154,15 @@ impl<A: ApiAuthentication + 'static> AgentModelCalls for PipelineAgentModels<A> 
             .get()
             .filter(|tool_loop| tool_loop.wants(&inbound.body))
             .cloned();
+        if looped.is_some() && self.mcp_switched_off {
+            tracing::warn!(
+                event = "capability_disabled",
+                family = EndpointFamily::Mcp.name()
+            );
+            return Box::pin(std::future::ready(Err(AppError::Platform(
+                PlatformError::AgentBackendUnavailable,
+            ))));
+        }
         let svc = Arc::clone(&self.svc);
         Box::pin(async move {
             let streamed = || AppError::Internal("an agent definition's model call was streamed");
@@ -191,7 +212,7 @@ impl<S: AgentCalls> AgentChatEntry for S {
 /// What the HTTP edge needs besides the pipeline's services.
 pub struct Edge {
     pub models: Arc<dyn ModelListing>,
-    pub event_log: Arc<dyn EventLogGate>,
+    pub event_log: Arc<dyn IpGate>,
     pub shared_status: Arc<SharedStatus>,
     pub drain: Arc<DrainState>,
     pub trusted_proxies: TrustedProxies,
@@ -714,6 +735,8 @@ async fn read_chunks(
         let chunk = chunk.map_err(|error| {
             if is_length_limit(&error) {
                 BodyError::TooLarge
+            } else if crate::inbound::is_body_timeout(&error) {
+                BodyError::Timeout
             } else {
                 BodyError::Unreadable
             }
@@ -935,7 +958,7 @@ pub(crate) async fn detached<T: Send + 'static>(
     tasks
         .spawn(work.instrument(tracing::Span::current()))
         .await
-        .map_err(|_| AppError::Internal("the call task failed"))
+        .map_err(|e| AppError::from_fault("the call task failed", &e))
 }
 
 /// The routes whose requests the tool loop may serve: chat completions and Responses creation, not
@@ -1109,6 +1132,11 @@ async fn call<E: CallEndpoint, A: ApiAuthentication + 'static>(
             .filter(|tool_loop| tool_loop.wants(&inbound.body))
             .map(|tool_loop| (Arc::clone(tool_loop), wire))
     });
+    if looped.is_some() && is_off(&parts.extensions, EndpointFamily::Mcp) {
+        drop(client_gone.disarm());
+        drop(in_flight);
+        return refusal(EndpointFamily::Mcp);
+    }
     if let Some((tool_loop, wire)) = looped {
         let finished = detached(&http.svc.tasks, async move {
             let run = tool_loop.serve(wire, principal, inbound);
@@ -1503,9 +1531,7 @@ impl UtilCall {
 }
 
 fn utils_route<A: ApiAuthentication + 'static>(call: UtilCall) -> MethodRouter<Arc<Http<A>>> {
-    post(move |State(http): State<Arc<Http<A>>>, req: Request| {
-        utils_call::<A>(http, req, call)
-    })
+    post(move |State(http): State<Arc<Http<A>>>, req: Request| utils_call::<A>(http, req, call))
 }
 
 async fn utils_call<A: ApiAuthentication + 'static>(
@@ -1764,10 +1790,13 @@ async fn get_model<A: ApiAuthentication + 'static>(
 fn json_of<T: serde::Serialize>(value: &T) -> Response {
     match serde_json::to_value(value) {
         Ok(body) => json_response(StatusCode::OK, &body),
-        Err(_) => fail(
-            &AppError::Internal("response encoding"),
-            ErrorProtocol::OpenAi,
-        ),
+        Err(error) => {
+            tracing::error!(event = "response_encoding_failed", %error);
+            fail(
+                &AppError::Internal("response encoding"),
+                ErrorProtocol::OpenAi,
+            )
+        }
     }
 }
 
@@ -1786,11 +1815,11 @@ async fn event_logging<A: ApiAuthentication + 'static>(
             Err(error) => return fail(&error, protocol),
         };
         match http.edge.event_log.check(ctx.client_ip).await {
-            EventLogVerdict::Admit => {}
-            EventLogVerdict::Limited { retry_after } => {
+            IpVerdict::Admit => {}
+            IpVerdict::Limited { retry_after } => {
                 return fail(&AppError::EdgeRateLimited { retry_after }, protocol);
             }
-            EventLogVerdict::Unavailable => {
+            IpVerdict::Unavailable => {
                 return fail(&AppError::LimiterUnavailable, protocol);
             }
         }

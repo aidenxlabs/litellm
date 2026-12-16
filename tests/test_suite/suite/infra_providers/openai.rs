@@ -18,16 +18,17 @@ use axum::http::{Response, header};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use ipnet::IpNet;
+use litellm_domain::cost::bound::Unboundable;
 use litellm_domain::cost::catalog::{CatalogDocument, CatalogEntry, parse_document};
-use litellm_domain::cost::version::PriceVersion;
-use litellm_domain::ids::{DeploymentId, ModelGroupId};
+use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+use litellm_domain::ids::{CatalogVersionId, DeploymentId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, UnsupportedPolicy};
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
-use litellm_domain::usage::{ServiceTier, Usage};
+use litellm_domain::usage::{ServiceTier, Usage, UsageSource};
 use litellm_infra_http::{HttpClients, HttpConfig, UrlPolicy};
 use litellm_infra_providers_compat::adapter::CompatDeps;
 use litellm_infra_providers_compat::quirks::builtin_registry;
-use litellm_infra_providers_openai::adapter::{service_tier, tokenizer_for};
+use litellm_infra_providers_openai::adapter::tokenizer_for;
 use litellm_infra_providers_openai::azure::{
     ApiVersionRefused, ad_host_allowed, bearer, resolve_api_version,
 };
@@ -35,9 +36,9 @@ use litellm_infra_providers_openai::{AzureOpenAiAdapter, OpenAiAdapter};
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, ChatProvider, CompletionProvider, DeploymentView, EmbeddingsProvider,
-    ModelListingProvider, Outcome, PriceLookup, Provider, ProviderId, ResolvedCredentials,
-    ResponsesProvider, StreamItem, UpstreamError,
+    Call, ChatProvider, CompletionProvider, CostBoundProvider, DeploymentView, EmbeddingsProvider,
+    FrozenBody, FrozenRequest, ModelListingProvider, Outcome, PriceLookup, Provider, ProviderId,
+    ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
 };
 use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_test_suite::faults::{Fault, FaultProxy};
@@ -87,6 +88,7 @@ fn deps() -> CompatDeps {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -188,6 +190,7 @@ fn deployment_view<'a>(row: &'a DeploymentRow, base: &'a Url) -> DeploymentView<
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     }
@@ -772,22 +775,6 @@ fn row_for(model: &str) -> DeploymentRow {
     )
 }
 
-#[test]
-fn service_tier_mapping_is_total_over_the_known_tiers() {
-    assert_eq!(service_tier(None).unwrap(), ServiceTier::Standard);
-    assert_eq!(
-        service_tier(Some("default")).unwrap(),
-        ServiceTier::Standard
-    );
-    assert_eq!(service_tier(Some("flex")).unwrap(), ServiceTier::Flex);
-    assert_eq!(
-        service_tier(Some("priority")).unwrap(),
-        ServiceTier::Priority
-    );
-    let err = service_tier(Some("scale")).unwrap_err();
-    assert_eq!((err.class, err.sent), (UpstreamErrorClass::Server, true));
-}
-
 // ---- Doc-example upstream ----
 
 struct Seen {
@@ -905,6 +892,20 @@ const CHAT_RESPONSE_UNKNOWN_TIER: &str = r#"{
   "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
   "service_tier": "scale"
 }"#;
+
+const CHAT_RESPONSE_AUTO_TIER: &str = r#"{
+  "id": "chatcmpl-2", "object": "chat.completion", "created": 1, "model": "gpt-4o",
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi"}, "finish_reason": "stop"}],
+  "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+  "service_tier": "auto"
+}"#;
+
+/// `CHAT_STREAM` under a tier no price list knows.
+const CHAT_STREAM_UNKNOWN_TIER: &str = concat!(
+    "data: {\"id\":\"chatcmpl-9\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":\"stop\"}],\"service_tier\":\"scale\"}\n\n",
+    "data: {\"id\":\"chatcmpl-9\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11},\"service_tier\":\"scale\"}\n\n",
+    "data: [DONE]\n\n",
+);
 
 /// Doc example, not recorded. Shape of the chunk objects in
 /// https://platform.openai.com/docs/api-reference/chat-streaming and of the final usage chunk
@@ -1059,10 +1060,41 @@ async fn service_tier_of_the_response_is_written_to_usage() {
     let server = DocServer::json(200, CHAT_RESPONSE_FLEX).await;
     let (_, usage) = chat_complete(&server, "o4-mini", hello()).await.unwrap();
     assert_eq!(usage.service_tier, ServiceTier::Flex);
+}
 
+/// Plan P5 Task 3 (OD-6): the tier is read once, by the compat adapter's usage normalization
+/// (`domain::usage::normalize::service_tier`). A tier it does not know was billed upstream, so the
+/// call is not malformed: it settles estimated at the highest tier, Priority, whole or streamed.
+/// `auto` is Standard there, as it is for every other OpenAI-shaped provider.
+#[tokio::test]
+async fn an_unknown_tier_settles_estimated_at_priority_and_auto_is_standard() {
     let server = DocServer::json(200, CHAT_RESPONSE_UNKNOWN_TIER).await;
-    let err = chat_complete(&server, "gpt-4o", hello()).await.unwrap_err();
-    assert_eq!((err.class, err.sent), (UpstreamErrorClass::Server, true));
+    let (_, usage) = chat_complete(&server, "gpt-4o", hello())
+        .await
+        .expect("a billed response under an unknown tier is not malformed");
+    assert_eq!(
+        (usage.service_tier, usage.usage_source),
+        (ServiceTier::Priority, UsageSource::Estimated)
+    );
+
+    let server = DocServer::sse(CHAT_STREAM_UNKNOWN_TIER).await;
+    let items = chat_stream(&server, "gpt-4o").await;
+    let Some(Ok(StreamItem::Usage(usage))) = items.last() else {
+        panic!("the stream must end with its usage: {items:?}");
+    };
+    assert_eq!(
+        (usage.service_tier, usage.usage_source),
+        (ServiceTier::Priority, UsageSource::Estimated)
+    );
+
+    let server = DocServer::json(200, CHAT_RESPONSE_AUTO_TIER).await;
+    let (_, usage) = chat_complete(&server, "gpt-4o", hello())
+        .await
+        .expect("auto is a known tier");
+    assert_eq!(
+        (usage.service_tier, usage.usage_source),
+        (ServiceTier::Standard, UsageSource::Upstream)
+    );
 }
 
 #[tokio::test]
@@ -1241,6 +1273,54 @@ async fn azure_content_filter_is_a_content_policy_error() {
     };
     assert_eq!(err.class, UpstreamErrorClass::ContentPolicy);
     assert_eq!(adapter.proven_zero_statuses(&view), BTreeSet::from([400]));
+}
+
+/// Ruling 252 recheck (lane gap-costmatrix-recheck, read 2026-12-12, quoted in `specs/azure.toml`):
+/// the Azure reasoning page says max_output_tokens caps everything the model generates and a
+/// response that reaches it comes back incomplete, so a hard budget bounds Azure Responses like chat;
+/// no Azure text covers the completions cap, which stays refused.
+#[test]
+fn azure_bounds_responses_by_max_output_tokens_and_still_refuses_text_completions() {
+    let adapter = azure();
+    let row = deployment_row(
+        "azure",
+        "https://acme.openai.azure.com",
+        "gpt-4o",
+        DeploymentParams::default(),
+    );
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let price = PriceVersion {
+        catalog: CatalogVersionId::new(Ulid::new()),
+        overrides: OverridesRevision(1),
+    };
+    let frozen = |body| FrozenRequest {
+        priced_at: jiff::Timestamp::UNIX_EPOCH,
+        body,
+        raw: Bytes::new(),
+        input_tokens: None,
+        n: 1,
+        has_images: false,
+        image_count: 0,
+        tool_schema_bytes: 0,
+        streaming: false,
+    };
+    let responses: responses::Request =
+        serde_json::from_value(json!({"model": "m", "input": "hi", "max_output_tokens": 16}))
+            .unwrap();
+    let bounded = adapter.bound(&view, &frozen(FrozenBody::Responses(responses)), &price);
+    assert!(bounded.is_ok(), "{bounded:?}");
+    let prompt: completions::Request =
+        serde_json::from_value(json!({"model": "m", "prompt": "hi", "max_tokens": 16})).unwrap();
+    assert_eq!(
+        adapter
+            .bound(&view, &frozen(FrozenBody::Completions(prompt)), &price)
+            .err(),
+        Some(Unboundable {
+            unit: "output_text",
+            reason: "output_cap_not_enforced",
+        })
+    );
 }
 
 #[tokio::test]

@@ -106,7 +106,7 @@ async fn frames_recorded_with_offsets() {
             .unwrap()
             .unwrap();
         assert_eq!(got, chunk(i));
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await; // scenario sleep: spaces the chunks so the recorded offsets grow and span at least 100 ms
     }
     assert!(body.next().await.is_none());
 

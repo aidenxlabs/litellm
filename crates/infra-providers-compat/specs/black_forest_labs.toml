@@ -1,4 +1,7 @@
-# Black Forest Labs image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/black_forest_labs (reference gateway, read 2026-11-27, not recorded) and docs.bfl.ml/quick_start/generating_images (named by the plan, 2026-11-15). POST {base}/v1/{model} with x-key answers a polling_url, which is read with GET and the same key until its status is Ready (result.sample or a list of image URLs), a moderated or failed status ends the call. The polling URL must lie in the deployment's own origin, so a regional host other than the deployment's is refused where the reference accepts any bfl.ai host. The call polls at most 200 times within its attempt window. Images are metered by count at the number asked, a larger answer fails closed. The result URLs are returned as they are, never fetched. Image edit and the reference's image_url and image_prompt_strength are not declared.
+# Black Forest Labs image generation (plan P5 follow-up to Task 38). Evidence: litellm/llms/black_forest_labs (reference gateway, read 2026-11-27, not recorded) and docs.bfl.ml/quick_start/generating_images (named by the plan, 2026-11-15). POST {base}/v1/{model} with x-key answers a polling_url, which is read with GET and the same key until its status is Ready (result.sample or a list of image URLs), a moderated or failed status ends the call. The polling URL must lie in the deployment's own origin, so a regional host other than the deployment's is refused where the reference accepts any bfl.ai host. The call polls at most 200 times within its attempt window. Images are metered by count at the number asked, a larger answer fails closed. The result URLs are returned as they are, never fetched. The reference's image_url and image_prompt_strength are not declared. Image edit [协调方按推荐裁定 2026-12-07：ruling 142] follows litellm/llms/black_forest_labs/image_edit (read 2026-12-07, not recorded): POST {base}/v1/{model} for flux-kontext-pro, flux-kontext-max, flux-pro-1.0-fill and flux-pro-1.0-expand, a JSON body of the prompt, the one uploaded image as base64 input_image, output_format (png when absent) and the vendor parameters seed, safety_tolerance, prompt_upsampling, aspect_ratio, steps, guidance, grow_mask, top, bottom, left and right, then the same polling as generation. The reference takes the first of several images, reads a mask and fetches an image given as a URL; here a second image, a mask, size, quality, a count above one and an answer other than a URL are refused, and the gateway fetches nothing. An edit bills one output image and one input image at the catalog rates; the catalog edit entries state no input image rate, so an edit is refused at admission unless the deployment's price override names one.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). The output-cap cells do not apply (images metered by count).
+# https://docs.bfl.ai/quick_start/pricing.md: "1 credit = $0.01 USD • Pay per image, or per second for video", so an image
+# is the billed unit, as declared.
 schema_version = 1
 id = "black_forest_labs"
 display_name = "Black Forest Labs"
@@ -11,6 +14,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 image_generations = "/v1"
+image_edits = "/v1"
 
 [auth]
 kind = "header"
@@ -41,6 +45,10 @@ file_input = "unbounded"
 [services.images_generate]
 units = "count"
 native = "black_forest_labs_images"
+
+[services.images_edit]
+units = "count"
+native = "black_forest_labs_image_edit"
 
 [capabilities]
 tools = false

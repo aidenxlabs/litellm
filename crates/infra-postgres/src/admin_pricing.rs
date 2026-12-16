@@ -8,6 +8,7 @@ use litellm_domain::ids::{CatalogVersionId, ModelGroupId, OrgId};
 use litellm_ports::catalog::{CatalogOrigin, DocKind, StoredSpec};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::pricing_admin::{
     AdjustmentTarget, CatalogAdminRepo, CatalogVersionInfo, CostAdjustment, CostAdjustmentPatch,
     CostAdjustmentRepo, EntryChange, EntryCheck, GroupServing, NewCostAdjustment, OverrideDocument,
@@ -25,6 +26,7 @@ use crate::catalog::{
     EncodedVersion, NewVersion, fetch_active_meta, insert_version, kind_name, lock_global_revision,
     switch_active,
 };
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -227,8 +229,19 @@ impl PriceOverrideRepo for PgPricingAdminRepo {
         key: &str,
         change: EntryChange,
         check: EntryCheck<'_>,
-    ) -> Result<u64, PricingAdminError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<u64>, PricingAdminError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<u64>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent override revision"));
+            }
+        }
         lock_prices(&mut tx).await?;
         let (revision, mut content) = newest(&mut tx).await?;
         let shape = || {
@@ -289,8 +302,12 @@ impl PriceOverrideRepo for PgPricingAdminRepo {
         )
         .await?;
         bump(&mut tx, &ConfigScope::Global).await.map_err(db)?;
+        let next = to_u64(next)?;
+        finish_create(&mut tx, idem, &next.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        to_u64(next)
+        Ok(Guarded::New(next))
     }
 
     async fn group_serving(
@@ -542,8 +559,22 @@ impl CostAdjustmentRepo for PgPricingAdminRepo {
         &self,
         entry: &AuditEntry,
         new: &NewCostAdjustment,
-    ) -> Result<CostAdjustment, PricingAdminError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<CostAdjustment>, PricingAdminError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<Ulid>()
+                    .map_err(|_| db("unreadable idempotent adjustment id"))?;
+                return fetch_adjustment(&mut tx, to_uuid(first), false)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(PricingAdminError::NotFound);
+            }
+        }
         lock_prices(&mut tx).await?;
         let id = to_uuid(new.id);
         refuse_overlap(
@@ -605,8 +636,11 @@ impl CostAdjustmentRepo for PgPricingAdminRepo {
         let created = fetch_adjustment(&mut tx, id, false)
             .await?
             .ok_or_else(|| db("the created adjustment is not readable"))?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(created)
+        Ok(Guarded::New(created))
     }
 
     async fn update(

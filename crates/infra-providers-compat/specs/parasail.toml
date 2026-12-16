@@ -1,5 +1,6 @@
 # Parasail (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: P1 = https://docs.parasail.io/parasail-docs/api-reference/parameters.md: "### `max_tokens` (default: None) Sets the maximum number of tokens to generate. Helps prevent excessively long responses."; P2 = https://docs.parasail.io/parasail-docs/api-reference/chat-completions.md: "`max_tokens` | int | None | Maximum tokens to generate" and finish_reason "Why generation stopped (`stop`, `length`, `tool_calls`)", which does not tie length to max_tokens. Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): no page says generation stops at the cap. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "parasail"
 display_name = "Parasail"

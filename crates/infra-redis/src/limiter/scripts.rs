@@ -522,9 +522,29 @@ pub(crate) fn under_pressure(reply: &Value) -> Result<bool, LimiterError> {
 
 /// The `iterations` decision for `max` (domain `check_fixed`).
 pub(crate) fn iterations_check(max: u64, reply: &Value) -> Result<LimitCheck, LimiterError> {
+    fixed_counter_check(reply, |used| ratelimit::check_fixed(max, 1, used))
+}
+
+/// The decision of an `iterations` call on the counter of a fixed window with `left_ms` to run
+/// (domain `check_fixed_window`).
+pub(crate) fn fixed_window_check(
+    limit: u64,
+    left_ms: u64,
+    reply: &Value,
+) -> Result<LimitCheck, LimiterError> {
+    fixed_counter_check(reply, |used| {
+        ratelimit::check_fixed_window(limit, 1, used, left_ms)
+    })
+}
+
+/// An `iterations` reply judged by `judge` on the count the script saw when it rejected.
+fn fixed_counter_check(
+    reply: &Value,
+    judge: impl FnOnce(u64) -> LimitCheck,
+) -> Result<LimitCheck, LimiterError> {
     match ints(reply)?.as_slice() {
         [1, _] => Ok(LimitCheck::Admit),
-        [0, used] => match ratelimit::check_fixed(max, 1, *used) {
+        [0, used] => match judge(*used) {
             LimitCheck::Admit => Err(reply_error("domain admits what the script rejected")),
             rejected => Ok(rejected),
         },

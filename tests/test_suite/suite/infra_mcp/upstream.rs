@@ -22,7 +22,8 @@ use litellm_domain::mcp::session::UpstreamRef;
 use litellm_infra_http::{Egress, HttpClients, HttpConfig, UrlPolicy};
 use litellm_infra_mcp::connector::credential_fingerprint;
 use litellm_infra_mcp::{
-    BackendCredential, BackendLimits, ConnectorConfig, GatewayHttpBackend, McpUpstreamConnector,
+    BackendCredential, BackendError, BackendLimits, ConnectorConfig, GatewayHttpBackend,
+    McpUpstreamConnector,
 };
 use litellm_ports::mcp::{
     CallContext, CallerScope, ConnectError, CredentialSource, OutboundHeaders, ResolvedCredential,
@@ -31,6 +32,7 @@ use litellm_ports::mcp::{
 use litellm_test_suite::http_fixture::StaticResolver;
 use litellm_test_suite::live;
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream, ServedRouter};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::transport::streamable_http_client::StreamableHttpClient;
@@ -56,7 +58,6 @@ fn limits() -> BackendLimits {
 pub(crate) fn config(global: UrlPolicy) -> ConnectorConfig {
     ConnectorConfig {
         global_policy: global,
-        org_policy: UrlPolicy::public_only(),
         limits: limits(),
         max_pooled: 64,
         idle_ttl: Duration::from_secs(60),
@@ -400,7 +401,7 @@ async fn oversized_json_response_is_rejected_without_buffering_all() {
                             return None;
                         }
                         counter.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(1)).await;
+                        tokio::time::sleep(Duration::from_millis(1)).await; // scenario sleep: paces the fake upstream so the client can stop reading before every chunk is sent
                         Some((Ok::<_, Infallible>(Bytes::from(vec![b'x'; CHUNK])), i + 1))
                     }
                 });
@@ -424,7 +425,12 @@ async fn oversized_json_response_is_rejected_without_buffering_all() {
         .err()
         .unwrap();
     assert!(matches!(err, ConnectError::Protocol(_)), "{err:?}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait::holds_for(
+        "the upstream body staying mostly unproduced",
+        Duration::from_millis(200),
+        || std::future::ready(sent.load(Ordering::SeqCst) < CHUNKS / 4),
+    )
+    .await;
     assert!(
         sent.load(Ordering::SeqCst) < CHUNKS / 4,
         "the whole body was produced: {}",
@@ -709,7 +715,7 @@ async fn upstream_timeout_maps_to_timeout_class_without_url() {
     let upstream = ServedRouter::start(Router::new().route(
         "/mcp",
         post(|| async {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(30)).await; // scenario sleep: the fake upstream stalls past the 300 ms request timeout
             StatusCode::OK
         }),
     ))
@@ -860,7 +866,11 @@ fn reserved_credential_headers_are_refused() {
             },
             limits(),
         );
-        assert!(result.is_err(), "{name}");
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, BackendError::InvalidHeader),
+            "{name}: {err:?}"
+        );
     }
 }
 
@@ -1048,7 +1058,6 @@ fn spec_connector(content: &str, policy: UrlPolicy, max_redirects: u8) -> OpenAp
         }),
         OpenApiConfig {
             global_policy: policy,
-            org_policy: UrlPolicy::public_only(),
             spec_limits: SpecLimits::default(),
             max_response_bytes: 1 << 20,
             request_timeout: Duration::from_secs(3),
@@ -1386,6 +1395,206 @@ async fn openapi_http_errors_map_to_is_error_without_body_leak() {
     let ok = call_spec_tool(&client, "removepet", serde_json::json!({"petId": "1"})).await;
     assert_eq!(ok["isError"], false);
     assert_eq!(ok["structuredContent"]["name"], "rex");
+}
+
+#[tokio::test]
+async fn the_routed_connector_serves_each_transport_by_its_own_connector() {
+    let (upstream, _) = recording_upstream(StatusCode::OK, "{}").await;
+    let base = upstream.url("").unwrap();
+    let mut stdio = def(
+        "http://127.0.0.1:9/unused",
+        UpstreamTransport::Stdio,
+        ProtocolPin::Auto,
+    );
+    stdio.url = None;
+    let spec = spec_def(None);
+    let bare = litellm_infra_mcp::RoutedConnector::new(connector(loopback()), None);
+    assert!(!bare.transport_available(&stdio));
+    assert!(!bare.transport_available(&spec));
+    for transport in [UpstreamTransport::Http, UpstreamTransport::Sse] {
+        assert!(bare.transport_available(&def("http://127.0.0.1:9/mcp", transport, pinned())));
+    }
+    assert_eq!(
+        bare.connect(&stdio, &anonymous(), None, &ctx())
+            .await
+            .err()
+            .unwrap(),
+        ConnectError::RunnerUnavailable
+    );
+    assert_eq!(
+        bare.connect(&spec, &anonymous(), None, &ctx())
+            .await
+            .err()
+            .unwrap(),
+        ConnectError::Unavailable
+    );
+    let openapi: Arc<dyn UpstreamConnector> =
+        Arc::new(spec_connector(&spec_document(base.as_str()), loopback(), 0));
+    let routed =
+        litellm_infra_mcp::RoutedConnector::new(connector(loopback()), None).with_openapi(openapi);
+    assert!(routed.transport_available(&spec));
+    let client = routed
+        .connect(&spec, &anonymous(), None, &ctx())
+        .await
+        .unwrap();
+    let page = client
+        .list_tools(None, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(page.tools.len(), 3);
+}
+
+/// What the spec store gives back for every id.
+enum StoredSpec {
+    StoreDown,
+    Missing,
+    Content(String),
+}
+
+impl OpenApiSpecSource for StoredSpec {
+    fn load(
+        &self,
+        id: McpOpenapiSpecId,
+    ) -> BoxFuture<'_, Result<Option<StoredOpenApiSpec>, SpecLoadError>> {
+        Box::pin(async move {
+            match self {
+                StoredSpec::StoreDown => Err(SpecLoadError),
+                StoredSpec::Missing => Ok(None),
+                StoredSpec::Content(content) => {
+                    FixedSpecs {
+                        content: (*content).to_owned(),
+                    }
+                    .load(id)
+                    .await
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_openapi_connect_without_a_usable_spec_or_credential_is_refused() {
+    let connector_of = |stored: StoredSpec| {
+        OpenApiConnector::new(
+            HttpClients::new(HttpConfig::default()).unwrap(),
+            Arc::new(stored),
+            OpenApiConfig {
+                global_policy: loopback(),
+                spec_limits: SpecLimits::default(),
+                max_response_bytes: 1 << 20,
+                request_timeout: Duration::from_secs(3),
+                connect_timeout: Duration::from_secs(2),
+                max_redirects: 0,
+                spec_ttl: Duration::from_secs(60),
+                max_cached_specs: 8,
+            },
+        )
+    };
+    let server = spec_def(Some("http://127.0.0.1:9/api"));
+    for (stored, expected) in [
+        (StoredSpec::StoreDown, ConnectError::Unavailable),
+        (
+            StoredSpec::Missing,
+            ConnectError::Protocol("the spec was not found".to_owned()),
+        ),
+        (
+            StoredSpec::Content("openapi: [this is not a spec".to_owned()),
+            ConnectError::Protocol("the spec is invalid".to_owned()),
+        ),
+    ] {
+        let err = connector_of(stored)
+            .connect(&server, &anonymous(), None, &ctx())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err, expected);
+    }
+
+    let usable = connector_of(StoredSpec::Content(spec_document("http://127.0.0.1:9")));
+    let mut not_spec_backed = server.clone();
+    not_spec_backed.transport = UpstreamTransport::Http;
+    assert_eq!(
+        usable
+            .connect(&not_spec_backed, &anonymous(), None, &ctx())
+            .await
+            .err()
+            .unwrap(),
+        ConnectError::Protocol("not a spec-backed server".to_owned())
+    );
+    for (name, value) in [
+        ("bad name", "x"),
+        ("host", "evil.example"),
+        ("x-key", "a\nb"),
+    ] {
+        let cred = ResolvedCredential {
+            headers: OutboundHeaders::new(BTreeMap::from([(
+                name.to_owned(),
+                SecretValue::new(value),
+            )])),
+            kind: CredentialSource::Platform,
+            signer: None,
+        };
+        assert_eq!(
+            usable
+                .connect(&server, &cred, None, &ctx())
+                .await
+                .err()
+                .unwrap(),
+            ConnectError::Protocol("unusable credential header".to_owned()),
+            "{name}"
+        );
+    }
+}
+
+/// An OpenAPI server has tools only: its prompt and resource lists are empty, reading or
+/// subscribing is "method not found", it has no session and a cancellation has nothing to stop.
+#[tokio::test]
+async fn an_openapi_server_offers_tools_only() {
+    let (upstream, seen) = recording_upstream(StatusCode::OK, "{}").await;
+    let base = upstream.url("").unwrap();
+    let client = spec_connector(&spec_document(base.as_str()), loopback(), 0)
+        .connect(&spec_def(None), &anonymous(), None, &ctx())
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let not_found = litellm_ports::mcp::UpstreamError::Rpc {
+        code: -32601,
+        message: "method not found".to_owned(),
+        data: None,
+    };
+    assert_eq!(client.session_id(), None);
+    for page in [
+        client.list_prompts(None, &cancel).await.unwrap(),
+        client.list_resources(None, &cancel).await.unwrap(),
+        client.list_resource_templates(None, &cancel).await.unwrap(),
+    ] {
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_cursor, None);
+    }
+    assert_eq!(
+        client.get_prompt("greet", None, &cancel).await,
+        Err(not_found.clone())
+    );
+    assert_eq!(
+        client.read_resource("file:///a", &cancel).await,
+        Err(not_found.clone())
+    );
+    assert_eq!(client.subscribe("file:///a", &cancel).await, Err(not_found));
+    assert_eq!(client.cancel("7").await, Ok(()));
+    assert_eq!(
+        client
+            .call_tool("no_such_operation", None, None, &cancel)
+            .await,
+        Err(litellm_ports::mcp::UpstreamError::Rpc {
+            code: -32602,
+            message: "unknown tool".to_owned(),
+            data: None,
+        })
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "none of these reaches the API"
+    );
 }
 
 #[tokio::test]

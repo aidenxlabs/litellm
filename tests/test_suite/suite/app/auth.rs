@@ -465,7 +465,11 @@ async fn unknown_hash_is_negatively_cached() {
             1,
             "the second attempt is answered by the negative cache"
         );
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Each retry is answered by the negative cache until the TTL passes, then one lookup.
+        let expired = run
+            .auth_until(&unknown, Duration::from_secs(10), |_| run.lookups() == 2)
+            .await;
+        assert_eq!(expired, Err(AuthError::Unauthenticated));
         assert_eq!(run.auth(&unknown).await, Err(AuthError::Unauthenticated));
         assert_eq!(
             run.lookups(),
@@ -673,6 +677,7 @@ async fn admin_role_follows_current_user_role() {
                         project: None,
                         role: Role::OrgAdmin,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -739,6 +744,7 @@ async fn admin_role_follows_current_user_role() {
                         name: "bot".to_owned(),
                         role: Role::Member,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -769,6 +775,51 @@ async fn admin_role_follows_current_user_role() {
                 ..
             }
         ));
+        run.stop().await;
+    })
+    .await;
+}
+
+/// A well-formed key that was never issued, with the public prefix of `of`.
+fn key_with_prefix_of(of: &SecretValue) -> SecretValue {
+    let prefix = of.expose().get(3..11).unwrap();
+    let secret = format!("{}{}", Ulid::new(), Ulid::new());
+    SecretValue::new(format!("sk-{prefix}-{}", &secret[..32]))
+}
+
+#[tokio::test]
+async fn admin_key_still_authenticates_after_twenty_bad_keys_with_its_prefix() {
+    bounded(async {
+        let fx = fixture("auth_admin_prefix_lockout").await;
+        let key = issue_scoped(&fx, &fx.h.root, fx.owner, &[KeyScope::AdminRead]).await;
+        let run = start(&fx, "auth_admin_prefix_lockout", AuthConfig::default()).await;
+        // Each bad key comes from its own source, so only the prefix counter reaches the
+        // threshold (20 per minute by default).
+        for n in 1..=20u8 {
+            let bad = Credentials::Bearer(key_with_prefix_of(&key.secret));
+            assert_eq!(
+                run.auth
+                    .authenticate_key_admin(&bad, ip(100 + n))
+                    .await
+                    .err(),
+                Some(AuthError::Unauthenticated),
+                "bad key {n}"
+            );
+        }
+        // The prefix is now throttled for every key that misses...
+        let bad = Credentials::Bearer(key_with_prefix_of(&key.secret));
+        assert!(matches!(
+            run.auth.authenticate_key_admin(&bad, ip(200)).await,
+            Err(AuthError::Throttled { .. })
+        ));
+        // ...but the administrator key itself is looked up by hash first and still passes.
+        let actor = run
+            .auth
+            .authenticate_key_admin(&Credentials::Bearer(key.secret.clone()), ip(201))
+            .await
+            .unwrap()
+            .actor;
+        assert_eq!(actor.audit_id, key.key.to_string());
         run.stop().await;
     })
     .await;
@@ -1185,6 +1236,7 @@ async fn concurrent_bootstraps_conflict() {
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::MasterKey,
                     actor_id: "master_key".to_owned(),
+                    jwt_subject: None,
                 };
                 repo.bootstrap(
                     &audit,
@@ -1218,37 +1270,84 @@ async fn concurrent_bootstraps_conflict() {
     .await;
 }
 
+/// Ruling 216: both principal lookups read the `principal_keys` view, so a key found by its id
+/// and by its hash is one record, and a soft-deleted key is found by neither.
+#[tokio::test]
+async fn a_key_found_by_id_and_by_hash_is_one_record_and_a_deleted_key_by_neither() {
+    bounded(async {
+        let fx = fixture("auth_principal_view").await;
+        let issued = fx.issue("k-1").await;
+        let repo = PgPrincipalRepo::new(&fx.h.pools);
+        let by_id = repo.by_key_id(issued.key).await.unwrap().unwrap();
+        assert_eq!(by_id.key.id, issued.key);
+        let by_hash = repo.by_hash(&by_id.key.hash).await.unwrap().unwrap();
+        assert_eq!(format!("{by_hash:?}"), format!("{by_id:?}"));
+        sqlx::query!(
+            "UPDATE api_keys SET deleted_at = now() WHERE id = $1",
+            to_uuid(issued.key.ulid())
+        )
+        .execute(&fx.h.pool)
+        .await
+        .unwrap();
+        assert!(repo.by_key_id(issued.key).await.unwrap().is_none());
+        assert!(repo.by_hash(&by_id.key.hash).await.unwrap().is_none());
+    })
+    .await;
+}
+
 #[test]
 fn the_local_failure_counters_are_bounded_and_fail_closed() {
     use litellm_app::auth::{FailureThrottle, LOCAL_SCOPES_CAP};
     use litellm_domain::ratelimit::LimitCheck;
-    use litellm_ports::limits::AuthFailureScope;
+    use litellm_ports::limits::{AuthFailureScope, IpBucket};
 
     let throttle = FailureThrottle::new(Duration::from_secs(60));
+    let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
     let source = |n: usize| {
-        AuthFailureScope::Ip(IpAddr::V4(std::net::Ipv4Addr::from(
+        AuthFailureScope::Ip(IpBucket::of(IpAddr::V4(std::net::Ipv4Addr::from(
             u32::try_from(n).unwrap() + 1,
-        )))
+        ))))
     };
     for n in 0..LOCAL_SCOPES_CAP {
         assert_eq!(
-            throttle.hit_local(source(n), 5),
+            throttle.hit_local(source(n), 5, now),
             LimitCheck::Admit,
             "scope {n}"
         );
     }
     assert!(
         matches!(
-            throttle.hit_local(source(LOCAL_SCOPES_CAP), 5),
+            throttle.hit_local(source(LOCAL_SCOPES_CAP), 5, now),
             LimitCheck::Rejected { retry_after_ms: Some(ms) } if ms > 0
         ),
         "a new scope past the cap is refused"
     );
     assert_eq!(
-        throttle.hit_local(source(0), 5),
+        throttle.hit_local(source(0), 5, now),
         LimitCheck::Admit,
         "a tracked scope keeps counting"
     );
+}
+
+/// The per-instance failure window turns with the authenticator's clock, never the wall
+/// clock: a scope refused at `now` is counted again two minutes later on that clock.
+#[test]
+fn the_local_failure_window_turns_with_the_injected_clock() {
+    use litellm_app::auth::FailureThrottle;
+    use litellm_domain::ratelimit::LimitCheck;
+    use litellm_ports::limits::{AuthFailureScope, IpBucket};
+
+    let throttle = FailureThrottle::new(Duration::from_secs(60));
+    let scope = || AuthFailureScope::Ip(IpBucket::of(ip(7)));
+    let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+    assert_eq!(throttle.hit_local(scope(), 2, now), LimitCheck::Admit);
+    assert_eq!(throttle.hit_local(scope(), 2, now), LimitCheck::Admit);
+    assert!(matches!(
+        throttle.hit_local(scope(), 2, now),
+        LimitCheck::Rejected { retry_after_ms: Some(ms) } if ms > 0
+    ));
+    let later = now + SignedDuration::from_secs(120);
+    assert_eq!(throttle.hit_local(scope(), 2, later), LimitCheck::Admit);
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -1401,6 +1500,153 @@ async fn key_cache_control_list_reaches_the_principal_and_an_empty_list_allows_n
             "a stored empty list allows no cache control"
         );
         run.stop().await;
+    })
+    .await;
+}
+
+/// A password hasher whose backend is down.
+struct DownHasher;
+
+impl litellm_ports::identity::PasswordHasher for DownHasher {
+    async fn hash(&self, _: &SecretValue) -> Result<String, litellm_ports::identity::IdpError> {
+        Err(litellm_ports::identity::IdpError::Unavailable)
+    }
+
+    async fn verify(
+        &self,
+        _: &SecretValue,
+        _: &str,
+    ) -> Result<litellm_ports::identity::PasswordCheck, litellm_ports::identity::IdpError> {
+        Err(litellm_ports::identity::IdpError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_without_a_master_key_is_forbidden() {
+    bounded(async {
+        let fx = fixture("auth_bootstrap_no_master").await;
+        let run = start(&fx, "auth_bootstrap_no_master", AuthConfig::default()).await;
+        assert_eq!(
+            run.auth
+                .bootstrap(
+                    &SecretValue::new(MASTER),
+                    "admin@example.com",
+                    &admin_password(),
+                    &Argon2Hasher::new(),
+                    ip(1),
+                )
+                .await,
+            Err(AuthError::Forbidden)
+        );
+        assert_eq!(
+            run.auth.bootstrap_state().await.unwrap(),
+            BootstrapState::Uninitialized
+        );
+        run.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bootstrap_with_an_email_without_at_or_a_failing_hasher_creates_nothing() {
+    bounded(async {
+        let fx = fixture("auth_bootstrap_refusals").await;
+        let run = start(&fx, "auth_bootstrap_refusals", master_cfg(true)).await;
+        let master = SecretValue::new(MASTER);
+        assert_eq!(
+            run.auth
+                .bootstrap(
+                    &master,
+                    "no-at-sign",
+                    &admin_password(),
+                    &Argon2Hasher::new(),
+                    ip(1),
+                )
+                .await,
+            Err(AuthError::Validation("email must contain `@`".to_owned()))
+        );
+        assert_eq!(
+            run.auth
+                .bootstrap(
+                    &master,
+                    "admin@example.com",
+                    &admin_password(),
+                    &DownHasher,
+                    ip(1),
+                )
+                .await,
+            Err(AuthError::Unavailable)
+        );
+        assert_eq!(
+            run.auth.bootstrap_state().await.unwrap(),
+            BootstrapState::Uninitialized,
+            "neither refusal bootstraps the gateway"
+        );
+        run.stop().await;
+    })
+    .await;
+}
+
+/// Design A.3.14 `general_settings.user_api_key_cache_max_size`: `auth.cache_capacity` bounds the
+/// instance's principal cache. With room for two principals, three keys cannot all stay cached,
+/// so repeated rounds over them reach PostgreSQL again; with the default capacity the same rounds
+/// are answered by the cache alone. The cache applies its bound on its own maintenance pass
+/// (at most every 300 ms), so the rounds are spaced past it and the bounded run is checked
+/// within a fixed number of rounds rather than on one exact call.
+#[tokio::test]
+async fn keys_over_the_cache_capacity_are_looked_up_again_and_keys_within_it_are_not() {
+    bounded(async {
+        let fx = fixture("auth_cache_capacity").await;
+        let keys = [
+            fx.issue("k-1").await,
+            fx.issue("k-2").await,
+            fx.issue("k-3").await,
+        ];
+        let small = start(
+            &fx,
+            "auth_cache_capacity_small",
+            AuthConfig {
+                cache_capacity: 2,
+                ..AuthConfig::default()
+            },
+        )
+        .await;
+        let large = start(&fx, "auth_cache_capacity_large", AuthConfig::default()).await;
+        for run in [&small, &large] {
+            for issued in &keys {
+                assert_eq!(
+                    run.auth(&issued.secret).await.unwrap().key,
+                    Some(issued.key)
+                );
+            }
+            assert_eq!(run.lookups(), 3, "each key is looked up once");
+        }
+
+        let mut rounds = 0;
+        while small.lookups() == 3 && rounds < 20 {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            for run in [&small, &large] {
+                for issued in &keys {
+                    assert_eq!(
+                        run.auth(&issued.secret).await.unwrap().key,
+                        Some(issued.key)
+                    );
+                }
+            }
+            rounds += 1;
+        }
+        assert!(
+            small.lookups() > 3,
+            "a cache of two principals cannot keep three keys: {} lookups after {rounds} rounds",
+            small.lookups()
+        );
+        assert_eq!(
+            large.lookups(),
+            3,
+            "within the capacity every repeat is answered by the cache ({rounds} rounds)"
+        );
+        small.stop().await;
+        large.stop().await;
     })
     .await;
 }

@@ -34,9 +34,10 @@ use litellm_ports::alerting::{
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::integration::{
-    ClaimedCursor, CursorError, CursorRepo, DeferredBacklogRepo, DeferredEviction, DeferredLimits,
-    DlqEntry, DlqRepo, ExternalLogRecord, ExternalLogRepo, ExternalScopeRefusal, FailureRecord,
-    Gap, GapReason, GapRepo, IntegrationRecord, IntegrationRepo, LEASE_TTL, RepoError,
+    ClaimedCursor, CursorError, CursorRepo, CursorState, DeferredBacklogRepo, DeferredEviction,
+    DeferredLimits, DlqEntry, DlqRepo, ExternalLogRecord, ExternalLogRepo, ExternalScopeRefusal,
+    FailureRecord, Gap, GapReason, GapRepo, IntegrationRecord, IntegrationRepo, LEASE_TTL,
+    RepoError,
 };
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::tenancy::AuditEntry;
@@ -48,6 +49,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_from_micros, ts_to_micros};
+use crate::integrations_admin::cursor_state;
 use crate::jobs::fence;
 use crate::pools::PgPools;
 use crate::tenancy::{Audited, write_audit_details};
@@ -363,6 +365,38 @@ impl PgIntegrations {
         }
     }
 
+    async fn pause_cursor(
+        &self,
+        integration: IntegrationId,
+        error: &str,
+    ) -> Result<bool, CursorError> {
+        let done = sqlx::query!(
+            "UPDATE integration_cursors SET state = 'misconfigured', last_error = $2
+              WHERE integration_id = $1 AND state <> 'misconfigured'",
+            to_uuid(integration.ulid()),
+            truncated(error)
+        )
+        .execute(&self.jobs)
+        .await
+        .map_err(cursor_db)?;
+        if done.rows_affected() > 0 {
+            return Ok(true);
+        }
+        self.state_of(integration).await.map(|_| false)
+    }
+
+    async fn state_of(&self, integration: IntegrationId) -> Result<CursorState, CursorError> {
+        let state = sqlx::query_scalar!(
+            "SELECT state FROM integration_cursors WHERE integration_id = $1",
+            to_uuid(integration.ulid())
+        )
+        .fetch_optional(&self.jobs)
+        .await
+        .map_err(cursor_db)?
+        .ok_or(CursorError::NotFound)?;
+        cursor_state(&state).map_err(cursor_db)
+    }
+
     async fn defer_cursor(
         &self,
         c: &ClaimedCursor,
@@ -510,6 +544,18 @@ impl CursorRepo for PgIntegrations {
         now: Timestamp,
     ) -> Boxed<'a, Result<u64, CursorError>> {
         Box::pin(self.resume_kinds(kinds, now))
+    }
+
+    fn pause<'a>(
+        &'a self,
+        integration: IntegrationId,
+        error: &'a str,
+    ) -> Boxed<'a, Result<bool, CursorError>> {
+        Box::pin(self.pause_cursor(integration, error))
+    }
+
+    fn state(&self, integration: IntegrationId) -> Boxed<'_, Result<CursorState, CursorError>> {
+        Box::pin(self.state_of(integration))
     }
 }
 
@@ -1022,7 +1068,7 @@ pub(crate) fn write_error(e: sqlx::Error) -> RepoError {
         .and_then(|d| d.code())
         .is_some_and(|code| code == UNIQUE_VIOLATION);
     if unique {
-        RepoError::Conflict
+        RepoError::NameTaken
     } else {
         repo_db(e)
     }

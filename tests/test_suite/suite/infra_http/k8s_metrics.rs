@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use litellm_domain::router::policy::K8sEndpoint;
 use litellm_infra_http::k8s::{K8sDiscovery, K8sObserver};
+use litellm_test_suite::wait;
 
-use super::k8s::{REFRESH_PASSED, ScriptedResolver, deployment, endpoint, ip};
+use super::k8s::{ScriptedResolver, deployment, endpoint, ip};
 
 #[derive(Default)]
 struct Recorder {
@@ -71,7 +72,16 @@ async fn pods_gauge_updates_on_refresh() {
     );
 
     resolver.set(Ok(vec![ip("10.0.0.1"), ip("10.0.0.2"), ip("10.0.0.3")]));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    // Asking again serves the cached set until the refresh interval passes, then looks up once.
+    wait::until(
+        "the lookup after the refresh interval",
+        Duration::from_secs(10),
+        || {
+            let (discovery, ep, recorder) = (&discovery, &ep, &recorder);
+            async move { discovery.pods(d, ep).await.is_ok() && recorder.seen().len() == 2 }
+        },
+    )
+    .await;
     discovery.pods(d, &ep).await.unwrap();
     assert_eq!(recorder.seen().last(), Some(&(d.to_string(), 3)));
     assert_eq!(recorder.dns_errors(), 0);
@@ -117,7 +127,17 @@ async fn a_failed_refresh_keeps_the_gauge_and_still_counts_the_error() {
 
     discovery.pods(d, &ep).await.unwrap();
     resolver.set(Err(io::ErrorKind::TimedOut));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    // Asking again serves the cached set until the refresh interval passes, then looks up once
+    // (a failed lookup restarts the interval too).
+    wait::until(
+        "the failed lookup after the refresh interval",
+        Duration::from_secs(10),
+        || {
+            let (discovery, ep, recorder) = (&discovery, &ep, &recorder);
+            async move { discovery.pods(d, ep).await.is_ok() && recorder.dns_errors() == 1 }
+        },
+    )
+    .await;
     assert_eq!(discovery.pods(d, &ep).await.unwrap(), vec![ip("10.0.0.1")]);
 
     assert_eq!(recorder.seen(), [(d.to_string(), 1)]);

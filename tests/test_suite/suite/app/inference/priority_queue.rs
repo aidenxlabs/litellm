@@ -8,9 +8,12 @@ use std::time::Duration;
 use litellm_app::error::AppError;
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::router::UpstreamErrorClass;
+use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::{DeploymentParams, RoutingPolicy};
 use litellm_domain::router::priority_queue::QueueLimits;
+use litellm_ports::health::HealthKey;
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use serde_json::json;
 
 use super::rig::{Rig, STUB, closed_base};
@@ -28,7 +31,7 @@ fn limits() -> QueueLimits {
     }
 }
 
-fn cooling_for(ms: u64) -> GroupPolicy {
+pub(super) fn cooling_for(ms: u64) -> GroupPolicy {
     let mut routing = RoutingPolicy::default();
     routing.retry.base_ms = 1;
     routing.retry.max_ms = 1;
@@ -57,7 +60,8 @@ async fn both_class_admission_and_priority_queue_apply_in_that_order() {
         let group = rig
             .group("queued", ModelGroupKind::Exact, cooling_for(900))
             .await;
-        rig.deployment(group, STUB, closed_base(), PRICED_MODEL)
+        let deployment = rig
+            .deployment(group, STUB, closed_base(), PRICED_MODEL)
             .await;
         rig.publish().await;
 
@@ -75,12 +79,34 @@ async fn both_class_admission_and_priority_queue_apply_in_that_order() {
         ));
         *rig.stub.fail.lock().unwrap() = None;
         rig.health.flush().await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let (health, key) = (
+            &rig.health,
+            HealthKey {
+                deployment,
+                captured: None,
+                org: Some(rig.stack.fx.org),
+            },
+        );
+        let key = &key;
+        wait::until(
+            "the deployment to be cooling down",
+            Duration::from_secs(10),
+            move || async move {
+                matches!(health.state(key).await, HealthState::CoolingDown { .. })
+            },
+        )
+        .await;
 
         let admitted_before = rig.plans.lock().unwrap().len();
         let call = rig.call(once("queued"), &[]);
         let watch = async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            // Within 400 ms, while the deployment still cools for 900 ms.
+            wait::until(
+                "the call to be admitted while it waits in the queue",
+                Duration::from_millis(400),
+                || std::future::ready(rig.plans.lock().unwrap().len() > admitted_before),
+            )
+            .await;
             rig.plans.lock().unwrap().len()
         };
         let (response, admitted_while_waiting) = tokio::join!(call, watch);
@@ -113,7 +139,7 @@ async fn the_user_agent_regex_rule_matches_with_no_request_log() {
             .await;
         let by_agent = DeploymentParams {
             tag_routing: litellm_domain::router::policy::DeploymentTagRouting {
-                tag_regex: vec!["curl/.*".to_owned()],
+                tag_regex: vec!["curl/.*".to_owned()].into(),
                 ..Default::default()
             },
             ..DeploymentParams::default()

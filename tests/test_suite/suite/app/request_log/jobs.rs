@@ -9,10 +9,10 @@ use jiff::{SignedDuration, Timestamp};
 use litellm_app::UlidGen;
 use litellm_app::jobs::Job;
 use litellm_app::request_log::jobs::{
-    RequestLogErasure, RequestLogPartitions, RequestLogRetention, RequestLogRetentionJob,
-    RequestLogShortRetention,
+    DELETE_BATCH_ROWS, MAX_BATCHES_PER_RUN, RequestLogErasure, RequestLogPartitions,
+    RequestLogRetention, RequestLogRetentionJob, RequestLogShortRetention,
 };
-use litellm_domain::ids::{InstanceId, OrgId, UserId};
+use litellm_domain::ids::{InstanceId, OrgId, TeamId, UserId};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_infra_postgres::partitions::PgPartitionMaintenance;
@@ -81,6 +81,25 @@ async fn log_row(
     days_ago: i64,
     body: bool,
 ) -> String {
+    log_row_for(
+        pool,
+        org,
+        user,
+        days_ago,
+        body.then(|| TeamId::new(Ulid::new())),
+    )
+    .await
+}
+
+/// A request log row `days_ago`, with a stored body sealed for `body_team` when one is given.
+async fn log_row_for(
+    pool: &PgPool,
+    org: Option<OrgId>,
+    user: Option<UserId>,
+    days_ago: i64,
+    body_team: Option<TeamId>,
+) -> String {
+    let body = body_team.is_some();
     let id = format!("req_{}", Ulid::new());
     let at = Timestamp::now()
         .checked_sub(SignedDuration::from_hours(24 * days_ago))
@@ -102,13 +121,13 @@ async fn log_row(
     .execute(pool)
     .await
     .unwrap();
-    if body {
+    if let Some(team) = body_team {
         sqlx::query!(
             r#"INSERT INTO request_log_bodies (started_at, request_id, team_id, dek_id, truncated)
                VALUES (timestamptz 'epoch' + $2::bigint * interval '1 microsecond', $1, $3, 'team', false)"#,
             id,
             at,
-            to_uuid(Ulid::new())
+            to_uuid(team.ulid())
         )
         .execute(pool)
         .await
@@ -193,12 +212,12 @@ async fn retention_drops_only_partitions_older_than_the_policy_and_never_the_def
         let day = at.to_zoned(jiff::tz::TimeZone::UTC).date();
         let start = day.to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp();
         let end = start.checked_add(SignedDuration::from_hours(24)).unwrap();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TABLE request_logs_p{} PARTITION OF request_logs FOR VALUES FROM ('{}') TO ('{}')",
             day.strftime("%Y%m%d"),
             start,
             end
-        ))
+        )))
         .execute(&r.pool)
         .await
         .unwrap();
@@ -238,7 +257,10 @@ async fn health_check_partitions_past_their_retention_are_dropped_and_the_curren
  {
     let r = rig("rl_jobs_health_retention").await;
     let utc = jiff::tz::TimeZone::UTC;
-    let this_month = Timestamp::now().to_zoned(utc.clone()).date().first_of_month();
+    let this_month = Timestamp::now()
+        .to_zoned(utc.clone())
+        .date()
+        .first_of_month();
     let old_month = this_month.checked_sub(jiff::Span::new().months(5)).unwrap();
     for month in [old_month, this_month] {
         let start = month.to_zoned(utc.clone()).unwrap().timestamp();
@@ -248,22 +270,22 @@ async fn health_check_partitions_past_their_retention_are_dropped_and_the_curren
             .to_zoned(utc.clone())
             .unwrap()
             .timestamp();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TABLE deployment_health_checks_p{} PARTITION OF deployment_health_checks \
              FOR VALUES FROM ('{start}') TO ('{end}')",
             month.strftime("%Y%m"),
-        ))
+        )))
         .execute(&r.pool)
         .await
         .unwrap();
         // One check recorded inside the month (its 2nd day, so it is inside the range).
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO deployment_health_checks (check_id, deployment_id, checked_at, source, status) \
              VALUES ('{}', '{}', '{}'::timestamptz + interval '1 day', 'probe', 'healthy')",
             to_uuid(Ulid::new()),
             to_uuid(Ulid::new()),
             start
-        ))
+        )))
         .execute(&r.pool)
         .await
         .unwrap();
@@ -331,6 +353,65 @@ async fn org_short_retention_deletes_in_batches_without_touching_other_orgs() {
     assert_eq!(
         bodies, 3,
         "the short organization's bodies went with its rows"
+    );
+}
+
+async fn team(pool: &PgPool, org: OrgId, name: &str, body_retention_days: Option<i32>) -> TeamId {
+    let id = TeamId::new(Ulid::new());
+    sqlx::query!(
+        "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)",
+        to_uuid(id.ulid()),
+        to_uuid(org.ulid()),
+        name
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    if let Some(days) = body_retention_days {
+        sqlx::query!(
+            "UPDATE teams SET body_retention_days = $2 WHERE id = $1",
+            to_uuid(id.ulid()),
+            days
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+/// A team's `body_retention_days` removes only that team's bodies past the period: the request
+/// log rows stay, a fresh body of the team stays, and another team's old body stays.
+#[tokio::test]
+async fn team_body_retention_deletes_bodies_only() {
+    let r = rig("rl_jobs_team_bodies").await;
+    let o = org(&r.pool, "bodies", None).await;
+    let short = team(&r.pool, o, "short-bodies", Some(1)).await;
+    let other = team(&r.pool, o, "default-bodies", None).await;
+    for _ in 0..2 {
+        log_row_for(&r.pool, Some(o), None, 3, Some(short)).await;
+    }
+    log_row_for(&r.pool, Some(o), None, 0, Some(short)).await;
+    log_row_for(&r.pool, Some(o), None, 3, Some(other)).await;
+    let job = RequestLogShortRetention {
+        repo: PgRequestLogMaintenance::new(&r.pools),
+        clock: Now,
+        retention: RequestLogRetention::default(),
+    };
+    let lease = lease(&r, &job).await;
+    job.run_once(&lease).await.unwrap();
+    assert_eq!(
+        count(&r.pool, o).await,
+        4,
+        "the team's retention removes bodies, never request log rows"
+    );
+    let bodies = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM request_log_bodies"#)
+        .fetch_one(&r.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        bodies, 2,
+        "the fresh body of the short team and the other team's old body are kept"
     );
 }
 
@@ -576,5 +657,158 @@ async fn erasure_nulls_the_key_of_a_key_the_subject_owns_and_keeps_other_keys() 
         key_of_row(colleague_row).await,
         Some(uuid::Uuid::from_u128(other_key.0)),
         "another user's key is untouched"
+    );
+}
+
+/// A maintenance repository whose backlog never runs out: every delete and erasure batch comes back
+/// full. It counts the batches it is asked for, so the per-run bound of the jobs is the only thing
+/// that ends a run (design A.3.14 `maximum_spend_logs_cleanup_max_batches` and
+/// `maximum_spend_logs_cleanup_run_budget`: a work bound instead of a wall-clock budget).
+#[derive(Default)]
+struct EndlessBacklog {
+    org_batches: std::sync::atomic::AtomicU32,
+    team_batches: std::sync::atomic::AtomicU32,
+    erasure_batches: std::sync::atomic::AtomicU32,
+    finished: std::sync::atomic::AtomicU32,
+    batch_rows: std::sync::Mutex<std::collections::BTreeSet<u32>>,
+}
+
+impl EndlessBacklog {
+    /// Counts one batch of `batch` rows on `counter` and answers it as full.
+    fn full(&self, counter: &std::sync::atomic::AtomicU32, batch: u32) -> u64 {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.batch_rows.lock().unwrap().insert(batch);
+        u64::from(batch)
+    }
+}
+
+fn batches(counter: &std::sync::atomic::AtomicU32) -> u32 {
+    counter.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+impl litellm_ports::request_log::RequestLogMaintenance for EndlessBacklog {
+    async fn short_retention_orgs(
+        &self,
+        _platform_default_days: u32,
+    ) -> Result<Vec<(OrgId, u32)>, litellm_ports::jobs::JobError> {
+        Ok(vec![(OrgId::new(Ulid::new()), 1)])
+    }
+
+    async fn delete_org_details(
+        &self,
+        _lease: &LeaderLease,
+        _org: OrgId,
+        _cutoff: Timestamp,
+        batch: u32,
+    ) -> Result<u64, litellm_ports::jobs::JobError> {
+        Ok(self.full(&self.org_batches, batch))
+    }
+
+    async fn team_body_retention(
+        &self,
+    ) -> Result<Vec<(litellm_domain::ids::TeamId, u32)>, litellm_ports::jobs::JobError> {
+        Ok(vec![(litellm_domain::ids::TeamId::new(Ulid::new()), 1)])
+    }
+
+    async fn delete_team_bodies(
+        &self,
+        _lease: &LeaderLease,
+        _team: litellm_domain::ids::TeamId,
+        _cutoff: Timestamp,
+        batch: u32,
+    ) -> Result<u64, litellm_ports::jobs::JobError> {
+        Ok(self.full(&self.team_batches, batch))
+    }
+
+    async fn open_erasures(
+        &self,
+    ) -> Result<Vec<litellm_ports::request_log::ErasureWork>, litellm_ports::jobs::JobError> {
+        Ok(vec![litellm_ports::request_log::ErasureWork {
+            id: Ulid::new(),
+            requested_by: "platform_admin".to_owned(),
+            org: None,
+            subject: litellm_ports::request_log::ErasureSubject::User(Ulid::new()),
+        }])
+    }
+
+    async fn erase_batch(
+        &self,
+        _lease: &LeaderLease,
+        _work: &litellm_ports::request_log::ErasureWork,
+        batch: u32,
+    ) -> Result<litellm_ports::request_log::ErasureStep, litellm_ports::jobs::JobError> {
+        Ok(litellm_ports::request_log::ErasureStep {
+            rows: self.full(&self.erasure_batches, batch),
+            bodies: 0,
+        })
+    }
+
+    async fn finish_erasure(
+        &self,
+        _lease: &LeaderLease,
+        _work: &litellm_ports::request_log::ErasureWork,
+        _audit: &litellm_ports::tenancy::AuditEntry,
+    ) -> Result<(), litellm_ports::jobs::JobError> {
+        self.finished
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn leader_of(job: &impl Job) -> LeaderLease {
+    LeaderLease {
+        job: Job::name(job),
+        epoch: litellm_ports::jobs::LeaderEpoch(1),
+        instance: InstanceId::new(Ulid::new()),
+        last_started: None,
+    }
+}
+
+#[tokio::test]
+async fn one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_team_and_the_next_run_continues()
+ {
+    let job = RequestLogShortRetention {
+        repo: EndlessBacklog::default(),
+        clock: Now,
+        retention: RequestLogRetention::default(),
+    };
+    let lease = leader_of(&job);
+    assert_eq!((MAX_BATCHES_PER_RUN, DELETE_BATCH_ROWS), (200, 5_000));
+
+    job.run_once(&lease).await.unwrap();
+
+    assert_eq!(batches(&job.repo.org_batches), MAX_BATCHES_PER_RUN);
+    assert_eq!(batches(&job.repo.team_batches), MAX_BATCHES_PER_RUN);
+    assert_eq!(
+        *job.repo.batch_rows.lock().unwrap(),
+        std::collections::BTreeSet::from([DELETE_BATCH_ROWS]),
+        "every batch asks for the same row count"
+    );
+
+    job.run_once(&lease).await.unwrap();
+
+    assert_eq!(
+        batches(&job.repo.org_batches),
+        2 * MAX_BATCHES_PER_RUN,
+        "the next run continues where this one stopped"
+    );
+    assert_eq!(batches(&job.repo.team_batches), 2 * MAX_BATCHES_PER_RUN);
+}
+
+#[tokio::test]
+async fn one_erasure_run_stops_at_the_batch_bound_and_leaves_the_request_running() {
+    let job = RequestLogErasure {
+        repo: EndlessBacklog::default(),
+        ids: UlidGen,
+    };
+    let lease = leader_of(&job);
+
+    job.run_once(&lease).await.unwrap();
+
+    assert_eq!(batches(&job.repo.erasure_batches), MAX_BATCHES_PER_RUN);
+    assert_eq!(
+        batches(&job.repo.finished),
+        0,
+        "the request is not finished; the next run continues it"
     );
 }

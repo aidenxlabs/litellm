@@ -177,7 +177,7 @@ impl PgRestoreGate {
              VALUES ($1, 'user', $2, 'restore_gate.verified', 'billing', 'restore', $3)",
             to_uuid(Ulid::new()),
             actor_id,
-            serde_json::json!({ "checked_at": at.to_string(), "result": details }),
+            crate::audit::scrubbed(&serde_json::json!({ "checked_at": at.to_string(), "result": details })),
         )
         .execute(&self.pool)
         .await?;

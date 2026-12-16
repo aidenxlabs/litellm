@@ -9,10 +9,13 @@ use std::time::Duration;
 use litellm_domain::ids::McpStdioSpecId;
 use litellm_domain::mcp::stdio::{EnvItem, Isolation};
 use litellm_domain::sandbox::wire::WireSpec;
-use litellm_ports::sandbox::{BridgeTransport, EnsureRequest, Purpose, SandboxRunner, SpecRef};
+use litellm_ports::sandbox::{
+    BridgeTransport, EnsureRequest, Purpose, RunnerError, SandboxRunner, SpecRef,
+};
 use litellm_test_suite::runner_harness::{
     RigOptions, RunnerRig, config_text, fixture_spec, instance_key, process_alive, user_isolation,
 };
+use litellm_test_suite::server::free_port;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -25,11 +28,6 @@ pub(super) fn binary() -> std::path::PathBuf {
         .and_then(std::path::Path::parent)
         .map(|dir| dir.join("sandbox-runner"))
         .unwrap_or_default()
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 struct Reaper(std::process::Child);
@@ -68,7 +66,7 @@ async fn launch(rig: &RunnerRig) -> Running {
         "build the runner first: cargo build --profile release-fast -p litellm-sandbox-runner --bin sandbox-runner ({})",
         binary.display()
     );
-    let port = free_port();
+    let port = free_port().unwrap();
     let text = config_text(
         &RigOptions::default(),
         &rig.dir,
@@ -151,12 +149,24 @@ async fn runner_binary_serves_health_and_an_instance_over_the_test_ca_and_stops_
     let spec = fixture_spec(Isolation::Shared, &[], Vec::new());
     let wire = WireSpec::from_spec(&spec, &BTreeMap::new());
     let client = client_for(&rig, &running.base, wire);
+    // The stdio reachability probe asks the health route and never lists instances: a listing
+    // without an organization is refused before any request (reaudit 2026-12-07 D10).
+    assert_eq!(client.health().await, Ok(()));
+    assert!(matches!(
+        client.list_instances(None).await,
+        Err(RunnerError::Rejected(code)) if code == "org_required"
+    ));
     let key = instance_key("shared", 1, 77);
     let sealed = client.seal(&key, &[]).unwrap();
     let ensured = client.ensure(&request(&rig, &key, sealed)).await.unwrap();
     let listed = client.list_instances(Some(rig.org)).await.unwrap();
     assert!(listed.iter().any(|i| i.instance_id == ensured.instance_id));
     stop_on_sigint(running).await;
+    assert_eq!(
+        client.health().await,
+        Err(RunnerError::Unavailable),
+        "a stopped runner is unreachable"
+    );
     rig.stop().await;
 }
 

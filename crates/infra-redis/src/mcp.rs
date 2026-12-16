@@ -657,7 +657,12 @@ impl RedisMcpSessions {
             let alive = match self.load_full(&sid).await {
                 Ok(Some(loaded)) if loaded.rec.owner_fp == *owner => Some(loaded.rec),
                 Ok(_) => None,
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(
+                        sid = %short(&sid),
+                        %error,
+                        "mcp owner index repair could not load the session"
+                    );
                     self.requeue(owner, sid);
                     continue;
                 }
@@ -1232,11 +1237,9 @@ impl ReplayCursor {
             .await
             .map_err(unavailable)?;
         if batch.is_empty() {
-            let epoch = self
-                .events
-                .session_epoch(&self.sid)
-                .await
-                .map_err(|_| ReplayError::Unavailable)?;
+            let epoch = self.events.session_epoch(&self.sid).await.map_err(|e| {
+                litellm_ports::cause::transient("mcp_replay", &e, ReplayError::Unavailable)
+            })?;
             return Ok(epoch.is_some());
         }
         self.after = batch.last().map(|entry| entry.id.clone());
@@ -1345,7 +1348,9 @@ impl RedisMcpEvents {
             .client
             .xrange_one(&ev_key, &id.stream_seq)
             .await
-            .map_err(|_| ReplayError::Unavailable)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("mcp_replay", &e, ReplayError::Unavailable)
+            })?;
         let (stream_filter, after, warning) = match entry {
             Some(entry) => {
                 let stream = entry

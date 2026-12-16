@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE managed_resource_bindings\n                SET state = CASE WHEN state = 'active' THEN 'deleting' ELSE 'deleted' END,\n                    attempts = 0, updated_at = now()\n              WHERE resource_id = $1 AND state IN ('active', 'creating', 'failed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d2d7b639832dfd1e0c8a9cc5c6b88c079c4b3aaaff064e2d04eba5ee5e61b4a"
+}

@@ -50,11 +50,11 @@ use super::rig::{Rig, STUB, STUB_EMBED, chat, closed_base};
 use super::success::expected_cost;
 use crate::app::admission::e2e::{Setup, policy};
 use crate::infra_postgres::billing::monthly;
-use crate::support::bounded;
+use crate::support::{RecordedLoops, bounded};
 
 const EMBED_MODEL: &str = "text-embedding-3-small";
 
-type Rewrite = Box<dyn Fn(&Value) -> Value + Send + Sync>;
+pub(super) type Rewrite = Box<dyn Fn(&Value) -> Value + Send + Sync>;
 
 struct Script {
     role: AttachedRole,
@@ -84,18 +84,18 @@ impl ScriptedAttached {
             .clone()
     }
 
-    fn mount(&self, drafts: Vec<AttachedDraft>) {
+    pub(super) fn mount(&self, drafts: Vec<AttachedDraft>) {
         *self.drafts.lock().unwrap_or_else(PoisonError::into_inner) = drafts;
     }
 
-    fn script(&self, role: AttachedRole, run: AttachedRun, rewrite: Option<Rewrite>) {
+    pub(super) fn script(&self, role: AttachedRole, run: AttachedRun, rewrite: Option<Rewrite>) {
         self.scripts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Script { role, run, rewrite });
     }
 
-    fn ran(&self) -> Vec<(AttachedRole, Value)> {
+    pub(super) fn ran(&self) -> Vec<(AttachedRole, Value)> {
         self.ran
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -170,7 +170,7 @@ fn bound(price: PriceVersion, amount: &str) -> UpperBound {
     }
 }
 
-fn draft(
+pub(super) fn draft(
     role: AttachedRole,
     resource: ResourceRef,
     phase: Phase,
@@ -186,14 +186,14 @@ fn draft(
     }
 }
 
-fn some_price() -> PriceVersion {
+pub(super) fn some_price() -> PriceVersion {
     PriceVersion {
         catalog: CatalogVersionId::new(Ulid::new()),
         overrides: OverridesRevision(0),
     }
 }
 
-fn guardrail() -> ResourceRef {
+pub(super) fn guardrail() -> ResourceRef {
     ResourceRef::Guardrail(GuardrailId::new(Ulid::new()))
 }
 
@@ -505,7 +505,7 @@ pub(crate) async fn call(
     (request, rig.pipe.run(inbound).await)
 }
 
-async fn chat_group(rig: &mut Rig, name: &str) -> ModelGroupId {
+pub(super) async fn chat_group(rig: &mut Rig, name: &str) -> ModelGroupId {
     let group = rig
         .group(name, ModelGroupKind::Exact, Default::default())
         .await;
@@ -955,6 +955,7 @@ async fn crash_leaves_attached_and_primary_uncertain_together() {
                 paused: false,
             },
             Arc::from(Vec::new()),
+            Arc::new(RecordedLoops::default()),
             stop.clone(),
         ));
         let started = Instant::now();
@@ -1190,6 +1191,68 @@ async fn attached_embedding_bills_to_embedding_group_not_primary_group() {
         assert!(
             ops(&rig, refused).await.is_empty(),
             "the whole admission rolled back"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// An attached operation whose real usage exceeds the bound it reserved is settled at its real
+/// cost (design §8.18.8, R8: the ledger books what the upstream used; the bound only sizes the
+/// reservation), never clamped to the bound nor refused after the fact. Plan P9 line 304 asked
+/// for a clamp or a refusal; the design rules (R8) and the plan text was voided for it.
+#[tokio::test]
+async fn attached_call_over_its_reserved_bound_is_settled_at_its_actual_cost() {
+    bounded(async {
+        let setup = Setup {
+            key_policy: Some(policy(Some(monthly("100.00")), None)),
+            ..Setup::default()
+        };
+        let mut rig = Rig::open("att_over_bound", setup).await;
+        chat_group(&mut rig, "main").await;
+        let (group, deployment) = embedder(&mut rig).await;
+        rig.publish().await;
+        let price = rig.stack.price;
+        rig.attached.mount(vec![draft(
+            AttachedRole::CacheEmbedding,
+            ResourceRef::ModelGroup(group),
+            Phase::Pre,
+            price,
+            "0.000001",
+        )]);
+        let tokens = 1_000_000;
+        rig.attached.script(
+            AttachedRole::CacheEmbedding,
+            embedding_run(group, deployment, tokens),
+            None,
+        );
+        let actual = embedding_cost(&rig, tokens).amount();
+        assert!(
+            actual > dec("0.000001"),
+            "the scripted usage costs more than the reserved bound"
+        );
+        let (request, outcome) = call(&rig, chat("main")).await;
+        outcome.unwrap();
+        let rows = ops(&rig, request).await;
+        let attached = rows
+            .iter()
+            .find(|row| row.2.as_deref() == Some("cache_embedding"))
+            .expect("the attached operation was admitted");
+        assert_eq!(attached.4, "settled");
+        assert_eq!(attached.11, dec("0.000001"), "the reserved bound is kept");
+        assert_eq!(
+            attached.10,
+            Some(actual),
+            "the operation is settled at its real cost, above its bound"
+        );
+        let recorded = events(&rig, request).await;
+        let by_resource: BTreeMap<uuid::Uuid, Decimal> =
+            recorded.iter().map(|row| (row.8, row.6)).collect();
+        assert_eq!(by_resource[&to_uuid(group.ulid())], actual);
+        assert_eq!(
+            key_account(&rig).await,
+            (expected_cost(&rig).amount() + actual, Decimal::ZERO),
+            "the key account holds both real costs and nothing stays reserved"
         );
         rig.close().await;
     })

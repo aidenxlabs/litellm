@@ -1,6 +1,24 @@
 # Fireworks AI (design §7.3.8 row 13, cost-bound matrix rows "fireworks_ai · chat" and
 # "fireworks_ai · tc / emb", evidence F1 = https://docs.fireworks.ai/api-reference/post-chatcompletions,
 # F2 = https://docs.fireworks.ai/api-reference/post-completions, checked 2026-11-02).
+# Model listing [协调方按推荐裁定 2026-12-07：ruling 189] per the reference (git a713ed6bab, litellm/utils.py:10476-10477
+# registers FireworksAIConfig as the model info, fireworks_ai/chat/transformation.py:828-855): GET
+# {base without /v1}/v1/accounts/{account_id}/models with the Bearer key, reading models[].name. The reference takes
+# the account from FIREWORKS_ACCOUNT_ID; here it is the deployment parameter account_id (no environment), a
+# deployment without it fails the listing as a configuration error before anything is sent.
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): https://docs.fireworks.ai/api-reference/post-chatcompletions.md
+# finish_reason: "This will be "stop" if the model hit a natural stop point or a provided stop sequence,
+# or "length" if the maximum number of tokens specified in the request was reached."; https://docs.fireworks.ai/api-reference/post-completions.md:
+# "finish_reason="length", which indicates the generation exceeded `max_tokens`"; both caps stay
+# enforced (context_length_exceeded_behavior "truncate" only lowers max_tokens). Reasoning is not said to
+# count toward max_tokens, reasoning_in_cap stays false. https://docs.fireworks.ai/api-reference/post-responses.md
+# max_output_tokens: "The maximum number of tokens that can be generated in the response." and
+# incomplete_details "reason field which can be 'max_output_tokens'" (an enum, no stop text):
+# responses is listed in output_cap_unenforced (矩阵未核实). proven_zero [422] follows the design §7.3.8
+# "rejected before execution 4xx" rule, no page says 422 is not billed (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12: https://docs.fireworks.ai/api-reference/post-chatcompletions.md lists
+# "'422': description: Validation Error" (schema HTTPValidationError), a request that failed validation.
+# https://docs.fireworks.ai/guides/inference-error-codes.md does not list 422; nothing else is declared.
 schema_version = 1
 id = "fireworks_ai"
 display_name = "Fireworks AI"
@@ -85,10 +103,12 @@ retry_after_headers = ["retry-after"]
 proven_zero = [422]
 
 # Matrix: max_tokens enforced [F1][F2]; reasoning not declared to count toward it (an injected
-# integer `reasoning_effort` budget would bound it, not done yet); no server tools.
+# integer `reasoning_effort` budget would bound it, not done yet); no server tools. The Responses
+# cap has no stop text [F3] and is not enforced (recheck 2026-12-12, 矩阵未核实).
 [cost_bound]
 input = "context_window"
 output_cap_enforced = true
+output_cap_unenforced = ["responses"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
@@ -107,3 +127,6 @@ units = "tokens"
 
 [capabilities]
 tools = true
+
+[model_listing]
+kind = "fireworks_accounts"

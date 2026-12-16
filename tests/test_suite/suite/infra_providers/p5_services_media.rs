@@ -502,6 +502,97 @@ async fn transcription_is_one_multipart_with_the_fields_and_the_file() {
     assert!(body.ends_with("--\r\n"), "the form is closed: {body}");
 }
 
+/// The audio part reaches the upstream while it is still being produced: its second chunk is
+/// produced only once the upstream has read the first, so a form buffered whole before sending
+/// would never let the first chunk arrive. The upstream is a raw socket that reads the chunked
+/// request as it comes and answers once the body has ended.
+#[tokio::test]
+async fn audio_transcription_streams_multipart_without_buffering() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const FIRST: &[u8] = b"FIRST-AUDIO-CHUNK";
+    const SECOND: &[u8] = b"SECOND-AUDIO-CHUNK";
+    const END_OF_CHUNKED_BODY: &[u8] = b"0\r\n\r\n";
+    fn holds(seen: &[u8], wanted: &[u8]) -> bool {
+        seen.windows(wanted.len()).any(|window| window == wanted)
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let first_arrived = Arc::new(tokio::sync::Notify::new());
+    let arrived = Arc::clone(&first_arrived);
+    let upstream = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut announced = false;
+        while !seen.ends_with(END_OF_CHUNKED_BODY) {
+            let read = socket.read(&mut buf).await.unwrap();
+            assert!(read > 0, "the client closed before the form ended");
+            seen.extend_from_slice(&buf[..read]);
+            if !announced && holds(&seen, FIRST) {
+                announced = true;
+                arrived.notify_one();
+            }
+        }
+        let answer =
+            json!({"text": "hello", "usage": {"type": "duration", "seconds": 3.5}}).to_string();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        seen
+    });
+
+    let streamed = Arc::new(AtomicBool::new(false));
+    let produced = Arc::clone(&streamed);
+    let audio = futures_util::stream::iter([FIRST, SECOND])
+        .then(move |chunk| {
+            let arrived = Arc::clone(&first_arrived);
+            let produced = Arc::clone(&produced);
+            async move {
+                if chunk == SECOND {
+                    let waited =
+                        tokio::time::timeout(std::time::Duration::from_secs(3), arrived.notified())
+                            .await;
+                    produced.store(waited.is_ok(), Ordering::SeqCst);
+                }
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(chunk))
+            }
+        })
+        .boxed();
+    let (id, model) = voxtral();
+    let adapter = adapter(&text(id, AUDIO));
+    let creds = adapter
+        .credentials_for(None, &SecretValue::new(SECRET))
+        .unwrap();
+    let target = Target::new(id, &base, model);
+    let view = target.view();
+    let span = tracing::Span::none();
+    let upload = Upload {
+        fields: transcription(json!({"model": "group"})),
+        files: vec![UploadPart {
+            field: "file".to_owned(),
+            filename: Some("a.wav".to_owned()),
+            content_type: Some("audio/wav".to_owned()),
+            body: audio,
+        }],
+    };
+    let (response, _) =
+        complete(adapter.transcribe(call(upload, &view, &creds, &span)).await).await;
+
+    assert_eq!(response.text, "hello");
+    assert!(
+        streamed.load(Ordering::SeqCst),
+        "the first chunk reached the upstream before the second was produced"
+    );
+    let seen = upstream.await.unwrap();
+    assert!(holds(&seen, SECOND), "the whole file reached the upstream");
+}
+
 #[tokio::test]
 async fn transcription_without_usage_is_metered_by_the_declared_duration() {
     let (id, model) = voxtral();
@@ -671,7 +762,7 @@ async fn speech_stream_commits_at_the_first_event_and_ends_with_the_usage() {
 #[tokio::test]
 async fn an_oversized_service_response_is_cut_and_fails() {
     let rig = Rig::new("mistral", "voxtral-mini-tts-2603", AUDIO).await;
-    let limit = litellm_infra_providers_core::adapter::MAX_RESPONSE_BYTES;
+    let limit = litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES;
     rig.server
         .queue(Reply::bytes("audio/mpeg", &vec![0u8; limit + 1]));
     let span = tracing::Span::none();

@@ -1,5 +1,9 @@
 # AssemblyAI LLM Gateway (write-back 2026-12-04). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway) names the base https://llm-gateway.assemblyai.com/v1 and a plain OpenAI client, which sends the key as `Authorization: Bearer`; that is the declared auth. AssemblyAI's own gateway pages show the key as a raw `Authorization` value, which was not re-read, so a Bearer key the gateway refuses is a 401 in the live register, not a guess made safe here.
 # The reference passes every OpenAI parameter through unfiltered and lists no model endpoint; no vendor page was read for the parameter list, so the matrix is the smallest common set, streamed usage is not assumed and nothing settles at zero on a status alone. The transcription API (an async upload, create and poll job) has no handler in the reference, only the pass-through route `/assemblyai/{endpoint}` and its logging handler, so it is not declared here.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Y1 = https://www.assemblyai.com/docs/api-reference/specs/llm-gateway.yaml
+# (AssemblyAI's OpenAPI document of the LLM Gateway): max_tokens "The maximum number of tokens to generate in the
+# completion. Default is 1000."; stream "Supported on OpenAI models only." A definition with a default, not a statement that generation stops
+# at the cap (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning): not enforced (matrix unverified). Y1 describes no streamed usage and no unbilled status.
 schema_version = 1
 id = "assemblyai"
 display_name = "AssemblyAI"

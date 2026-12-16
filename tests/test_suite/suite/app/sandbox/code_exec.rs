@@ -193,6 +193,7 @@ fn config() -> CodeExecConfig {
 
 fn view(request: Value) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
             team_id: Some(TeamId::new(Ulid::new())),

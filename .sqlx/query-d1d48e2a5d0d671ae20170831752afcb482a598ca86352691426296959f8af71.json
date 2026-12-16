@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "content_hash",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "response_items",
+            "name": "content_hash"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "body_enc",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "response_items",
+            "name": "body_enc"
+          }
+        }
       }
     ],
     "parameters": {

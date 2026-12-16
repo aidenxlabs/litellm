@@ -31,7 +31,6 @@ use litellm_domain::ids::{OrgId, RouterProfileId, TeamId, UserId};
 use litellm_infra_postgres::adaptive::PgAdaptiveStore;
 use litellm_infra_postgres::admin_router_profiles::PgRouterProfileAdminRepo;
 use litellm_infra_postgres::agent_identities::PgAgentIdentityRepo;
-use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::shadow_evals::PgShadowEvalAdminRepo;
@@ -51,7 +50,6 @@ use super::{Base, PASSWORD, body_json, body_json_or_null, header};
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
     let profiles = Arc::new(RouterProfileAdmin::new(
         PgRouterProfileAdminRepo::new(&base.pools),
-        PgIdempotencyRepo::new(&base.pools),
         UlidGen,
         Gate::new(
             base.license.clone(),
@@ -62,7 +60,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
     ));
     let accounts = Arc::new(SubscriptionAccountAdmin::new(
         PgSubscriptionAdminRepo::new(&base.pools),
-        PgIdempotencyRepo::new(&base.pools),
         UlidGen,
     ));
     let identities = Arc::new(AgentIdentityAdmin::new(
@@ -1164,6 +1161,7 @@ async fn an_agent_key_needs_the_agent_and_its_owner_to_match_the_keys_organizati
                 project: None,
                 role: Role::TeamAdmin,
             },
+            None,
         )
         .await
         .unwrap();
@@ -1244,8 +1242,57 @@ fn capability_paths() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The `auto_router:<capability>` counter of `capability` as stored.
+async fn held(rig: &AdminRig, capability: &str) -> i64 {
+    sqlx::query_scalar!(
+        "SELECT value FROM license_usage WHERE name = $1",
+        format!("auto_router:{capability}")
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap()
+}
+
+/// The sum of the `auto_router:<capability>` counters.
+async fn held_total(rig: &AdminRig) -> i64 {
+    sqlx::query_scalar!(
+        r#"SELECT COALESCE(sum(value), 0)::bigint AS "n!" FROM license_usage
+            WHERE starts_with(name, 'auto_router:')"#
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap()
+}
+
+async fn profile_count(rig: &AdminRig) -> i64 {
+    sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM router_profiles"#)
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap()
+}
+
+/// The allowance the availability check reports for `capability` at the organization.
+async fn allowance(rig: &AdminRig, who: &Browser, org: OrgId, capability: &str) -> Value {
+    let uri = format!("{PROFILES}/availability");
+    let (status, reply) = post_plain(rig, who, &uri, &json!({"org_id": org.to_string()})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["allowances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == capability)
+        .cloned()
+        .unwrap()
+}
+
+/// User ruling 2026-12-02 with ruling 175a (design §8.24.1, §8.17.9): without the `auto_router`
+/// license every path to a gated capability is refused with 403 `license_required` naming the
+/// feature and stores nothing, the defaults pass; with it every path is allowed. Each write moves
+/// the `auto_router:<capability>` counters in its own transaction (a create claims, an edit
+/// trades, a delete releases) and the availability check reads them; after a lapse narrowing
+/// passes and widening is refused again.
 #[tokio::test]
-async fn licensed_router_capabilities_need_auto_router_and_defaults_and_narrowing_pass() {
+async fn gated_router_capabilities_need_auto_router_and_the_counters_follow_every_write() {
     let rig = AdminRig::new("rp_license_gate").await;
     platform(&rig).await;
     let oa = org_admin(&rig).await;
@@ -1253,9 +1300,9 @@ async fn licensed_router_capabilities_need_auto_router_and_defaults_and_narrowin
     for name in ["fast", "mid", "strong", "deep"] {
         group(&rig, Some(org), name).await;
     }
+    let v2 = || json!({"classifier_type": "heuristic_v2"});
 
-    // Unlicensed: the defaults pass; every path to a capability is refused with the feature named
-    // and nothing is stored.
+    // Unlicensed: the defaults pass and claim nothing; every path to a capability is refused.
     let (status, plain) = post(
         &rig,
         &oa,
@@ -1265,10 +1312,7 @@ async fn licensed_router_capabilities_need_auto_router_and_defaults_and_narrowin
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{plain}");
-    let before = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM router_profiles"#)
-        .fetch_one(&rig.base.pool)
-        .await
-        .unwrap();
+    let before = profile_count(&rig).await;
     for (i, (path, extra)) in capability_paths().into_iter().enumerate() {
         let (status, refused) = post(
             &rig,
@@ -1285,67 +1329,125 @@ async fn licensed_router_capabilities_need_auto_router_and_defaults_and_narrowin
             "{path}"
         );
     }
-    let after = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM router_profiles"#)
-        .fetch_one(&rig.base.pool)
-        .await
-        .unwrap();
-    assert_eq!(before, after, "a refused write stores nothing");
-
-    // An existing default profile cannot gain a capability either.
+    assert_eq!(
+        profile_count(&rig).await,
+        before,
+        "a refused write stores nothing"
+    );
+    assert_eq!(held_total(&rig).await, 0, "nothing claimed a capability");
     let plain_uri = format!("{PROFILES}/{}", plain["id"].as_str().unwrap());
+    let keywords = complexity(org, "x", json!({"simple_keywords": ["hi"]}))["config"].clone();
     let (status, refused) = patch(
         &rig,
         &oa,
         &plain_uri,
         Some("\"1\""),
-        &json!({"config": complexity(org, "x", json!({"simple_keywords": ["hi"]}))["config"]}),
+        &json!({"config": keywords.clone()}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(code(&refused), "license_required");
+    let none = allowance(&rig, &oa, org, "heuristic_v2").await;
+    assert_eq!(none["limit"], 0, "{none}");
+    assert_eq!(none["available"], false, "{none}");
 
-    // Licensed: every path is allowed.
+    // Licensed: every path is allowed and counted.
     rig.base.grant(&["auto_router"]).await;
-    let mut made = Vec::new();
+    let (status, first) = post(
+        &rig,
+        &oa,
+        PROFILES,
+        "l0",
+        &complexity(org, "first-v2", v2()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, second) = post(
+        &rig,
+        &oa,
+        PROFILES,
+        "l1",
+        &complexity(org, "second-v2", v2()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    assert_eq!(held(&rig, "heuristic_v2").await, 2);
+    let open = allowance(&rig, &oa, org, "heuristic_v2").await;
+    assert_eq!(open["limit"], Value::Null, "{open}");
+    assert_eq!(open["available"], true, "{open}");
     for (i, (path, extra)) in capability_paths().into_iter().enumerate() {
-        let (status, ok) = post(
+        let claimed = held_total(&rig).await;
+        let (status, made) = post(
             &rig,
             &oa,
             PROFILES,
-            &format!("l{i}"),
-            &complexity(org, &format!("licensed-{i}"), extra),
+            &format!("p{i}"),
+            &complexity(org, &format!("path-{i}"), extra),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "{path}: {ok}");
-        made.push(ok);
+        assert_eq!(status, StatusCode::CREATED, "{path}: {made}");
+        assert!(
+            held_total(&rig).await > claimed,
+            "{path} claims a capability"
+        );
     }
 
-    // The license lapses: the existing routers keep working, narrowing passes, widening is refused.
+    // An edit trades one capability for another; a delete releases what the profile held.
+    let v2_held = held(&rig, "heuristic_v2").await;
+    let custom_held = held(&rig, "customization").await;
+    let first_uri = format!("{PROFILES}/{}", first["id"].as_str().unwrap());
+    let (status, traded) = patch(
+        &rig,
+        &oa,
+        &first_uri,
+        Some("\"1\""),
+        &json!({"config": keywords}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{traded}");
+    assert_eq!(held(&rig, "heuristic_v2").await, v2_held - 1);
+    assert_eq!(held(&rig, "customization").await, custom_held + 1);
+    let second_uri = format!("{PROFILES}/{}", second["id"].as_str().unwrap());
+    let (status, _) = delete(&rig, &oa, &second_uri).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(held(&rig, "heuristic_v2").await, v2_held - 2);
+
+    // The license lapses: the existing routers keep working, narrowing passes and releases,
+    // widening is refused, an edit that keeps the capabilities passes.
     rig.base
         .condition(
             crate::support::license_kit::Condition::Lapsed,
             &["auto_router"],
         )
         .await;
-    let both = &made[0];
-    let uri = format!("{PROFILES}/{}", both["id"].as_str().unwrap());
     let defaults = complexity(org, "x", json!({}))["config"].clone();
-    let (status, narrowed) =
-        patch(&rig, &oa, &uri, Some("\"1\""), &json!({"config": defaults})).await;
+    let custom_now = held(&rig, "customization").await;
+    let (status, narrowed) = patch(
+        &rig,
+        &oa,
+        &first_uri,
+        Some("\"2\""),
+        &json!({"config": defaults}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{narrowed}");
-    let uri = format!("{PROFILES}/{}", made[1]["id"].as_str().unwrap());
-    let wider = complexity(
-        org,
-        "x",
-        json!({"classifier_type": "heuristic_v2", "heuristic_v2_success_threshold": 0.5, "simple_keywords": ["hi"]}),
-    )["config"]
-        .clone();
-    let (status, refused) = patch(&rig, &oa, &uri, Some("\"1\""), &json!({"config": wider})).await;
+    assert_eq!(held(&rig, "customization").await, custom_now - 1);
+    let wider = complexity(org, "x", v2())["config"].clone();
+    let (status, refused) = patch(
+        &rig,
+        &oa,
+        &first_uri,
+        Some("\"3\""),
+        &json!({"config": wider}),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(code(&refused), "license_required");
     let (status, same) = patch(
         &rig,
         &oa,
-        &uri,
-        Some("\"1\""),
+        &first_uri,
+        Some("\"3\""),
         &json!({"tags": ["still-ok"]}),
     )
     .await;
@@ -1707,8 +1809,8 @@ async fn adaptive_state_shows_cells_only_of_readable_adaptive_profiles() {
 }
 
 /// `POST /auto_router/availability` [ENT] at `POST /admin/v1/router-profiles/availability`,
-/// unlicensed: each gated capability has one allowance and the check needs a writer of profiles
-/// at the owner.
+/// unlicensed: no gated capability has an allowance (user ruling 2026-12-02, ruling 175a) and the
+/// check needs a writer of profiles at the owner.
 #[tokio::test]
 async fn availability_lists_the_gated_capabilities_and_needs_a_writer() {
     let rig = AdminRig::new("rp_availability").await;
@@ -1728,8 +1830,10 @@ async fn availability_lists_the_gated_capabilities_and_needs_a_writer() {
         ["heuristic_v2", "capability", "llm_v2", "customization"]
     );
     assert!(
-        allowances.iter().all(|a| a["limit"] == 1),
-        "unlicensed: one each"
+        allowances
+            .iter()
+            .all(|a| a["limit"] == 0 && a["available"] == false),
+        "unlicensed: none"
     );
     assert!(allowances.iter().all(|a| a["used_by_this_router"] == false));
     assert_eq!(reply["error"], Value::Null);
@@ -1959,6 +2063,33 @@ async fn shadow_eval_start_holds_the_target_until_stop_and_creates_the_budget_ac
         StatusCode::CREATED,
         "a stopped leg frees its target"
     );
+}
+
+/// A retried start under its `Idempotency-Key` answers the first job (201, same id) instead of
+/// the active-leg 409 and starts nothing; another body under the key is 422 idempotency_mismatch
+/// (design §8.11, ruling 145 C2).
+#[tokio::test]
+async fn shadow_eval_start_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = AdminRig::new("shadow_start_idempotent").await;
+    let (admin, _) = platform(&rig).await;
+    smart_router(&rig, None, "auto").await;
+    let team = rig.base.team;
+    let body = start_body("auto", team);
+    let (status, first) = post(&rig, &admin, SHADOW, "se-1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = post(&rig, &admin, SHADOW, "se-1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay["id"], first["id"], "the retry answers the first job");
+    let mut other = body.clone();
+    other["shadow_percentage"] = json!("7");
+    let (status, mismatch) = post(&rig, &admin, SHADOW, "se-1", &other).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{mismatch}");
+    assert_eq!(code(&mismatch), "idempotency_mismatch");
+    let legs = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM shadow_eval_jobs"#)
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap();
+    assert_eq!(legs, 1, "the replay started nothing");
 }
 
 /// The start rules: an unknown router, a router as judge, the refused `max_turns`, and a reverse

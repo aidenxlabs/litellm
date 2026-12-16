@@ -682,3 +682,64 @@ fn tool_config_is_an_allowlist_that_never_carries_credentials() {
         );
     }
 }
+
+#[test]
+fn harness_and_permission_names_display_as_they_are_stored() {
+    for harness in Harness::ALL {
+        assert_eq!(harness.to_string(), harness.as_str());
+        assert_eq!(harness.as_str().parse::<Harness>(), Ok(*harness));
+    }
+    assert_eq!(Harness::ToolLoop.to_string(), "tool_loop");
+    assert_eq!(Permission::ReadOnly.to_string(), "read-only");
+    assert_eq!(Permission::Full.to_string(), "full");
+}
+
+#[test]
+fn a_backend_is_read_from_its_name_and_an_unknown_one_is_refused() {
+    for (name, backend) in [
+        ("kubernetes", Backend::Kubernetes),
+        ("docker", Backend::Docker),
+        ("e2b", Backend::E2b),
+        ("opensandbox", Backend::Opensandbox),
+    ] {
+        assert_eq!(name.parse::<Backend>(), Ok(backend));
+        assert_eq!(backend.as_str(), name);
+    }
+    assert_eq!(
+        "firecracker".parse::<Backend>(),
+        Err(ProfileInvalid::BadBackend)
+    );
+}
+
+#[test]
+fn a_tool_region_must_be_plain_text() {
+    for bad in [
+        json!({"region": ""}),
+        json!({"region": 5}),
+        json!({"region": "us east"}),
+    ] {
+        let config: Map<String, serde_json::Value> = serde_json::from_value(bad).unwrap();
+        assert_eq!(
+            validate_tool_config(&config),
+            Err(ToolConfigInvalid::BadValue("region"))
+        );
+    }
+}
+
+#[test]
+fn a_session_of_a_key_without_a_model_list_keeps_the_models_it_declares() {
+    use litellm_domain::sandbox::session::session_models;
+    let declared = vec!["claude-sonnet-4-5".to_owned()];
+    assert_eq!(session_models(&[], &declared), Ok(declared.clone()));
+    assert_eq!(session_models(&[], &[]), Ok(Vec::new()));
+}
+
+#[test]
+fn a_session_that_declares_no_models_keeps_the_model_list_of_its_key() {
+    use litellm_domain::sandbox::session::session_models;
+    let parent = vec![
+        "claude-sonnet-4-5".to_owned(),
+        "claude-haiku-4-5".to_owned(),
+    ];
+    assert_eq!(session_models(&parent, &[]), Ok(parent.clone()));
+}

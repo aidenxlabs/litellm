@@ -1,0 +1,133 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, ciphertext, dek_wrapped, scopes, issuer, subject, binding_proof,\n                      version, (extract(epoch from expires_at) * 1000000)::bigint AS expires_us\n                 FROM mcp_user_credentials\n                WHERE user_id = $1 AND server_id = $2 AND kind = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ciphertext",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "dek_wrapped",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "dek_wrapped"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "scopes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "issuer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "issuer"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "subject",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "subject"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "binding_proof",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "binding_proof"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "mcp_user_credentials",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "expires_us",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "8863b376211fed1d39da6ae976884d35a40e1cbfd10a1509772f8384907d5934"
+}

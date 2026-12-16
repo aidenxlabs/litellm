@@ -11,6 +11,7 @@ use litellm_api_http::ops::DrainState;
 use litellm_app::ops::RedisHealth;
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
 
 use super::inference::{Site, header_of, json_of, request, trip, with_headers};
@@ -127,7 +128,16 @@ async fn drain_waits_for_the_call_in_flight() {
             let app = app.clone();
             async move { send(&app, drain_request(Some(TOKEN))).await }
         });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::until("the drain to start", Duration::from_secs(10), || {
+            std::future::ready(state.is_draining())
+        })
+        .await;
+        wait::holds_for(
+            "the drain waiting while a call is in flight",
+            Duration::from_millis(300),
+            || std::future::ready(!drain.is_finished()),
+        )
+        .await;
         assert!(
             !drain.is_finished(),
             "the drain waits while a call is in flight"

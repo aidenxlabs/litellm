@@ -1,7 +1,6 @@
 //! The redacted audit diff (plan P10 Task 5b, D9).
 
 use litellm_app::admin::audit::{AuditDetails, REDACTED};
-use litellm_util::redaction::SecretRedactor;
 use serde_json::json;
 
 #[test]
@@ -50,13 +49,4 @@ fn diff_records_only_changed_fields_and_added_or_removed_ones() {
         AuditDetails::diff(&before, &before, &[])["changes"],
         json!({})
     );
-}
-
-#[test]
-fn scrub_removes_secret_shapes_from_free_text() {
-    let redactor = SecretRedactor::new(8).unwrap();
-    let details =
-        json!({"changes": {"note": {"after": "token sk-abcdefghijklmnopqrstuvwxyz0123456789"}}});
-    let scrubbed = AuditDetails::scrub(&details, &redactor);
-    assert!(!scrubbed.to_string().contains("abcdefghijklmnopqrstuvwxyz"));
 }

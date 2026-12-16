@@ -24,7 +24,7 @@ fn hard(limit: &str) -> LimitPolicy {
 
 async fn global_template(rig: &Rig, name: &str, limit: &str) -> LimitTemplateId {
     rig.templates
-        .create_template(&rig.root, None, name.into(), hard(limit))
+        .create_template(&rig.root, None, name.into(), hard(limit), None)
         .await
         .unwrap()
 }
@@ -52,13 +52,46 @@ async fn effective_team_policy(rig: &Rig) -> Option<serde_json::Value> {
     .unwrap()
 }
 
+/// A retried template create under its `Idempotency-Key` answers the first id and writes no
+/// second template; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn template_create_replays_under_the_same_key_and_refuses_another_body() {
+    let rig = rig("templates_idempotent").await;
+    let first = rig
+        .templates
+        .create_template(&rig.root, None, "gold".into(), hard("100"), Some("tpl-1"))
+        .await
+        .unwrap();
+    let replay = rig
+        .templates
+        .create_template(&rig.root, None, "gold".into(), hard("100"), Some("tpl-1"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(
+        rig.templates
+            .create_template(&rig.root, None, "gold".into(), hard("200"), Some("tpl-1"))
+            .await,
+        Err(TenancyError::IdempotencyMismatch)
+    );
+    assert_eq!(
+        rig.templates
+            .list_templates(&rig.root, None, 10)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the replay wrote nothing"
+    );
+}
+
 #[tokio::test]
 async fn edit_applies_to_every_referrer_after_revision() {
     let rig = rig("templates_edit").await;
     let template = global_template(&rig, "gold", "100").await;
     let end_user = rig
         .ends
-        .create_end_user(&rig.root, rig.org_a, "customer".into())
+        .create_end_user(&rig.root, rig.org_a, "customer".into(), None)
         .await
         .unwrap();
     let owner = rig.user("owner@example.test").await;
@@ -243,7 +276,7 @@ async fn org_template_cannot_be_referenced_from_another_org() {
     );
     let own = rig
         .templates
-        .create_template(&boss, Some(rig.org_a), "own".into(), hard("10"))
+        .create_template(&boss, Some(rig.org_a), "own".into(), hard("10"), None)
         .await
         .unwrap();
     let version = sqlx::query_scalar!(
@@ -285,20 +318,20 @@ async fn org_admin_manages_only_own_org_templates_and_global_by_platform_only() 
     );
     assert_eq!(
         rig.templates
-            .create_template(&boss_a, None, "global".into(), hard("1"))
+            .create_template(&boss_a, None, "global".into(), hard("1"), None)
             .await,
         Err(TenancyError::Forbidden)
     );
     assert_eq!(
         rig.templates
-            .create_template(&boss_a, Some(rig.org_b), "other".into(), hard("1"))
+            .create_template(&boss_a, Some(rig.org_b), "other".into(), hard("1"), None)
             .await,
         Err(TenancyError::Forbidden)
     );
     let global = global_template(&rig, "global", "50").await;
     let own = rig
         .templates
-        .create_template(&boss_a, Some(rig.org_a), "own".into(), hard("2"))
+        .create_template(&boss_a, Some(rig.org_a), "own".into(), hard("2"), None)
         .await
         .unwrap();
     // Global templates are readable and not writable.
@@ -348,7 +381,7 @@ async fn org_admin_manages_only_own_org_templates_and_global_by_platform_only() 
     // A name is unique among an owner's live templates.
     assert!(matches!(
         rig.templates
-            .create_template(&boss_a, Some(rig.org_a), "own".into(), hard("4"))
+            .create_template(&boss_a, Some(rig.org_a), "own".into(), hard("4"), None)
             .await,
         Err(TenancyError::Conflict(_))
     ));
@@ -360,7 +393,13 @@ async fn a_team_reader_lists_only_the_templates_it_can_get() {
     let global = global_template(&rig, "global", "50").await;
     let private = rig
         .templates
-        .create_template(&rig.root, Some(rig.org_a), "org-a-private".into(), hard("2"))
+        .create_template(
+            &rig.root,
+            Some(rig.org_a),
+            "org-a-private".into(),
+            hard("2"),
+            None,
+        )
         .await
         .unwrap();
     for role in [Role::TeamAdmin, Role::Viewer] {

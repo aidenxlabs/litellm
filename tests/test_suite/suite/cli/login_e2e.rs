@@ -15,7 +15,6 @@ use litellm_test_suite::http_fixture::{LocalHttp, LocalReply};
 use litellm_test_suite::server::{ServerProcess, free_port};
 use reqwest::header::SET_COOKIE;
 use serde_json::{Value, json};
-use serial_test::serial;
 use url::Url;
 
 use super::{Home, run_cli, stderr, stdout};
@@ -375,8 +374,8 @@ fn refresh_of(creds: &StoredCredentials) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn pkce_login_then_whoami_then_logout_against_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_authorization_server("cli_e2e_pkce").await;
     let tenancy = gateway.tenancy().await;
     let creds = login_pkce(&gateway).await;
@@ -427,8 +426,8 @@ async fn pkce_login_then_whoami_then_logout_against_real_gateway() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn device_flow_against_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_authorization_server("cli_e2e_device").await;
     let tenancy = gateway.tenancy().await;
     let creds = login_device(&gateway).await;
@@ -445,8 +444,8 @@ async fn device_flow_against_real_gateway() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn refresh_token_reuse_revokes_whole_family() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_authorization_server("cli_e2e_reuse").await;
     gateway.tenancy().await;
     let creds = login_pkce(&gateway).await;
@@ -475,8 +474,8 @@ async fn refresh_token_reuse_revokes_whole_family() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn disabled_user_cannot_refresh_and_all_grants_fail() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_authorization_server("cli_e2e_disabled").await;
     let tenancy = gateway.tenancy().await;
     // The gateway keeps its last platform administrator: another one is made first.
@@ -525,8 +524,8 @@ async fn disabled_user_cannot_refresh_and_all_grants_fail() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cli_token_cannot_call_inference() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let gateway = Gateway::with_authorization_server("cli_e2e_inference").await;
     gateway.tenancy().await;
     let creds = login_pkce(&gateway).await;

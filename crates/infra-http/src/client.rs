@@ -5,7 +5,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -83,6 +83,67 @@ pub enum OrgHostnameTargets {
     #[default]
     Direct,
     Refuse,
+}
+
+/// Who chose an outbound target: the one input of the egress decision ([`EgressRules::decide`],
+/// design §8.14, ruling 147).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TargetScope {
+    /// Chosen by a platform operator (a gateway-wide deployment's configured base, system and
+    /// catalog traffic): this policy, which may carry the operator's private networks, through
+    /// the configured proxy.
+    Platform(UrlPolicy),
+    /// Chosen by an organization, a team, a client (a request's own `api_base`) or an anonymous
+    /// caller: public addresses only, connected to directly so that the address checked is the
+    /// address connected to; never through the proxy.
+    Tenant,
+}
+
+/// The gateway-wide inputs of the egress decision, read from [`HttpConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EgressRules {
+    /// Whether `HttpConfig.proxy` is set.
+    pub proxy_configured: bool,
+    pub org_hostname_targets: OrgHostnameTargets,
+}
+
+impl EgressRules {
+    /// The single egress decision: the address policy and route of a target `url` chosen by
+    /// `scope`. A tenant host name is refused while a proxy is configured with
+    /// `OrgHostnameTargets::Refuse` (it is never proxied); a tenant IP literal still goes direct
+    /// after the address check.
+    pub fn decide(
+        &self,
+        scope: &TargetScope,
+        url: &Url,
+    ) -> Result<(UrlPolicy, Egress), PolicyViolation> {
+        match scope {
+            TargetScope::Platform(policy) => Ok((policy.clone(), Egress::Configured)),
+            TargetScope::Tenant => {
+                match (self.proxy_configured, self.org_hostname_targets, url.host()) {
+                    (true, OrgHostnameTargets::Refuse, Some(Host::Domain(name))) => Err(
+                        PolicyViolation::HostnameBehindProxy(name.to_ascii_lowercase()),
+                    ),
+                    _ => Ok((UrlPolicy::public_only(), Egress::Direct)),
+                }
+            }
+        }
+    }
+
+    /// `decide` for a connector the gateway dials itself, which cannot go through the proxy: a
+    /// platform target is refused while a proxy is configured rather than bypassing it.
+    pub fn decide_dialed(
+        &self,
+        scope: &TargetScope,
+        url: &Url,
+    ) -> Result<UrlPolicy, PolicyViolation> {
+        match self.decide(scope, url)? {
+            (_, Egress::Configured) if self.proxy_configured => {
+                Err(PolicyViolation::PlatformDialBehindProxy)
+            }
+            (policy, _) => Ok(policy),
+        }
+    }
 }
 
 /// The route a pooled client takes out of the gateway.
@@ -354,6 +415,8 @@ impl HttpClients {
         }
         let capacity = u64::try_from(cfg.max_clients)
             .map_err(|e| HttpError::Build(format!("max_clients: {e}")))?;
+        // Loaded here, at construction, so no request pays for reading the platform store.
+        platform_roots()?;
         let k8s_pools = moka::sync::Cache::builder()
             .max_capacity(capacity)
             .time_to_idle(cfg.pool_idle_timeout)
@@ -460,7 +523,7 @@ impl HttpClients {
             pod,
         };
         let inner = self
-            .builder(&timeouts, ConnectionReuse::Pooled, Arc::new(resolver))
+            .builder(&timeouts, ConnectionReuse::Pooled, Arc::new(resolver))?
             .build()
             .map_err(|e| HttpError::Build(chain_message(&e.without_url())))?;
         Ok(OutboundClient {
@@ -471,14 +534,23 @@ impl HttpClients {
     }
 
     /// Settings every client shares. `no_proxy` drops environment proxies: an `HTTP_PROXY`
-    /// variable would otherwise route requests past the resolver check.
+    /// variable would otherwise route requests past the resolver check. The platform's root
+    /// certificates come from [`platform_roots`], read once per process: reqwest's own
+    /// `rustls-tls-native-roots` reads the platform store again for every client it builds, which
+    /// takes 100 ms and more on macOS, blocks the runtime thread and is paid by the first call to
+    /// each new origin, inside that call's timeout.
     fn builder<R: Resolve + 'static>(
         &self,
         timeouts: &ClientTimeouts,
         reuse: ConnectionReuse,
         resolver: Arc<R>,
-    ) -> reqwest::ClientBuilder {
-        let builder = reqwest::Client::builder()
+    ) -> Result<reqwest::ClientBuilder, HttpError> {
+        let builder = platform_roots()?
+            .iter()
+            .fold(
+                reqwest::Client::builder().tls_built_in_native_certs(false),
+                |builder, root| builder.add_root_certificate(root.clone()),
+            )
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeouts.connect)
@@ -489,19 +561,24 @@ impl HttpClients {
             ConnectionReuse::Pooled => builder,
             ConnectionReuse::OneShot => builder.pool_max_idle_per_host(0),
         };
-        match timeouts.total {
+        Ok(match timeouts.total {
             Some(total) => builder.timeout(total),
             None => builder,
-        }
+        })
     }
 
-    /// The cached client for `(key, policy)`, built on first use.
+    /// The cached client for `(key, policy)` of platform traffic (`Egress::Configured`), built on
+    /// first use.
     pub fn client(&self, key: PoolKey, policy: UrlPolicy) -> Result<OutboundClient, HttpError> {
-        let timeouts = ClientTimeouts {
+        self.client_with(key, policy, self.configured_timeouts(), Egress::Configured)
+    }
+
+    /// The configured connect and whole-request timeouts.
+    pub fn configured_timeouts(&self) -> ClientTimeouts {
+        ClientTimeouts {
             connect: self.cfg.connect_timeout,
             total: Some(self.cfg.request_timeout),
-        };
-        self.client_with(key, policy, timeouts, Egress::Configured)
+        }
     }
 
     /// Like `client`, with `timeouts` instead of the configured ones and an explicit `egress`.
@@ -537,16 +614,21 @@ impl HttpClients {
         self.cfg.proxy.is_some()
     }
 
-    /// The egress of an organization deployment targeting `url`: `Direct`, unless a proxy is
-    /// configured with `OrgHostnameTargets::Refuse` and `url` names a host (an IP literal still
-    /// goes direct after the address check).
-    pub fn org_egress(&self, url: &Url) -> Result<Egress, HttpError> {
-        match (&self.cfg.proxy, self.cfg.org_hostname_targets, url.host()) {
-            (Some(_), OrgHostnameTargets::Refuse, Some(Host::Domain(name))) => {
-                Err(PolicyViolation::HostnameBehindProxy(name.to_ascii_lowercase()).into())
-            }
-            _ => Ok(Egress::Direct),
+    /// The gateway-wide inputs of the egress decision.
+    pub fn egress_rules(&self) -> EgressRules {
+        EgressRules {
+            proxy_configured: self.cfg.proxy.is_some(),
+            org_hostname_targets: self.cfg.org_hostname_targets,
         }
+    }
+
+    /// The address policy and route of `url` chosen by `scope` ([`EgressRules::decide`]).
+    pub fn egress_for(
+        &self,
+        scope: &TargetScope,
+        url: &Url,
+    ) -> Result<(UrlPolicy, Egress), HttpError> {
+        Ok(self.egress_rules().decide(scope, url)?)
     }
 
     fn build(
@@ -560,7 +642,7 @@ impl HttpClients {
         };
         let proxy_host = proxy.and_then(Url::host_str).map(str::to_owned);
         let resolver = PolicyResolver::new(policy.clone(), Arc::clone(&self.resolver), proxy_host);
-        let mut builder = self.builder(timeouts, *reuse, Arc::new(resolver));
+        let mut builder = self.builder(timeouts, *reuse, Arc::new(resolver))?;
         if let Some(proxy) = proxy {
             let proxy = reqwest::Proxy::all(proxy.as_str()).map_err(proxy_error)?;
             builder = builder.proxy(proxy);
@@ -585,6 +667,33 @@ impl HttpClients {
             policy: Arc::new(policy.clone()),
         })
     }
+}
+
+/// The platform's root certificates every client trusts, read once per process. As reqwest's
+/// `rustls-tls-native-roots` does, a certificate rustls cannot parse is skipped (platform stores
+/// hold ancient ones), and a store where none parses is an error.
+fn platform_roots() -> Result<&'static [reqwest::Certificate], HttpError> {
+    static ROOTS: OnceLock<Result<Vec<reqwest::Certificate>, String>> = OnceLock::new();
+    ROOTS
+        .get_or_init(|| {
+            let loaded = rustls_native_certs::load_native_certs();
+            let mut parsed = rustls::RootCertStore::empty();
+            let mut roots = Vec::new();
+            let mut unparsable = 0_usize;
+            for cert in loaded.certs {
+                let root = reqwest::Certificate::from_der(cert.as_ref());
+                match (parsed.add(cert), root) {
+                    (Ok(()), Ok(root)) => roots.push(root),
+                    _ => unparsable += 1,
+                }
+            }
+            if roots.is_empty() && unparsable > 0 {
+                return Err("no certificate of the platform root store parses".to_owned());
+            }
+            Ok(roots)
+        })
+        .as_deref()
+        .map_err(|error| HttpError::Build(error.clone()))
 }
 
 /// One pooled client; cheap to clone.

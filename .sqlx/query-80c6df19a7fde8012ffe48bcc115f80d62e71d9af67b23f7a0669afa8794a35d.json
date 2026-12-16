@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "end_user_cap",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "end_user_cap"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "end_user_auto_create",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "end_user_auto_create"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "is_system",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "is_system"
+          }
+        }
       }
     ],
     "parameters": {

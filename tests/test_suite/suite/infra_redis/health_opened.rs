@@ -13,12 +13,12 @@ use litellm_ports::health::{
     BreakerScope, CooldownOpened, FailureSample, HealthKey, HealthReport, HealthStore, ProbeResult,
 };
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use super::limiter::{away_from_window_end, connect, redis_now_ms};
 
 const COOLDOWN_MS: u64 = 300;
-const PAST_COOLDOWN: Duration = Duration::from_millis(500);
 const PROBE_TTL: Duration = Duration::from_secs(30);
 
 async fn store(t: &TestRedis) -> RedisHealthStore {
@@ -123,7 +123,27 @@ async fn probing_to_cooling_down_is_not_a_new_open() {
     let k = key(d, None);
     assert_eq!(report(&store, rate_limited(k.clone())).await.len(), 1);
 
-    tokio::time::sleep(PAST_COOLDOWN).await;
+    let conn = t.connection().await.unwrap();
+    let (store_ref, k_ref) = (&store, &k);
+    wait::until(
+        "the cooldown to end on the Redis clock",
+        Duration::from_secs(10),
+        move || {
+            let mut conn = conn.clone();
+            async move {
+                match store_ref.snapshot(std::slice::from_ref(k_ref)).await {
+                    Ok(states) => match states[0] {
+                        HealthState::CoolingDown { until_ms } => {
+                            redis_now_ms(&mut conn).await > until_ms
+                        }
+                        _ => false,
+                    },
+                    Err(_) => false,
+                }
+            }
+        },
+    )
+    .await;
     assert!(store.try_probe(&k, PROBE_TTL).await.unwrap());
     let failed = report(
         &store,
@@ -151,7 +171,27 @@ async fn a_recovered_deployment_that_trips_again_opens_again() {
     let k = key(d, None);
     assert_eq!(report(&store, rate_limited(k.clone())).await.len(), 1);
 
-    tokio::time::sleep(PAST_COOLDOWN).await;
+    let conn = t.connection().await.unwrap();
+    let (store_ref, k_ref) = (&store, &k);
+    wait::until(
+        "the cooldown to end on the Redis clock",
+        Duration::from_secs(10),
+        move || {
+            let mut conn = conn.clone();
+            async move {
+                match store_ref.snapshot(std::slice::from_ref(k_ref)).await {
+                    Ok(states) => match states[0] {
+                        HealthState::CoolingDown { until_ms } => {
+                            redis_now_ms(&mut conn).await > until_ms
+                        }
+                        _ => false,
+                    },
+                    Err(_) => false,
+                }
+            }
+        },
+    )
+    .await;
     assert!(store.try_probe(&k, PROBE_TTL).await.unwrap());
     let succeeded = report(&store, probe(k.clone(), ProbeResult::Succeeded)).await;
     assert!(succeeded.is_empty(), "{succeeded:?}");

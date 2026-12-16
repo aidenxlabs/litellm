@@ -127,6 +127,9 @@ pub trait SandboxRunner: Send + Sync {
         org: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<InstanceInfo>, RunnerError>> + Send;
 
+    /// Whether the runner answers its health route; reads no instance and starts nothing.
+    fn health(&self) -> impl Future<Output = Result<(), RunnerError>> + Send;
+
     fn bridge_client(
         &self,
         instance: &InstanceId,
@@ -158,11 +161,25 @@ pub enum InstanceViewError {
 /// The gateway's only database access to runner state: reads of `sandbox.instances_view`. There
 /// is no write path.
 pub trait SandboxInstanceView: Send + Sync {
-    /// Live and past instances, newest first; `org` narrows to one organization.
+    /// At most `limit` live and past instances with an id above `after`, in id order (a keyset
+    /// page, ruling 144 C1); `org` narrows to one organization.
     fn list(
         &self,
         org: Option<OrgId>,
+        after: Option<InstanceId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<InstanceViewRow>, InstanceViewError>> + Send;
+
+    /// The instance `id`, live or past.
+    fn get(
+        &self,
+        id: InstanceId,
+    ) -> impl Future<Output = Result<Option<InstanceViewRow>, InstanceViewError>> + Send;
+
+    /// How many instances the view holds in each lifecycle state; a state with none is absent.
+    fn count_by_state(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(InstanceState, u64)>, InstanceViewError>> + Send;
 }
 
 /// One answer of the stdio bridge: the JSON-RPC body, empty for an accepted notification, and the

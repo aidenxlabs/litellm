@@ -61,6 +61,7 @@ async fn member_of(rig: &AdminRig, email: &str) -> (UserId, Browser) {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -167,6 +168,7 @@ async fn issuing_again_under_the_same_name_revokes_the_previous_key_in_any_team(
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();

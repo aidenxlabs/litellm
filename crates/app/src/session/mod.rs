@@ -17,6 +17,7 @@ use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::ids::RequestId;
 use litellm_domain::session::limits::LimitHit;
 use litellm_domain::session::turn_bound::{TurnCtx, bound};
+use litellm_domain::state::session::{SessionEvent, SessionState, transition};
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_ports::config::DeploymentRow;
@@ -55,6 +56,15 @@ pub struct SessionInbound {
 pub struct ClientSocket {
     pub incoming: mpsc::Receiver<Bytes>,
     pub outgoing: mpsc::Sender<Bytes>,
+}
+
+/// Moves a session by `event` (§6.6 `RealtimeSession` / `WsResponsesSession`). An event its
+/// state does not allow is reported and leaves the state as it was.
+fn advance_session(state: &mut SessionState, event: SessionEvent) {
+    match transition(*state, event) {
+        Ok(next) => *state = next,
+        Err(invalid) => tracing::error!(event = "session_invalid_transition", %invalid),
+    }
 }
 
 /// How a session ended.
@@ -99,7 +109,9 @@ pub enum ClientFrameKind {
     },
     AudioCommit,
     ResponseCreate,
-    UserTextMessage,
+    /// A conversation item a per-message price bills: any item but a function call output, with no
+    /// audio part ([协调方按推荐裁定 2026-12-07：ruling 176], Python `xai/realtime/usage_meter.py`).
+    TextMessage,
     Other,
     /// Not a well-formed event: it is never forwarded.
     Invalid,
@@ -131,6 +143,25 @@ pub enum UpstreamEventKind {
     },
     Error(String),
     Other,
+}
+
+/// What one frame tells the meter of a gateway-metered voice session (xai voice,
+/// [协调方按推荐裁定 2026-12-07：ruling 176]): the turn detection and audio formats it sets and the
+/// audio it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VoiceFrame {
+    /// The turn detection a client `session.update` sets: push-to-talk (`null`, or an object whose
+    /// `type` is `null`) or not (any other typed object); `None` leaves it as it was.
+    pub push_to_talk: Option<bool>,
+    /// The bytes per second of the input audio format the frame sets; `None` leaves it.
+    pub input_bytes_per_second: Option<u64>,
+    /// The bytes per second of the output audio format the frame sets; `None` leaves it.
+    pub output_bytes_per_second: Option<u64>,
+    /// The decoded bytes of audio the frame carries: input from the client, output from the
+    /// upstream.
+    pub audio_bytes: u64,
+    /// A client frame that sends content (audio or a conversation item).
+    pub content: bool,
 }
 
 /// What a window observed, for its usage.
@@ -203,6 +234,17 @@ pub trait SessionEndpoint: Send + Sync + 'static {
 
     fn classify_upstream(e: &UpstreamEvent) -> Vec<UpstreamEventKind>;
 
+    /// What a client frame tells the meter of a gateway-metered voice session (ruling 176);
+    /// `None` tells nothing. A wire without such sessions tells nothing.
+    fn voice_client(_frame: &[u8]) -> Option<VoiceFrame> {
+        None
+    }
+
+    /// What an upstream event tells the meter of a gateway-metered voice session (ruling 176).
+    fn voice_upstream(_e: &UpstreamEvent) -> Option<VoiceFrame> {
+        None
+    }
+
     /// The frame that starts a response upstream.
     fn create_response() -> Bytes;
 
@@ -221,7 +263,11 @@ pub trait SessionEndpoint: Send + Sync + 'static {
 }
 
 fn meter(turn: &TurnObservation) -> MeterResult {
-    let from_upstream = turn.usage.is_some() || turn.transcription.is_some();
+    // A gateway-metered window bills the gateway's own seconds and messages: the upstream's token
+    // figures are not its units (xai sends an empty `usage`, which would settle the window without
+    // its seconds; ruling 176).
+    let from_upstream =
+        !turn.gateway_metered && (turn.usage.is_some() || turn.transcription.is_some());
     let mut usage = Usage::default();
     for part in [&turn.usage, &turn.transcription].into_iter().flatten() {
         usage = add(usage, part);

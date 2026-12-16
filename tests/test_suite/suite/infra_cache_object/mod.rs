@@ -1,9 +1,11 @@
 //! The object store L2 cache (`S3CacheStore`, `GcsCacheStore`, `AzureBlobCacheStore`) against
 //! local fakes of the object REST of each store: the `CacheStore` contract, the object name, the
-//! remaining TTL, the size cap, the error classes and the credential schemes.
+//! remaining TTL, the size cap, the error classes and the credential schemes; `live` runs each
+//! store against a real bucket or container.
 
 mod azure_blob;
 mod gcs;
+mod live;
 mod s3;
 
 use std::num::NonZeroU32;

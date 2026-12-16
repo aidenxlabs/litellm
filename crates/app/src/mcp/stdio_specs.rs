@@ -9,10 +9,12 @@ use litellm_domain::ids::{EventId, McpStdioSpecId};
 use litellm_domain::mcp::stdio::{Resources, SpecContext, SpecInvalid, validate_spec};
 use litellm_domain::sandbox::wire::{WireInvalid, WireSpec};
 use litellm_ports::clock::IdGen;
+use litellm_ports::idempotency::Guarded;
 pub use litellm_ports::mcp::StoredStdioSpec;
 use litellm_ports::mcp::{NewStdioSpec, StdioSpecRepo, StdioSpecRepoError};
 use litellm_ports::tenancy::Actor;
 
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::platform::{acting_user, allowed};
 
@@ -28,6 +30,12 @@ pub enum StdioSpecError {
     Invalid(SpecInvalid),
     #[error("another version of this spec was created at the same time")]
     Conflict,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("the Idempotency-Key must be 1 to 255 bytes")]
+    InvalidIdempotencyKey,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -58,6 +66,7 @@ pub trait StdioSpecFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         spec: WireSpec,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredStdioSpec, StdioSpecError>> + Send;
 
     fn get(
@@ -103,6 +112,7 @@ impl<R: StdioSpecRepo + 'static, G: IdGen + 'static> StdioSpecFlows for StdioSpe
         &self,
         actor: &Actor,
         spec: WireSpec,
+        idem_key: Option<&str>,
     ) -> Result<StoredStdioSpec, StdioSpecError> {
         permit(actor, Action::Write(AdminResource::McpStdioSpecs))?;
         let created_by = acting_user(actor).ok_or(StdioSpecError::Forbidden)?;
@@ -113,13 +123,22 @@ impl<R: StdioSpecRepo + 'static, G: IdGen + 'static> StdioSpecFlows for StdioSpe
             max_resources: self.limits.max_resources,
         };
         validate_spec(&parsed, &ctx).map_err(StdioSpecError::Invalid)?;
+        let written = serde_json::to_value(&spec).map_err(|error| {
+            tracing::error!(event = "mcp_stdio_spec_digest_failed", %error);
+            StdioSpecError::Unavailable
+        })?;
+        let idem = create_key(actor, "mcp-stdio-specs-create", idem_key, &written)
+            .map_err(|_| StdioSpecError::InvalidIdempotencyKey)?;
         let new = NewStdioSpec {
             id: McpStdioSpecId::new(self.ids.ulid()),
             spec,
             created_by,
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        Ok(self.repo.create(&audit, &new).await?)
+        match self.repo.create(&audit, &new, idem.as_ref()).await? {
+            Guarded::New(stored) | Guarded::Replay(stored) => Ok(stored),
+            Guarded::Mismatch => Err(StdioSpecError::IdempotencyMismatch),
+        }
     }
 
     async fn get(

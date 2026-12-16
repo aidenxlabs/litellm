@@ -1,13 +1,11 @@
 //! The platform feature pages against a real gateway process (plan P10 Task 43): the vitest suite
 //! in `console/src/pages/platform.test.tsx`.
 
-use serial_test::serial;
-
 use super::pages_common::run_batch;
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn platform_pages_vitest_suite_passes_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "src/pages/platform.test.tsx",

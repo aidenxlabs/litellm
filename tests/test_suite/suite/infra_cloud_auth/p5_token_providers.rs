@@ -20,8 +20,9 @@ use litellm_infra_cloud_auth::gdch::GdchAuth;
 use litellm_infra_cloud_auth::ibm_iam::{IBM_IAM_ENDPOINT, IbmIamAuth};
 use litellm_infra_cloud_auth::token_http::TokenEgress;
 use litellm_infra_cloud_auth::workload_identity::{FederationTarget, WorkloadIdentityAuth};
-use litellm_infra_http::{Egress, UrlPolicy};
+use litellm_infra_http::{TargetScope, UrlPolicy};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
@@ -34,11 +35,11 @@ const SECRET: &str = "sk-token-secret-0123456789abcdef";
 const BODY_MARKER: &str = "BODYMARKER-9f8e7d6c";
 
 fn public() -> TokenEgress {
-    TokenEgress::new(clients(), UrlPolicy::public_only(), Egress::Direct)
+    TokenEgress::new(clients(), TargetScope::Platform(UrlPolicy::public_only()))
 }
 
 fn local() -> TokenEgress {
-    TokenEgress::new(clients(), loopback(), Egress::Direct)
+    TokenEgress::new(clients(), TargetScope::Platform(loopback()))
 }
 
 fn form(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
@@ -101,14 +102,16 @@ fn client_credentials_request_is_built_with_declared_fields() {
 
 #[test]
 fn token_endpoint_goes_through_url_policy_and_refuses_private_targets() {
-    for endpoint in [
-        "https://127.0.0.1/token",
-        "https://10.1.2.3/token",
-        "https://[::1]/token",
-        "https://metadata.google.internal/token",
-        "http://login.acme.test/token",
-        "ftp://login.acme.test/token",
-        "https://user:pw@login.acme.test/token",
+    let refused_by_policy = "the token endpoint is refused by the url policy";
+    let not_https = "the token endpoint must use https";
+    for (endpoint, reason) in [
+        ("https://127.0.0.1/token", refused_by_policy),
+        ("https://10.1.2.3/token", refused_by_policy),
+        ("https://[::1]/token", refused_by_policy),
+        ("https://metadata.google.internal/token", refused_by_policy),
+        ("http://login.acme.test/token", not_https),
+        ("ftp://login.acme.test/token", not_https),
+        ("https://user:pw@login.acme.test/token", refused_by_policy),
     ] {
         let built = ClientCredentialsAuth::new(
             public(),
@@ -117,11 +120,17 @@ fn token_endpoint_goes_through_url_policy_and_refuses_private_targets() {
             SecretValue::new(SECRET),
             None,
         );
-        assert!(built.is_err(), "{endpoint} must be refused");
+        assert_eq!(
+            built.unwrap_err(),
+            CloudAuthError::Token(reason.to_owned()),
+            "{endpoint} must be refused"
+        );
     }
     let host = Url::parse("https://10.1.2.3").unwrap();
-    assert!(
-        DatabricksM2mAuth::new(public(), &host, "c".to_owned(), SecretValue::new(SECRET)).is_err()
+    assert_eq!(
+        DatabricksM2mAuth::new(public(), &host, "c".to_owned(), SecretValue::new(SECRET))
+            .unwrap_err(),
+        CloudAuthError::Token(refused_by_policy.to_owned())
     );
 }
 
@@ -133,8 +142,7 @@ async fn a_private_target_is_refused_at_connect_even_when_the_name_resolves_ther
     let endpoint = Url::parse(&format!("{by_name}/token")).unwrap();
     let denied = TokenEgress::new(
         clients(),
-        UrlPolicy::with_allowed(vec!["10.0.0.0/8".parse().unwrap()]),
-        Egress::Direct,
+        TargetScope::Platform(UrlPolicy::with_allowed(vec!["10.0.0.0/8".parse().unwrap()])),
     );
     let auth = ClientCredentialsAuth::new(
         denied,
@@ -228,21 +236,47 @@ async fn expired_token_is_never_served() {
     server.queue(Reply::json(500, &serde_json::json!({})));
     let auth = credentials_against(&server).await;
     assert_eq!(auth.token().await.unwrap().expose(), "short-lived");
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // Every refresh fails, so the token is answered from the cache until its 1 s lifetime ends.
+    wait::until(
+        "the cached token to expire",
+        Duration::from_secs(10),
+        || {
+            let auth = &auth;
+            async move { auth.token().await.is_err() }
+        },
+    )
+    .await;
     assert!(auth.token().await.is_err());
 }
 
 #[tokio::test]
 async fn a_response_without_a_usable_token_is_an_error() {
-    for reply in [
-        Reply::json(200, &serde_json::json!({ "access_token": "" })),
-        Reply::json(200, &serde_json::json!({ "other": 1 })),
-        Reply::bytes("application/json", b"not json"),
-        Reply::json(302, &serde_json::json!({})),
+    let no_token = "the token endpoint did not answer with a token";
+    for (reply, reason) in [
+        (
+            Reply::json(200, &serde_json::json!({ "access_token": "" })),
+            "the token endpoint answered with an empty token",
+        ),
+        (
+            Reply::json(200, &serde_json::json!({ "other": 1 })),
+            no_token,
+        ),
+        (Reply::bytes("application/json", b"not json"), no_token),
+        (
+            Reply::json(302, &serde_json::json!({})),
+            "the token endpoint answered 302",
+        ),
     ] {
         let server = RecordingServer::start().await.unwrap();
         server.queue(reply);
-        assert!(credentials_against(&server).await.token().await.is_err());
+        assert_eq!(
+            credentials_against(&server)
+                .await
+                .token()
+                .await
+                .unwrap_err(),
+            CloudAuthError::Token(reason.to_owned())
+        );
     }
 }
 
@@ -373,7 +407,14 @@ async fn a_failure_status_is_an_error_even_with_a_token_shaped_body() {
         500,
         &serde_json::json!({ "access_token": "looks-valid", "expires_in": 3600 }),
     ));
-    assert!(credentials_against(&server).await.token().await.is_err());
+    assert_eq!(
+        credentials_against(&server)
+            .await
+            .token()
+            .await
+            .unwrap_err(),
+        CloudAuthError::Token("the token endpoint answered 500".to_owned())
+    );
 }
 
 #[test]
@@ -399,6 +440,73 @@ fn gdch_refuses_a_service_account_file_that_names_a_ca_cert_path() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("ca_cert_path"), "{error}");
+}
+
+/// The egress of an organization credential's token endpoint (ruling 147): a tenant target.
+fn org_owned() -> TokenEgress {
+    TokenEgress::new(clients(), TargetScope::Tenant)
+}
+
+#[tokio::test]
+async fn an_org_credential_token_endpoint_in_an_allowed_private_cidr_is_refused() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(token_reply("platform-token", 3600));
+    let endpoint = Url::parse(&format!("{}/token", server.base_url())).unwrap();
+    let platform = ClientCredentialsAuth::new(
+        local(),
+        endpoint.clone(),
+        "c".to_owned(),
+        SecretValue::new(SECRET),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        platform.token().await.unwrap().expose(),
+        "platform-token",
+        "a gateway-wide credential reaches the operator's allowed network"
+    );
+    for refused in [
+        endpoint.clone(),
+        Url::parse("https://127.0.0.1:9/token").unwrap(),
+    ] {
+        assert!(
+            ClientCredentialsAuth::new(
+                org_owned(),
+                refused.clone(),
+                "c".to_owned(),
+                SecretValue::new(SECRET),
+                None,
+            )
+            .is_err(),
+            "{refused}"
+        );
+    }
+    let key = test_key();
+    for token_uri in [endpoint.as_str(), "https://10.0.0.5/authenticate"] {
+        assert!(
+            GdchAuth::new(
+                org_owned(),
+                &service_account(&key, token_uri),
+                "aud".to_owned()
+            )
+            .is_err(),
+            "{token_uri}"
+        );
+    }
+    assert!(
+        GdchAuth::new(
+            org_owned(),
+            &service_account(&key, "https://token.acme.test/authenticate"),
+            "aud".to_owned()
+        )
+        .is_ok(),
+        "a public https token endpoint stays usable"
+    );
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "only the platform token was requested"
+    );
 }
 
 fn identity_file(name: &str, content: &str) -> std::path::PathBuf {
@@ -513,13 +621,14 @@ async fn workload_identity_fails_closed_without_a_usable_token_file() {
 #[test]
 fn workload_identity_refuses_an_incomplete_target_or_a_relative_token_file() {
     let absolute = std::path::absolute("dist/test_workload_identity/shape.jwt").unwrap();
-    assert!(
+    assert_eq!(
         WorkloadIdentityAuth::new(
             public(),
             openai_target(),
             std::path::PathBuf::from("relative/token")
         )
-        .is_err()
+        .unwrap_err(),
+        CloudAuthError::Token("the identity token file must be an absolute path".to_owned())
     );
     let incomplete = [
         FederationTarget::Openai {
@@ -550,7 +659,11 @@ fn workload_identity_refuses_an_incomplete_target_or_a_relative_token_file() {
         },
     ];
     for target in incomplete {
-        assert!(WorkloadIdentityAuth::new(public(), target, absolute.clone()).is_err());
+        assert_eq!(
+            WorkloadIdentityAuth::new(public(), target.clone(), absolute.clone()).unwrap_err(),
+            CloudAuthError::Token("the federation target is incomplete".to_owned()),
+            "{target:?}"
+        );
     }
 }
 
@@ -798,4 +911,108 @@ fn a_gigachat_identity_is_shared_per_endpoint_client_secret_scope_and_trust_root
         &make("client-1", Some("read"), Some("root-b"))
     ));
     assert!(!Arc::ptr_eq(&first, &make("client-1", Some("read"), None)));
+}
+
+#[tokio::test]
+async fn a_databricks_token_is_fetched_from_the_workspace_with_basic_auth_and_kept() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(token_reply("dbx-token", 3600));
+    let auth = DatabricksM2mAuth::new(
+        local(),
+        &Url::parse(&server.base_url()).unwrap(),
+        "client-1".to_owned(),
+        SecretValue::new(SECRET),
+    )
+    .unwrap();
+
+    assert_eq!(auth.token().await.unwrap().expose(), "dbx-token");
+    assert_eq!(auth.token().await.unwrap().expose(), "dbx-token");
+
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the token is kept until its refresh window"
+    );
+    assert_eq!(requests[0].path, "/oidc/v1/token");
+    let expected = format!("Basic {}", STANDARD.encode(format!("client-1:{SECRET}")));
+    assert_eq!(requests[0].header("authorization"), Some(expected.as_str()));
+}
+
+#[tokio::test]
+async fn an_ibm_api_key_is_never_sent_to_an_address_the_policy_refuses() {
+    let resolver = litellm_test_suite::http_fixture::StaticResolver::new(&[(
+        "iam.cloud.ibm.com",
+        &["127.0.0.1".parse().unwrap()],
+    )]);
+    let http = litellm_infra_http::HttpClients::with_resolver(
+        litellm_infra_http::HttpConfig::default(),
+        Arc::new(resolver),
+    )
+    .unwrap();
+    let auth = IbmIamAuth::new(
+        TokenEgress::new(http, TargetScope::Platform(UrlPolicy::public_only())),
+        SecretValue::new(SECRET),
+    );
+
+    let error = auth.token().await.unwrap_err();
+
+    assert!(matches!(error, CloudAuthError::Token(_)), "{error:?}");
+    let shown = format!("{error} {error:?}");
+    assert!(
+        !shown.contains(SECRET) && !shown.contains("127.0.0.1"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_gigachat_answer_without_an_expiry_is_kept_for_the_default_lifetime() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(
+        200,
+        &serde_json::json!({ "access_token": "t1" }),
+    ));
+    let auth = gigachat_against(&server, None);
+
+    assert_eq!(auth.token().await.unwrap().expose(), "t1");
+    assert_eq!(auth.token().await.unwrap().expose(), "t1");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn an_oversized_token_answer_is_refused_unread() {
+    let server = RecordingServer::start().await.unwrap();
+    let padding = "x".repeat(70 * 1024);
+    server.queue(Reply::json(
+        200,
+        &serde_json::json!({ "access_token": "t1", "expires_in": 3600, "padding": padding }),
+    ));
+    let auth = credentials_against(&server).await;
+
+    assert_eq!(
+        auth.token().await.err(),
+        Some(CloudAuthError::Token(
+            "the token endpoint answered with an oversized body".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn a_gdch_identity_and_its_egress_print_no_key_or_secret() {
+    let key = test_key();
+    let account = service_account(&key, "https://token.acme.test/authenticate");
+    let auth = GdchAuth::new(public(), &account, "https://api.acme.test".to_owned()).unwrap();
+    let egress = public();
+
+    let shown = format!("{auth:?} {egress:?}");
+
+    assert!(
+        shown.contains("GdchAuth") && shown.contains("TokenEgress"),
+        "{shown}"
+    );
+    let pem = key.to_pkcs8_pem(Default::default()).unwrap();
+    assert!(
+        !shown.contains("PRIVATE KEY") && !shown.contains(pem.as_str()),
+        "{shown}"
+    );
 }

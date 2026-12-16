@@ -6,7 +6,9 @@
 //! The rows marked `[ENT]` in the appendix are core in the new system (design §8.17.2: the
 //! organization model, RBAC, key rotation and budgets are never gated). Their licence evidence is
 //! therefore a scenario that runs over a Community, a lapsed and a licensed gateway and must leave
-//! the very same trace of statuses.
+//! the very same trace of statuses. Creating a project is the one exception: `projects` is a
+//! licensed deny_new_config feature (design §8.17 table), so the scenario works on an existing
+//! project and `admin_tenancy::projects_write_is_gated_by_projects_feature` pins the creation.
 
 use std::future::Future;
 
@@ -17,7 +19,7 @@ use litellm_domain::ids::{ApiKeyId, TeamId, UserId};
 use litellm_domain::limits::account::{AccountKey, account_id};
 use litellm_domain::limits::{BudgetPeriod, LimitScope, ScopeKind, period_start};
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_ports::tenancy::{NewMembership, NewOrg};
+use litellm_ports::tenancy::{NewMembership, NewOrg, NewProject};
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 
@@ -129,6 +131,7 @@ async fn member(rig: &AdminRig, email: &str, role: Role) -> Member {
                 project: None,
                 role,
             },
+            None,
         )
         .await
         .unwrap();
@@ -789,18 +792,21 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         s,
         &[StatusCode::FORBIDDEN],
     );
-    let (s, made) = call(
-        &rig,
-        &boss,
-        Method::POST,
-        "/admin/v1/projects",
-        None,
-        None,
-        json!({"team_id": team, "name": "p1"}),
-    )
-    .await;
-    step(&mut t, "project new", s, &[StatusCode::CREATED]);
-    let project = id_of(&made);
+    // A new project is licensed (`projects`, deny_new_config): the RBAC refusal above answers
+    // alike, the rest of the routes work on a project that already exists.
+    let project = rig
+        .base
+        .tenancy
+        .create_project(
+            &rig.base.root,
+            NewProject {
+                team: rig.base.team,
+                name: "p1".to_owned(),
+            },
+        )
+        .await
+        .unwrap()
+        .to_string();
     let (s, listed) = get(&rig, &boss, "/admin/v1/projects").await;
     step(&mut t, "project list", s, &[StatusCode::OK]);
     assert!(items_of(&listed).iter().any(|p| p["id"] == json!(project)));

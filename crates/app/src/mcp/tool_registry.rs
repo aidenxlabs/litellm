@@ -12,7 +12,7 @@ use std::future::Future;
 
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
-use litellm_domain::ids::{EventId, OrgId, ToolId};
+use litellm_domain::ids::{EventId, McpToolId, OrgId, ToolId};
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::mcp_catalog::{
     OverrideTarget, SeenMcpTool, ToolOverrideRow, ToolPolicy, ToolPolicyRow, ToolRow, ToolSpend,
@@ -23,6 +23,7 @@ use litellm_ports::tenancy::Actor;
 pub use uuid::Uuid;
 
 pub use super::access::CatalogAdminError;
+use super::access::{catalog_key, guarded};
 use crate::admin::tenancy::audit_entry;
 use crate::platform::{acting_user, admin_reach, allowed};
 
@@ -34,10 +35,14 @@ pub struct ToolDetail {
 }
 
 pub trait ToolRegistryFlows: Send + Sync + 'static {
+    /// At most `want` registry entries the actor reads with an id above `after`, in id order (a
+    /// keyset page, ruling 144 C1).
     fn list(
         &self,
         actor: &Actor,
         name: Option<String>,
+        after: Option<ToolId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<ToolRow>, CatalogAdminError>> + Send;
 
     fn get(
@@ -67,6 +72,7 @@ pub trait ToolRegistryFlows: Send + Sync + 'static {
         id: ToolId,
         target: OverrideTarget,
         policy: ToolPolicy,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<ToolOverrideRow, CatalogAdminError>> + Send;
 
     fn delete_override(
@@ -76,10 +82,13 @@ pub trait ToolRegistryFlows: Send + Sync + 'static {
         override_id: Uuid,
     ) -> impl Future<Output = Result<(), CatalogAdminError>> + Send;
 
-    /// The tools of the servers the actor may read, with their servers.
+    /// At most `want` tools of the servers the actor may read, with their servers, with an id
+    /// above `after`, in id order (a keyset page, ruling 144 C1).
     fn mcp_tools(
         &self,
         actor: &Actor,
+        after: Option<McpToolId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<SeenMcpTool>, CatalogAdminError>> + Send;
 }
 
@@ -261,9 +270,11 @@ impl<R: ToolRegistryRepo + 'static, D: SubjectDirectory + 'static, G: IdGen + 's
         &self,
         actor: &Actor,
         name: Option<String>,
+        after: Option<ToolId>,
+        want: u32,
     ) -> Result<Vec<ToolRow>, CatalogAdminError> {
         let reach = self.tool_reach(actor).await?;
-        Ok(self.repo.list(&reach, name.as_deref()).await?)
+        Ok(self.repo.list(&reach, name.as_deref(), after, want).await?)
     }
 
     async fn get(&self, actor: &Actor, id: ToolId) -> Result<ToolDetail, CatalogAdminError> {
@@ -308,6 +319,7 @@ impl<R: ToolRegistryRepo + 'static, D: SubjectDirectory + 'static, G: IdGen + 's
         id: ToolId,
         target: OverrideTarget,
         policy: ToolPolicy,
+        idem_key: Option<&str>,
     ) -> Result<ToolOverrideRow, CatalogAdminError> {
         let tool = self
             .repo
@@ -327,11 +339,26 @@ impl<R: ToolRegistryRepo + 'static, D: SubjectDirectory + 'static, G: IdGen + 's
         if tool.owner_org.is_some_and(|owner| owner != org) {
             return Err(CatalogAdminError::OutOfScope);
         }
+        let (kind, subject) = match target {
+            OverrideTarget::Key(key) => ("key", key.to_string()),
+            OverrideTarget::Team(team) => ("team", team.to_string()),
+        };
+        let idem = catalog_key(
+            actor,
+            "tool-overrides-create",
+            idem_key,
+            &serde_json::json!({
+                "tool_id": id.to_string(),
+                "target": [kind, subject],
+                "policy": policy.name(),
+            }),
+        )?;
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        Ok(self
-            .repo
-            .put_override(&audit, &tool, target, org, policy)
-            .await?)
+        guarded(
+            self.repo
+                .put_override(&audit, &tool, target, org, policy, idem.as_ref())
+                .await?,
+        )
     }
 
     async fn delete_override(
@@ -364,10 +391,15 @@ impl<R: ToolRegistryRepo + 'static, D: SubjectDirectory + 'static, G: IdGen + 's
             .await?)
     }
 
-    async fn mcp_tools(&self, actor: &Actor) -> Result<Vec<SeenMcpTool>, CatalogAdminError> {
+    async fn mcp_tools(
+        &self,
+        actor: &Actor,
+        after: Option<McpToolId>,
+        want: u32,
+    ) -> Result<Vec<SeenMcpTool>, CatalogAdminError> {
         let Some(reach) = admin_reach(actor, AdminResource::McpServers) else {
             return Ok(Vec::new());
         };
-        Ok(self.repo.mcp_tools(&reach).await?)
+        Ok(self.repo.mcp_tools(&reach, after, want).await?)
     }
 }

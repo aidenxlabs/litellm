@@ -209,6 +209,10 @@ impl CallEndpoint for CompletionsEndpoint {
         req.n.unwrap_or(1)
     }
 
+    fn generated_choices(req: &completions::Request) -> u32 {
+        req.generated_choices()
+    }
+
     fn stream(req: &completions::Request) -> bool {
         req.stream == Some(true)
     }

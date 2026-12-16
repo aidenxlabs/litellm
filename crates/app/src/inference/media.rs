@@ -161,6 +161,7 @@ fn ensure_served<E: CallEndpoint, A: ApiAuthentication + 'static>(
             row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -422,7 +423,7 @@ impl MediaUploads {
                 }
                 .into());
             }
-            let check = FileCheck::of(
+            let check = self.limits.check_file(
                 spec.route,
                 part.filename.as_deref(),
                 part.content_type.as_deref(),

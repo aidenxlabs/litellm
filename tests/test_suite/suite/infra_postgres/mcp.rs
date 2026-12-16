@@ -284,6 +284,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::User,
         actor_id: "credential-test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -327,7 +328,11 @@ async fn credential_roundtrips_and_replaces_with_a_new_version() {
             .unwrap();
         assert_eq!((stored.secret.expose(), stored.version), ("tok-2", 2));
         assert!(e.creds.get(user, server, API_KEY).await.unwrap().is_none());
-        let listed = e.creds.list_for_server(server).await.unwrap();
+        let listed = e
+            .creds
+            .list_for_server(server, None, None, 10)
+            .await
+            .unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].version, 2);
         assert!(
@@ -342,6 +347,50 @@ async fn credential_roundtrips_and_replaces_with_a_new_version() {
                 .await
                 .unwrap()
         );
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_if_unchanged_keeps_a_credential_written_after_it_was_read() {
+    bounded(async {
+        let e = env("mcp_cred_delete_if_unchanged").await;
+        let org = e.org("acme").await;
+        let (user, server) = (
+            e.user("u@example.test").await,
+            e.server(None, "files").await,
+        );
+        let oauth = UserCredentialKind::OAuth;
+        let put = |secret: &str| cred(user, org, server, oauth, secret);
+        assert_eq!(e.creds.put(&put("tok-1"), &audit()).await.unwrap(), 1);
+        let seen = e.creds.get(user, server, oauth).await.unwrap().unwrap();
+
+        // The user authorizes again between the read and the delete: the version moves on.
+        assert_eq!(e.creds.put(&put("tok-2"), &audit()).await.unwrap(), 2);
+        assert!(
+            !e.creds.delete_if_unchanged(&seen, &audit()).await.unwrap(),
+            "a newer version is not the credential that was read"
+        );
+        let kept = e.creds.get(user, server, oauth).await.unwrap().unwrap();
+        assert_eq!((kept.secret.expose(), kept.version), ("tok-2", 2));
+
+        // Deleted and authorized again: version 1 once more, but another row.
+        assert!(e.creds.delete(user, server, oauth, &audit()).await.unwrap());
+        assert_eq!(e.creds.put(&put("tok-3"), &audit()).await.unwrap(), 1);
+        let again = e.creds.get(user, server, oauth).await.unwrap().unwrap();
+        assert_eq!(again.version, seen.version);
+        assert_ne!(again.row_id, seen.row_id);
+        assert!(
+            !e.creds.delete_if_unchanged(&seen, &audit()).await.unwrap(),
+            "the same version of another row is not the credential that was read"
+        );
+        let kept = e.creds.get(user, server, oauth).await.unwrap().unwrap();
+        assert_eq!(kept.secret.expose(), "tok-3");
+
+        // The credential as it was read is deleted.
+        assert!(e.creds.delete_if_unchanged(&again, &audit()).await.unwrap());
+        assert!(e.creds.get(user, server, oauth).await.unwrap().is_none());
         e.close().await;
     })
     .await;
@@ -1199,10 +1248,33 @@ async fn sandbox_view_lists_instances_through_the_read_only_view() {
         let in_b = insert(Some(b), "gone").await;
         let global = insert(None, "starting").await;
         let view = SandboxInstancesView::new(&e.pools);
-        let all = view.list(None).await.unwrap();
+        let all = view.list(None, None, 10).await.unwrap();
         let ids: BTreeSet<InstanceId> = all.iter().map(|row| row.instance_id).collect();
         assert_eq!(ids, BTreeSet::from([in_a, in_b, global]));
-        let only_a = view.list(Some(a)).await.unwrap();
+        let mut sorted = vec![in_a, in_b, global];
+        sorted.sort();
+        let first = view.list(None, None, 2).await.unwrap();
+        let rest = view.list(None, Some(first[1].instance_id), 2).await.unwrap();
+        assert_eq!(
+            first
+                .iter()
+                .chain(rest.iter())
+                .map(|row| row.instance_id)
+                .collect::<Vec<_>>(),
+            sorted,
+            "two keyset pages return every instance once, in id order"
+        );
+        assert_eq!(view.get(in_b).await.unwrap().map(|row| row.org), Some(Some(b)));
+        assert_eq!(view.get(InstanceId::new(Ulid::new())).await.unwrap(), None);
+        let counts = view.count_by_state().await.unwrap();
+        assert_eq!(
+            counts
+                .into_iter()
+                .map(|(state, count)| (state.name(), count))
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([("gone", 1), ("running", 1), ("starting", 1)])
+        );
+        let only_a = view.list(Some(a), None, 10).await.unwrap();
         assert_eq!(only_a.len(), 1);
         assert_eq!(only_a[0].instance_id, in_a);
         assert_eq!(only_a[0].state, InstanceState::Running);

@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "org_days",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "request_log_retention_days"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "team_days",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "body_retention_days"
+          }
+        }
       }
     ],
     "parameters": {

@@ -8,6 +8,7 @@ use litellm_api_http::auth_v1::{AuthV1State, router};
 use litellm_api_http::session::PublicEdge;
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::ids::IdentityProviderId;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -519,6 +520,68 @@ async fn saml_acs_body_limit() {
             .send(&app)
             .await;
         assert_eq!(wrong_type.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            body_json(wrong_type).await,
+            json!({"code": "unsupported_media_type"})
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn refused_local_logins_carry_account_disabled_sso_required_and_ip_not_allowed() {
+    bounded(async {
+        let base = Base::new("http_local_refusals").await;
+        let app = app(&base, edge(&[], true, None));
+        let login =
+            |email: &str| Req::post("/auth/v1/local/login").json(&login_body(email, PASSWORD));
+
+        let disabled = base
+            .user_with_password("disabled@example.test", PASSWORD)
+            .await;
+        sqlx::query!(
+            "UPDATE users SET status = 'disabled' WHERE id = $1",
+            to_uuid(disabled.ulid())
+        )
+        .execute(&base.pool)
+        .await
+        .unwrap();
+        let refused = login("disabled@example.test").send(&app).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(set_cookies(&refused).is_empty());
+        assert_eq!(
+            body_json(refused).await,
+            json!({"code": "account_disabled"})
+        );
+
+        let member = base
+            .user_with_password("member@example.test", PASSWORD)
+            .await;
+        sqlx::query!(
+            "UPDATE users SET home_org_id = $2 WHERE id = $1",
+            to_uuid(member.ulid()),
+            to_uuid(base.org.ulid())
+        )
+        .execute(&base.pool)
+        .await
+        .unwrap();
+        base.set_sso_enforced(true).await;
+        let refused = login("member@example.test").send(&app).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(refused).await, json!({"code": "sso_required"}));
+
+        base.user_with_password("outside@example.test", PASSWORD)
+            .await;
+        base.change_auth_settings(|s| {
+            s.login_ip_allowlist = Some(vec!["198.51.100.0/24".parse().unwrap()]);
+        })
+        .await;
+        let refused = login("outside@example.test")
+            .from([203, 0, 113, 9])
+            .send(&app)
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(refused).await, json!({"code": "ip_not_allowed"}));
     })
     .await;
 }

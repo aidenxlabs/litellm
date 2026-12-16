@@ -2,6 +2,7 @@
 //! idempotency key, the version precondition and the page.
 
 use std::future::Future;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -392,7 +393,9 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page of `items` as a reply `{"items": [...], "next_cursor": ...}`.
+    /// The page of `items` as a reply `{"items": [...], "next_cursor": ...}`, for a config-sized
+    /// list read whole (ruling 144 C1); a growing list pages in SQL through [`Page::after`],
+    /// [`Page::fetch`] and [`Page::reply_fetched`].
     pub fn reply<T>(
         &self,
         mut items: Vec<T>,
@@ -400,18 +403,41 @@ impl Page {
         render: impl Fn(&T) -> Value,
     ) -> Response {
         items.sort_by_key(&id);
-        let mut rest: Vec<T> = match &self.cursor {
+        let rest: Vec<T> = match &self.cursor {
             Some(cursor) => items
                 .into_iter()
                 .filter(|item| id(item) > *cursor)
                 .collect(),
             None => items,
         };
-        let more = rest.len() > self.limit;
-        rest.truncate(self.limit);
-        let next_cursor = if more { rest.last().map(&id) } else { None };
+        self.reply_fetched(rest, id, render)
+    }
+
+    /// The id the cursor names, for a list whose keyset query runs in SQL: a cursor that is not an
+    /// id of the list is a `400 invalid_request`, never an empty page.
+    pub fn after<I: FromStr>(&self) -> Result<Option<I>, AdminError> {
+        self.cursor
+            .as_deref()
+            .map(|cursor| super::parsed(cursor, "cursor"))
+            .transpose()
+    }
+
+    /// The rows a keyset query reads: one beyond the page, which only says a next page exists.
+    pub fn fetch(&self) -> u32 {
+        u32::try_from(self.limit + 1).unwrap_or(u32::MAX)
+    }
+
+    /// The reply of rows a keyset query read in id order after the cursor, at most
+    /// [`Page::fetch`] of them.
+    pub fn reply_fetched<T>(
+        &self,
+        rows: Vec<T>,
+        id: impl Fn(&T) -> String,
+        render: impl Fn(&T) -> Value,
+    ) -> Response {
+        let (rows, next_cursor) = super::paging::paged(rows, self.limit, &id);
         let body = json!({
-            "items": rest.iter().map(&render).collect::<Vec<_>>(),
+            "items": rows.iter().map(&render).collect::<Vec<_>>(),
             "next_cursor": next_cursor,
         });
         json_reply(StatusCode::OK, &body)

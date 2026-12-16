@@ -1,6 +1,9 @@
 //! The xai services the shipped spec adds beyond S1 (plan P5 Task 19b, design §7.4.2): batches,
-//! video and files. Wire facts come from the xAI API documentation (batch API, video generation
-//! and managing files pages), checked 2026-11-12, doc examples, not recorded.
+//! video, files and search. Wire facts come from the xAI API documentation (batch API, video
+//! generation and managing files pages), checked 2026-11-12, doc examples, not recorded; search
+//! follows the Python reference `litellm/llms/xai/search/transformation.py` and the Responses API
+//! reference (`max_turns`, `usage.server_side_tool_usage_details.x_search_calls`), read 2026-12-07,
+//! not recorded ([协调方按推荐裁定 2026-12-07：ruling 177]).
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -224,7 +227,6 @@ async fn xai_batch_finalize_reads_every_result_page_and_bills_only_tokens() {
         200,
         &json!({
             "results": [
-                result("3", json!(null)),
                 {"batch_request_id": "4", "error_message": "bad", "batch_result": null},
                 {"batch_request_id": "5", "error_message": "worse",
                  "batch_result": {"response": {"chat_get_completion": {"usage": {"prompt_tokens": 900, "completion_tokens": 900}}}}},
@@ -245,7 +247,7 @@ async fn xai_batch_finalize_reads_every_result_page_and_bills_only_tokens() {
         .unwrap();
     assert_eq!(usage.service_tier, ServiceTier::Batch);
     assert_eq!((usage.input_uncached, usage.output_text), (17, 7));
-    assert_eq!(usage.requests, 3);
+    assert_eq!(usage.requests, 2);
     let queries: Vec<Option<String>> = rig
         .server
         .requests()
@@ -284,6 +286,41 @@ async fn xai_batch_finalize_fails_closed_on_an_unknown_result_shape() {
         .await
         .unwrap_err();
     assert_eq!(error.class, UpstreamErrorClass::Server);
+}
+
+/// Ruling 207 (audit p5p6 G1): a successful result whose usage is null is not billed as zero
+/// tokens; finalize fails like an unknown result shape, so the job stays unsettled.
+#[tokio::test]
+async fn xai_batch_finalize_fails_closed_on_a_successful_result_without_usage() {
+    use litellm_ports::provider::BatchesProvider;
+    let rig = Rig::new().await;
+    rig.server.queue(Reply::json(
+        200,
+        &json!({
+            "results": [
+                result("1", json!({"prompt_tokens": 10, "completion_tokens": 4})),
+                result("2", json!(null)),
+            ]
+        }),
+    ));
+    let status: batches::Batch =
+        serde_json::from_value(json!({"id": "b-1", "status": "completed"})).unwrap();
+    let view = rig.target.view();
+    let error = rig
+        .adapter
+        .finalize(
+            &view,
+            &rig.creds,
+            &ProviderJobRef::new("b-1".to_owned()),
+            &status,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.class, UpstreamErrorClass::Server);
+    assert!(
+        error.is_batch_usage_unreadable(),
+        "the poller alerts on it (ruling 207a)"
+    );
 }
 
 fn video_request(extra: Value) -> video::CreateRequest {
@@ -499,7 +536,7 @@ async fn xai_files_upload_and_delete_use_the_files_paths() {
 }
 
 #[test]
-fn the_xai_spec_exposes_the_files_video_and_batches_ports() {
+fn the_xai_spec_exposes_the_files_video_batches_and_search_ports() {
     let ports = adapter(
         BUILTIN_SPECS
             .iter()
@@ -511,6 +548,102 @@ fn the_xai_spec_exposes_the_files_video_and_batches_ports() {
     assert!(ports.families.files.is_some());
     assert!(ports.families.video.is_some());
     assert!(ports.families.batches.is_some());
+    assert!(ports.families.search.is_some());
+}
+
+/// [X3]: xAI's server-side tools (web search, X search, code execution, remote MCP) are called as
+/// often as the model decides, so the shipped spec declares `server_tools = "unbounded"` and a call
+/// that enables one has no upper bound: under a hard budget admission refuses it before it is sent.
+/// The same priced call with only a function tool, or none, is bounded, so the refusal is the
+/// tool's and not the price's. The catalog entry is inline.
+#[test]
+fn xai_server_side_tools_are_unboundable_under_hard_budget() {
+    use litellm_domain::cost::bound::Unboundable;
+    use litellm_ports::provider::{CostBoundProvider, FrozenBody};
+    use litellm_protocol::{chat, responses};
+
+    let text = BUILTIN_SPECS
+        .iter()
+        .find(|(spec, _)| *spec == "xai")
+        .map(|(_, text)| *text)
+        .unwrap();
+    let adapter = super::p5_services::adapter_priced(
+        text,
+        std::sync::Arc::new(super::agent_platforms::prices(json!({
+            "xai/grok-4": {
+                "litellm_provider": "xai", "mode": "chat",
+                "max_input_tokens": 256_000, "max_output_tokens": 256_000,
+                "input_cost_per_token": 0.000_003, "output_cost_per_token": 0.000_015
+            }
+        }))),
+    );
+    let target = Target::new("xai", "https://api.x.ai/v1", "grok-4");
+    let view = target.view();
+    let bound = |body: FrozenBody| {
+        adapter.bound(
+            &view,
+            &super::p5_services::frozen(body),
+            &super::wire::price(),
+        )
+    };
+    // Ruling 252 recheck (2026-12-12, design §7.3.8): neither xai cap has stop text, so the output
+    // is refused before the server tools are read, and a function-only request is refused too. The
+    // spec still declares its server tools unbounded for the day the cap is proven.
+    let refused = || Unboundable {
+        unit: "output_text",
+        reason: "output_cap_not_enforced",
+    };
+    assert_eq!(
+        litellm_infra_providers_compat::spec::ProviderSpec::from_toml(text)
+            .unwrap()
+            .cost_bound
+            .server_tools,
+        litellm_infra_providers_compat::spec::ServerTools::Unbounded
+    );
+    let with_tools = |tools: Value| {
+        FrozenBody::Responses(
+            serde_json::from_value::<responses::Request>(json!({
+                "model": "grok-4", "input": "hi", "max_output_tokens": 100, "tools": tools
+            }))
+            .unwrap(),
+        )
+    };
+    let chat_with = |extra: Value| {
+        let mut body = json!({
+            "model": "grok-4", "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 100
+        });
+        if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        FrozenBody::Chat(serde_json::from_value::<chat::Request>(body).unwrap())
+    };
+
+    for tool in [
+        json!({"type": "web_search"}),
+        json!({"type": "x_search"}),
+        json!({"type": "code_interpreter"}),
+        json!({"type": "mcp", "server_label": "docs", "server_url": "https://mcp.example.com/sse"}),
+    ] {
+        assert_eq!(
+            bound(with_tools(json!([tool.clone()]))).err(),
+            Some(refused()),
+            "{tool}"
+        );
+    }
+    let function = json!([{"type": "function", "name": "f", "parameters": {"type": "object"}}]);
+    assert_eq!(bound(with_tools(function)).err(), Some(refused()));
+
+    assert_eq!(
+        bound(chat_with(json!({"tools": [{"type": "web_search"}]}))).err(),
+        Some(refused())
+    );
+    assert_eq!(
+        bound(chat_with(json!({"web_search_options": {}}))).err(),
+        Some(refused())
+    );
+    let function = json!({"tools": [{"type": "function", "function": {"name": "f"}}]});
+    assert_eq!(bound(chat_with(function)).err(), Some(refused()));
 }
 
 #[tokio::test]
@@ -553,4 +686,284 @@ async fn xai_files_retrieve_and_content_read_the_file_by_its_upstream_id() {
             ("GET".to_owned(), "/v1/files/file_1/content".to_owned()),
         ]
     );
+}
+
+mod search {
+    use litellm_domain::cost::apply::PricingContext;
+    use litellm_domain::cost::bound::{BOUND_REQUIRED, PRICE_MISSING};
+    use litellm_domain::cost::catalog::{CatalogEntry, parse_document};
+    use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+    use litellm_domain::ids::CatalogVersionId;
+    use litellm_domain::router::UpstreamErrorClass;
+    use litellm_domain::usage::{ServiceUnit, Usage};
+    use litellm_ports::search::SearchProvider;
+    use litellm_protocol::search;
+    use litellm_test_suite::recording_server::Reply;
+    use rust_decimal::Decimal;
+    use serde_json::{Value, json};
+    use ulid::Ulid;
+
+    use super::super::wire::call;
+    use super::Rig;
+
+    async fn search(
+        rig: &Rig,
+        request: Value,
+    ) -> Result<(search::Response, Usage), litellm_ports::provider::UpstreamError> {
+        let span = tracing::Span::none();
+        let view = rig.target.view();
+        let request: search::Request = serde_json::from_value(request).unwrap();
+        rig.adapter
+            .search(call(request, &view, &rig.creds, &span))
+            .await
+    }
+
+    fn calls(usage: &Usage) -> Option<Decimal> {
+        usage
+            .service
+            .get(&ServiceUnit::SearchQueries { tier: None })
+            .map(|quantity| quantity.value())
+    }
+
+    /// A Responses answer with two citations, `usage` as given.
+    fn answer(usage: Value) -> Value {
+        json!({
+            "id": "resp_1", "status": "completed",
+            "output": [
+                {"type": "custom_tool_call", "name": "x_search"},
+                {"type": "message", "role": "assistant", "content": [{
+                    "type": "output_text", "text": "Rust 2.0 was discussed.",
+                    "annotations": [
+                        {"type": "url_citation", "url": "https://x.com/a/status/1", "title": "a"},
+                        {"type": "url_citation", "url": "https://x.com/b/status/2"},
+                        {"type": "file_citation", "file_id": "f"}
+                    ]
+                }]}
+            ],
+            "usage": usage,
+        })
+    }
+
+    fn priced(entry: Value) -> CatalogEntry {
+        let doc = parse_document(json!({ "xai/search": entry }).to_string().as_bytes()).unwrap();
+        doc.entry("xai/search").unwrap().clone()
+    }
+
+    fn ctx() -> PricingContext {
+        PricingContext {
+            at: jiff::Timestamp::now(),
+            explicit_cache: false,
+            price_version: PriceVersion {
+                catalog: CatalogVersionId::new(Ulid::new()),
+                overrides: OverridesRevision(0),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn xai_search_sends_one_responses_call_with_the_required_x_search_tool() {
+        let rig = Rig::new().await;
+        rig.server.queue(Reply::json(
+            200,
+            &answer(json!({"input_tokens": 10, "output_tokens": 5})),
+        ));
+        search(
+            &rig,
+            json!({"query": ["rust", "tokio"], "allowed_x_handles": ["rustlang"], "from_date": "2026-01-01"}),
+        )
+        .await
+        .unwrap();
+        let sent = &rig.server.requests()[0];
+        assert_eq!(
+            (sent.method.as_str(), sent.path.as_str()),
+            ("POST", "/v1/responses")
+        );
+        assert_eq!(
+            sent.header("authorization"),
+            Some(&*format!("Bearer {}", super::super::wire::SECRET))
+        );
+        assert_eq!(
+            sent.json(),
+            json!({
+                "model": "grok-4.7",
+                "input": "rust\ntokio",
+                "tools": [{"type": "x_search", "allowed_x_handles": ["rustlang"], "from_date": "2026-01-01"}],
+                "tool_choice": "required",
+                "parallel_tool_calls": false,
+                "max_turns": 1,
+                "max_output_tokens": 4096,
+                "store": false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn xai_search_bills_its_tokens_and_x_search_calls_never_the_vendor_cost() {
+        let rig = Rig::new().await;
+        rig.server.queue(Reply::json(
+            200,
+            &answer(json!({
+                "input_tokens": 100, "output_tokens": 20, "total_tokens": 130,
+                "input_tokens_details": {"cached_tokens": 10},
+                "server_side_tool_usage_details": {"x_search_calls": 2},
+                "cost_in_usd_ticks": 999_999_999_999_u64,
+            })),
+        ));
+        let (response, usage) = search(&rig, json!({"query": "rust", "max_results": 1}))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                usage.input_uncached,
+                usage.cache_read,
+                usage.output_text,
+                usage.output_reasoning
+            ),
+            (90, 10, 20, 10)
+        );
+        assert_eq!(calls(&usage), Some(Decimal::from(2)));
+        assert_eq!(usage.requests, 1);
+        let results: Vec<Value> = serde_json::from_str(response.results.get()).unwrap();
+        assert_eq!(
+            results,
+            [
+                json!({"title": "a", "url": "https://x.com/a/status/1", "snippet": "Rust 2.0 was discussed."})
+            ],
+            "max_results caps the citations"
+        );
+        rig.server.queue(Reply::json(
+            200,
+            &answer(json!({"input_tokens": 1, "output_tokens": 1})),
+        ));
+        let (response, usage) = search(&rig, json!({"query": "rust"})).await.unwrap();
+        let results: Vec<Value> = serde_json::from_str(response.results.get()).unwrap();
+        assert_eq!(results.len(), 2, "a citation without a url is not a result");
+        assert_eq!(results[1]["title"], "https://x.com/b/status/2");
+        assert_eq!(
+            calls(&usage),
+            Some(Decimal::ONE),
+            "an answer that does not count its calls bills the bound's one call"
+        );
+    }
+
+    #[tokio::test]
+    async fn xai_search_refuses_what_its_wire_cannot_carry_before_sending() {
+        let rig = Rig::new().await;
+        let handles: Vec<String> = (0..11).map(|n| format!("h{n}")).collect();
+        for extra in [
+            json!({"max_tokens": 100}),
+            json!({"max_tokens_per_page": 100}),
+            json!({"country": "US"}),
+            json!({"search_domain_filter": ["x.com"]}),
+            json!({"search_recency_filter": "week"}),
+            json!({"search_model": "grok-4-heavy"}),
+            json!({"enable_image_understanding": true}),
+            json!({"from_date": "yesterday"}),
+            json!({"allowed_x_handles": handles}),
+            json!({"excluded_x_handles": "not-a-list"}),
+        ] {
+            let mut body = json!({"query": "rust"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let error = search(&rig, body).await.unwrap_err();
+            assert_eq!(
+                (error.class, error.sent),
+                (UpstreamErrorClass::BadRequest, false),
+                "{extra}"
+            );
+        }
+        assert!(rig.server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn xai_search_failed_incomplete_or_usage_less_answers_are_sent_failures() {
+        let rig = Rig::new().await;
+        for body in [
+            json!({"status": "failed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0}}),
+            json!({"status": "incomplete", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0}}),
+            json!({"output": [], "error": {"message": "boom"}, "usage": {"input_tokens": 1, "output_tokens": 0}}),
+            json!({"status": "completed", "output": []}),
+            json!({"results": []}),
+        ] {
+            rig.server.queue(Reply::json(200, &body));
+            let error = search(&rig, json!({"query": "rust"})).await.unwrap_err();
+            assert!(error.sent, "{body}: the call was made and may be billed");
+        }
+    }
+
+    #[test]
+    fn xai_search_bound_is_two_passes_of_the_context_the_capped_answer_and_one_call() {
+        let adapter = super::super::p5_services::adapter(
+            litellm_infra_providers_compat::BUILTIN_SPECS
+                .iter()
+                .find(|(spec, _)| *spec == "xai")
+                .map(|(_, text)| *text)
+                .unwrap(),
+        );
+        let entry = priced(json!({
+            "litellm_provider": "xai", "mode": "search", "max_input_tokens": 1000,
+            "input_cost_per_token": 0.000002, "output_cost_per_token": 0.000006,
+            "input_cost_per_query": 0.005,
+        }));
+        let usage = adapter.bound_units(3, &entry, &ctx()).unwrap().unwrap();
+        assert_eq!((usage.input_uncached, usage.output_text), (2000, 8192));
+        assert_eq!(calls(&usage), Some(Decimal::ONE));
+    }
+
+    #[test]
+    fn xai_search_without_a_price_for_each_unit_or_a_context_window_is_refused_at_admission() {
+        let adapter = super::super::p5_services::adapter(
+            litellm_infra_providers_compat::BUILTIN_SPECS
+                .iter()
+                .find(|(spec, _)| *spec == "xai")
+                .map(|(_, text)| *text)
+                .unwrap(),
+        );
+        let without_call_price = priced(json!({
+            "litellm_provider": "xai", "mode": "search", "max_input_tokens": 1000,
+            "input_cost_per_token": 0.000002, "output_cost_per_token": 0.000006,
+        }));
+        let refusal = adapter
+            .bound_units(1, &without_call_price, &ctx())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.reason, PRICE_MISSING);
+        assert!(refusal.refused_under_every_scope());
+        let without_token_price = priced(json!({
+            "litellm_provider": "xai", "mode": "search", "max_input_tokens": 1000,
+            "input_cost_per_query": 0.005,
+        }));
+        let refusal = adapter
+            .bound_units(1, &without_token_price, &ctx())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.reason, PRICE_MISSING);
+        let without_context = priced(json!({
+            "litellm_provider": "xai", "mode": "search",
+            "input_cost_per_token": 0.000002, "output_cost_per_token": 0.000006,
+            "input_cost_per_query": 0.005,
+        }));
+        let refusal = adapter
+            .bound_units(1, &without_context, &ctx())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.reason, BOUND_REQUIRED);
+        assert!(refusal.refused_under_every_scope());
+    }
+
+    #[test]
+    fn a_search_api_keeps_the_per_query_bound() {
+        let adapter = super::super::p5_services::adapter(
+            litellm_infra_providers_compat::BUILTIN_SPECS
+                .iter()
+                .find(|(spec, _)| *spec == "deepseek")
+                .map(|(_, text)| *text)
+                .unwrap(),
+        );
+        let entry = priced(
+            json!({"litellm_provider": "deepseek", "mode": "search", "input_cost_per_query": 0.001}),
+        );
+        assert!(adapter.bound_units(2, &entry, &ctx()).is_none());
+    }
 }

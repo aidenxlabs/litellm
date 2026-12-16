@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "allowed_passthrough_routes",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_passthrough_routes"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "denied_passthrough_routes",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "denied_passthrough_routes"
+          }
+        }
       }
     ],
     "parameters": {

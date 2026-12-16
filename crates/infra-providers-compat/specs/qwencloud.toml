@@ -1,5 +1,6 @@
 # QwenCloud, the DashScope brand outside mainland China (plan P5 Task 33a, batch D4). Evidence: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope (checked 2026-11-15, doc, not recorded) for POST {base}/chat/completions, Bearer auth, the parameters and the enable_thinking, thinking_budget and preserve_thinking switches, completion_tokens_details.reasoning_tokens and the final usage chunk of stream_options.include_usage.
-# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the async task header X-DashScope-Async (the page does not show it for chat), the Anthropic-shaped /apps/anthropic endpoint and embeddings (no page read), the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the async task header X-DashScope-Async on chat (the page does not show it for chat; the video task below sends it), the Anthropic-shaped /apps/anthropic endpoint (no page read), the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: W1 = https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope, max_tokens: "Specifies the maximum number of tokens the model can generate. For example, if the model's maximum output length is 2k, you can set it to 1k to prevent the model from generating overly long content. Different models have different output limits.". Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): a stated maximum is not an enforcement statement, and the page does not say whether thinking tokens count toward it. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "qwencloud"
 display_name = "QwenCloud"
@@ -12,6 +13,10 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+embeddings = "/embeddings"
+videos = "/api/v1/services/aigc/video-generation/video-synthesis"
+image_generations = "/api/v1/services/aigc/multimodal-generation/generation"
+rerank = "/compatible-api/v1/reranks"
 
 [auth]
 kind = "header"
@@ -21,6 +26,11 @@ format = "Bearer {key}"
 [protocols.chat]
 stream = true
 stream_usage = "stream_options"
+
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/dashscope/qwencloud.py and embed/transformation.py, the compatible-mode route of the brand's host): POST {base}/embeddings with the Bearer key, OpenAI shaped. dimensions, encoding_format and user are passed (the reference names no other), any other field is refused before sending. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+dimensions = true
+encoding_formats = ["float", "base64"]
 
 [params.chat]
 output_cap = "max_tokens"
@@ -40,6 +50,9 @@ min = 0
 
 [params.chat.extra.preserve_thinking]
 type = "boolean"
+
+[params.embeddings]
+supported = ["dimensions", "encoding_format", "user"]
 
 [usage]
 source = "upstream"
@@ -65,3 +78,17 @@ file_input = "unbounded"
 
 [capabilities]
 tools = true
+
+# Image generation, rerank and video ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/dashscope/qwencloud.py: QwenCloudImageGenerationConfig, QwenCloudRerankConfig and QwenCloudVideoConfig subclass the DashScope configs and change only the key and the default host, dashscope-intl.aliyuncs.com). The DashScope natives serve them on the root of the deployment's host, as for the dashscope spec: an image is the multimodal-generation call answered with image URLs the client fetches itself, priced per image; rerank is the compatible-api reranks route, billed as input tokens from usage.total_tokens; a video task is created with the X-DashScope-Async header and polled at /api/v1/tasks/{task_id}, only a SUCCEEDED task carries the billed seconds and the tier. The catalog's qwencloud image entries carry no price and it has no qwencloud rerank entry, so both are refused at admission until a price is recorded (ruling 118); the video entries are priced per second.
+[services.images_generate]
+units = "count"
+native = "dashscope_images"
+
+[services.rerank]
+units = "tokens"
+native = "dashscope_rerank"
+
+[services.video_create]
+units = "seconds"
+native = "dashscope_video"
+status_map = { SUCCEEDED = "completed", FAILED = "failed", CANCELED = "cancelled" }

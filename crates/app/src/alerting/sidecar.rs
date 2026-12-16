@@ -239,16 +239,23 @@ impl AlertSidecar {
             return true;
         }
         let ttl = Duration::from_secs(u64::try_from(2 * SIDECAR_WINDOW_SECONDS).unwrap_or(120));
-        match self.claims.claim(class.name(), window, ttl).await {
-            Ok(false) => {
-                self.state().done.insert((class, window));
-                false
-            }
-            Ok(true) | Err(_) => {
-                self.state().owned.insert((class, window));
+        let claimed = self
+            .claims
+            .claim(class.name(), window, ttl)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    ?error,
+                    "sidecar window claim failed, the window is sent here"
+                );
                 true
-            }
+            });
+        if claimed {
+            self.state().owned.insert((class, window));
+        } else {
+            self.state().done.insert((class, window));
         }
+        claimed
     }
 
     async fn send_window(

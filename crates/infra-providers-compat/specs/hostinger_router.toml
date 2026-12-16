@@ -1,5 +1,8 @@
 # Hostinger AI Router (plan P5 Task 29, batch C6). Evidence: https://www.hostinger.com/support/?p=19146 (checked 2026-11-15, doc, not recorded) for the base URL https://router.hostinger.com/v1, the chat completions path and Bearer auth with sk-hstgr- keys, and the reference litellm/llms/openai_like/providers.json (pre-rewrite gateway) for the embeddings, messages and responses endpoints and the two model rules.
 # The vendor page documents only model and messages, no parameter table, no usage fields, no error codes, and no endpoint besides chat completions. The parameter tables are the OpenAI-shaped unions of the other config-only specs, reachability of messages and responses and the key header of the messages endpoint are live cases. Model rules: the last matching rule wins, any model is chat and embeddings, claude-sonnet-5 is messages only and gpt-5.2 is responses only (reference).
+# Cost-bound matrix (ruling 252, checked 2026-12-11): source checked https://www.hostinger.com/support/?p=19146 (model and
+# messages only, no parameter table). Conclusion: no public evidence that the output cap is enforced (2026-12-11);
+# output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "hostinger_router"
 display_name = "Hostinger AI Router"

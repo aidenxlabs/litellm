@@ -1257,3 +1257,250 @@ async fn a_refresh_that_cannot_be_answered_leaves_no_stale_key_serving() {
     })
     .await;
 }
+
+/// A provider that names the local UserInfo endpoint (§8.21.8, the old `oidc_userinfo_enabled`).
+async fn userinfo_env(settings: impl FnOnce(&mut JwtSettings)) -> Env {
+    let env = Env::with(settings, |_| {}).await;
+    let url = env.idp.userinfo_url();
+    Env {
+        cfg: JwtConfig {
+            userinfo: Some(url),
+            ..env.cfg.clone()
+        },
+        ..env
+    }
+}
+
+#[tokio::test]
+async fn userinfo_claims_fill_only_the_names_the_token_lacks() {
+    bounded(async {
+        let env = userinfo_env(|_| {}).await;
+        let token = env.token(env.claims(), &Mint::default());
+        env.idp.set_userinfo(
+            token.expose(),
+            json!({"sub": "alice", "groups": ["eng"], "aud": "another-audience", "iss": "https://evil.example"}),
+        );
+        let verified = env.verify(&token, at(0)).await.unwrap();
+        assert_eq!(verified.claims["groups"], json!(["eng"]));
+        assert_eq!(
+            verified.claims["aud"],
+            json!(AUDIENCE),
+            "a verified claim is never replaced"
+        );
+        assert_eq!(verified.claims["iss"], json!(env.cfg.issuer));
+        assert_eq!(verified.subject, "alice");
+        assert_eq!(env.idp.userinfo_hits(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn no_userinfo_endpoint_sends_the_token_nowhere() {
+    bounded(async {
+        let env = Env::new().await;
+        let token = env.token(env.claims(), &Mint::default());
+        env.idp
+            .set_userinfo(token.expose(), json!({"sub": "alice", "groups": ["eng"]}));
+        let verified = env.verify(&token, at(0)).await.unwrap();
+        assert!(!verified.claims.contains_key("groups"));
+        assert_eq!(env.idp.userinfo_hits(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_token_that_fails_verification_never_reaches_the_userinfo_endpoint() {
+    bounded(async {
+        let env = userinfo_env(|_| {}).await;
+        let forged = env.token(
+            env.claims(),
+            &Mint {
+                tamper_signature: true,
+                ..Mint::default()
+            },
+        );
+        env.idp.set_userinfo(forged.expose(), json!({"sub": "alice"}));
+        assert_eq!(
+            env.verify(&forged, at(0)).await,
+            Err(JwtRejection::BadSignature)
+        );
+        let foreign = env.token(
+            json!({"iss": env.cfg.issuer, "aud": "another-audience", "sub": "alice", "iat": now_s(), "exp": now_s() + 3600}),
+            &Mint::default(),
+        );
+        assert_eq!(
+            env.verify(&foreign, at(0)).await,
+            Err(JwtRejection::AudienceMismatch)
+        );
+        assert_eq!(env.idp.userinfo_hits(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_userinfo_answer_for_another_subject_refuses_the_token() {
+    bounded(async {
+        let env = userinfo_env(|_| {}).await;
+        let token = env.token(env.claims(), &Mint::default());
+        env.idp
+            .set_userinfo(token.expose(), json!({"sub": "mallory", "groups": ["admins"]}));
+        assert_eq!(
+            env.verify(&token, at(0)).await,
+            Err(JwtRejection::UserinfoSubjectMismatch)
+        );
+        let silent = env.token(
+            json!({"iss": env.cfg.issuer, "aud": AUDIENCE, "sub": "bob", "iat": now_s(), "exp": now_s() + 3600}),
+            &Mint::default(),
+        );
+        env.idp.set_userinfo(silent.expose(), json!({"groups": ["eng"]}));
+        assert_eq!(
+            env.verify(&silent, at(0)).await,
+            Err(JwtRejection::UserinfoSubjectMismatch),
+            "an answer without a subject is not the token's"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_userinfo_endpoint_that_cannot_answer_refuses_the_token() {
+    bounded(async {
+        let faults = [
+            Fault::Status(500),
+            Fault::Garbage,
+            Fault::Oversize,
+            Fault::Redirect("http://127.0.0.1:1/".to_owned()),
+            Fault::Slow(Duration::from_secs(2)),
+        ];
+        for fault in faults {
+            let env = userinfo_env(|s| s.userinfo_timeout = Duration::from_millis(200)).await;
+            let token = env.token(env.claims(), &Mint::default());
+            env.idp
+                .set_userinfo(token.expose(), json!({"sub": "alice"}));
+            env.idp.set_userinfo_fault(Some(fault.clone()));
+            let refused = env.verify(&token, at(0)).await;
+            assert_eq!(refused, Err(JwtRejection::UserinfoUnavailable), "{fault:?}");
+            assert!(refused.unwrap_err().unavailable(), "{fault:?}");
+        }
+        let unknown = userinfo_env(|_| {}).await;
+        let token = unknown.token(unknown.claims(), &Mint::default());
+        assert_eq!(
+            unknown.verify(&token, at(0)).await,
+            Err(JwtRejection::UserinfoUnavailable),
+            "a token the endpoint does not know (401) is refused"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_userinfo_call_obeys_the_outbound_policy() {
+    bounded(async {
+        let env = Env::new().await;
+        let cfg = JwtConfig {
+            userinfo: Some(Url::parse("http://169.254.169.254/userinfo").unwrap()),
+            ..env.cfg.clone()
+        };
+        let token = env.token(env.claims(), &Mint::default());
+        assert_eq!(
+            env.verifier.verify_jwt(&env.row, &cfg, &token, at(0)).await,
+            Err(JwtRejection::UserinfoUnavailable)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_userinfo_answer_is_reused_for_five_minutes_and_never_past_the_token() {
+    bounded(async {
+        // The token times and the verification times are offsets from one instant: read from the
+        // wall clock at each call, a slow run moves "299 s later" past the five minutes.
+        let start = now_s();
+        let at = |offset_s: i64| Timestamp::from_second(start + offset_s).unwrap();
+        let env = userinfo_env(|_| {}).await;
+        let long_lived = env.token(
+            json!({"iss": env.cfg.issuer, "aud": AUDIENCE, "sub": "alice", "iat": start, "exp": start + 7200}),
+            &Mint::default(),
+        );
+        env.idp
+            .set_userinfo(long_lived.expose(), json!({"sub": "alice", "groups": ["eng"]}));
+        assert!(env.verify(&long_lived, at(0)).await.is_ok());
+        assert!(env.verify(&long_lived, at(299)).await.is_ok());
+        assert_eq!(env.idp.userinfo_hits(), 1, "reused within five minutes");
+        assert!(env.verify(&long_lived, at(301)).await.is_ok());
+        assert_eq!(env.idp.userinfo_hits(), 2, "asked again after five minutes");
+
+        let short_lived = env.token(
+            json!({"iss": env.cfg.issuer, "aud": AUDIENCE, "sub": "alice", "iat": start, "exp": start + 60}),
+            &Mint::default(),
+        );
+        env.idp
+            .set_userinfo(short_lived.expose(), json!({"sub": "alice", "groups": ["eng"]}));
+        assert!(env.verify(&short_lived, at(0)).await.is_ok());
+        assert_eq!(env.idp.userinfo_hits(), 3);
+        env.idp.set_userinfo_fault(Some(Fault::Status(500)));
+        assert!(
+            env.verify(&short_lived, at(59)).await.is_ok(),
+            "the answer serves until the token ends"
+        );
+        assert_eq!(env.idp.userinfo_hits(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn keycloak_userinfo_claims_enrich_a_verified_token() {
+    let Some(admin) =
+        litellm_test_suite::keycloak::KeycloakAdmin::connect(&litellm_test_suite::test_id!())
+            .unwrap()
+    else {
+        return;
+    };
+    let realm = admin.create_realm().await.unwrap();
+    let client = realm
+        .oidc_client(litellm_test_suite::keycloak::OidcClientSpec {
+            client_id: "svc".to_owned(),
+            redirect_uri: Url::parse("https://gw.example.test/cb").unwrap(),
+            confidential: true,
+            require_pkce: false,
+        })
+        .await
+        .unwrap();
+    realm
+        .hardcoded_claim("svc", "department", "research")
+        .await
+        .unwrap();
+    let token = realm.service_account_token(&client).await.unwrap();
+    let cfg = JwtConfig {
+        issuer: realm.issuer.to_string(),
+        audience: "account".to_owned(),
+        jwks_uri: Url::parse(&format!("{}/protocol/openid-connect/certs", realm.issuer)).unwrap(),
+        tenant_claim: None,
+        claim_map: JwtClaimMap::default(),
+        max_token_lifetime_s: 86_400,
+        unregistered_behavior: Unregistered::Reject,
+        user_id_upsert: false,
+        allow_admin_scopes: false,
+        userinfo: Some(
+            Url::parse(&format!(
+                "{}/protocol/openid-connect/userinfo",
+                realm.issuer
+            ))
+            .unwrap(),
+        ),
+    };
+    let verifier = JwtVerifier::with_settings(
+        HttpClients::new(HttpConfig::default()).unwrap(),
+        JwtSettings {
+            platform_policy: loopback_policy(),
+            ..JwtSettings::default()
+        },
+    );
+    let row = provider_row(litellm_domain::identity::provider::ProviderKind::Jwt);
+    let verified = verifier
+        .verify_jwt(&row, &cfg, &token, Timestamp::now())
+        .await;
+    realm.delete().await.unwrap();
+    let verified = verified.expect("the realm's userinfo answer is for the token's own subject");
+    assert_eq!(verified.claims["department"], json!("research"));
+}

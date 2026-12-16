@@ -584,7 +584,9 @@ fn request_log_drops_are_read_back_from_the_counter_over_every_reason() {
 
 #[test]
 fn mcp_families_are_exposed_by_the_registry_with_bounded_labels() {
-    use litellm_ports::telemetry::McpMetrics;
+    use litellm_ports::telemetry::{
+        MCP_FAULT_CREDENTIAL_REJECTED, MCP_FAULT_RUNNER_UNAVAILABLE, McpMetrics,
+    };
     let registry = MetricsRegistry::new(BTreeSet::new()).unwrap();
     registry.upstream_latency("files", Duration::from_millis(120));
     registry.upstream_latency("files", Duration::from_millis(3));
@@ -600,6 +602,9 @@ fn mcp_families_are_exposed_by_the_registry_with_bounded_labels() {
     registry.replay_gap();
     registry.oauth_refresh("ok");
     registry.oauth_refresh("failed");
+    registry.upstream_fault(MCP_FAULT_CREDENTIAL_REJECTED);
+    registry.upstream_fault(MCP_FAULT_CREDENTIAL_REJECTED);
+    registry.upstream_fault(MCP_FAULT_RUNNER_UNAVAILABLE);
     let text = registry.render();
     // The latency histogram counts every observation of a server and buckets them.
     assert!(
@@ -620,6 +625,9 @@ fn mcp_families_are_exposed_by_the_registry_with_bounded_labels() {
     assert!(text.contains("litellm_mcp_stream_handoffs_total 1"));
     assert!(text.contains("litellm_mcp_replay_gap_total 2"));
     assert!(text.contains(r#"litellm_mcp_oauth_refresh_total{result="failed"} 1"#));
+    // The upstream faults are counted by fault, never by server.
+    assert!(text.contains(r#"litellm_mcp_upstream_faults_total{fault="credential_rejected"} 2"#));
+    assert!(text.contains(r#"litellm_mcp_upstream_faults_total{fault="runner_unavailable"} 1"#));
     // Series by server are the servers that were reported, nothing else.
     let servers: BTreeSet<&str> = text
         .lines()
@@ -635,7 +643,7 @@ fn subcall_and_policy_families_carry_only_closed_label_values() {
     use litellm_domain::billing::UsageOrigin;
     use litellm_ports::telemetry::{PolicyResolutionOutcome, ServiceMetrics, SubCallOutcome};
 
-    const ORIGINS: [UsageOrigin; 12] = [
+    const ORIGINS: [UsageOrigin; 13] = [
         UsageOrigin::User,
         UsageOrigin::RouterClassifier,
         UsageOrigin::RouterEmbedding,
@@ -647,6 +655,7 @@ fn subcall_and_policy_families_carry_only_closed_label_values() {
         UsageOrigin::Estimator,
         UsageOrigin::Probe,
         UsageOrigin::PolicyTemplateAssist,
+        UsageOrigin::SafeguardClassifier,
         UsageOrigin::System,
     ];
     let registry = MetricsRegistry::new(BTreeSet::new()).unwrap();

@@ -87,8 +87,11 @@ async fn list<Au: AdminAuthority, In: InvitationAdminFlows>(
 ) -> Result<Response, AdminError> {
     let org: OrgId = query_param(&query, "org_id")?
         .ok_or_else(|| AdminError::bad_request("`org_id` is required"))?;
-    let rows = st.service.list(&caller.actor, org).await?;
-    Ok(page.reply(rows, |row| row.id.to_string(), invitation_json))
+    let rows = st
+        .service
+        .list(&caller.actor, org, page.after()?, page.fetch())
+        .await?;
+    Ok(page.reply_fetched(rows, |row| row.id.to_string(), invitation_json))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

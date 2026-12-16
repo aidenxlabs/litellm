@@ -329,6 +329,7 @@ fn messages_request(text: &str) -> Value {
 
 fn view(who: &PrincipalSummary, request: Value) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: who.clone(),
         group: "group".to_owned(),
         model: "model".to_owned(),
@@ -723,4 +724,136 @@ async fn reruns_that_call_the_tool_again_never_exceed_the_bound_in_total_and_are
     let done = plugin.post_call(&ctx, &mut out).await.unwrap();
     assert!(rejected_with(&done.action, 502));
     assert_eq!(nesting.upstream.load(Ordering::SeqCst), 3);
+}
+
+/// The model of the reruns when every rerun fails with the one failure it holds.
+struct FailingRerun(RerunFailure);
+
+impl RerunModel for FailingRerun {
+    fn rerun<'a>(
+        &'a self,
+        _ctx: &'a CallContextView,
+        _request: Value,
+        _part_index: u32,
+    ) -> BoxFuture<'a, Result<Value, RerunFailure>> {
+        let failure = self.0;
+        Box::pin(async move { Err(failure) })
+    }
+}
+
+/// A backend over `store` whose reruns go to `rerun`, holding a call for 45 seconds.
+fn backend_over(store: &Arc<Store>, rerun: Arc<dyn RerunModel>) -> Arc<RetrievalBackend> {
+    Arc::new(RetrievalBackend::new(
+        (store.clone(), Arc::new(Sealer)),
+        Arc::new(Retention(RetentionLimits::default())),
+        (Arc::new(UlidGen), rerun),
+        RetrievalSettings {
+            ttl: Duration::from_secs(15 * 60),
+            max_reruns: 3,
+            timeout: Duration::from_secs(45),
+        },
+    ))
+}
+
+#[test]
+fn a_retrieval_serves_only_chat_and_messages_and_holds_a_call_for_its_backends_timeout() {
+    let backend = backend_over(
+        &Arc::new(Store::default()),
+        Rerun::answering(Vec::new(), final_chat_answer()),
+    );
+    assert_eq!(backend.timeout(), Duration::from_secs(45));
+    let who = principal(1, 1);
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Embeddings,
+        Protocol::TextCompletion,
+    ] {
+        assert!(
+            Retrieval::new(
+                Arc::clone(&backend),
+                who.clone(),
+                (RetrieveTool::Headroom, protocol)
+            )
+            .is_none(),
+            "the tool cannot be answered on {protocol:?}"
+        );
+    }
+    let retrieval = Retrieval::new(backend, who, (RetrieveTool::Headroom, Protocol::Messages))
+        .expect("messages are served");
+    assert_eq!(retrieval.timeout(), Duration::from_secs(45));
+    assert!(matches!(retrieval.tool(), RetrieveTool::Headroom));
+}
+
+#[tokio::test]
+async fn a_rerun_that_fails_ends_the_call_with_the_status_of_its_failure() {
+    let rig = rig();
+    let who = principal(1, 1);
+    let ctx = shortened_chat(&rig, &who).await;
+    let hash = content_hash(&bulk());
+    for (failure, wanted_status, wanted_code) in [
+        (RerunFailure::BudgetDenied, 402, "budget_exceeded"),
+        (RerunFailure::Cancelled, 499, "cancelled"),
+        (
+            RerunFailure::Failed,
+            502,
+            "guardrail_retrieval_rerun_failed",
+        ),
+    ] {
+        let retrieval = Retrieval::new(
+            backend_over(&rig.store, Arc::new(FailingRerun(failure))),
+            who.clone(),
+            (RetrieveTool::Headroom, Protocol::Chat),
+        )
+        .expect("chat is served");
+        let mut out = chat_calls(&[("call_1", &hash)]);
+        let outcome = retrieval.answer(&ctx, &mut out).await;
+        assert!(
+            matches!(
+                &outcome.action,
+                PluginAction::Reject { status, code, .. }
+                    if *status == wanted_status && code.as_str() == wanted_code
+            ),
+            "{failure:?}: {:?}",
+            outcome.action
+        );
+    }
+    assert!(
+        rig.rerun.requests().is_empty(),
+        "no rerun went to the rig's model"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_for_a_request_without_the_tool_or_a_caller_without_a_team_is_left_alone() {
+    let rig = rig();
+    let who = principal(1, 1);
+    let hash = content_hash(&bulk());
+    let mut out = chat_calls(&[("call_1", &hash)]);
+    let before = out.body.clone();
+    let retrieval = Retrieval::new(
+        Arc::clone(&rig.backend),
+        who.clone(),
+        (RetrieveTool::Headroom, Protocol::Chat),
+    )
+    .expect("chat is served");
+    let untooled = view(&who, chat_request("no tool is offered"));
+    let outcome = retrieval.answer(&untooled, &mut out).await;
+    assert_eq!(outcome.action, PluginAction::Continue);
+    assert_eq!(out.body, before);
+
+    let ctx = shortened_chat(&rig, &who).await;
+    let teamless = PrincipalSummary {
+        team_id: None,
+        ..who.clone()
+    };
+    let without_team = Retrieval::new(
+        Arc::clone(&rig.backend),
+        teamless,
+        (RetrieveTool::Headroom, Protocol::Chat),
+    )
+    .expect("chat is served");
+    let outcome = without_team.answer(&ctx, &mut out).await;
+    assert_eq!(outcome.action, PluginAction::Continue);
+    assert_eq!(out.body, before, "the model's call is left for the client");
+    assert!(rig.rerun.requests().is_empty(), "nothing was rerun");
 }

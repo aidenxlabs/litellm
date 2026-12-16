@@ -98,7 +98,7 @@ async fn the_regex_fallback_matches_the_user_agent_whatever_the_logging_settings
         w.deployment_with(g, "openai", |row| row.tags = vec!["gold".to_owned()]);
         let by_agent = w.deployment_with(g, "openai", |row| {
             row.tags = Vec::new();
-            row.params.tag_routing.tag_regex = vec!["curl/.*".to_owned()];
+            row.params.tag_routing.tag_regex = vec!["curl/.*".to_owned()].into();
         });
         // The router is built with no request log at all, the same as an instance whose request
         // log policy is `none`: the User-Agent travels in the routing question itself.

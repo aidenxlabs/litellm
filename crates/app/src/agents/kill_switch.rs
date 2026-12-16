@@ -22,6 +22,7 @@ use litellm_ports::platform::{
     AgentOutbound, NetworkScope, OutboundCall, OutboundFailure, OutboundReply,
 };
 use litellm_ports::secrets::{Envelope, SecretResolver};
+use litellm_util::redaction::{REDACTED, default_redactor};
 use litellm_util::secret::SecretValue;
 use url::Url;
 
@@ -126,16 +127,32 @@ fn failed(config: &KillSwitchConfig, error: &'static str) -> Fired {
     }
 }
 
-fn answered(config: &KillSwitchConfig, reply: &OutboundReply) -> Fired {
+fn answered(config: &KillSwitchConfig, reply: &OutboundReply, sent: &[SecretValue]) -> Fired {
     let text = String::from_utf8_lossy(&reply.body);
     Fired {
         outcome: outcome(true, Some(reply.status)),
         status: Some(reply.status),
-        response_body: Some(truncate(&text, RESPONSE_BODY_MAX_CHARS).to_owned()),
+        response_body: Some(reply_excerpt(&text, sent)),
         error: None,
         url: reported(config),
         method: config.method.as_str(),
     }
+}
+
+/// The reply body as the admin reply and the audit row show it (§8.23.7, design §8.9; security
+/// re-audit C1-2): every credential value the call sent (the opened secret and the header built
+/// from it) masked first, then secret shapes and internal addresses redacted, then cut. A
+/// redaction failure keeps nothing (fail closed).
+fn reply_excerpt(text: &str, sent: &[SecretValue]) -> String {
+    let masked = sent
+        .iter()
+        .map(SecretValue::expose)
+        .filter(|needle| !needle.is_empty())
+        .fold(text.to_owned(), |acc, needle| acc.replace(needle, REDACTED));
+    let redacted = default_redactor()
+        .and_then(|redactor| redactor.try_redact_internal(&masked).ok())
+        .unwrap_or_else(|| REDACTED.to_owned());
+    truncate(&redacted, RESPONSE_BODY_MAX_CHARS).to_owned()
 }
 
 fn failure_name(failure: OutboundFailure) -> &'static str {
@@ -162,11 +179,15 @@ pub async fn fire<O: AgentOutbound, C: AgentCredentials>(
         .iter()
         .map(|(name, value)| (name.clone(), SecretValue::new(value.clone())))
         .collect();
+    let mut sent = Vec::new();
     if let (Some(auth), Some(credential)) = (&config.auth, config.credential_id) {
         let Ok(secret) = credentials.open_secret(credential).await else {
             return failed(config, "credential_unavailable");
         };
-        headers.push(auth_header(auth, &secret));
+        let header = auth_header(auth, &secret);
+        sent.push(header.1.clone());
+        sent.push(secret);
+        headers.push(header);
     }
     let body = match &config.body {
         Some(map) => match serde_json::to_vec(map) {
@@ -197,7 +218,7 @@ pub async fn fire<O: AgentOutbound, C: AgentCredentials>(
         network,
     };
     match outbound.send(&call).await {
-        Ok(reply) => answered(config, &reply),
+        Ok(reply) => answered(config, &reply, &sent),
         Err(failure) => failed(config, failure_name(failure)),
     }
 }

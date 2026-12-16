@@ -154,6 +154,7 @@ async fn service_tier_flex_priced() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

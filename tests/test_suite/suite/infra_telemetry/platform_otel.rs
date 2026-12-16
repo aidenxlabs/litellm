@@ -28,7 +28,7 @@ use litellm_infra_telemetry::sentry::{
 use litellm_infra_telemetry::{LogConfig, LogHandle, build_subscriber};
 use litellm_test_suite::server::{ServerProcess, run};
 use litellm_test_suite::spans::set_thread_default;
-use litellm_test_suite::{dist_dir, workspace_root};
+use litellm_test_suite::{dist_dir, wait, workspace_root};
 use litellm_util::secret::SecretValue;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
@@ -39,7 +39,7 @@ use tokio::task::JoinHandle;
 use tracing::info_span;
 
 use crate::server::p3_wiring::{Gateway, post_request, send};
-use crate::server::{Fixture, STARTUP, is_step, set, str_field};
+use crate::server::{Fixture, STARTUP, case_secret_ref, is_step, set, str_field};
 
 const CHAT: &str = "/v1/chat/completions";
 const CANARY_HEADER: &str = "HEADER-CANARY-8c41e7f0";
@@ -395,8 +395,8 @@ impl Drop for Stub {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn spans_export_with_the_documented_structure_and_no_content() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let collector = Collector::start(Mode::Ok).await;
     let stub = Stub::start().await;
     let endpoint = collector.url();
@@ -411,7 +411,11 @@ async fn spans_export_with_the_documented_structure_and_no_content() {
             set(
                 config,
                 "telemetry.otlp.headers.x-collector-token",
-                text(CANARY_HEADER),
+                text(&case_secret_ref(
+                    "platform_otel_server",
+                    "collector_token",
+                    CANARY_HEADER,
+                )),
             );
         },
     )
@@ -601,8 +605,8 @@ fn check(case: &str, config: &toml::Table) -> (Option<i32>, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn grpc_protocol_is_refused_at_check_config() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_check_grpc");
     let case = |name: &str, tune: &dyn Fn(&mut toml::Table)| {
         let mut config = fx.config();
@@ -640,15 +644,28 @@ async fn grpc_protocol_is_refused_at_check_config() {
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("telemetry.otlp.metrics"), "{stderr}");
     let (code, stderr) = case("headers_without_endpoint", &|c| {
-        set(c, "telemetry.otlp.headers.x-token", text("value"));
+        set(
+            c,
+            "telemetry.otlp.headers.x-token",
+            text("secret://file/run/secrets/collector_token"),
+        );
     });
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("telemetry.otlp.endpoint"), "{stderr}");
+    // Ruling 144 (C3): a header value given inline is refused at load, naming only the key.
+    let (code, stderr) = case("inline_header", &|c| {
+        set(c, "telemetry.otlp.endpoint", text("http://collector:4318"));
+        set(c, "telemetry.otlp.headers.x-token", text("INLINE-CANARY-6"));
+    });
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("telemetry.otlp.headers"), "{stderr}");
+    assert!(stderr.contains("not a secret:// reference"), "{stderr}");
+    assert!(!stderr.contains("INLINE-CANARY"), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn grpc_protocol_is_refused_with_the_documented_reason() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_reason");
     let mut config = fx.config();
     set(
@@ -674,8 +691,8 @@ async fn grpc_protocol_is_refused_with_the_documented_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn configuration_errors_never_echo_endpoints_headers_or_the_dsn() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_echo");
     let cases: [(&str, &str, &str); 4] = [
         (
@@ -712,7 +729,7 @@ async fn configuration_errors_never_echo_endpoints_headers_or_the_dsn() {
     set(
         &mut config,
         "telemetry.otlp.headers.bad header name",
-        text("VALUE-CANARY-5"),
+        text("secret://file/run/secrets/VALUE-CANARY-5"),
     );
     let (code, stderr) = check("platform_otel_echo_header", &config);
     assert_eq!(code, Some(2), "{stderr}");
@@ -765,7 +782,12 @@ async fn otlp_queue_is_bounded_and_a_stuck_collector_never_blocks_the_caller() {
     for index in 0..300u64 {
         info_span!("admission", index).in_scope(|| {});
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait::until(
+        "the first batch to reach the collector",
+        Duration::from_secs(10),
+        || std::future::ready(!collector.hits().is_empty()),
+    )
+    .await;
     assert_eq!(
         collector.hits().len(),
         1,
@@ -1050,7 +1072,12 @@ async fn sentry_queue_is_bounded_and_a_stuck_endpoint_never_blocks_the_caller() 
     let _guard = set_thread_default(subscriber);
     let client = start_sentry(&collector, &handle);
     tracing::error!(error_kind = "first", "first failure");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait::until(
+        "the first event to reach the endpoint",
+        Duration::from_secs(10),
+        || std::future::ready(!collector.hits().is_empty()),
+    )
+    .await;
     assert_eq!(
         collector.hits().len(),
         1,
@@ -1099,8 +1126,8 @@ fn spawn_with_env(case: &str, config: &toml::Table, env: &[(&str, &str)]) -> Ser
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn legacy_otel_variables_are_reported_by_name_and_never_by_value() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_legacy");
     let server = spawn_with_env(
         "platform_otel_legacy",
@@ -1153,8 +1180,8 @@ async fn legacy_otel_variables_are_reported_by_name_and_never_by_value() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_resolved_sentry_dsn_that_is_unusable_exits_2_without_echoing_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_dsn_ref");
     let mut config = fx.config();
     set(
@@ -1178,8 +1205,8 @@ async fn a_resolved_sentry_dsn_that_is_unusable_exits_2_without_echoing_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_empty_dsn_starts_no_exporter() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("platform_otel_empty_dsn");
     let mut config = fx.config();
     set(&mut config, "telemetry.sentry.dsn", text(""));
@@ -1190,13 +1217,22 @@ async fn an_empty_dsn_starts_no_exporter() {
         .wait_for_log(|line| is_step(line, "ready"), STARTUP)
         .await
         .unwrap();
-    let started = server
-        .log_lines()
-        .into_iter()
-        .find(|line| line["message"] == "platform_export_started")
+    let lines = server.log_lines();
+    let started_at = lines
+        .iter()
+        .position(|line| line["message"] == "platform_export_started")
         .unwrap();
+    let started = &lines[started_at];
     assert_eq!(started["fields"]["sentry"], false);
     assert_eq!(started["fields"]["otlp"], false);
+    let secrets_done_at = lines
+        .iter()
+        .position(|line| is_step(line, "secrets_kek"))
+        .unwrap();
+    assert!(
+        started_at < secrets_done_at,
+        "the exporters start inside the secrets_kek step (ruling 217)"
+    );
     let (status, body) = server.get_metrics("/metrics", &[]).await.unwrap();
     assert_eq!(status, 200);
     assert!(!body.contains("litellm_platform_export"), "{body}");

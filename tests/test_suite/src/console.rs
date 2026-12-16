@@ -2,9 +2,9 @@
 //!
 //! The packages are installed from `console/package-lock.json` only with `npm ci
 //! --ignore-scripts`. A vitest run gets exactly the environment it is handed, plus `PATH`; the
-//! seed of principals travels there, never on the command line. Without `LITELLM_TEST_NETWORK=1`,
-//! `node` and `npm` a test is skipped in `local` mode and recorded in `skipped.tsv`: a skip is not
-//! a pass.
+//! seed of principals travels there, never on the command line. Without `network = true` in the
+//! test settings, `node` and `npm` a test is skipped in `local` mode and recorded in
+//! `skipped.tsv`: a skip is not a pass.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -13,10 +13,9 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
-use crate::live::{evaluate, mode, skip_log};
+use crate::live::{BROWSER, NETWORK, evaluate, mode, present, skip_log};
 use crate::{SupportError, workspace_root};
 
-const NETWORK_VAR: &str = "LITELLM_TEST_NETWORK";
 const STDERR_LIMIT: usize = 4_000;
 
 static INSTALLED: Mutex<bool> = Mutex::new(false);
@@ -37,11 +36,12 @@ fn available(program: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// What a frontend test needs and the machine lacks: the network switch, `node`, `npm`.
-pub fn node_available() -> Result<(), Vec<&'static str>> {
+/// What a frontend test needs and the machine lacks: the network switch, `node`, `npm`; empty
+/// when nothing is missing.
+pub fn node_available() -> Result<Vec<&'static str>, SupportError> {
     let mut missing = Vec::new();
-    if std::env::var(NETWORK_VAR).as_deref() != Ok("1") {
-        missing.push(NETWORK_VAR);
+    if !present(NETWORK)? {
+        missing.push(NETWORK);
     }
     if !available("node") {
         missing.push("node");
@@ -49,11 +49,7 @@ pub fn node_available() -> Result<(), Vec<&'static str>> {
     if !available("npm") {
         missing.push("npm");
     }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
+    Ok(missing)
 }
 
 fn install_is_current() -> bool {
@@ -97,7 +93,7 @@ fn npm_ci() -> Result<(), SupportError> {
 
 /// Installs the locked packages once per process. Returns `false` when `test` is skipped.
 pub fn ensure_installed(test: &str) -> Result<bool, SupportError> {
-    let missing = node_available().err().unwrap_or_default();
+    let missing = node_available()?;
     if !evaluate(mode()?, test, &missing, skip_log()?)? {
         return Ok(false);
     }
@@ -203,14 +199,13 @@ pub fn run_vitest(filter: &str, env: &[(&str, &str)]) -> Result<VitestReport, Su
     })
 }
 
-const BROWSER_VAR: &str = "LITELLM_TEST_BROWSER";
-
-/// What a browser test needs and the machine lacks: the `LITELLM_TEST_BROWSER=1` switch, the
-/// Chromium Playwright installed (`npx playwright install chromium`), `node` and `npm`.
-pub fn playwright_available() -> Result<(), Vec<&'static str>> {
+/// What a browser test needs and the machine lacks: the `browser = true` switch, the Chromium
+/// Playwright installed (`npx playwright install chromium`), `node` and `npm`; empty when
+/// nothing is missing.
+pub fn playwright_available() -> Result<Vec<&'static str>, SupportError> {
     let mut missing = Vec::new();
-    if std::env::var(BROWSER_VAR).as_deref() != Ok("1") {
-        missing.push(BROWSER_VAR);
+    if !present(BROWSER)? {
+        missing.push(BROWSER);
     }
     if !chromium_installed() {
         missing.push("playwright_browsers");
@@ -221,11 +216,7 @@ pub fn playwright_available() -> Result<(), Vec<&'static str>> {
     if !available("npm") {
         missing.push("npm");
     }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
+    Ok(missing)
 }
 
 /// Playwright keeps its browsers in the user's cache; a `chromium-*` folder there is the one
@@ -249,7 +240,7 @@ fn chromium_installed() -> bool {
 /// Installs the locked packages (once) when the browser prerequisites are present; `false` when
 /// `test` is skipped (`local` mode, recorded in `skipped.tsv`).
 pub fn ensure_browser_ready(test: &str) -> Result<bool, SupportError> {
-    let missing = playwright_available().err().unwrap_or_default();
+    let missing = playwright_available()?;
     if !evaluate(mode()?, test, &missing, skip_log()?)? {
         return Ok(false);
     }

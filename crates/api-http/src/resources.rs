@@ -11,14 +11,18 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
 use axum::routing::{get, post};
+use futures_util::StreamExt;
 use http::{HeaderValue, StatusCode, header};
 use litellm_app::auth::Principal;
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
-use litellm_app::resources::misc::{ListQuery, MiscResources, placement_model};
+use litellm_app::resources::misc::{
+    ContainerFileUploads, ListQuery, MiscResources, placement_model,
+};
 use litellm_app::resources::vector_store_api::VectorStoreResources;
 use litellm_app::resources::vector_stores::FileCopier;
 use litellm_app::responses::read::Read;
+use litellm_app::uploads::{BodyError, BodyStream};
 use litellm_protocol::gemini_agents::{self, VersionsPage};
 use litellm_protocol::{assistants, containers, evals};
 use serde::de::DeserializeOwned;
@@ -84,6 +88,11 @@ impl Placement {
 /// deployment of a store that does not hold it.
 pub fn attach_file_copier(router: Router, copier: Arc<dyn FileCopier>) -> Router {
     router.layer(Extension(copier))
+}
+
+/// Makes `uploads` available to the multipart form of `POST /v1/containers/{id}/files`.
+pub fn attach_container_uploads(router: Router, uploads: Arc<ContainerFileUploads>) -> Router {
+    router.layer(Extension(uploads))
 }
 
 pub(crate) fn routes<A: ApiAuthentication + 'static>() -> Router<Arc<Http<A>>> {
@@ -318,7 +327,12 @@ fn containers_routes<A: ApiAuthentication + 'static>(prefix: &str) -> Router<Arc
         .route(
             files,
             post(
-                move |State(http): State<Arc<Http<A>>>, Path(id): Path<String>, req: Request| {
+                move |State(http): State<Arc<Http<A>>>,
+                      Path(id): Path<String>,
+                      req: Request| async move {
+                    if crate::inbound::is_multipart(req.headers()) {
+                        return upload_container_file(http, req, files, id).await;
+                    }
                     serve(
                         http,
                         req,
@@ -327,6 +341,7 @@ fn containers_routes<A: ApiAuthentication + 'static>(prefix: &str) -> Router<Arc
                             misc.create_container_file(&p, &id, body, Vec::new()).await
                         },
                     )
+                    .await
                 },
             )
             .get(
@@ -665,6 +680,56 @@ where
         let drain = Arc::clone(&http.edge.drain);
         let finished = detached(&http.svc.tasks, async move {
             let result = work(misc, principal, parsed, at).await;
+            drain.tally(result.as_ref().err());
+            let _in_flight = in_flight;
+            result
+        })
+        .await;
+        match finished {
+            Ok(Ok(answer)) => answered(answer, protocol),
+            Ok(Err(error)) | Err(error) => fail(&error, protocol),
+        }
+    })
+    .await
+}
+
+/// `POST /v1/containers/{id}/files` with a multipart body ([协调方按推荐裁定 2026-12-07：ruling
+/// 174]): the caller is authenticated before the body is read, then the body goes to the upload
+/// parser under the `container_files` limits, which lifts the inbound size bound.
+async fn upload_container_file<A: ApiAuthentication + 'static>(
+    http: Arc<Http<A>>,
+    req: Request,
+    route: &'static str,
+    container: String,
+) -> Response {
+    let protocol = ErrorProtocol::OpenAi;
+    let (parts, body) = req.into_parts();
+    traced(&http, &parts.headers, route, |_| async {
+        let Some(in_flight) = http.edge.drain.enter() else {
+            return fail(&AppError::ShuttingDown, protocol);
+        };
+        let principal = match http.authenticate(&parts, route).await {
+            Ok(principal) => principal,
+            Err(error) => return fail(&error, protocol),
+        };
+        let Some(uploads) = parts.extensions.get::<Arc<ContainerFileUploads>>().cloned() else {
+            return fail(
+                &AppError::Internal("the container file uploads are not attached"),
+                protocol,
+            );
+        };
+        crate::inbound::lift_size_limit(&parts);
+        let stream: BodyStream = body
+            .into_data_stream()
+            .map(|chunk| chunk.map_err(|_| BodyError::Read))
+            .boxed();
+        let misc = MiscResources::over(Arc::clone(&http.svc));
+        let headers = parts.headers.clone();
+        let drain = Arc::clone(&http.edge.drain);
+        let finished = detached(&http.svc.tasks, async move {
+            let result = uploads
+                .upload(&misc, &principal, &container, &headers, stream)
+                .await;
             drain.tally(result.as_ref().err());
             let _in_flight = in_flight;
             result

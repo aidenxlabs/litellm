@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use litellm_domain::ids::{OrgId, SubscriptionAccountId};
 use litellm_domain::platform::subscription::AccountFields;
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::subscription::{
     AccountDraft, AccountRow, AccountVisibility, SubscriptionAdminRepo, SubscriptionStoreError,
 };
@@ -15,6 +16,7 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -253,9 +255,23 @@ impl SubscriptionAdminRepo for PgSubscriptionAdminRepo {
         audit: &AuditEntry,
         id: SubscriptionAccountId,
         draft: &AccountDraft,
-    ) -> Result<AccountRow, SubscriptionStoreError> {
+        idem: &IdempotencyKey,
+    ) -> Result<Guarded<AccountRow>, SubscriptionStoreError> {
         let f = &draft.fields;
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, Some(idem)).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<SubscriptionAccountId>()
+                    .map_err(|_| corrupt("idempotent account id"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self.get(first).await.map(Guarded::Replay);
+            }
+        }
         let version = sqlx::query_scalar!(
             r#"INSERT INTO subscription_accounts
                  (id, owner_org, name, provider, account_id, label, monthly_fee, currency,
@@ -284,12 +300,15 @@ impl SubscriptionAdminRepo for PgSubscriptionAdminRepo {
             &f.name,
         )
         .await?;
+        finish_create(&mut tx, Some(idem), &id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(AccountRow {
+        Ok(Guarded::New(AccountRow {
             id,
             version: u64::try_from(version).map_err(|_| corrupt("version"))?,
             draft: draft.clone(),
-        })
+        }))
     }
 
     async fn update(

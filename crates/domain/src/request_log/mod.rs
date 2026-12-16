@@ -10,7 +10,7 @@ pub mod rollup;
 pub mod sampling;
 
 pub use client_kind::{ClientKind, classify_client};
-pub use outcome::{Outcome, OutcomeInput, Stage, classify_outcome};
+pub use outcome::{Outcome, OutcomeInput, PluginStop, Stage, classify_outcome};
 pub use record::{RequestLogRecord, RollupKey, RouteFamily, Surface, truncate_text};
 pub use redaction::{
     BodyDecision, BodyRedactor, GuardrailEffect, body_decision, redact_error_message,

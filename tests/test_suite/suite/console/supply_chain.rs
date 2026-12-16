@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use litellm_test_suite::console::{console_dir, ensure_installed};
-use litellm_test_suite::live::{evaluate, mode, skip_log};
 use serde_json::Value;
 use xtask::console::{
     Rule, check, check_case_collisions, check_locales, check_lock, check_package, check_pages,
@@ -167,19 +166,12 @@ fn real_pages() -> Value {
 
 #[test]
 fn generated_api_types_match_the_committed_openapi() {
-    let openapi = console_dir().join("openapi/admin.json");
-    if !openapi.exists() {
-        // No OpenAPI document is published yet (P10 Task 7): recorded, not green.
-        let skipped = evaluate(
-            mode().unwrap(),
-            &litellm_test_suite::test_id!(),
-            &["console/openapi/admin.json (xtask openapi)"],
-            skip_log().unwrap(),
-        )
-        .unwrap();
-        assert!(!skipped);
-        return;
-    }
+    // The OpenAPI document is committed (`xtask openapi`); its absence is a regression, not a
+    // missing live dependency, so the case fails instead of skipping.
+    assert!(
+        console_dir().join("openapi/admin.json").exists(),
+        "console/openapi/admin.json is missing: run `xtask openapi`"
+    );
     assert!(console_dir().join("src/api/schema.d.ts").exists());
 }
 

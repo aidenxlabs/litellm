@@ -16,6 +16,7 @@ use litellm_domain::usage::{Usage, UsageSource};
 use litellm_infra_redis::KeySpace;
 use litellm_infra_redis::prompt_cache::RedisPromptCache;
 use litellm_ports::prompt_cache::{ObservationScope, PromptCacheStore};
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
 
 use super::rig::{PROMPT_CACHE_KEY, Rig, STUB_MESSAGES, closed_base};
@@ -198,7 +199,21 @@ async fn a_call_to_another_provider_or_without_cache_usage_records_nothing() {
         ] {
             let sent = serde_json::to_value(&stub.seen.lock().unwrap()[0]).unwrap();
             let prefix = prompt_prefix(&sent, &PROMPT_CACHE_KEY).unwrap();
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let scope = scope_of(&rig, deployment);
+            let (store, scope, lookup) = (&store, &scope, &prefix.lookup);
+            wait::holds_for(
+                "no prompt-cache observation recorded",
+                Duration::from_millis(500),
+                move || async move {
+                    store
+                        .read(scope, lookup)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .all(Option::is_none)
+                },
+            )
+            .await;
             let found = store
                 .read(&scope_of(&rig, deployment), &prefix.lookup)
                 .await

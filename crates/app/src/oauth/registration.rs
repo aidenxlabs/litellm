@@ -160,7 +160,7 @@ impl<R: OAuthClientRepo, F: FlowStore> RegistrationService<R, F> {
             .flows
             .peek(FlowKind::McpCache, &cache_key)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         if let Some(bytes) = cached
             && let Ok(hit) = serde_json::from_slice::<CachedClient>(&bytes)
         {
@@ -214,7 +214,7 @@ impl<R: OAuthClientRepo, F: FlowStore> RegistrationService<R, F> {
         self.flows
             .put(FlowKind::McpCache, &cache_key, &bytes, self.cfg.cimd_ttl)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         Ok(ClientRecord::registered(client, raw.to_owned()))
     }
 

@@ -233,7 +233,13 @@ async fn read_back<E: JobEndpoint>(
     raw: &str,
     principal: &Principal,
 ) -> Option<E::Status> {
-    let (_, open) = jobs.opened(kind, raw, principal).await.ok()?;
+    let (_, open) = jobs
+        .opened(kind, raw, principal)
+        .await
+        .inspect_err(|error| {
+            tracing::debug!(event = "job_read_back_unopened", kind = kind.name(), %error);
+        })
+        .ok()?;
     match endpoint.poll(&open.target(), &open.reference).await {
         Ok(JobPoll::Running(status) | JobPoll::Terminal(status, _)) => Some(status),
         Ok(JobPoll::NotFound) => None,

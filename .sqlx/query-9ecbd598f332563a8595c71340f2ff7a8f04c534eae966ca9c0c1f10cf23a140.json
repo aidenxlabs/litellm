@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO settings (namespace, value) VALUES ('websearch-interception', $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ecbd598f332563a8595c71340f2ff7a8f04c534eae966ca9c0c1f10cf23a140"
+}

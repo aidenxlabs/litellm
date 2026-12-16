@@ -58,7 +58,7 @@ async fn concurrent_callers_share_one_refresh() {
             cache
                 .get_or_refresh(|| async {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await; // scenario sleep: a slow refresh keeps the other callers waiting on the one in flight
                     fetched(7, in_one_hour())
                 })
                 .await
@@ -155,7 +155,7 @@ async fn concurrent_callers_share_one_failed_refresh() {
             cache
                 .get_or_refresh(|| async {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await; // scenario sleep: a slow failing refresh keeps the other callers waiting on the one in flight
                     Err(CloudAuthError::Token("boom".to_owned()))
                 })
                 .await
@@ -204,4 +204,21 @@ async fn failed_refresh_serves_a_credential_that_is_still_valid() {
         .await
         .unwrap_err();
     assert_eq!(err, CloudAuthError::Token("boom".to_owned()));
+}
+
+#[tokio::test]
+async fn a_default_cache_starts_empty_and_fetches_on_first_use() {
+    let cache: TokenCache<u32> = TokenCache::default();
+    let calls = AtomicUsize::new(0);
+    for _ in 0..2 {
+        let value = cache
+            .get_or_refresh(|| async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                fetched(5, in_one_hour())
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 5);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

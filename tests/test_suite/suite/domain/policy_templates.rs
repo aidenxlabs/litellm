@@ -240,3 +240,18 @@ fn test_endpoint_priority_blocked_over_masked_over_error_over_unsupported_over_p
     assert_eq!(overall_action([Masked, Blocked, Error, Passed]), Blocked);
     assert_eq!(Blocked.as_str(), "blocked");
 }
+
+#[test]
+fn template_test_actions_are_named_by_their_lowercase_words() {
+    use TestAction::{Blocked, Error, Masked, Passed, Unsupported};
+
+    for (action, name) in [
+        (Passed, "passed"),
+        (Unsupported, "unsupported"),
+        (Error, "error"),
+        (Masked, "masked"),
+        (Blocked, "blocked"),
+    ] {
+        assert_eq!(action.as_str(), name);
+    }
+}

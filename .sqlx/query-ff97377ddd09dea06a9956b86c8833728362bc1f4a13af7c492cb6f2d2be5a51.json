@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, settlement_basis, upper_bound, settled_amount FROM billing_operations ORDER BY created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "settlement_basis",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settlement_basis"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "upper_bound",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "upper_bound"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "settled_amount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settled_amount"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "ff97377ddd09dea06a9956b86c8833728362bc1f4a13af7c492cb6f2d2be5a51"
+}

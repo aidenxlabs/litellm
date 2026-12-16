@@ -17,7 +17,7 @@ use litellm_domain::request_log::record::{
 };
 use litellm_domain::request_log::redaction::BodyRedactor;
 use litellm_domain::request_log::{
-    AuthFailureDetailLimiter, BodyDecision, GuardrailEffect, Outcome, OutcomeInput,
+    AuthFailureDetailLimiter, BodyDecision, GuardrailEffect, Outcome, OutcomeInput, PluginStop,
     RequestLogRecord, RetentionPolicy, RouteFamily, SampleDecision, Stage, Surface, body_decision,
     classify_outcome, decide_sample, redact_error_message, truncate_body, truncate_text,
 };
@@ -92,6 +92,8 @@ struct Facts {
     /// What is known of the guardrails of this request: nothing until resolution completed.
     guardrail_state: GuardrailKnowledge,
     error: Option<(String, String)>,
+    /// The plugin or guardrail whose refusal ended the request (§8.20.6).
+    plugin_stop: Option<PluginStop>,
     /// The request as it was parsed, before any plugin or guardrail saw it; used only when no
     /// guardrail was bound.
     early_request_body: Option<Bytes>,
@@ -430,6 +432,12 @@ impl RequestLogContext {
         self.with(|f| f.error = Some((code.to_owned(), message.to_owned())));
     }
 
+    /// A plugin's or guardrail's refusal became the request's result: the record's outcome is
+    /// `blocked_by_guardrail` or `aborted_by_plugin` (§8.20.6).
+    pub fn set_plugin_stop(&self, stop: PluginStop) {
+        self.with(|f| f.plugin_stop = Some(stop));
+    }
+
     /// Whether the policy of this request's team keeps any body, so the edge need not hold
     /// the bytes of requests whose bodies are never stored.
     pub fn wants_bodies(&self) -> bool {
@@ -481,6 +489,7 @@ impl RequestLogContext {
             error_code: facts.error.as_ref().map(|(code, _)| code.as_str()),
             cancelled_by_client: end.cancelled_by_client,
             stage: stage_of(&facts, end.http_status),
+            plugin_stop: facts.plugin_stop,
         });
         let policy = match facts.principal {
             Some(p) => self.hook.policies.resolve(p.org, p.team),
@@ -508,12 +517,18 @@ impl RequestLogContext {
         let SampleDecision::Keep { weight } = decision else {
             // The rollup still counts it: the writer folds every record, kept or not, so the
             // record goes on with a zero weight and the writer skips its detail row.
-            let record = self.record(request_id, &end, outcome, &facts, 0, false);
+            let record = address_kept(
+                self.record(request_id, &end, outcome, &facts, 0, false),
+                &policy,
+            );
             self.hook.sink.try_record(record, None);
             return false;
         };
         let (stored, payload) = self.body_of(&facts, &policy, outcome);
-        let record = self.record(request_id, &end, outcome, &facts, weight, stored);
+        let record = address_kept(
+            self.record(request_id, &end, outcome, &facts, weight, stored),
+            &policy,
+        );
         self.hook.sink.try_record(record, payload);
         true
     }
@@ -657,6 +672,15 @@ impl RequestLogContext {
     }
 }
 
+/// The record as the policy lets it be stored: without the caller's address when a layer turned
+/// `store_client_ip` off.
+fn address_kept(mut record: RequestLogRecord, policy: &RetentionPolicy) -> RequestLogRecord {
+    if !policy.store_client_ip {
+        record.client_ip = None;
+    }
+    record
+}
+
 fn guardrail_effect(decisions: &[GuardrailDecision]) -> GuardrailEffect {
     if decisions.iter().any(|d| d.decision == "block") {
         GuardrailEffect::Blocked
@@ -701,6 +725,12 @@ impl RequestLogContext {
     /// Calls `f` with the current context; nothing happens outside a request that is logged.
     pub fn with_current(f: impl FnOnce(&RequestLogContext)) {
         CURRENT.try_with(|current| f(current)).ok();
+    }
+
+    /// Notes on the current context which plugin stop ended the request (see
+    /// [`RequestLogContext::set_plugin_stop`]).
+    pub fn note_plugin_stop(stop: PluginStop) {
+        RequestLogContext::with_current(|log| log.set_plugin_stop(stop));
     }
 
     /// What a settlement says about the call: the groups, the deployment and provider, the

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE api_keys SET allowed_agents = $2, allowed_passthrough_routes = $3,\n                                 denied_passthrough_routes = $4\n              WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba0ac4b04b2425cf603043ff35af193af61c06f381cd5eef2279ce62d0576575"
+}

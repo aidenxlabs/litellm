@@ -816,8 +816,8 @@ fn write_results(results: &[SampleResult]) -> std::io::Result<()> {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn every_sample_replays_against_its_expectation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let root = workspace_root().join("tests/test_suite/fixtures/replay");
     let results = run_over(&root).await.unwrap();
     write_results(&results).unwrap();

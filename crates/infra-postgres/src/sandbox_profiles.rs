@@ -14,6 +14,7 @@ use litellm_domain::sandbox::profile::{
     price_entry_name,
 };
 use litellm_ports::config::{ConfigScope, Grantee};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::platform::{
     AdmittedSandboxPrice, AgentScope, NewSandboxProfile, NewSandboxTool, SandboxProfileGrant,
     SandboxProfileRepo, SandboxRepoError, StoredSandboxProfile, StoredSandboxTool,
@@ -24,6 +25,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -431,9 +433,23 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
         &self,
         entry: &AuditEntry,
         new: &NewSandboxProfile,
-    ) -> Result<StoredSandboxProfile, SandboxRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredSandboxProfile>, SandboxRepoError> {
         let cols = columns(&new.profile)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<SandboxProfileId>()
+                    .map_err(|_| db("unreadable idempotent sandbox profile id"))?;
+                return fetch_profile(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(SandboxRepoError::NotFound);
+            }
+        }
         if let Some(parent) = new.parent {
             let locked = lock_profile(&mut tx, parent, false).await?;
             check_derived(&locked.profile, &new.profile)
@@ -480,8 +496,11 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
         let stored = fetch_profile(&mut tx, new.id)
             .await?
             .ok_or(SandboxRepoError::NotFound)?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(stored)
+        Ok(Guarded::New(stored))
     }
 
     async fn get(
@@ -666,9 +685,20 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
         profile: SandboxProfileId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> Result<(), SandboxRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<GrantId>, SandboxRepoError> {
         let (org, team, project) = grantee_columns(grantee);
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<GrantId>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent grant id"));
+            }
+        }
         let live = lock_live_grantee(&mut tx, grantee).await.map_err(db)?;
         let current = lock_profile(&mut tx, profile, false).await?;
         if !live {
@@ -706,7 +736,11 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
             &json!({"grant": id.to_string()}),
         )
         .await?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Guarded::New(id))
     }
 
     async fn revoke_grant(
@@ -807,8 +841,22 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
         &self,
         entry: &AuditEntry,
         new: &NewSandboxTool,
-    ) -> Result<StoredSandboxTool, SandboxRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredSandboxTool>, SandboxRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<SandboxToolId>()
+                    .map_err(|_| db("unreadable idempotent sandbox tool id"))?;
+                return fetch_tool(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(SandboxRepoError::NotFound);
+            }
+        }
         let profile = lock_profile(&mut tx, new.profile, false).await?;
         if profile.profile.backend != new.backend {
             return Err(SandboxRepoError::BackendMismatch);
@@ -841,8 +889,11 @@ impl SandboxProfileRepo for PgSandboxProfileRepo {
         let stored = fetch_tool(&mut tx, new.id)
             .await?
             .ok_or(SandboxRepoError::NotFound)?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(stored)
+        Ok(Guarded::New(stored))
     }
 
     async fn get_tool(

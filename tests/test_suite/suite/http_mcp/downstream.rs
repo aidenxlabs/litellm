@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use tower::{Layer, Service};
 
 use super::{
-    ALLOWED_ORIGIN, config, initialize_body, open_session, request, rig, rig_with, rpc_body, send,
+    ALLOWED_ORIGIN, AUTHORIZE_LINK, config, initialize_body, open_session, request, rig, rig_with,
+    rpc_body, send,
 };
 
 fn list_body(id: i64) -> Value {
@@ -280,6 +281,7 @@ async fn unsupported_protocol_version_is_400() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "unsupported_protocol_version");
     let mut narrow = config();
     narrow.protocol = ProtocolPolicy {
         versions: BTreeSet::from(["2025-11-25".to_owned()]),
@@ -302,6 +304,49 @@ async fn unsupported_protocol_version_is_400() {
         StatusCode::BAD_REQUEST,
         "a known version that is switched off"
     );
+    assert_eq!(reply.messages[0]["error"], "unsupported_protocol_version");
+}
+
+#[tokio::test]
+async fn initialize_announcing_2024_11_05_on_streamable_http_is_unsupported_protocol_transport() {
+    let rig = rig();
+    let reply = send(
+        &rig,
+        request(
+            "POST",
+            "/mcp",
+            Some("good-a"),
+            &[],
+            Some(&initialize_body("2024-11-05")),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "unsupported_protocol_transport");
+    assert!(reply.headers.get("mcp-session-id").is_none());
+}
+
+#[tokio::test]
+async fn request_without_a_peer_address_is_refused_as_peer_unavailable() {
+    let rig = rig();
+    let mut call = request("POST", "/mcp", Some("good-a"), &[], Some(&list_body(1)));
+    call.extensions_mut()
+        .remove::<axum::extract::ConnectInfo<std::net::SocketAddr>>();
+    let reply = send(&rig, call).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.messages[0]["error"], "peer_unavailable");
+}
+
+#[tokio::test]
+async fn message_body_that_fails_mid_read_is_refused_as_unreadable_body() {
+    let rig = rig();
+    let mut call = request("POST", "/mcp", Some("good-a"), &[], Some(&list_body(1)));
+    let cut = std::io::Error::other("connection reset");
+    *call.body_mut() =
+        axum::body::Body::from_stream(futures_util::stream::iter([Err::<Bytes, _>(cut)]));
+    let reply = send(&rig, call).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.messages[0]["error"], "unreadable_body");
 }
 
 #[tokio::test]
@@ -398,6 +443,62 @@ async fn oversized_message_is_rejected_with_413() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn an_auth_conflict_or_validation_failure_is_a_client_fault_on_the_mcp_route() {
+    let rig = rig();
+    for (token, status) in [
+        ("auth-conflict", StatusCode::CONFLICT),
+        ("auth-invalid", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = send(
+            &rig,
+            request("POST", "/mcp", Some(token), &[], Some(&list_body(1))),
+        )
+        .await;
+        assert_eq!(reply.status, status, "{token}");
+    }
+}
+
+#[tokio::test]
+async fn an_auth_storage_failure_on_the_mcp_route_is_503_and_logged() {
+    let rig = rig();
+    let logs = litellm_test_suite::spans::LogCapture::install();
+    let reply = send(
+        &rig,
+        request(
+            "POST",
+            "/mcp",
+            Some("auth-store-down"),
+            &[],
+            Some(&list_body(1)),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    let text = logs.text();
+    assert!(
+        text.contains("authentication storage failed") && text.contains("connection refused"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_quote_in_the_path_does_not_break_the_challenge() {
+    let rig = rig();
+    let reply = send(
+        &rig,
+        request("POST", "/a\",x=\"\\/mcp", None, &[], Some(&list_body(1))),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let challenge = reply.headers["www-authenticate"].to_str().unwrap();
+    assert_eq!(
+        challenge,
+        "Bearer resource_metadata=\"https://gateway.test/.well-known/oauth-protected-resource/a%22,x=%22%5C/mcp\"",
+        "the path cannot close the quoted parameter or add one"
+    );
 }
 
 #[tokio::test]
@@ -1051,7 +1152,14 @@ mod session_features {
     fn a_listen_naming_resources_is_refused_without_the_resources_capability() {
         use litellm_api_http::mcp::handler::check_listen;
         let requested = wide_filter();
-        assert!(check_listen(&without(&[Capability::Resources]), &requested).is_err());
+        assert_eq!(
+            check_listen(&without(&[Capability::Resources]), &requested),
+            Err(rmcp::model::ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                "method not found",
+                None
+            ))
+        );
         assert!(check_listen(&ProtocolPolicy::default(), &requested).is_ok());
         // Naming no resource needs no resources capability: the list classes are filtered instead.
         let mut only_tools = rmcp::model::SubscriptionFilter::default();
@@ -1129,4 +1237,79 @@ async fn the_toolset_route_refuses_every_method_before_the_service_runs_a_tool()
         0,
         "no tool ran"
     );
+}
+
+fn tool_call(name: &str) -> Value {
+    rpc_body(7, "tools/call", json!({"name": name, "arguments": {}}))
+}
+
+#[tokio::test]
+async fn jsonrpc_401_for_a_user_grant_carries_the_authorization_link() {
+    let rig = rig();
+    let reply = send(
+        &rig,
+        request(
+            "POST",
+            "/mcp",
+            Some("good-a"),
+            &[],
+            Some(&tool_call("fail-authorize")),
+        ),
+    )
+    .await;
+    let error = reply
+        .messages
+        .iter()
+        .find_map(|m| m.get("error"))
+        .expect("a JSON-RPC error");
+    assert_eq!(error["data"]["authorization_url"], AUTHORIZE_LINK);
+    assert!(error["data"].get("www_authenticate").is_none());
+}
+
+#[tokio::test]
+async fn jsonrpc_401_for_a_delegated_token_carries_the_route_challenge() {
+    let rig = rig();
+    let reply = send(
+        &rig,
+        request(
+            "POST",
+            "/mcp",
+            Some("good-a"),
+            &[],
+            Some(&tool_call("fail-delegated")),
+        ),
+    )
+    .await;
+    let error = reply
+        .messages
+        .iter()
+        .find_map(|m| m.get("error"))
+        .expect("a JSON-RPC error");
+    assert_eq!(
+        error["data"]["www_authenticate"],
+        "Bearer resource_metadata=\"https://gateway.test/.well-known/oauth-protected-resource/mcp\""
+    );
+    assert!(error["data"].get("authorization_url").is_none());
+}
+
+#[tokio::test]
+async fn jsonrpc_401_without_a_known_remedy_has_no_data() {
+    let rig = rig();
+    let reply = send(
+        &rig,
+        request(
+            "POST",
+            "/mcp",
+            Some("good-a"),
+            &[],
+            Some(&tool_call("fail-auth")),
+        ),
+    )
+    .await;
+    let error = reply
+        .messages
+        .iter()
+        .find_map(|m| m.get("error"))
+        .expect("a JSON-RPC error");
+    assert!(error.get("data").is_none_or(Value::is_null), "{error}");
 }

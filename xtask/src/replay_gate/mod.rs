@@ -957,9 +957,19 @@ pub struct RunArgs {
     pub rehearsal: PathBuf,
 }
 
+/// What one run of the gate found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateOutcome {
+    pub floor: NMin,
+    /// The number of samples in the replay results.
+    pub samples: u64,
+    pub findings: Vec<ReplayFinding>,
+}
+
 /// Runs the gate: loads the manifests, the replay results and the rehearsal record, computes
-/// `N_min` from the design and the pinned catalog, and returns the findings with the floor.
-pub fn run(args: &RunArgs) -> Result<(NMin, Vec<ReplayFinding>), XtaskError> {
+/// `N_min` from the design and the pinned catalog, and returns the findings with the floor and the
+/// sample count.
+pub fn run(args: &RunArgs) -> Result<GateOutcome, XtaskError> {
     let design = std::fs::read_to_string(args.root.join(DESIGN_PATH))?;
     let a1 = crate::parity::rows::extract_a1_a2(&design)?.rows;
     let manifests = load_manifests(&args.fixtures)?;
@@ -998,7 +1008,11 @@ pub fn run(args: &RunArgs) -> Result<(NMin, Vec<ReplayFinding>), XtaskError> {
         &required_rehearsal_pairs(&a1),
         run.as_ref(),
     ));
-    Ok((floor, findings))
+    Ok(GateOutcome {
+        floor,
+        samples: results.samples.len() as u64,
+        findings,
+    })
 }
 
 /// A1 endpoint abbreviations of the stateful families that appendix A.1 names (adr_010 section 2):

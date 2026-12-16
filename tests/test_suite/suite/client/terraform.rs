@@ -6,7 +6,6 @@ use std::process::{Command, Output, Stdio};
 
 use litellm_test_suite::dist_dir;
 use serde_json::{Value, json};
-use serial_test::serial;
 
 use crate::deploy::{read_text, repo_path, require_live};
 use crate::server::p6_wiring::{ADMIN_EMAIL, MASTER, http, with_master_key};
@@ -59,8 +58,7 @@ fn go_mod_pins_exact_stable_versions_and_no_replace() {
 }
 
 #[test]
-fn provider_reads_one_environment_variable_and_cannot_skip_verification() {
-    let mut getenv_files = Vec::new();
+fn provider_reads_no_environment_variable_and_cannot_skip_verification() {
     for file in provider_go_files() {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(
@@ -70,19 +68,24 @@ fn provider_reads_one_environment_variable_and_cannot_skip_verification() {
         if file.ends_with("_test.go") {
             continue;
         }
-        if text.contains("os.Getenv(") {
-            getenv_files.push((file, text.matches("os.Getenv(").count()));
+        for read in ["os.Getenv(", "os.LookupEnv(", "os.Environ("] {
+            assert!(
+                !text.contains(read),
+                "{file} reads the environment with {read} (ruling 219)"
+            );
         }
     }
-    assert_eq!(getenv_files.len(), 1, "{getenv_files:?}");
-    assert!(
-        getenv_files[0].0.ends_with("internal/provider/provider.go") && getenv_files[0].1 == 1,
-        "the one environment read is the api_key fallback: {getenv_files:?}"
-    );
     let provider = read_text(&format!("{PROVIDER_DIR}/internal/provider/provider.go"));
+    let api_key = provider
+        .split("\"api_key\": schema.StringAttribute{")
+        .nth(1)
+        .and_then(|rest| rest.split("},").next())
+        .expect("the provider schema declares api_key");
     assert!(
-        provider.contains("os.Getenv(APIKeyVariable)") && provider.contains("\"LITELLM_API_KEY\"")
+        api_key.contains("Required:    true") && api_key.contains("Sensitive:   true"),
+        "api_key is required and sensitive: {api_key}"
     );
+    assert!(!provider.contains("LITELLM_API_KEY"));
 }
 
 #[test]
@@ -148,8 +151,8 @@ async fn master(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn acceptance_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let test = "client::terraform::acceptance_against_a_real_gateway";
     if !require_live(test, &["go", "terraform"], true) {
         return;
@@ -205,7 +208,8 @@ async fn acceptance_against_a_real_gateway() {
             "team_id": team["id"],
             "owner": {"service_account_id": account["id"]},
             "name": "tf-acc",
-            "scopes": ["admin:read", "admin:write"],
+            // The key mints the acceptance key: only within its own scopes and team (§8.11.3).
+            "scopes": ["admin:read", "admin:write", "inference"],
         }),
     )
     .await;
@@ -214,6 +218,7 @@ async fn acceptance_against_a_real_gateway() {
         .as_str()
         .expect("the key is issued with its secret");
 
+    let team_id = team["id"].as_str().expect("the team has an id");
     let work = dist_dir("client_terraform_acceptance_go").unwrap();
     let base_url = server.base_url();
     let out = go(
@@ -228,6 +233,7 @@ async fn acceptance_against_a_real_gateway() {
             ("TF_ACC", "1"),
             ("LITELLM_TF_ACC_BASE_URL", base_url.as_str()),
             ("LITELLM_TF_ACC_API_KEY", secret),
+            ("LITELLM_TF_ACC_TEAM_ID", team_id),
         ],
         Some(&work),
     );

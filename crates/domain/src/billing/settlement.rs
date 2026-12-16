@@ -66,6 +66,9 @@ pub enum PartialReason {
     HedgeLost,
     /// An active probe failed after it was sent; its cost is an estimate, never proven zero.
     ProbeFailed,
+    /// The upstream failed after the send and before any byte of its answer (a 5xx, a timeout, a
+    /// reset; user ruling 245): billed on the input counted at admission, never left uncertain.
+    UpstreamFailedBeforeAnswer,
 }
 
 /// How an upstream call ended, as observed by the gateway.
@@ -154,6 +157,19 @@ pub struct PartialTokens {
     pub output: u64,
 }
 
+impl PartialEvidence {
+    /// The evidence of a call that ended after its send without any answer (E-T32-2, user ruling
+    /// 245): nothing reported, nothing forwarded, so it bills the input counted at admission.
+    pub const fn unanswered(reason: PartialReason) -> PartialEvidence {
+        PartialEvidence {
+            observed_input: None,
+            forwarded_output: 0,
+            safety_factor: SafetyFactor::DEFAULT,
+            reason,
+        }
+    }
+}
+
 /// `input + ceil(forwarded output x safety_factor)` (§8.7.1). The input is the
 /// upstream-reported count, or the prompt count measured at admission
 /// (`admitted_prompt`) when the upstream had not reported one yet; it is never
@@ -180,4 +196,5 @@ persisted_names!(PartialReason, name, {
     PluginAborted => "plugin_aborted",
     HedgeLost => "hedge_lost",
     ProbeFailed => "probe_failed",
+    UpstreamFailedBeforeAnswer => "upstream_failed_before_answer",
 });

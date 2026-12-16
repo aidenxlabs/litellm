@@ -12,10 +12,11 @@ use litellm_domain::admission::end_user::{DEFAULT_SOURCES, RequestIdentities, pi
 use litellm_domain::admission::models::{
     ModelGroupKind, Resolution, ResolvedModel, names_several_models,
 };
+use litellm_domain::admission::tag_mapping::MappedTag;
 use litellm_domain::billing::{ChargePolicy, OperationRole, SettlementContract, Slot, UsageOrigin};
 use litellm_domain::controls::rules::{ControlField, ControlRule};
 use litellm_domain::controls::{
-    ControlError, RequestControls, apply_caching_flag, check_controls, check_root_fields,
+    ControlError, MAX_TAGS, RequestControls, apply_caching_flag, check_controls, check_root_fields,
     parse_controls,
 };
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
@@ -24,6 +25,7 @@ use litellm_domain::guardrails::mounts::RequestGuardrails;
 use litellm_domain::ids::{AgentId, DeploymentId, EndUserRef, ModelGroupId, RequestId, ResponseId};
 use litellm_domain::money::Money;
 use litellm_domain::ratelimit::InputTokens;
+use litellm_domain::request_log::PluginStop;
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::router::ContinuityDomain;
 use litellm_domain::router::fallback::opens_budget_chain;
@@ -53,9 +55,12 @@ use super::controls::{
 };
 use super::prompt::ExpandedPrompt;
 use super::services::PipelineServices;
-use super::settle::{Admitted, OwnedPricing, llm_detail, settle_with_retries, tokens_of};
+use super::settle::{
+    Admitted, OwnedPricing, extra_tokens, llm_detail, settle_with_retries, tokens_of,
+};
 use super::{
-    CallEndpoint, CallResponse, Inbound, Prepared, PreparedMeta, ResponseBody, ResponseHeaders,
+    CallEndpoint, CallResponse, GatewayCx, Inbound, Prepared, PreparedMeta, ResponseBody,
+    ResponseExtras, ResponseHeaders,
 };
 use crate::admission::{AdmissionFailure, AdmissionShape, CallPlan, JobBudget, PlannedOp, Ticket};
 use crate::auth::{AuthError, Principal, resolve_requested_model};
@@ -67,7 +72,7 @@ use crate::error::AppError;
 use crate::guardrails::binder::{BindCtx, BoundGuardrails, CallerFacts};
 use crate::identity::api_auth::ApiAuthentication;
 use crate::platform::error::PlatformError;
-use crate::plugins::{PluginBinding, PluginChain, principal_summary};
+use crate::plugins::{Hook, PluginBinding, PluginChain, principal_summary};
 use crate::resources::ResourceRefSet;
 use crate::responses::background::{BackgroundRun, Close, Stop, close_generating};
 use crate::router::smart::hook::{
@@ -172,6 +177,8 @@ pub(super) struct Frozen<E: CallEndpoint> {
     /// budget chain serves the call instead (design §8.3, ruling 126); `requested` is then the
     /// budget fallback.
     pub(super) budget_from: Option<ModelGroupId>,
+    /// What the response must carry of the fields the gateway answered itself (§8.18.11).
+    pub(super) extras: Option<Arc<ResponseExtras>>,
 }
 
 impl<E: CallEndpoint> Frozen<E> {
@@ -207,13 +214,32 @@ type RouteTarget = (
     Vec<Value>,
 );
 
-/// Tokens and cost of the parts of a fan-out that were billed although the call failed.
+/// Tokens and cost billed for the attempts of a call that did not serve it: the parts of a
+/// fan-out that failed, and a single call or stream that failed before any answer and settled on
+/// its estimate (user ruling 245). The request metrics add them to what the call served.
 #[derive(Default)]
 pub(super) struct Spent {
     pub(super) tokens_in: u64,
     pub(super) tokens_out: u64,
     pub(super) cost: Decimal,
     pub(super) extra_tokens: TokenDirections,
+}
+
+impl Spent {
+    /// Adds an attempt that was billed `cost` without serving the call; `usage` is what its
+    /// upstream reported (none for a failure before any answer). The one way a failed attempt
+    /// reaches the request metrics (ruling 262).
+    pub(super) fn add(spent: &Mutex<Spent>, cost: Decimal, usage: &Usage) {
+        let mut spent = spent.lock().unwrap_or_else(PoisonError::into_inner);
+        spent.tokens_in = spent
+            .tokens_in
+            .saturating_add(usage.input_uncached.saturating_add(usage.cache_read));
+        spent.tokens_out = spent
+            .tokens_out
+            .saturating_add(usage.output_text.saturating_add(usage.output_reasoning));
+        spent.cost = spent.cost.checked_add(cost).unwrap_or(Decimal::MAX);
+        spent.extra_tokens = spent.extra_tokens.plus(extra_tokens(usage));
+    }
 }
 
 /// What the request metrics need of a run.
@@ -261,6 +287,60 @@ fn invalid(reason: &str) -> AppError {
     }
 }
 
+/// Adds the tags the configured `baggage` rules map (`[inference] request_tag_mappings`) to the
+/// requested tags of a client call, before admission. They are requested tags like the client's
+/// own, so admission refuses one the key's and team's `allowed_tags` do not hold. A required key
+/// without a usable, mapped value, a mapped tag that must carry a budget and is not a budgeted
+/// tag of the caller's organization, and more than `MAX_TAGS` tags are refused with 400.
+fn map_baggage_tags<A: ApiAuthentication>(
+    svc: &PipelineServices<A>,
+    principal: &Principal,
+    headers: &[(String, String)],
+    controls: &mut RequestControls,
+) -> Result<(), AppError> {
+    if svc.tag_mappings.is_empty() {
+        return Ok(());
+    }
+    let baggage = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("baggage"))
+        .map(|(_, value)| value.as_str());
+    let mapped = svc
+        .tag_mappings
+        .resolve(baggage)
+        .map_err(|refusal| invalid(&refusal.to_string()))?;
+    if mapped.is_empty() {
+        return Ok(());
+    }
+    let snapshot = svc.snapshot.load();
+    let org = snapshot.orgs.get(&principal.org);
+    for MappedTag {
+        tag,
+        require_budget,
+    } in mapped
+    {
+        let budgeted = org.is_some_and(|org| {
+            org.tags
+                .iter()
+                .any(|row| row.name == tag && row.limit_policy.is_some())
+        });
+        if require_budget && !budgeted {
+            return Err(invalid(&format!(
+                "the mapped tag `{tag}` requires an existing tag budget"
+            )));
+        }
+        if !controls.tags.contains(&tag) {
+            controls.tags.push(tag);
+        }
+    }
+    if controls.tags.len() > MAX_TAGS {
+        return Err(invalid(
+            "the request's tags and the tags its baggage maps exceed the tag limit",
+        ));
+    }
+    Ok(())
+}
+
 /// User ruling 2026-12-06 (ruling 77): an output cap the client asks for (`max_tokens` or its
 /// protocol's equivalent) above the most the group's models can produce is refused with 400
 /// naming the limit, never lowered to it. A group whose capacity is unknown takes the value as
@@ -276,6 +356,32 @@ fn check_requested_output(requested: Option<u64>, capacity: Option<u64>) -> Resu
     }
 }
 
+/// The body parameters the caller must send: its team's (`teams.enforced_params`, ruling 152) and
+/// its key's (`api_keys.enforced_params`, ruling 157), both required, as the old proxy extends one
+/// list with the other. A team the snapshot does not hold requires nothing here: admission refuses
+/// such a principal.
+fn enforced_params_of(snapshot: &Snapshot, principal: &Principal) -> Vec<String> {
+    let team = snapshot
+        .orgs
+        .get(&principal.org)
+        .and_then(|org| org.teams.iter().find(|team| team.id == principal.team))
+        .map_or(&[][..], |team| team.enforced_params.as_slice());
+    team.iter()
+        .chain(&principal.key_admission.enforced_params)
+        .cloned()
+        .collect()
+}
+
+/// 400 before anything else when the body lacks a parameter the key or its team requires.
+fn require_params(enforced: &[String], body: &Value) -> Result<(), AppError> {
+    match litellm_domain::admission::enforced_params::first_missing(enforced, body) {
+        Some(param) => Err(AppError::InvalidRequest {
+            reason: format!("the request must carry `{param}`: the key or its team requires it"),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Whether a request offers the model tools or functions to call.
 fn offers_tools(request: &Value) -> bool {
     ["tools", "functions"].iter().any(|key| {
@@ -285,11 +391,23 @@ fn offers_tools(request: &Value) -> bool {
     })
 }
 
-pub(super) fn plugin_error(error: crate::plugins::PluginRejection) -> AppError {
-    match error {
-        crate::plugins::PluginRejection::Rejected { ref code, .. } if code == "plugin_aborted" => {
-            AppError::PluginAborted
+/// The error a plugin's rejection at `hook` ends the call with. The rejection becomes the
+/// request's result, so the request log records it as the stop it is (§8.20.6): a guardrail block
+/// in `pre_call` is `blocked_by_guardrail`, every other rejection `aborted_by_plugin`.
+pub(super) fn plugin_error(hook: Hook, error: crate::plugins::PluginRejection) -> AppError {
+    let guardrail_block = matches!(
+        &error,
+        crate::plugins::PluginRejection::Rejected {
+            detail: Some(RejectDetail::GuardrailBlocked(_) | RejectDetail::PipelineBlocked(_)),
+            ..
         }
+    );
+    crate::request_log::RequestLogContext::note_plugin_stop(PluginStop::of(
+        hook == Hook::PreCall,
+        guardrail_block,
+    ));
+    match error {
+        crate::plugins::PluginRejection::Unfinished { .. } => AppError::PluginAborted,
         crate::plugins::PluginRejection::Rejected {
             detail: Some(detail),
             ..
@@ -303,6 +421,12 @@ pub(super) fn plugin_error(error: crate::plugins::PluginRejection) -> AppError {
         },
         other => AppError::Plugin(other),
     }
+}
+
+/// The error of a call whose blocking plugin checks stopped it without a verdict.
+pub(super) fn plugin_aborted() -> AppError {
+    crate::request_log::RequestLogContext::note_plugin_stop(PluginStop::AbortedByPlugin);
+    AppError::PluginAborted
 }
 
 /// The tenant dimensions of a call, for the request counters that were configured to carry them
@@ -370,6 +494,24 @@ pub struct InternalCall {
     /// The hard budget of a shadow evaluation leg the call is also admitted against; every other
     /// call has none.
     pub job_budget: Option<JobBudget>,
+    /// The latest end of the call's request budget: the budget the group's policy gives is cut to
+    /// it, so the adapter itself fails the call as a timeout there and the call settles like any
+    /// failed attempt (user ruling 262; a guardrail's model call is given one). `None` keeps the
+    /// policy's budget.
+    pub deadline: Option<Instant>,
+}
+
+/// The end of a call's request budget: `budget_ms` after `started`, never later than the deadline
+/// an internal call was given ([`InternalCall::deadline`]).
+pub(super) fn request_deadline(
+    started: Instant,
+    budget_ms: u64,
+    internal: Option<InternalCall>,
+) -> Instant {
+    let end = started + Duration::from_millis(budget_ms);
+    internal
+        .and_then(|call| call.deadline)
+        .map_or(end, |cap| end.min(cap))
 }
 
 impl InternalCall {
@@ -431,7 +573,12 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         agent_target: Option<AgentId>,
     ) -> Result<CallResponse<E>, AppError> {
         let started = Instant::now();
-        let span = tracing::info_span!("request", request_id = %inbound.request_id);
+        let span = tracing::info_span!(
+            "request",
+            request_id = %inbound.request_id,
+            jwt_subject = tracing::field::Empty,
+            jwt_provider = tracing::field::Empty,
+        );
         let mut seen = Observed::default();
         let result = Box::pin(self.execute(inbound, staged, agent_target, started, &mut seen))
             .instrument(span)
@@ -522,7 +669,12 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         call: InternalCall,
     ) -> Result<CallResponse<E>, AppError> {
         let started = Instant::now();
-        let span = tracing::info_span!("request", request_id = %inbound.request_id);
+        let span = tracing::info_span!(
+            "request",
+            request_id = %inbound.request_id,
+            jwt_subject = tracing::field::Empty,
+            jwt_provider = tracing::field::Empty,
+        );
         let mut seen = Observed::default();
         let result = Box::pin(self.execute_as(
             principal,
@@ -548,7 +700,11 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         internal: Option<InternalCall>,
     ) -> Result<CallResponse<E>, AppError> {
         let svc = &*self.svc;
-        let (mut body, controls) = self.parse_body(&inbound)?;
+        principal.record_jwt_subject(&tracing::Span::current());
+        let (mut body, mut controls) = self.parse_body(&inbound)?;
+        if internal.is_none() {
+            map_baggage_tags(svc, &principal, &inbound.headers, &mut controls)?;
+        }
         svc.admission.gate(&principal, self.shape).await?;
         let (source, domain, invalid_values) = match staged {
             Some(request) => (Source::Typed(request), None, 0),
@@ -584,7 +740,20 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             svc.metrics
                 .routing(&self.labels(&row, "none"), RoutingEvent::ProvenanceInvalid);
         });
-        Box::pin(self.serve(frozen, &row, seen)).await
+        let extras = frozen.extras.clone();
+        let response = Box::pin(self.serve(frozen, &row, seen)).await?;
+        let Some(extras) = extras else {
+            return Ok(response);
+        };
+        let body = match response.body {
+            ResponseBody::Complete(resp) => {
+                ResponseBody::Complete(E::finish_response(&self.svc, &extras, resp).await)
+            }
+            ResponseBody::Stream(stream) => {
+                ResponseBody::Stream(E::finish_stream(&self.svc, extras, stream))
+            }
+        };
+        Ok(CallResponse { body, ..response })
     }
 
     fn parse_body(&self, inbound: &Inbound) -> Result<(Value, RequestControls), AppError> {
@@ -637,6 +806,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         principal: &Principal,
         controls: &RequestControls,
         model: &str,
+        route: Option<&str>,
         resolution: &Resolution,
     ) {
         let mut wants = false;
@@ -657,6 +827,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 group,
                 controls,
                 model: Some(model),
+                route,
             })
             .await;
         if none {
@@ -676,8 +847,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let svc = &*self.svc;
         let snapshot = svc.snapshot.load();
         let mut expanded = None;
+        let enforced = enforced_params_of(&snapshot, &principal);
         let mut req: E::Req = match source {
             Source::Json(mut body) => {
+                require_params(&enforced, &body)?;
                 expanded = svc
                     .prompts
                     .expand(&principal, E::PROTOCOL, &mut body)
@@ -685,7 +858,14 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 serde_json::from_value(body)
                     .map_err(|_| invalid("the request does not match the endpoint's schema"))?
             }
-            Source::Typed(request) => request,
+            Source::Typed(request) => {
+                if !enforced.is_empty() {
+                    let body = serde_json::to_value(&request)
+                        .map_err(|_| invalid("the request does not match the endpoint's schema"))?;
+                    require_params(&enforced, &body)?;
+                }
+                request
+            }
         };
         // A request refused before the plugin stage (an unknown model, a limit, a rule) still has its
         // body kept where the policy of its team keeps bodies of failures; the plugin stage replaces
@@ -719,7 +899,9 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 );
             });
         }
-        self.note_guardrails_free(&principal, &controls, E::model(&req), &resolution)
+        // The route the edge matched, a fact of policy conditions (§8.23.2); a batch line has none.
+        let route = origin.6.as_ref().map(|edge| edge.ctx.route.as_str());
+        self.note_guardrails_free(&principal, &controls, E::model(&req), route, &resolution)
             .await;
         E::check(&req, &svc.cfg).map_err(|reason| AppError::InvalidRequest { reason })?;
         let requested = match resolution {
@@ -764,6 +946,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                     controls: &controls,
                     protocol: E::PROTOCOL,
                     stream: E::stream(&req),
+                    route,
                 })
                 .await?
         };
@@ -814,6 +997,23 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         // the candidate groups the caller may use, never over an empty set (§8.24.1).
         let smart = self.smart_state(&snapshot, &principal, &row, E::max_tokens(&req))?;
         let rows = bound_rows(&snapshot, &principal, row.id, smart.as_ref());
+        let policy = call_policy(&settings, &controls);
+        let deadline = request_deadline(started, policy.budget_ms, origin.4);
+        // §8.18.11: the fields the gateway answers itself where a deployment of `rows` does not;
+        // the edits run before the bound, so the call is bounded and admitted as it goes upstream.
+        let (answered, extras) = E::gateway_fields(
+            &self.svc,
+            GatewayCx {
+                principal: &principal,
+                request_id: origin.0,
+                cancel: origin.1,
+                deadline,
+                rows: &rows,
+            },
+            req,
+        )
+        .await?;
+        req = answered;
         let requested_output = E::GENERATES.then(|| E::max_tokens(&req)).flatten();
         let max_output = if E::GENERATES {
             let cap = self.output_cap_over(
@@ -844,8 +1044,6 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             requested.captured.as_deref(),
         );
         let event_controls = svc.event_controls.resolve(&principal, &controls);
-        let policy = call_policy(&settings, &controls);
-        let deadline = started + Duration::from_millis(policy.budget_ms);
         let attached = self
             .freeze_attached(
                 &principal,
@@ -853,10 +1051,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 &value,
                 (&guardrails, &controls),
                 (origin.1, deadline, origin.6.as_deref()),
-                (&snapshot, price, max_output, priced_at),
+                (
+                    &snapshot,
+                    price,
+                    (max_output, u64::from(E::generated_choices(&req))),
+                    priced_at,
+                ),
             )
             .await?;
         let frozen = Frozen {
+            extras,
             attached,
             smart,
             budget_from: None,
@@ -1022,11 +1226,17 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         }
         let chain = PluginChain::new(bindings.clone(), false)
             .map_err(|_| AppError::Internal("plugin chain"))?;
+        let providers: BTreeSet<String> =
+            group_deployments(&self.svc.snapshot.load(), principal, row.id)
+                .into_iter()
+                .map(|deployment| deployment.provider)
+                .collect();
         let mut view = CallContextView {
             principal: principal_summary(principal),
             group: row.name.clone(),
             model: E::model(req).to_owned(),
             tags: controls.tags.clone(),
+            providers: providers.into_iter().collect(),
             request: serde_json::to_value(&*req)
                 .map_err(|_| AppError::Internal("request encoding"))?,
         };
@@ -1036,12 +1246,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             ));
         }
         let before = view.request.clone();
-        chain.pre_call(&mut view).await.map_err(plugin_error)?;
+        chain
+            .pre_call(&mut view)
+            .await
+            .map_err(|rejection| plugin_error(Hook::PreCall, rejection))?;
         if view.request != before {
             let changed: E::Req = serde_json::from_value(view.request.clone())
                 .map_err(|_| invalid("a plugin produced a request the endpoint cannot serve"))?;
             if E::model(&changed) != E::model(req) {
-                return Err(AppError::Plugin(
+                return Err(plugin_error(
+                    Hook::PreCall,
                     crate::plugins::PluginRejection::RequiresReauthorization {
                         plugin_id: bindings
                             .iter()
@@ -1145,6 +1359,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             row,
             captured_model: captured,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };
@@ -1634,12 +1849,14 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             input: f.input,
             max_output: f.max_output,
             unboundable,
-            n: E::n(&f.req),
+            n: E::generated_choices(&f.req),
             ops: vec![PlannedOp {
                 key,
                 role: OperationRole::Primary,
                 parent: f.internal.and_then(|call| call.parent),
-                origin: f.internal.map_or(UsageOrigin::User, |call| call.origin),
+                origin: f
+                    .internal
+                    .map_or_else(|| client_origin(&f.principal), |call| call.origin),
                 resource: ResourceRef::ModelGroup(group),
                 contract: SettlementContract::Metered,
                 charge: charge_of(deployment),
@@ -1704,6 +1921,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     }
 }
 
+/// The usage origin of a call a client makes itself: the model calls of a harness session, made
+/// with its session key, are the harness's (§8.23.6); every other client's are the user's.
+fn client_origin(principal: &Principal) -> UsageOrigin {
+    if principal.network.session_key {
+        UsageOrigin::Harness
+    } else {
+        UsageOrigin::User
+    }
+}
+
 /// The session a call belongs to: the one its controls name, else the one its metadata does.
 fn smart_session<E: CallEndpoint>(f: &Frozen<E>) -> Option<String> {
     f.controls.session_id.clone().or_else(|| {
@@ -1715,13 +1942,17 @@ fn smart_session<E: CallEndpoint>(f: &Frozen<E>) -> Option<String> {
 }
 
 /// What a refused step 0 is to the client: an unusable router is an unavailable group, a router
-/// with no target the caller may use is one 403 that names no target.
+/// with no target the caller may use (or none that reaches the caller's quality floor) is one 403
+/// that names no target, and a floor that is not an integer is a 400 naming its field.
 fn smart_refusal(failure: SmartFailure, router: ModelGroupId) -> AppError {
     match failure {
         SmartFailure::Unavailable => AppError::ModelUnavailable { group: router },
-        SmartFailure::TargetForbidden => {
+        SmartFailure::TargetForbidden | SmartFailure::BelowFloor => {
             AppError::Platform(PlatformError::SmartRouteTargetForbidden)
         }
+        SmartFailure::InvalidFloor(field) => AppError::InvalidRequest {
+            reason: field.to_string(),
+        },
     }
 }
 
@@ -2225,7 +2456,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             Ok(response) => response,
             Err(_) => return Ok(Cached::Miss(ticket)),
         };
-        let dispatched = self.dispatch_attempt(f, &mut ticket, &[], 0).await;
+        let dispatched = self.dispatch_attempt(f, &mut ticket, &[], 0, None).await;
         let response = match dispatched {
             Ok(()) => self.after_upstream(f, response, &mut ticket, 0).await,
             Err(failure) => Err(failure.into()),
@@ -2339,7 +2570,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         };
         let response = E::mock_response(&f.req, E::model(&f.req), &mock, &id, created)
             .map_err(|_| AppError::Internal("mock response"))?;
-        let dispatched = self.dispatch_attempt(&f, &mut ticket, &[], 0).await;
+        let dispatched = self.dispatch_attempt(&f, &mut ticket, &[], 0, None).await;
         let response = match dispatched {
             Ok(()) => self.after_upstream(&f, response, &mut ticket, 0).await,
             Err(failure) => Err(failure.into()),
@@ -2445,7 +2676,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     }
 
     async fn check_response(&self, f: &Frozen<E>, response: E::Resp) -> Result<E::Resp, AppError> {
-        f.chain.await_during().await.map_err(plugin_error)?;
+        f.chain
+            .await_during()
+            .await
+            .map_err(|rejection| plugin_error(Hook::DuringCall, rejection))?;
         let body =
             serde_json::to_value(&response).map_err(|_| AppError::Internal("response encoding"))?;
         let scope = CallScope::new(Arc::clone(&f.principal), f.request_id, f.cancel.clone());
@@ -2455,7 +2689,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                     .post_call(&f.view, ResponseView { status: 200, body }),
             )
             .await
-            .map_err(plugin_error)?;
+            .map_err(|rejection| plugin_error(Hook::PostCall, rejection))?;
         serde_json::from_value(out.body)
             .map_err(|_| AppError::Internal("a plugin produced an invalid response"))
     }
@@ -2587,6 +2821,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             error: None,
             payload: None,
             agent: f.principal.agent_attribution(),
+            savings: None,
         }
     }
 }

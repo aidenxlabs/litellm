@@ -21,7 +21,7 @@ pub use profiles::{
     SandboxProfileService,
 };
 pub use session::{
-    CreateSession, HarnessReaper, HarnessSessionSource, SessionCaller, SessionConfig, SessionError,
-    SessionParts, SessionService,
+    CreateSession, HARNESS_KEY_REVOCATION_CONSUMER, HarnessKeyRevocationConsumer, HarnessReaper,
+    HarnessSessionSource, SessionCaller, SessionConfig, SessionError, SessionParts, SessionService,
 };
 pub use turns::{HarnessFlows, HarnessTurns, TurnEvents, TurnInput};

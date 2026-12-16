@@ -413,7 +413,6 @@ async fn mistral_batch_finalize_sums_the_usage_of_the_successful_rows() {
             200,
             json!({"prompt_tokens": 7, "completion_tokens": 3}),
         ),
-        row("3", 200, json!(null)),
         row(
             "4",
             500,
@@ -445,7 +444,7 @@ async fn mistral_batch_finalize_sums_the_usage_of_the_successful_rows() {
     assert_eq!(usage.service_tier, ServiceTier::Batch);
     assert_eq!(usage.input_uncached, 18);
     assert_eq!(usage.output_text, 8);
-    assert_eq!(usage.requests, 4);
+    assert_eq!(usage.requests, 3);
     let paths: Vec<String> = rig
         .server
         .requests()
@@ -456,6 +455,42 @@ async fn mistral_batch_finalize_sums_the_usage_of_the_successful_rows() {
         paths,
         ["/v1/files/file-out/content", "/v1/files/file-err/content"]
     );
+}
+
+/// Ruling 207 (audit p5p6 G1): an answered (200) row with null usage, without a body, or with a
+/// body that has no usage fails finalize instead of counting one request with zero tokens.
+#[tokio::test]
+async fn mistral_batch_finalize_fails_closed_on_an_answered_row_without_usage() {
+    for line in [
+        row("1", 200, json!(null)),
+        json!({"custom_id": "2", "response": {"status_code": 200}}).to_string(),
+        json!({"custom_id": "3", "response": {"status_code": 200, "body": {"id": "x"}}})
+            .to_string(),
+    ] {
+        let rig = Rig::new("mistral-small-latest").await;
+        rig.server
+            .queue(Reply::bytes("application/jsonl", line.as_bytes()));
+        let status: batches::Batch = serde_json::from_value(
+            json!({"id": "job-1", "status": "SUCCESS", "output_file_id": "file-out"}),
+        )
+        .unwrap();
+        let view = rig.target.view();
+        let error = rig
+            .adapter
+            .finalize(
+                &view,
+                &rig.creds,
+                &ProviderJobRef::new("job-1".to_owned()),
+                &status,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.class, UpstreamErrorClass::Server, "{line}");
+        assert!(
+            error.is_batch_usage_unreadable(),
+            "the poller alerts on it (ruling 207a): {line}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -479,6 +514,10 @@ async fn mistral_batch_finalize_rejects_a_row_that_is_not_json() {
         .await
         .unwrap_err();
     assert_eq!(error.class, UpstreamErrorClass::Server);
+    assert!(
+        !error.is_batch_usage_unreadable(),
+        "a row that is not JSON is malformed, not usage-less"
+    );
 }
 
 #[test]

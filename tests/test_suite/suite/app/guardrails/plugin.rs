@@ -10,7 +10,9 @@ use litellm_app::guardrails::plugin::{
     BLOCKED_CODE, GuardrailPlugin, GuardrailPluginSpec, GuardrailReport, REPORT_FIELD, plugin_id,
 };
 use litellm_app::guardrails::runner::{GuardrailInstance, GuardrailRunner, RequestModels};
-use litellm_app::guardrails::view::{ChunkText, GuardrailView, view_for};
+use litellm_app::guardrails::view::{
+    ChunkText, GuardrailProtocolUnsupported, GuardrailView, view_for,
+};
 use litellm_app::plugins::{
     DuringScope, FailureMode, Hook, PluginBinding, PluginChain, PluginMode, PluginRejection,
     PreCallEffect,
@@ -250,6 +252,7 @@ fn chain_of(built: &Built, mode: PluginMode) -> PluginChain {
 
 fn context() -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::from_parts(1, 1)),
             team_id: Some(TeamId::new(Ulid::from_parts(1, 2))),
@@ -502,7 +505,10 @@ fn a_protocol_without_a_view_is_refused_at_construction() {
         runner,
         spec(&[Mode::PreCall], FailurePolicy::default(), Protocol::A2a),
     );
-    assert!(refused.is_err());
+    assert_eq!(
+        refused.err(),
+        Some(GuardrailProtocolUnsupported(Protocol::A2a))
+    );
 }
 
 /// A chat view whose edits can never be written back.
@@ -618,6 +624,15 @@ fn the_binding_budget_covers_every_driver_attempt_and_on_unreachable_picks_the_f
         closed.plugin.binding(PluginMode::Blocking).failure_mode,
         FailureMode::FailClosed
     );
+}
+
+pub(in crate::app) fn pre_call_block_binding() -> PluginBinding {
+    let built = build(
+        Behavior::Block(BlockStatus::BadRequest),
+        &[Mode::PreCall],
+        FailurePolicy::default(),
+    );
+    built.plugin.binding(PluginMode::Blocking)
 }
 
 pub(in crate::app) fn post_call_block_binding() -> PluginBinding {

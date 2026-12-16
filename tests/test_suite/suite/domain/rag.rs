@@ -108,3 +108,15 @@ fn vector_store_options_may_name_a_credential_and_never_carry_one() {
         Err(UploadError::VectorStoreNotAnObject)
     );
 }
+
+#[test]
+fn a_declared_type_other_than_pdf_or_text_takes_the_sniffed_kind() {
+    assert_eq!(
+        accept(Some("application/json"), br#"{"a": 1}"#),
+        Ok(Sniffed::Utf8Text)
+    );
+    assert_eq!(
+        accept(Some("application/x-pdf"), b"%PDF-1.4 body"),
+        Ok(Sniffed::Pdf)
+    );
+}

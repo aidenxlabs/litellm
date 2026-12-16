@@ -678,3 +678,157 @@ async fn only_a_platform_administrator_publishes_a_skill() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(shown.public);
 }
+
+#[tokio::test]
+async fn a_platform_viewer_reads_a_skill_but_may_not_delete_it() {
+    let (admin, blobs) = skills();
+    let mine = SkillId::new(id(1));
+    assert_eq!(
+        admin.get(&platform_viewer(), mine).await.map(|row| row.id),
+        Ok(mine)
+    );
+    assert_eq!(
+        admin.delete(&platform_viewer(), mine).await,
+        Err(SkillAdminError::Forbidden)
+    );
+    assert!(
+        blobs
+            .deleted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    );
+    assert!(admin.get(&platform_admin(), mine).await.is_ok());
+}
+
+/// A blob store whose deletes fail.
+struct UndeletableBlobs;
+
+impl BlobStore for UndeletableBlobs {
+    async fn put<'a>(
+        &'a self,
+        _team: TeamId,
+        _body: BoxStream<'a, Result<Bytes, BlobError>>,
+        _max_bytes: u64,
+    ) -> Result<BlobRef, BlobError> {
+        Err(BlobError::Source)
+    }
+
+    fn open<'a>(&'a self, _team: TeamId, _id: BlobId) -> BoxStream<'a, Result<Bytes, BlobError>> {
+        stream::empty().boxed()
+    }
+
+    async fn delete(&self, _team: TeamId, _id: BlobId) -> Result<(), BlobError> {
+        Err(BlobError::Source)
+    }
+}
+
+#[tokio::test]
+async fn a_skill_whose_archive_cannot_be_deleted_is_still_deleted() {
+    let admin = SkillAdmin::new(
+        SkillRows(Mutex::new(vec![skill(1, Some(org(1)), 11)])),
+        UndeletableBlobs,
+        UlidGen,
+    );
+    let mine = SkillId::new(id(1));
+    admin
+        .delete(&org_admin(1), mine)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        admin.get(&org_admin(1), mine).await,
+        Err(SkillAdminError::NotFound)
+    );
+}
+
+/// A skill store that fails every call with `.0`.
+struct BrokenSkills(SkillRepoError);
+
+impl SkillRepo for BrokenSkills {
+    async fn create(
+        &self,
+        _audit: &AuditEntry,
+        _id: SkillId,
+        _new: &NewSkill,
+        _max_per_org: usize,
+    ) -> Result<Skill, SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn get(&self, _id: SkillId) -> Result<Option<Skill>, SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn list_in_org(&self, _org: OrgId) -> Result<Vec<Skill>, SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn delete(&self, _audit: &AuditEntry, _id: SkillId) -> Result<Skill, SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn set_embedding(
+        &self,
+        _id: SkillId,
+        _version: u64,
+        _model: &str,
+        _vector: &[f32],
+    ) -> Result<(), SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn set_public(
+        &self,
+        _audit: &AuditEntry,
+        _id: SkillId,
+        _public: bool,
+    ) -> Result<(), SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn public_index(
+        &self,
+        _org: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<Skill>, SkillRepoError> {
+        Err(self.0.clone())
+    }
+
+    async fn listed(&self, _id: SkillId) -> Result<Option<Skill>, SkillRepoError> {
+        Err(self.0.clone())
+    }
+}
+
+impl SkillAdminRepo for BrokenSkills {
+    async fn list_in(&self, _reach: &AdminReach) -> Result<Vec<Skill>, SkillRepoError> {
+        Err(self.0.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_failing_skill_store_is_unavailable_and_a_vanished_row_is_not_found() {
+    for (error, expected) in [
+        (
+            SkillRepoError::Db("connection reset".to_owned()),
+            SkillAdminError::Unavailable,
+        ),
+        (SkillRepoError::DuplicateName, SkillAdminError::Unavailable),
+        (SkillRepoError::OrgFull, SkillAdminError::Unavailable),
+        (SkillRepoError::NotFound, SkillAdminError::NotFound),
+    ] {
+        let admin = SkillAdmin::new(BrokenSkills(error.clone()), Blobs::default(), UlidGen);
+        assert_eq!(
+            admin.list(&platform_admin()).await.map(|rows| rows.len()),
+            Err(expected.clone()),
+            "{error}"
+        );
+        assert_eq!(
+            admin
+                .get(&platform_admin(), SkillId::new(id(1)))
+                .await
+                .map(|row| row.id),
+            Err(expected),
+            "{error}"
+        );
+    }
+}

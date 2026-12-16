@@ -6,37 +6,69 @@
       {
         "ordinal": 0,
         "name": "state!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "async_jobs",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "provider_status?",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "async_jobs",
+            "name": "provider_status"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "generation!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "async_jobs",
+            "name": "poll_generation"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "operation!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "basis?",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settlement_basis"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "job_writer!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": "Expression"
       },
       {
         "ordinal": 6,
         "name": "operation_writer!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {

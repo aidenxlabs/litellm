@@ -41,6 +41,16 @@ pub enum CredentialsCommand {
         #[arg(long)]
         from_stdin: bool,
     },
+    /// Rename a provider credential or replace its payload. The JSON document (`name` or
+    /// `payload`) comes from a file (`--from-file`) or standard input (`--from-stdin`), never
+    /// from an argument; sends the version you read as If-Match.
+    Update {
+        id: String,
+        #[arg(long, conflicts_with = "from_stdin")]
+        from_file: Option<String>,
+        #[arg(long)]
+        from_stdin: bool,
+    },
     Delete {
         id: String,
     },
@@ -62,17 +72,7 @@ pub async fn run(ctx: &Ctx, resource: &str, command: ResourceCommand) -> Result<
         ResourceCommand::Create { from } => create(ctx, &client, resource, &from).await,
         ResourceCommand::Update { id, from } => {
             let body = read_json_source(&from)?;
-            let path = item(resource, &id);
-            let version = read_version(&client, &path).await?;
-            let opts = WriteOptions {
-                if_match: Some(version),
-                idempotency_key: None,
-            };
-            let (reply, _) = client
-                .admin()
-                .send(Method::PATCH, &path, Some(&body), &opts)
-                .await?;
-            ctx.print(&reply)
+            update(ctx, &client, resource, &id, &body).await
         }
         ResourceCommand::Delete { id } => delete(&client, resource, &id).await,
     }
@@ -87,18 +87,7 @@ pub async fn run_credentials(ctx: &Ctx, command: CredentialsCommand) -> Result<(
             from_file,
             from_stdin,
         } => {
-            let source = match (from_file, from_stdin) {
-                (Some(path), false) => path,
-                (None, true) => "-".to_owned(),
-                _ => {
-                    return Err(CliError::usage(
-                        "give the credential document with --from-file <path> or --from-stdin",
-                    ));
-                }
-            };
-            let text = read_text_source(&source)?;
-            let body: Value = serde_json::from_str(&text)
-                .map_err(|e| CliError::usage(format!("the input is not valid JSON ({e})")))?;
+            let body = credential_document(from_file, from_stdin)?;
             let (created, _) = client
                 .admin()
                 .send(
@@ -110,8 +99,33 @@ pub async fn run_credentials(ctx: &Ctx, command: CredentialsCommand) -> Result<(
                 .await?;
             ctx.print(&created)
         }
+        CredentialsCommand::Update {
+            id,
+            from_file,
+            from_stdin,
+        } => {
+            let body = credential_document(from_file, from_stdin)?;
+            update(ctx, &client, "credentials", &id, &body).await
+        }
         CredentialsCommand::Delete { id } => delete(&client, "credentials", &id).await,
     }
+}
+
+/// The JSON document of a credential write, from `--from-file <path>` or `--from-stdin`. A
+/// credential document carries a secret, so it never comes from an argument.
+fn credential_document(from_file: Option<String>, from_stdin: bool) -> Result<Value, CliError> {
+    let source = match (from_file, from_stdin) {
+        (Some(path), false) => path,
+        (None, true) => "-".to_owned(),
+        _ => {
+            return Err(CliError::usage(
+                "give the credential document with --from-file <path> or --from-stdin",
+            ));
+        }
+    };
+    let text = read_text_source(&source)?;
+    serde_json::from_str(&text)
+        .map_err(|e| CliError::usage(format!("the input is not valid JSON ({e})")))
 }
 
 async fn list(ctx: &Ctx, client: &Client, resource: &str) -> Result<(), CliError> {
@@ -138,6 +152,27 @@ async fn create(ctx: &Ctx, client: &Client, resource: &str, from: &str) -> Resul
         )
         .await?;
     ctx.print(&created)
+}
+
+/// PATCHes `body` onto the resource with the version just read as If-Match.
+async fn update(
+    ctx: &Ctx,
+    client: &Client,
+    resource: &str,
+    id: &str,
+    body: &Value,
+) -> Result<(), CliError> {
+    let path = item(resource, id);
+    let version = read_version(client, &path).await?;
+    let opts = WriteOptions {
+        if_match: Some(version),
+        idempotency_key: None,
+    };
+    let (reply, _) = client
+        .admin()
+        .send(Method::PATCH, &path, Some(body), &opts)
+        .await?;
+    ctx.print(&reply)
 }
 
 async fn delete(client: &Client, resource: &str, id: &str) -> Result<(), CliError> {

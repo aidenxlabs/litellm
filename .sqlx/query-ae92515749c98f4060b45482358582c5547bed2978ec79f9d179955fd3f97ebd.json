@@ -6,52 +6,102 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "name"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "plugin_version",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "plugin_version"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "description",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "description"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "manifest",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "manifest"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "enabled",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "enabled"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "created_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 8,
         "name": "updated_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 9,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "claude_code_plugins",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

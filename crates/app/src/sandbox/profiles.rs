@@ -19,14 +19,16 @@ use litellm_domain::sandbox::profile::{
 };
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::Grantee;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::platform::{
     AdminReach, AdmittedSandboxPrice, AgentScope, NewSandboxProfile, NewSandboxTool,
     SandboxProfileGrant, SandboxProfileRepo, SandboxRepoError, StoredSandboxProfile,
     StoredSandboxTool,
 };
 use litellm_ports::tenancy::{Actor, AuditEntry};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use crate::admin::idempotent::{create_key, grantee_fields};
 use crate::admin::tenancy::audit_entry;
 use crate::platform::{acting_user, admin_reach, allowed, reached_orgs};
 
@@ -52,6 +54,12 @@ pub enum SandboxError {
     InUse,
     #[error("a tool runs on the backend of its profile")]
     ToolBackendMismatch,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    IdempotencyKeyInvalid,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -207,10 +215,39 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
         }
     }
 
+    /// Writes `new` under the caller's optional `Idempotency-Key` (§8.11): the digest covers every
+    /// field the profile is written with, so a retry of the same request reads the first profile
+    /// again and another request under the key is a mismatch.
+    async fn create_profile(
+        &self,
+        actor: &Actor,
+        new: NewSandboxProfile,
+        idem_key: Option<&str>,
+    ) -> Result<StoredSandboxProfile, SandboxError> {
+        let idem = create_key(
+            actor,
+            "sandbox-profiles-create",
+            idem_key,
+            &json!({
+                "owner_org": new.owner_org.map(|org| org.to_string()),
+                "parent": new.parent.map(|parent| parent.to_string()),
+                "name": new.name,
+                "profile": format!("{:?}", new.profile),
+            }),
+        )
+        .map_err(|_| SandboxError::IdempotencyKeyInvalid)?;
+        guarded(
+            self.repo
+                .create(&self.audit(actor), &new, idem.as_ref())
+                .await?,
+        )
+    }
+
     pub async fn register(
         &self,
         actor: &Actor,
         request: RegisterProfile,
+        idem_key: Option<&str>,
     ) -> Result<StoredSandboxProfile, SandboxError> {
         if !Self::is_platform_admin(actor) {
             return Err(SandboxError::Forbidden);
@@ -226,13 +263,14 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
             name: request.name,
             profile: request.profile,
         };
-        Ok(self.repo.create(&self.audit(actor), &new).await?)
+        self.create_profile(actor, new, idem_key).await
     }
 
     pub async fn derive(
         &self,
         actor: &Actor,
         request: DeriveProfile,
+        idem_key: Option<&str>,
     ) -> Result<StoredSandboxProfile, SandboxError> {
         let write = Action::Write(AdminResource::SandboxProfiles);
         if !allowed(actor, write, Some(request.owner_org)) {
@@ -256,7 +294,7 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
             name: request.name,
             profile,
         };
-        Ok(self.repo.create(&self.audit(actor), &new).await?)
+        self.create_profile(actor, new, idem_key).await
     }
 
     pub async fn get(
@@ -316,14 +354,30 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
         actor: &Actor,
         profile: SandboxProfileId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> Result<GrantId, SandboxError> {
         self.load_for_write(actor, profile).await?;
         let created_by = acting_user(actor).ok_or(SandboxError::Forbidden)?;
+        let idem = create_key(
+            actor,
+            "sandbox-profile-grants-create",
+            idem_key,
+            &json!({"profile_id": profile.to_string(), "grantee": grantee_fields(grantee)}),
+        )
+        .map_err(|_| SandboxError::IdempotencyKeyInvalid)?;
         let id = GrantId::new(self.ids.ulid());
-        self.repo
-            .grant(&self.audit(actor), id, profile, grantee, created_by)
-            .await?;
-        Ok(id)
+        guarded(
+            self.repo
+                .grant(
+                    &self.audit(actor),
+                    id,
+                    profile,
+                    grantee,
+                    created_by,
+                    idem.as_ref(),
+                )
+                .await?,
+        )
     }
 
     pub async fn revoke_grant(
@@ -403,6 +457,7 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
         &self,
         actor: &Actor,
         request: CreateTool,
+        idem_key: Option<&str>,
     ) -> Result<StoredSandboxTool, SandboxError> {
         let write = Action::Write(AdminResource::SandboxTools);
         if !allowed(actor, write, request.owner_org) {
@@ -435,7 +490,25 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
             config: request.config,
             enabled: request.enabled,
         };
-        Ok(self.repo.create_tool(&self.audit(actor), &new).await?)
+        let idem = create_key(
+            actor,
+            "sandbox-tools-create",
+            idem_key,
+            &json!({
+                "owner_org": new.owner_org.map(|org| org.to_string()),
+                "name": new.name,
+                "backend": new.backend.as_str(),
+                "profile_id": new.profile.to_string(),
+                "config": new.config,
+                "enabled": new.enabled,
+            }),
+        )
+        .map_err(|_| SandboxError::IdempotencyKeyInvalid)?;
+        guarded(
+            self.repo
+                .create_tool(&self.audit(actor), &new, idem.as_ref())
+                .await?,
+        )
     }
 
     async fn can_read_tool(
@@ -543,6 +616,14 @@ impl<R: SandboxProfileRepo, G: IdGen> SandboxProfileService<R, G> {
     }
 }
 
+/// What a create guarded by an `Idempotency-Key` answers: the row it wrote or the first one.
+fn guarded<T>(written: Guarded<T>) -> Result<T, SandboxError> {
+    match written {
+        Guarded::New(row) | Guarded::Replay(row) => Ok(row),
+        Guarded::Mismatch => Err(SandboxError::IdempotencyMismatch),
+    }
+}
+
 fn derive_error(error: DeriveError) -> SandboxError {
     match error {
         DeriveError::Invalid(reason) => SandboxError::InvalidProfile(reason),
@@ -557,12 +638,14 @@ pub trait SandboxProfileFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         request: RegisterProfile,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxProfile, SandboxError>> + Send;
 
     fn derive(
         &self,
         actor: &Actor,
         request: DeriveProfile,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxProfile, SandboxError>> + Send;
 
     fn get(
@@ -595,6 +678,7 @@ pub trait SandboxProfileFlows: Send + Sync + 'static {
         actor: &Actor,
         profile: SandboxProfileId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, SandboxError>> + Send;
 
     fn revoke_grant(
@@ -614,6 +698,7 @@ pub trait SandboxProfileFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         request: CreateTool,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxTool, SandboxError>> + Send;
 
     fn get_tool(
@@ -650,16 +735,18 @@ impl<R: SandboxProfileRepo + 'static, G: IdGen + 'static> SandboxProfileFlows
         &self,
         actor: &Actor,
         request: RegisterProfile,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxProfile, SandboxError>> + Send {
-        SandboxProfileService::register(self, actor, request)
+        SandboxProfileService::register(self, actor, request, idem_key)
     }
 
     fn derive(
         &self,
         actor: &Actor,
         request: DeriveProfile,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxProfile, SandboxError>> + Send {
-        SandboxProfileService::derive(self, actor, request)
+        SandboxProfileService::derive(self, actor, request, idem_key)
     }
 
     fn get(
@@ -700,8 +787,9 @@ impl<R: SandboxProfileRepo + 'static, G: IdGen + 'static> SandboxProfileFlows
         actor: &Actor,
         profile: SandboxProfileId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, SandboxError>> + Send {
-        SandboxProfileService::grant(self, actor, profile, grantee)
+        SandboxProfileService::grant(self, actor, profile, grantee, idem_key)
     }
 
     fn revoke_grant(
@@ -725,8 +813,9 @@ impl<R: SandboxProfileRepo + 'static, G: IdGen + 'static> SandboxProfileFlows
         &self,
         actor: &Actor,
         request: CreateTool,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredSandboxTool, SandboxError>> + Send {
-        SandboxProfileService::create_tool(self, actor, request)
+        SandboxProfileService::create_tool(self, actor, request, idem_key)
     }
 
     fn get_tool(

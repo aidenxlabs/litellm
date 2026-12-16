@@ -26,6 +26,7 @@ use litellm_domain::state::api_key::{
 };
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::identity::{
     GroupLinkError, GuardRequest, GuardState, IdentityRepoError, LoginRepoError, NewScimGroup,
     NewScimToken, NewScimUser, ScimContext, ScimGroupLink, ScimGroupRow, ScimRepo, ScimRepoError,
@@ -37,6 +38,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::identity::{Slot, take_slot};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::license::{UsageChange, adjust_usage};
@@ -198,6 +200,7 @@ fn system_audit(id: litellm_domain::ids::EventId, provider: IdentityProviderId) 
         id,
         actor_kind: AuditActorKind::System,
         actor_id: format!("scim:{provider}"),
+        jwt_subject: None,
     }
 }
 
@@ -943,7 +946,8 @@ async fn update_user_in(
     if change.active == Some(true) && current.status == UserStatus::Disabled {
         let recent = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM audit_log
-                               WHERE action = 'scim.user.reactivate_denied' AND target_id = $1
+                               WHERE target_kind = 'user' AND target_id = $1
+                                 AND action = 'scim.user.reactivate_denied'
                                  AND at > now() - $2::bigint * interval '1 second') AS "recent!""#,
             id.to_string(),
             i64::from(ctx.guard.window_s)
@@ -1284,7 +1288,7 @@ impl PgScimRepo {
 impl ScimRepo for PgScimRepo {
     async fn token_lookup(&self, hash: &[u8; 32]) -> Result<Option<ScimTokenRow>, ScimRepoError> {
         let row = sqlx::query!(
-            r#"SELECT t.id, t.provider_id,
+            r#"SELECT t.id, t.provider_id, t.token_hash,
                       (extract(epoch from t.expires_at) * 1000000)::bigint AS "expires_us!",
                       t.revoked_at IS NOT NULL AS "revoked!",
                       t.allowed_cidrs::text[] AS "allowed_cidrs?"
@@ -1302,6 +1306,9 @@ impl ScimRepo for PgScimRepo {
         let found = ScimTokenRow {
             id: ScimTokenId::new(from_uuid(row.id)),
             provider: IdentityProviderId::new(from_uuid(row.provider_id)),
+            token_hash: <[u8; 32]>::try_from(row.token_hash.as_slice()).map_err(|_| {
+                ScimRepoError::Persistence("stored scim token hash is not 32 bytes".to_owned())
+            })?,
             expires_at: micros(row.expires_us)?,
             revoked: row.revoked,
             allowed_cidrs: cidrs(row.allowed_cidrs).map_err(db)?,
@@ -1502,8 +1509,32 @@ impl ScimRepo for PgScimRepo {
         provider: IdentityProviderId,
         external_group: &str,
         team: TeamId,
-    ) -> Result<ScimGroupLink, GroupLinkError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<ScimGroupLink>, GroupLinkError> {
         let mut tx = self.pool.begin().await.map_err(link_db)?;
+        match claim_create(&mut tx, idem).await.map_err(link_db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(first) => {
+                let row = sqlx::query!(
+                    r#"SELECT external_group, team_id, created_by,
+                              (extract(epoch from created_at) * 1000000)::bigint AS "created_us!"
+                         FROM scim_group_links WHERE provider_id = $1 AND external_group = $2"#,
+                    to_uuid(provider.ulid()),
+                    first
+                )
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(link_db)?
+                .ok_or(GroupLinkError::NotFound)?;
+                return Ok(Guarded::Replay(ScimGroupLink {
+                    external_group: row.external_group,
+                    team: team_id(row.team_id),
+                    created_by: row.created_by,
+                    created_at: micros(row.created_us).map_err(link_scim)?,
+                }));
+            }
+        }
         let owner = lock_provider(&mut tx, to_uuid(provider.ulid()))
             .await
             .map_err(link_scim)?;
@@ -1530,13 +1561,16 @@ impl ScimRepo for PgScimRepo {
             owner,
         };
         audit_link(&mut tx, audit, &change).await?;
+        finish_create(&mut tx, idem, external_group)
+            .await
+            .map_err(link_db)?;
         tx.commit().await.map_err(link_db)?;
-        Ok(ScimGroupLink {
+        Ok(Guarded::New(ScimGroupLink {
             external_group: external_group.to_owned(),
             team,
             created_by: audit.actor_id.clone(),
             created_at: micros(created).map_err(link_scim)?,
-        })
+        }))
     }
 
     async fn update_group_link(

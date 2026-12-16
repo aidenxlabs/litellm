@@ -25,9 +25,9 @@ use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::billing::{BillingConfig, PgBillingRepo};
 use litellm_infra_postgres::health_checks::PgHealthChecks;
-use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_redis::{KeySpace, RedisHealthStore, RedisManualCheckGate};
 use litellm_ports::admin::{DeploymentProbe as ReachabilityCheck, ModelAdminRepo, ProbeError};
+use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::health::HealthStore;
 use litellm_ports::health_log::{
     CheckSource, DeploymentProbe, HealthCheckEntry, HealthCheckLog, ManualCheckError,
@@ -46,20 +46,24 @@ const POD: &str = "10.0.0.7";
 /// outbound the connection check uses, loopback allowed), recorded as a `manual` health check
 /// row. The production probe needs the loaded snapshot (the rig's is never reloaded), an adapter
 /// registry, a credential resolver and a billing ledger; this one needs none of them, so the
-/// route, its authorization, its once-a-minute window and its row are the real ones.
+/// route, its authorization, its once-a-minute window and its row are the real ones. With no
+/// ledger to settle in, it writes the audit row (with the check's `status`) that the real probe
+/// commits with its settlement.
 struct ReachabilityManualProbe {
     deployments: PgModelAdminRepo,
     reach: ReachabilityProbe<HttpAgentOutbound>,
     log: PgHealthChecks,
+    audits: PgAuditSink,
 }
 
 impl DeploymentProbe for ReachabilityManualProbe {
     fn check(
         &self,
         deployment: DeploymentId,
-        requested_by: String,
+        audit: AuditEntry,
     ) -> BoxFuture<'_, Result<HealthCheckEntry, ManualCheckError>> {
         Box::pin(async move {
+            let requested_by = audit.actor_id.clone();
             let row = self
                 .deployments
                 .deployment(deployment)
@@ -105,6 +109,14 @@ impl DeploymentProbe for ReachabilityManualProbe {
                 .record(entry.clone())
                 .await
                 .map_err(|error| ManualCheckError::Failed(error.to_string()))?;
+            let mut audit = audit;
+            if let serde_json::Value::Object(details) = &mut audit.details {
+                details.insert("status".to_owned(), serde_json::json!(entry.status));
+            }
+            self.audits
+                .record(audit)
+                .await
+                .map_err(|error| ManualCheckError::Failed(error.to_string()))?;
             Ok(entry)
         })
     }
@@ -139,6 +151,7 @@ pub(in crate::http_identity) fn health_routes<Au: AdminAuthority>(
                 vec!["127.0.0.0/8".parse().unwrap()],
             ))),
             log: PgHealthChecks::new(&base.pools),
+            audits: PgAuditSink::new(&base.pools),
         },
         store: Arc::new(RedisHealthStore::new(
             base.client.clone(),
@@ -152,11 +165,9 @@ pub(in crate::http_identity) fn health_routes<Au: AdminAuthority>(
             },
             Arc::new(UlidGen),
         ),
-        idempotency: PgIdempotencyRepo::new(&base.pools),
         pods: FixedPods,
         limiter: RedisManualCheckGate::new(base.client.clone(), KeySpace::new(base.redis.prefix())),
         redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
-        audit: Arc::new(PgAuditSink::new(&base.pools)),
     });
     litellm_api_http::admin::health::router(auth, Arc::new(service), edge)
 }

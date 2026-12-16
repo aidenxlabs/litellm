@@ -12,7 +12,7 @@ use litellm_domain::ids::CredentialId;
 use litellm_domain::integrations::IntegrationScope;
 use litellm_infra_http::{
     ClientTimeouts, ConnectionReuse, Egress as Route, HttpClients, HttpError, OutboundClient,
-    PoolKey, TlsProfile, UrlPolicy,
+    PoolKey, TargetScope, TlsProfile, UrlPolicy,
 };
 use litellm_ports::egress::{Egress, EgressError, EgressProvider, EgressResponse, EndpointPolicy};
 use url::Url;
@@ -51,18 +51,17 @@ impl EgressFactory {
         scope: &IntegrationScope,
         endpoint: &Url,
     ) -> Result<(UrlPolicy, Route), EgressError> {
-        match scope {
-            IntegrationScope::Global => Ok((
-                UrlPolicy::with_allowed(self.cfg.allow_private.clone()),
-                Route::Configured,
-            )),
+        let target = match scope {
+            IntegrationScope::Global => {
+                TargetScope::Platform(UrlPolicy::with_allowed(self.cfg.allow_private.clone()))
+            }
             IntegrationScope::Org(_)
             | IntegrationScope::Team { .. }
-            | IntegrationScope::Key { .. } => Ok((
-                UrlPolicy::public_only(),
-                self.clients.org_egress(endpoint).map_err(egress_error)?,
-            )),
-        }
+            | IntegrationScope::Key { .. } => TargetScope::Tenant,
+        };
+        self.clients
+            .egress_for(&target, endpoint)
+            .map_err(egress_error)
     }
 
     fn checked(

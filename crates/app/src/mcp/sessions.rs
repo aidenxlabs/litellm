@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use litellm_domain::authz::{
-    Action, AdminResource, Decision, OwnerReach, Target, authorize, owner_reach,
+    Action, AdminResource, Decision, OwnerReach, RoleScope, Target, authorize, owner_reach,
 };
 use litellm_domain::ids::{EventId, OrgId, UserId};
 use litellm_domain::mcp::session::SessionId;
@@ -117,6 +117,34 @@ fn permitted(
     matches!(authorize(&actor.subject, &action, &target), Decision::Allow)
 }
 
+/// The organization a session listing that names none reads (ruling 139): a platform reader must
+/// name one; otherwise the one organization whose sessions `actor` may list. The organizations are
+/// those of its organization grants that `authorize` lets read sessions at the organization-only
+/// owner reach a listing uses (`visible_scope` builds its targets without an owner reach, which an
+/// organization admin's session read requires, so it is not used here).
+fn default_org(actor: &Actor) -> Result<OrgId, SessionAdminError> {
+    if admin_reach(actor, AdminResource::McpSessions) == Some(AdminReach::All) {
+        return Err(SessionAdminError::OrgRequired);
+    }
+    let read = Action::Read(AdminResource::McpSessions);
+    let orgs: BTreeSet<OrgId> = actor
+        .subject
+        .grants
+        .iter()
+        .filter_map(|grant| match grant.scope {
+            RoleScope::Org(org) => Some(org),
+            RoleScope::Platform | RoleScope::Team(_) | RoleScope::Project(_) => None,
+        })
+        .filter(|org| permitted(actor, read, *org, None, OwnerReach::OrgOnly))
+        .collect();
+    let mut readable = orgs.into_iter();
+    match (readable.next(), readable.next()) {
+        (Some(only), None) => Ok(only),
+        (Some(_), Some(_)) => Err(SessionAdminError::OrgRequired),
+        (None, _) => Err(SessionAdminError::Forbidden),
+    }
+}
+
 impl<S: McpSessionStore, R: UserRoles, A: AuditSink> SessionAdminService<S, R, A> {
     pub fn new(store: S, roles: R, audit: A) -> SessionAdminService<S, R, A> {
         SessionAdminService {
@@ -207,13 +235,7 @@ impl<S: McpSessionStore + 'static, R: UserRoles + 'static, A: AuditSink + 'stati
         let read = Action::Read(AdminResource::McpSessions);
         let org = match org {
             Some(org) => org,
-            None => match admin_reach(actor, AdminResource::McpSessions) {
-                None => return Err(SessionAdminError::Forbidden),
-                Some(AdminReach::Orgs(orgs)) if orgs.len() == 1 => orgs[0],
-                Some(AdminReach::Orgs(_) | AdminReach::All) => {
-                    return Err(SessionAdminError::OrgRequired);
-                }
-            },
+            None => default_org(actor)?,
         };
         if !permitted(actor, read, org, None, OwnerReach::OrgOnly) {
             return Err(SessionAdminError::Forbidden);
@@ -326,6 +348,7 @@ impl<S: McpSessionStore + 'static, R: UserRoles + 'static, A: AuditSink + 'stati
             id: base.id,
             actor_kind: base.actor_kind,
             actor_id: base.actor_id,
+            jwt_subject: base.jwt_subject,
             action: "mcp_session.terminate",
             target_kind: "mcp_session",
             target_id: org.to_string(),

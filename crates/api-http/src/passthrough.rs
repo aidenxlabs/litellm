@@ -225,6 +225,7 @@ pub(crate) async fn intercept<A: ApiAuthentication + 'static>(
             Ok(context) => context,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
+        crate::inbound::lift_size_limit(&parts);
         let raw = match read_limited_body(&http, &parts.headers, body, body_limit).await {
             Ok(raw) => raw,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
@@ -397,12 +398,18 @@ async fn bridge(
     }
     drop(from_session);
     let read = if reader.is_finished() {
-        reader.await.ok()
+        reader
+            .await
+            .inspect_err(|error| tracing::error!(event = "socket_reader_failed", %error))
+            .ok()
     } else {
         reader.abort();
         None
     };
-    let ended = session.await.ok();
+    let ended = session
+        .await
+        .inspect_err(|error| tracing::error!(event = "session_task_failed", %error))
+        .ok();
     if let Some(hold) = &hold {
         note_socket_close(hold, &closing_of(read, ended));
     }

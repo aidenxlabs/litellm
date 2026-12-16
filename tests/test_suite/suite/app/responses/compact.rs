@@ -47,6 +47,32 @@ async fn compact_without_declared_capability_is_400() {
     .await;
 }
 
+/// Ruling 122: the gateway's private output-cap key is not a client key; a client that sends it
+/// is refused before anything is reserved or sent.
+#[tokio::test]
+async fn compact_with_a_client_sent_gateway_output_cap_key_is_refused_400() {
+    bounded(async {
+        let w = world_declaring("resp_compact_private_key", &declares_compact()).await;
+        let refused = w
+            .rig
+            .pipeline::<CompactEndpoint>()
+            .run(w.rig.inbound(
+                json!({"model": MODEL, "input": "a long history", "x_litellm_output_cap": 1}),
+                &[],
+            ))
+            .await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidRequest { reason }) if reason.contains("x_litellm_output_cap")),
+            "{:?}",
+            refused.map(|_| ())
+        );
+        assert!(w.rig.stub_responses.compacted.lock().unwrap().is_empty());
+        assert_eq!(w.rig.stack.operations().await, 0, "nothing was reserved");
+        w.rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn compact_is_served_by_the_declaring_deployment_and_billed() {
     bounded(async {

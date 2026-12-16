@@ -316,6 +316,16 @@ fn bootstrap_config_in_compose_passes_check_config() {
     check_config_passes("deploy_compose_bootstrap", bootstrap);
 }
 
+/// The production stack's gateway config (deploy/compose/production) passes `check-config` as
+/// committed; it states its PDF parsing mode (ruling 147 C4-04, ruling 154).
+#[test]
+fn production_gateway_config_passes_check_config() {
+    check_config_passes(
+        "deploy_compose_production",
+        &read_text("deploy/compose/production/config/litellm.toml"),
+    );
+}
+
 /// A copy of `deploy/compose` in a dist directory, with its `secrets/` written by the test, so the
 /// fixed `./secrets` path of the compose file resolves without touching the repository.
 struct ComposeProject {

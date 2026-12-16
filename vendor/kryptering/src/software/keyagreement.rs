@@ -251,6 +251,7 @@ pub fn agree_x448(peer_public: &[u8], private: &SoftwareKey) -> Result<Vec<u8>> 
 /// encodings (u = 0, 1, p-1), and the output is additionally checked for
 /// the all-zero value because non-canonical encodings (u >= p) reduce to
 /// those points inside the ladder (RFC 7748 §6.2, §7).
+#[cfg(feature = "x448")]
 pub fn ecdh_x448(originator_public: &[u8], recipient_private: &[u8]) -> Result<Vec<u8>> {
     require_supported(Operation::X448Agreement)?;
     if originator_public.len() != 56 {
@@ -292,6 +293,17 @@ pub fn ecdh_x448(originator_public: &[u8], recipient_private: &[u8]) -> Result<V
         ));
     }
     Ok(shared_secret.as_bytes().to_vec())
+}
+
+/// X448 needs the `x448` feature (its `x448` crate is a pre-release);
+/// without it the capability registry refuses X448 and this always errors.
+#[cfg(not(feature = "x448"))]
+pub fn ecdh_x448(_originator_public: &[u8], _recipient_private: &[u8]) -> Result<Vec<u8>> {
+    require_supported(Operation::X448Agreement)?;
+    Err(Error::unsupported(
+        Operation::X448Agreement,
+        "X448 (kryptering built without the `x448` feature)",
+    ))
 }
 
 /// Compute an X25519 Diffie-Hellman shared secret (RFC 7748).
@@ -493,14 +505,20 @@ mod tests {
     }
 
     // RFC 7748 §6.2 X448 Diffie-Hellman vector.
+    #[cfg(feature = "x448")]
     const X448_ALICE_PRIVATE: &str = "9a8f4925d1519f5775cf46b04b5800d4ee9ee8bae8bc5565d498c28dd9c9baf574a9419744897391006382a6f127ab1d9ac2d8c0a598726b";
+    #[cfg(feature = "x448")]
     const X448_ALICE_PUBLIC: &str = "9b08f7cc31b7e3e67d22d5aea121074a273bd2b83de09c63faa73d2c22c5d9bbc836647241d953d40c5b12da88120d53177f80e532c41fa0";
+    #[cfg(feature = "x448")]
     const X448_BOB_PRIVATE: &str = "1c306a7ac2a0e2e0990b294470cba339e6453772b075811d8fad0d1d6927c120bb5ee8972b0d3e21374c9c921b09d1b0366f10b65173992d";
+    #[cfg(feature = "x448")]
     const X448_BOB_PUBLIC: &str = "3eb7a829b0cd20f5bcfc0b599b6feccf6da4627107bdb0d4f345b43027d8b972fc3e34fb4232a13ca706dcb57aec3dae07bdc1c67bf33609";
+    #[cfg(feature = "x448")]
     const X448_SHARED: &str = "07fff4181ac6cc95ec1c16a94a0f74d12da232ce40a77552281d282bb60c0b56fd2464c335543936521c24403085d59a449a5037514a879d";
 
     /// Invariant: X448 reproduces RFC 7748 §6.2 from both sides and the
     /// §5.2 single-call vectors, through both the raw and opaque-key APIs.
+    #[cfg(feature = "x448")]
     #[test]
     fn x448_matches_rfc7748_vectors() {
         let alice_private = hex::decode(X448_ALICE_PRIVATE).unwrap();
@@ -541,6 +559,7 @@ mod tests {
 
     /// Invariant: low-order peer points (RFC 7748 §6.2 / §7) are rejected
     /// before any secret is derived, and wrong lengths or key families error.
+    #[cfg(all(feature = "x448", feature = "ed448"))]
     #[test]
     fn x448_rejects_low_order_points_lengths_and_foreign_keys() {
         let private = hex::decode(X448_ALICE_PRIVATE).unwrap();

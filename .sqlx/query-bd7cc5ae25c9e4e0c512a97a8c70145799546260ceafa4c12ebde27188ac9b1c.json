@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "key_hash",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "key_hash"
+          }
+        }
       }
     ],
     "parameters": {

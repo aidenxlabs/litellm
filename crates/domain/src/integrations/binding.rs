@@ -12,6 +12,9 @@ use crate::integrations::{IntegrationScope, Template};
 /// The config key naming a destination's URL.
 pub const ENDPOINT_KEY: &str = "endpoint";
 
+/// The name under which a `webhook_url` credential's URL is opened (ruling 147, C1-1).
+pub const WEBHOOK_URL_SECRET: &str = "url";
+
 /// The destination's URL, when its config names a valid one.
 pub fn endpoint_of(config: &Value) -> Option<Url> {
     Url::parse(config.get(ENDPOINT_KEY)?.as_str()?).ok()
@@ -65,20 +68,34 @@ pub fn check_binding(
     endpoint: Option<&Url>,
     credential: CredentialFacts<'_>,
 ) -> Result<(), BindingError> {
-    if credential.owner_org != scope_owner(scope) || credential.owner_user.is_some() {
-        return Err(BindingError::NotFound);
-    }
-    let allowed = endpoint.is_some_and(|url| {
-        url.scheme() == "https"
-            && credential.allowed_origins.iter().any(|entry| {
-                origin_matches(entry, url) && (!entry.starts_with('.') || url.port().is_none())
-            })
-    });
-    if allowed {
+    check_owner(scope, credential)?;
+    if endpoint.is_some_and(|url| origin_allowed(credential.allowed_origins, url)) {
         Ok(())
     } else {
         Err(BindingError::OriginNotAllowed)
     }
+}
+
+/// The owner half of [`check_binding`]: the credential is the destination's own scope's and not
+/// personal. A `webhook_url` credential's endpoint is its own secret, so its origin is checked
+/// once it is opened.
+pub fn check_owner(
+    scope: &IntegrationScope,
+    credential: CredentialFacts<'_>,
+) -> Result<(), BindingError> {
+    if credential.owner_org != scope_owner(scope) || credential.owner_user.is_some() {
+        return Err(BindingError::NotFound);
+    }
+    Ok(())
+}
+
+/// Whether a secret may travel to `url`: https, and an origin `origins` lists (an exact entry as
+/// written, a `.suffix` entry only on the default port).
+pub fn origin_allowed(origins: &[String], url: &Url) -> bool {
+    url.scheme() == "https"
+        && origins.iter().any(|entry| {
+            origin_matches(entry, url) && (!entry.starts_with('.') || url.port().is_none())
+        })
 }
 
 const SECRET_KEYS: [&str; 10] = [

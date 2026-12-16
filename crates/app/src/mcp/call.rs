@@ -5,8 +5,8 @@
 //! never enter a span.
 
 use std::sync::Arc;
-use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::billing::{
@@ -23,7 +23,7 @@ use litellm_domain::mcp::outcome::ServerOutcome;
 use litellm_domain::mcp::price::price_for;
 use litellm_domain::mcp::session::RouteScope;
 use litellm_domain::money::Money;
-use litellm_domain::request_log::{RouteFamily, Surface};
+use litellm_domain::request_log::{PluginStop, RouteFamily, Surface};
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::detail::UsageDetail;
@@ -35,17 +35,21 @@ use litellm_ports::end_users::EndUserRepo;
 use litellm_ports::limits::{ConcurrencyLimiter, RateLimiter};
 pub use litellm_ports::mcp::ToolResume;
 use litellm_ports::mcp::{
-    CallContext, ConnectError, McpCatalogRepo, ToolUsageEmitter, UpstreamClient, UpstreamConnector,
-    UpstreamError,
+    CallContext, ConnectError, CredentialSource, McpCatalogRepo, ToolUsageEmitter, UpstreamClient,
+    UpstreamConnector, UpstreamError,
 };
 use litellm_ports::mcp_catalog::ToolPolicy;
 use litellm_ports::secrets::SubkeySource;
-use litellm_ports::telemetry::{MCP_ORG_PRIVATE, McpMetrics, NoopMcpMetrics};
+use litellm_ports::telemetry::{
+    MCP_FAULT_CREDENTIAL_REJECTED, MCP_FAULT_RUNNER_UNAVAILABLE, MCP_ORG_PRIVATE, McpMetrics,
+    NoopMcpMetrics,
+};
 use moka::future::Cache;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+use url::Url;
 
 use super::catalog::{AccessIssue, CatalogCredentials, CatalogService, ResolveError, ResolvedTool};
 use super::{
@@ -53,15 +57,16 @@ use super::{
     McpPrincipal, PostVerdict, PreVerdict,
 };
 use crate::admission::{
-    AdmissionFailure, AdmissionService, AdmissionShape, PlannedOp, SettleError, SettleRetry,
-    Ticket, ToolCallPlan,
+    AdmissionFailure, AdmissionService, AdmissionShape, PlannedOp, Ticket, ToolCallPlan,
 };
 use crate::config::SnapshotHandle;
+use crate::inference::settle_with_retries;
 use crate::jobs::async_jobs::current_price_version;
 
 const TOOL_ID_CAPACITY: u64 = 10_000;
-const SETTLE_ATTEMPTS: u32 = 3;
-const SETTLE_BACKOFF: Duration = Duration::from_millis(100);
+/// Retries of an unconfirmed settlement of a call that dispatched nothing (a free or refused
+/// call); a dispatched call retries until the ledger answers (`settle_with_retries`).
+const SETTLE_RETRIES: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallSource {
@@ -127,6 +132,9 @@ pub struct ToolCallOutcome {
     pub usage: ToolUsage,
     /// The redacted diagnostics of a call that asked for them (design 8.10.18).
     pub diagnostics: Option<Value>,
+    /// The guardrail stop that refused the call, recorded as the outcome of the call's own request
+    /// log record (§8.20.6); a tool call inside a logged request leaves that request's outcome alone.
+    pub stopped_by: Option<PluginStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -142,7 +150,10 @@ pub enum McpCallError {
     #[error(transparent)]
     Admission(#[from] AdmissionFailure),
     #[error("the caller has to authorize at the server of the tool")]
-    Unauthorized { server: McpServerId },
+    Unauthorized {
+        server: McpServerId,
+        reauthorize: Reauthorize,
+    },
     #[error("the caller has to set up a credential or variables for the server of the tool")]
     SetupRequired { server: McpServerId },
     #[error("the tool policy denies the call")]
@@ -155,6 +166,31 @@ pub enum McpCallError {
     Cancelled,
     #[error("internal error")]
     Internal,
+}
+
+/// Where the caller of a 401 `authorization_required` goes to authorize (design §8.10.19, ruling
+/// 226).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reauthorize {
+    /// The caller's own grant: the browser authorization starts at this URL.
+    At(Url),
+    /// A token the client brings (`oauth_delegate`, `oauth_passthrough`): the answer carries the
+    /// gateway's protected resource metadata challenge, as the 401 of the connection does.
+    Challenge,
+    /// The credential resolution named no authorization link.
+    Unstated,
+}
+
+/// The [`Reauthorize`] of a server with `auth`; `link` is the authorization link the credential
+/// resolution gave.
+fn reauthorize_of(auth: &UpstreamAuth, link: Option<Url>) -> Reauthorize {
+    match (auth, link) {
+        (UpstreamAuth::OauthDelegate { .. } | UpstreamAuth::OauthPassthrough, _) => {
+            Reauthorize::Challenge
+        }
+        (_, Some(url)) => Reauthorize::At(url),
+        (_, None) => Reauthorize::Unstated,
+    }
 }
 
 /// How an error is shown on each downstream surface. This is the only place the mapping lives.
@@ -182,6 +218,7 @@ fn admission_status(failure: &AdmissionFailure) -> u16 {
         | AdmissionFailure::Forbidden
         | AdmissionFailure::EndUserAutoCreateDisabled => 403,
         AdmissionFailure::TagNotAllowed { .. }
+        | AdmissionFailure::EndUserRequired
         | AdmissionFailure::EndUserCapacityExceeded
         | AdmissionFailure::PtuShareExceeded(_)
         | AdmissionFailure::Unboundable(_)
@@ -271,6 +308,36 @@ struct Refused {
     error: Option<ErrorClass>,
 }
 
+/// `outcome`, refused by a guardrail as `stop`.
+fn stopped(outcome: ToolCallOutcome, stop: PluginStop) -> ToolCallOutcome {
+    ToolCallOutcome {
+        stopped_by: Some(stop),
+        ..outcome
+    }
+}
+
+/// What follows the upstream refusing the credential of a call (design §8.10.19).
+enum Rejection {
+    /// The caller's own OAuth token was renewed: the call is tried once more with it.
+    Retry(super::catalog::ServerAccess),
+    /// The caller has to authorize at the server (again): 401 `authorization_required`.
+    Unauthorized(Reauthorize),
+    Refused(Refused),
+}
+
+fn auth_class() -> ErrorClass {
+    ErrorClass::Upstream(UpstreamErrorClass::Auth)
+}
+
+/// Where a tool call reports an upstream fault that needs an operator (design §8.10.19, ruling
+/// 209): a server's own credential the upstream refused, and a stdio server's sandbox runner that
+/// cannot be reached. An assembly without it only logs and counts them.
+pub trait UpstreamFaults: Send + Sync {
+    fn credential_rejected<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()>;
+
+    fn runner_unavailable<'a>(&'a self, row: &'a McpServerRow) -> BoxFuture<'a, ()>;
+}
+
 fn error_result(text: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
@@ -349,18 +416,38 @@ fn timeout_refusal() -> Refused {
     }
 }
 
-/// The deepest nesting of a tool's fixed input schema, and of the arguments checked against it,
-/// that the full validation of rewritten arguments accepts; a deeper document is refused before it
-/// is compiled or walked (design §8.10.8 step 6, E-P7T20-6).
+/// The deepest nesting of a tool's input schema, and of the arguments checked against it, that
+/// argument validation accepts (design §8.10.8 step 6, E-P7T20-6; §8.10.11); a scalar leaf counts
+/// as a level. A deeper document is refused before it is compiled or walked.
 pub const MAX_ARGUMENT_SCHEMA_DEPTH: usize = 32;
+/// The most values a tool's input schema, or the arguments checked against it, may hold.
+pub const MAX_ARGUMENT_NODES: usize = 10_000;
 
-/// Whether `value` nests no deeper than `limit` levels; walked without recursion, so a hostile
-/// document cannot exhaust the stack.
-fn depth_within(value: &Value, limit: usize) -> bool {
+/// Why tool arguments were refused before anything was sent upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ArgumentError {
+    #[error("the arguments are nested deeper than {MAX_ARGUMENT_SCHEMA_DEPTH} levels")]
+    TooDeep,
+    #[error("the arguments hold more than {MAX_ARGUMENT_NODES} values")]
+    TooManyNodes,
+    #[error("the tool schema is too deep, too large or cannot be compiled offline")]
+    SchemaRefused,
+    #[error("the arguments do not match the tool schema")]
+    SchemaMismatch,
+}
+
+/// Depth and node count of `value` against [`MAX_ARGUMENT_SCHEMA_DEPTH`] and
+/// [`MAX_ARGUMENT_NODES`], walked without recursion so a hostile document cannot exhaust the stack.
+fn within_limits(value: &Value) -> Result<(), ArgumentError> {
     let mut pending = vec![(value, 1_usize)];
+    let mut nodes = 0_usize;
     while let Some((node, depth)) = pending.pop() {
-        if depth > limit {
-            return false;
+        nodes += 1;
+        if nodes > MAX_ARGUMENT_NODES {
+            return Err(ArgumentError::TooManyNodes);
+        }
+        if depth > MAX_ARGUMENT_SCHEMA_DEPTH {
+            return Err(ArgumentError::TooDeep);
         }
         match node {
             Value::Object(map) => pending.extend(map.values().map(|inner| (inner, depth + 1))),
@@ -368,21 +455,30 @@ fn depth_within(value: &Value, limit: usize) -> bool {
             _ => {}
         }
     }
-    true
+    Ok(())
 }
 
-/// Whether `arguments` are valid for a tool's fixed input schema under full JSON Schema
-/// validation. No `$ref` is ever fetched (the validator is offline, so a remote or file reference
-/// fails to compile), and a schema or an argument document deeper than
-/// [`MAX_ARGUMENT_SCHEMA_DEPTH`] is refused. Every failure refuses: nothing is sent upstream.
-pub fn arguments_conform(schema: &Value, arguments: &Map<String, Value>) -> bool {
+/// The one validation of tool arguments against a tool's input schema, for the pipeline's check
+/// of rewritten arguments and for the virtual tools (`mcp_tool_call`, `call_tool` and the
+/// registry searches). The schema is held to the depth and node limits before it is compiled, the
+/// arguments before they are walked; the validator is offline, so a remote or file `$ref` is never
+/// fetched and fails to compile. Every failure refuses: nothing is sent upstream.
+pub fn check_arguments(
+    schema: &Value,
+    arguments: &Map<String, Value>,
+) -> Result<(), ArgumentError> {
+    within_limits(schema).map_err(|_| ArgumentError::SchemaRefused)?;
     let document = Value::Object(arguments.clone());
-    depth_within(schema, MAX_ARGUMENT_SCHEMA_DEPTH)
-        && depth_within(&document, MAX_ARGUMENT_SCHEMA_DEPTH)
-        && jsonschema::options()
-            .offline()
-            .build(schema)
-            .is_ok_and(|validator| validator.is_valid(&document))
+    within_limits(&document)?;
+    let validator = jsonschema::options()
+        .offline()
+        .build(schema)
+        .map_err(|_| ArgumentError::SchemaRefused)?;
+    if validator.is_valid(&document) {
+        Ok(())
+    } else {
+        Err(ArgumentError::SchemaMismatch)
+    }
 }
 
 fn needs_authorization(auth: &UpstreamAuth) -> bool {
@@ -476,6 +572,9 @@ impl ToolCallLog {
                 };
                 self.context
                     .set_error(code, "the tool call returned an error result");
+                if let Some(stop) = outcome.stopped_by {
+                    self.context.set_plugin_stop(stop);
+                }
                 status
             }
             Err(error) => {
@@ -502,6 +601,15 @@ pub fn metric_server_label(def: &litellm_domain::mcp::server::McpServerDef) -> &
     match def.owner_org {
         Some(_) => MCP_ORG_PRIVATE,
         None => def.name.as_str(),
+    }
+}
+
+/// The `tool` metric label of a resolved tool: the upstream name of a global server's tool, and
+/// the same constant as the server label for an organization-private server's tool.
+fn metric_tool_label(resolved: &ResolvedTool) -> &str {
+    match resolved.row.def.owner_org {
+        Some(_) => MCP_ORG_PRIVATE,
+        None => resolved.tool.original_name.as_str(),
     }
 }
 
@@ -654,6 +762,7 @@ where
     request_log: Option<Arc<crate::request_log::RequestLogHook>>,
     metrics: Arc<dyn McpMetrics>,
     hosts: Option<Arc<dyn super::features::ServerRequestHosts>>,
+    faults: Option<Arc<dyn UpstreamFaults>>,
 }
 
 impl<K, C, H, R, B, L, E, Ck, G, U> std::fmt::Debug
@@ -708,6 +817,7 @@ where
             request_log: None,
             metrics: Arc::new(NoopMcpMetrics),
             hosts: None,
+            faults: None,
         }
     }
 
@@ -722,6 +832,14 @@ where
     /// them).
     pub fn with_metrics(mut self, metrics: Arc<dyn McpMetrics>) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    /// Reports the upstream faults of tool calls that need an operator to `faults` (design
+    /// §8.10.19).
+    #[must_use]
+    pub fn with_faults(mut self, faults: Arc<dyn UpstreamFaults>) -> Self {
+        self.faults = Some(faults);
         self
     }
 
@@ -843,6 +961,10 @@ where
                 ResolveError::Unavailable(ServerOutcome::AuthRequired) => {
                     self.credential_gap(p, scope, &req.name)
                 }
+                ResolveError::Authorize { server, link } => McpCallError::Unauthorized {
+                    server,
+                    reauthorize: Reauthorize::At(link),
+                },
                 ResolveError::Unavailable(outcome) => McpCallError::ServerUnavailable(outcome),
             })?;
         let original = &resolved.tool.original_name;
@@ -990,9 +1112,10 @@ where
             },
             PreVerdict::Reject(refusal) => {
                 let refused = guardrail_refusal(&refusal);
-                return Ok(self
+                let outcome = self
                     .refuse(p, target, &req, ticket, Fate::NotSent, refused)
-                    .await);
+                    .await;
+                return Ok(stopped(outcome, PluginStop::of(true, refusal.blocked)));
             }
         };
         let access = match self.catalog.access(p, &target.resolved.row).await {
@@ -1018,7 +1141,9 @@ where
             .is_some_and(|allowed| {
                 check_params(allowed, &Value::Object(arguments.clone())).is_err()
             });
-        if violates_params || !arguments_conform(&target.resolved.tool.input_schema, arguments) {
+        if violates_params
+            || check_arguments(&target.resolved.tool.input_schema, arguments).is_err()
+        {
             return Err(Refused {
                 text: "the arguments a guardrail produced are not valid for this tool".to_owned(),
                 error: None,
@@ -1031,6 +1156,7 @@ where
         match self.catalog.resolve(p, scope, name) {
             Ok(resolved) if needs_authorization(&resolved.def.auth) => McpCallError::Unauthorized {
                 server: resolved.server,
+                reauthorize: reauthorize_of(&resolved.def.auth, None),
             },
             Ok(resolved) => McpCallError::SetupRequired {
                 server: resolved.server,
@@ -1041,10 +1167,16 @@ where
 
     fn access_error(&self, target: &Target, issue: AccessIssue) -> McpCallError {
         let server = target.resolved.server;
+        let auth = &target.resolved.row.def.auth;
         match issue {
-            AccessIssue::AuthRequired if needs_authorization(&target.resolved.row.def.auth) => {
-                McpCallError::Unauthorized { server }
-            }
+            AccessIssue::Authorize(url) => McpCallError::Unauthorized {
+                server,
+                reauthorize: reauthorize_of(auth, Some(url)),
+            },
+            AccessIssue::AuthRequired if needs_authorization(auth) => McpCallError::Unauthorized {
+                server,
+                reauthorize: reauthorize_of(auth, None),
+            },
             AccessIssue::AuthRequired => McpCallError::SetupRequired { server },
             AccessIssue::Internal => McpCallError::Internal,
         }
@@ -1198,131 +1330,269 @@ where
         let upstream_meta = progress
             .filter(|_| ctx.server_requests.is_some())
             .map(|(_, issued)| json!({ "progressToken": issued }));
-        let mut connected = self
-            .connect(row, &access, &ctx, deadline, &cancel, trace)
-            .await;
-        if retries_connect(row, &target.resolved.tool, &connected) {
-            tracing::info!(server = %target.resolved.server, "mcp_read_only_connect_retried");
-            connected = self
+        // The access of the attempt: replaced once by the renewed credential of a caller whose own
+        // OAuth token the upstream refused (design §8.10.19).
+        let mut access = access;
+        let mut renewed = false;
+        // The call's upstream work ends when the call does, however it ends; each attempt has a
+        // token of its own under it.
+        let _call_over = upstream_cancel.clone().drop_guard();
+        // Whether the ticket was dispatched: a call that went upstream and is tried again with a
+        // renewed token is dispatched once.
+        let mut dispatched = false;
+        loop {
+            let fate = if dispatched {
+                Fate::Sent
+            } else {
+                Fate::NotSent
+            };
+            let attempt_cancel = upstream_cancel.child_token();
+            ctx.cancel = attempt_cancel.clone();
+            let mut connected = self
                 .connect(row, &access, &ctx, deadline, &cancel, trace)
                 .await;
-        }
-        let client = match connected {
-            Connected::Client(client) => client,
-            Connected::Failed(error) => {
-                span.record("outcome", "connect_failed");
-                trace.upstream_said("connect_failed", Some(error.to_string()));
-                let refused = connect_refusal(&error);
-                return Ok(self
-                    .refuse(p, target, &req, ticket, Fate::NotSent, refused)
-                    .await);
+            if retries_connect(row, &target.resolved.tool, &connected) {
+                tracing::info!(server = %target.resolved.server, "mcp_read_only_connect_retried");
+                connected = self
+                    .connect(row, &access, &ctx, deadline, &cancel, trace)
+                    .await;
             }
-            Connected::TimedOut => {
-                span.record("outcome", "connect_timeout");
-                trace.upstream_said("connect_timeout", None);
-                return Ok(self
-                    .refuse(p, target, &req, ticket, Fate::NotSent, timeout_refusal())
-                    .await);
-            }
-            Connected::Cancelled => {
-                span.record("outcome", "cancelled");
-                self.conclude(
-                    p,
-                    target,
-                    &req,
-                    ticket,
-                    Fate::NotSent,
-                    Some(ErrorClass::Cancelled),
-                )
-                .await;
-                return Err(McpCallError::Cancelled);
-            }
-        };
-        if ticket.operation(&target.key).is_some()
-            && let Err(failure) = self.admission.dispatch(&mut ticket, &[target.key]).await
-        {
-            self.admission.abandon(ticket).await;
-            return Err(McpCallError::Admission(failure));
-        }
-        let call = HookCall {
-            server: target.resolved.server,
-            tool: original,
-            arguments: &arguments,
-        };
-        let race = async {
-            let upstream = client.call_tool_with_meta(
-                original,
-                Some(Value::Object(arguments.clone())),
-                req.resume.as_ref(),
-                upstream_meta,
-                &upstream_cancel,
-            );
-            let during = async {
-                match hooks.during_call(&call).await {
-                    DuringVerdict::Abort(refusal) => refusal,
-                    DuringVerdict::Pass => std::future::pending().await,
+            let client = match connected {
+                Connected::Client(client) => client,
+                Connected::Failed(ConnectError::AuthRejected) => {
+                    span.record("outcome", "connect_failed");
+                    trace.upstream_said(
+                        "connect_failed",
+                        Some(ConnectError::AuthRejected.to_string()),
+                    );
+                    match self.credential_rejected(p, row, &access, renewed).await {
+                        Rejection::Retry(next) => {
+                            access = next;
+                            renewed = true;
+                            continue;
+                        }
+                        Rejection::Unauthorized(reauthorize) => {
+                            self.conclude(p, target, &req, ticket, fate, Some(auth_class()))
+                                .await;
+                            return Err(McpCallError::Unauthorized {
+                                server: target.resolved.server,
+                                reauthorize,
+                            });
+                        }
+                        Rejection::Refused(refused) => {
+                            return Ok(self.refuse(p, target, &req, ticket, fate, refused).await);
+                        }
+                    }
+                }
+                Connected::Failed(error) => {
+                    span.record("outcome", "connect_failed");
+                    trace.upstream_said("connect_failed", Some(error.to_string()));
+                    if matches!(error, ConnectError::RunnerUnavailable) {
+                        self.runner_unavailable(row).await;
+                    }
+                    let refused = connect_refusal(&error);
+                    return Ok(self.refuse(p, target, &req, ticket, fate, refused).await);
+                }
+                Connected::TimedOut => {
+                    span.record("outcome", "connect_timeout");
+                    trace.upstream_said("connect_timeout", None);
+                    return Ok(self
+                        .refuse(p, target, &req, ticket, fate, timeout_refusal())
+                        .await);
+                }
+                Connected::Cancelled => {
+                    span.record("outcome", "cancelled");
+                    self.conclude(p, target, &req, ticket, fate, Some(ErrorClass::Cancelled))
+                        .await;
+                    return Err(McpCallError::Cancelled);
                 }
             };
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Race::Cancelled,
-                result = upstream => Race::Upstream(result),
-                refusal = during => Race::Aborted(refusal),
-                () = tokio::time::sleep_until(deadline) => Race::TimedOut,
+            if !dispatched {
+                if ticket.operation(&target.key).is_some()
+                    && let Err(failure) = self.admission.dispatch(&mut ticket, &[target.key]).await
+                {
+                    self.admission.abandon(ticket).await;
+                    return Err(McpCallError::Admission(failure));
+                }
+                dispatched = true;
             }
-        }
-        .instrument(span.clone())
-        .await;
-        upstream_cancel.cancel();
-        match race {
-            Race::Upstream(Ok(result)) => {
-                span.record("outcome", "ok");
-                trace.upstream_said("ok", None);
-                self.finish_result(p, target, hooks, &req, &call, ticket, result)
-                    .await
+            let call = HookCall {
+                server: target.resolved.server,
+                tool: original,
+                arguments: &arguments,
+            };
+            let race = async {
+                let upstream = client.call_tool_with_meta(
+                    original,
+                    Some(Value::Object(arguments.clone())),
+                    req.resume.as_ref(),
+                    upstream_meta.clone(),
+                    &attempt_cancel,
+                );
+                let during = async {
+                    match hooks.during_call(&call).await {
+                        DuringVerdict::Abort(refusal) => refusal,
+                        DuringVerdict::Pass => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Race::Cancelled,
+                    result = upstream => Race::Upstream(result),
+                    refusal = during => Race::Aborted(refusal),
+                    () = tokio::time::sleep_until(deadline) => Race::TimedOut,
+                }
             }
-            Race::Upstream(Err(error)) => {
-                span.record("outcome", "upstream_error");
-                trace.upstream_said("upstream_error", Some(error.to_string()));
-                let refused = upstream_refusal(&error);
-                Ok(self
-                    .refuse(p, target, &req, ticket, Fate::Sent, refused)
-                    .await)
-            }
-            Race::Aborted(refusal) => {
-                span.record("outcome", "aborted");
-                let refused = guardrail_refusal(&refusal);
-                Ok(self
-                    .refuse(p, target, &req, ticket, Fate::Sent, refused)
-                    .await)
-            }
-            Race::TimedOut => {
-                span.record("outcome", "timeout");
-                trace.upstream_said("timeout", None);
-                Ok(self
-                    .refuse(
+            .instrument(span.clone())
+            .await;
+            attempt_cancel.cancel();
+            return match race {
+                Race::Upstream(Ok(result)) => {
+                    span.record("outcome", "ok");
+                    trace.upstream_said("ok", None);
+                    self.finish_result(p, target, hooks, &req, &call, ticket, result)
+                        .await
+                }
+                Race::Upstream(Err(UpstreamError::AuthRejected)) => {
+                    span.record("outcome", "upstream_error");
+                    trace.upstream_said(
+                        "upstream_error",
+                        Some(UpstreamError::AuthRejected.to_string()),
+                    );
+                    match self.credential_rejected(p, row, &access, renewed).await {
+                        Rejection::Retry(next) => {
+                            access = next;
+                            renewed = true;
+                            continue;
+                        }
+                        Rejection::Unauthorized(reauthorize) => {
+                            self.conclude(p, target, &req, ticket, Fate::Sent, Some(auth_class()))
+                                .await;
+                            Err(McpCallError::Unauthorized {
+                                server: target.resolved.server,
+                                reauthorize,
+                            })
+                        }
+                        Rejection::Refused(refused) => Ok(self
+                            .refuse(p, target, &req, ticket, Fate::Sent, refused)
+                            .await),
+                    }
+                }
+                Race::Upstream(Err(error)) => {
+                    span.record("outcome", "upstream_error");
+                    trace.upstream_said("upstream_error", Some(error.to_string()));
+                    let refused = upstream_refusal(&error);
+                    Ok(self
+                        .refuse(p, target, &req, ticket, Fate::Sent, refused)
+                        .await)
+                }
+                Race::Aborted(refusal) => {
+                    span.record("outcome", "aborted");
+                    let refused = guardrail_refusal(&refusal);
+                    let outcome = self
+                        .refuse(p, target, &req, ticket, Fate::Sent, refused)
+                        .await;
+                    Ok(stopped(outcome, PluginStop::of(false, true)))
+                }
+                Race::TimedOut => {
+                    span.record("outcome", "timeout");
+                    trace.upstream_said("timeout", None);
+                    Ok(self
+                        .refuse(
+                            p,
+                            target,
+                            &req,
+                            ticket,
+                            Fate::SentUnknown,
+                            timeout_refusal(),
+                        )
+                        .await)
+                }
+                Race::Cancelled => {
+                    span.record("outcome", "cancelled");
+                    self.conclude(
                         p,
                         target,
                         &req,
                         ticket,
                         Fate::SentUnknown,
-                        timeout_refusal(),
+                        Some(ErrorClass::Cancelled),
                     )
-                    .await)
+                    .await;
+                    Err(McpCallError::Cancelled)
+                }
+            };
+        }
+    }
+
+    /// The upstream refused the credential of a call (design §8.10.19, ruling 209). The caller's
+    /// own OAuth token is refreshed once and the call tried again; refused again, or not
+    /// refreshable, the credential is deleted and the caller has to authorize again (401). A token
+    /// the caller forwarded is answered with 401 too. A server's own credential marks the server
+    /// unhealthy and alerts the platform; the model reads an `isError`.
+    async fn credential_rejected(
+        &self,
+        p: &McpPrincipal,
+        row: &McpServerRow,
+        access: &super::catalog::ServerAccess,
+        renewed: bool,
+    ) -> Rejection {
+        match access.credential.kind {
+            CredentialSource::User(_) if access.user_token.is_some() => {
+                let mut link = None;
+                if !renewed {
+                    match self.catalog.renew_access(p, row, access).await {
+                        Ok(next) => {
+                            tracing::info!(
+                                server = %row.id,
+                                "mcp_user_token_renewed_after_rejection"
+                            );
+                            return Rejection::Retry(next);
+                        }
+                        Err(AccessIssue::Internal) => {
+                            return Rejection::Refused(Refused {
+                                text: "the upstream server refused the credential and it could \
+                                       not be renewed now"
+                                    .to_owned(),
+                                error: Some(auth_class()),
+                            });
+                        }
+                        Err(AccessIssue::Authorize(url)) => link = Some(url),
+                        Err(AccessIssue::AuthRequired) => {}
+                    }
+                }
+                match self.catalog.discard_access(p, row, access).await {
+                    Ok(discarded) => link = discarded.or(link),
+                    Err(issue) => {
+                        tracing::error!(server = %row.id, ?issue, "mcp_rejected_user_credential_kept");
+                    }
+                }
+                tracing::warn!(server = %row.id, "mcp_user_credential_rejected");
+                Rejection::Unauthorized(reauthorize_of(&row.def.auth, link))
             }
-            Race::Cancelled => {
-                span.record("outcome", "cancelled");
-                self.conclude(
-                    p,
-                    target,
-                    &req,
-                    ticket,
-                    Fate::SentUnknown,
-                    Some(ErrorClass::Cancelled),
-                )
-                .await;
-                Err(McpCallError::Cancelled)
+            CredentialSource::Passthrough if needs_authorization(&row.def.auth) => {
+                Rejection::Unauthorized(reauthorize_of(&row.def.auth, None))
             }
+            CredentialSource::Platform | CredentialSource::Org(_) => {
+                tracing::warn!(server = %row.id, "mcp_server_credential_rejected");
+                self.metrics.upstream_fault(MCP_FAULT_CREDENTIAL_REJECTED);
+                if let Some(faults) = &self.faults {
+                    faults.credential_rejected(row).await;
+                }
+                Rejection::Refused(connect_refusal(&ConnectError::AuthRejected))
+            }
+            CredentialSource::None | CredentialSource::User(_) | CredentialSource::Passthrough => {
+                Rejection::Refused(connect_refusal(&ConnectError::AuthRejected))
+            }
+        }
+    }
+
+    /// The sandbox runner of a stdio server could not be reached (design §8.10.19, ruling 209).
+    async fn runner_unavailable(&self, row: &McpServerRow) {
+        tracing::error!(server = %row.id, "mcp_sandbox_runner_unavailable");
+        self.metrics.upstream_fault(MCP_FAULT_RUNNER_UNAVAILABLE);
+        if let Some(faults) = &self.faults {
+            faults.runner_unavailable(row).await;
         }
     }
 
@@ -1345,9 +1615,10 @@ where
             PostVerdict::Replace(replaced) => replaced,
             PostVerdict::Reject(refusal) => {
                 let refused = guardrail_refusal(&refusal);
-                return Ok(self
+                let outcome = self
                     .refuse(p, target, req, ticket, Fate::Sent, refused)
-                    .await);
+                    .await;
+                return Ok(stopped(outcome, PluginStop::of(false, true)));
             }
         };
         let override_cost = hooks.cost_override(call, &content).await;
@@ -1361,6 +1632,7 @@ where
             content,
             usage,
             diagnostics: None,
+            stopped_by: None,
         })
     }
 
@@ -1381,6 +1653,7 @@ where
             is_error: true,
             usage,
             diagnostics: None,
+            stopped_by: None,
         }
     }
 
@@ -1439,9 +1712,13 @@ where
             calls: u32::from(fate != Fate::NotSent),
             cost,
         };
-        self.metrics.tool_call(
-            metric_server_label(&target.resolved.row.def),
-            outcome_label(fate, error),
+        let server_label = metric_server_label(&target.resolved.row.def);
+        self.metrics
+            .tool_call(server_label, outcome_label(fate, error));
+        self.metrics.tool_call_spend(
+            server_label,
+            metric_tool_label(&target.resolved),
+            cost.amount(),
         );
         let meta = EventMeta {
             trace: req.meta.as_ref().and_then(|meta| meta.trace),
@@ -1501,22 +1778,10 @@ where
     }
 
     async fn settle(&self, ticket: Ticket, items: Vec<SettleItem>) {
-        let mut ticket = ticket;
-        let mut attempt = 0;
-        loop {
-            match self.admission.settle(ticket, items.clone(), 0).await {
-                Ok(_) => return,
-                Err(SettleError::Retry(retry)) if attempt < SETTLE_ATTEMPTS => {
-                    let SettleRetry { ticket: held, .. } = *retry;
-                    ticket = held;
-                    attempt += 1;
-                    tokio::time::sleep(SETTLE_BACKOFF * attempt).await;
-                }
-                Err(error) => {
-                    tracing::error!(%error, "mcp_tool_settlement_failed");
-                    return;
-                }
-            }
+        if let Err(error) =
+            settle_with_retries(&*self.admission, SETTLE_RETRIES, ticket, items, 0).await
+        {
+            tracing::error!(%error, "mcp_tool_settlement_failed");
         }
     }
 

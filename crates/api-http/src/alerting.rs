@@ -32,7 +32,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use crate::admin::{data_reply, shape};
+use crate::admin::{data_page_reply, data_reply, shape};
 use crate::error::ErrorProtocol;
 use crate::inference::fail;
 use crate::ops::json_response;
@@ -183,10 +183,11 @@ fn parse_ulid(raw: &str) -> Result<Ulid, Fault> {
     Ulid::from_string(raw).map_err(|_| not_found())
 }
 
-/// The query of the list routes: `limit`, `org_id` and nothing else.
+/// The query of the list routes: `limit`, `org_id`, `cursor` and nothing else.
 struct Query {
     limit: Option<u32>,
     org: Option<OrgId>,
+    cursor: Option<Ulid>,
 }
 
 impl Query {
@@ -194,6 +195,7 @@ impl Query {
         let mut query = Query {
             limit: None,
             org: None,
+            cursor: None,
         };
         let pairs = parts
             .uri
@@ -212,6 +214,7 @@ impl Query {
             match name {
                 "limit" => query.limit = Some(value.parse().map_err(|_| bad_request())?),
                 "org_id" => query.org = Some(value.parse().map_err(|_| bad_request())?),
+                "cursor" => query.cursor = Some(value.parse().map_err(|_| bad_request())?),
                 _ => return Err(bad_request()),
             }
         }
@@ -625,8 +628,16 @@ async fn delete_route<A: AdminAuthority>(
 
 async fn list_silences<A: AdminAuthority>(State(api): State<Api<A>>, req: Request) -> Response {
     run(&api, req, |call| async move {
-        let rows = call.admin.silences(&call.actor).await?;
-        Ok(data(rows.iter().map(silence_json).collect()))
+        let query = Query::parse(&call.parts)?;
+        let (rows, next) = call
+            .admin
+            .silences(&call.actor, query.cursor, query.limit)
+            .await?;
+        let items = rows.iter().map(silence_json).collect();
+        Ok(json_response(
+            StatusCode::OK,
+            &data_page_reply(items, next.map(|id| id.to_string())),
+        ))
     })
     .await
 }

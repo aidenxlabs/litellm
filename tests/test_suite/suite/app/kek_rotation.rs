@@ -9,8 +9,8 @@ use litellm_app::UlidGen;
 use litellm_app::config::{ReloadConfig, Reloader, SnapshotHandle};
 use litellm_app::jobs::{Job, Schedule};
 use litellm_app::ops::{
-    HeartbeatCleanupJob, HeartbeatLoop, Readiness, ReadinessConfig, ReadinessHandle,
-    ReadinessWriter, ReadyStatus,
+    HeartbeatCleanupJob, HeartbeatLoop, LiveInstancesLoop, Readiness, ReadinessConfig,
+    ReadinessHandle, ReadinessWriter, ReadyStatus,
 };
 use litellm_app::secrets::kek::KekRewrapJob;
 use litellm_app::secrets::{CredentialService, CredentialServiceError, PlaintextCache};
@@ -34,6 +34,7 @@ use litellm_ports::secrets::{
     ActivateOutcome, DekRepoError, DekRowId, Envelope, FinishOutcome, KekId, KekReadinessError,
     KekState, KekStore, KekStoreError, RewrapPhase, SealedRecord, WrappedDekRepo, check_loaded,
 };
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
@@ -44,7 +45,9 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use zeroize::Zeroizing;
 
-use crate::support::{LogBuf, backdate_heartbeat, bounded, capture_logs, wait_for_lock_waiters};
+use crate::support::{
+    LogBuf, RecordedLoops, backdate_heartbeat, bounded, capture_logs, wait_for_lock_waiters,
+};
 
 const REWRAP: JobName = JobName("kek_rewrap");
 const TTL: Duration = Duration::from_secs(60);
@@ -453,8 +456,8 @@ fn spawn_open_checker(
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rotation_waits_until_every_live_instance_has_new_kek() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_gate").await;
         e.seed().await;
@@ -496,8 +499,8 @@ async fn rotation_waits_until_every_live_instance_has_new_kek() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn stale_instances_are_ignored_by_gate() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_stale").await;
         e.seed().await;
@@ -517,8 +520,8 @@ async fn stale_instances_are_ignored_by_gate() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn not_ready_live_instances_still_block_the_gate() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_not_ready").await;
         e.seed().await;
@@ -542,8 +545,8 @@ async fn not_ready_live_instances_still_block_the_gate() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rewrap_is_fenced() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_fenced").await;
         e.seed().await;
@@ -596,8 +599,8 @@ async fn rewrap_is_fenced() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rewrap_cas_skips_rows_updated_concurrently() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_cas").await;
         let ids = e.seed().await;
@@ -707,8 +710,8 @@ async fn rewrap_cas_skips_rows_updated_concurrently() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn finish_waits_for_rows_written_under_an_old_kek() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_finish_guard").await;
         e.seed().await;
@@ -733,8 +736,8 @@ async fn finish_waits_for_rows_written_under_an_old_kek() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kek_rewrap_covers_org_deks() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_org_deks").await;
         e.seed().await;
@@ -756,8 +759,8 @@ async fn kek_rewrap_covers_org_deks() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kek_retirement_waits_for_org_deks() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_org_finish_guard").await;
         e.seed().await;
@@ -806,8 +809,8 @@ async fn kek_retirement_waits_for_org_deks() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn check_loaded_rules() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let active_k2 = k2();
     assert_eq!(
         check_loaded(&active_k2, &keks(&[k1()]), &keks(&[k1()])),
@@ -824,8 +827,8 @@ async fn check_loaded_rules() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kek_state_initializes_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_state_init").await;
         assert_eq!(e.store.state().await, Err(KekStoreError::NotInitialized));
@@ -840,8 +843,8 @@ async fn kek_state_initializes_once() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kek_transitions_are_guarded() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_state_transitions").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -877,8 +880,8 @@ async fn kek_transitions_are_guarded() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn heartbeat_loop_publishes_ready_from_watch() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_heartbeat_loop").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -912,6 +915,7 @@ async fn heartbeat_loop_publishes_ready_from_watch() {
             .unwrap();
         let (ready_tx, ready_rx) = watch::channel(false);
         let shutdown = CancellationToken::new();
+        let loops = Arc::new(RecordedLoops::default());
         let task = tokio::spawn(HeartbeatLoop::run(
             e.registry.clone(),
             template,
@@ -919,6 +923,7 @@ async fn heartbeat_loop_publishes_ready_from_watch() {
             ready_rx,
             readiness_pair(&snapshot, &[k1(), k2()]).0,
             Duration::from_millis(100),
+            Arc::clone(&loops) as Arc<dyn LoopMetrics>,
             shutdown.clone(),
         ));
 
@@ -966,6 +971,9 @@ async fn heartbeat_loop_publishes_ready_from_watch() {
         assert!(back.ready);
         assert_eq!(back.applied_revisions, revisions);
         assert_eq!(back.kek_ids, keks(&[k1(), k2()]));
+        // Every beat and the registration again were written: successes only (§8.9).
+        loops.reported(LoopName::InstanceHeartbeat, 3, 0).await;
+        assert_eq!(loops.failures_of(LoopName::InstanceHeartbeat), 0);
 
         shutdown.cancel();
         task.await.unwrap();
@@ -976,8 +984,8 @@ async fn heartbeat_loop_publishes_ready_from_watch() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn heartbeat_cleanup_job_deletes_expired_heartbeats() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_heartbeat_cleanup_job").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -1030,8 +1038,8 @@ async fn heartbeat_cleanup_job_deletes_expired_heartbeats() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn credential_writes_require_the_active_kek() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_stale_writer").await;
         // No `kek_state` row: nothing can be written.
@@ -1129,8 +1137,8 @@ async fn credential_writes_require_the_active_kek() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn finish_waits_for_an_in_flight_writer_and_sees_its_row() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_finish_order").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -1198,8 +1206,8 @@ async fn finish_waits_for_an_in_flight_writer_and_sees_its_row() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn activate_rechecks_live_instances_under_the_lock() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_activate_gate").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -1230,8 +1238,8 @@ async fn activate_rechecks_live_instances_under_the_lock() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn registration_requires_the_active_and_in_use_keks() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_register_guard").await;
         e.seed().await;
@@ -1266,8 +1274,8 @@ async fn registration_requires_the_active_and_in_use_keks() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn activation_waits_for_a_registration_and_sees_its_row() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_register_before_activate").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -1309,8 +1317,8 @@ async fn activation_waits_for_a_registration_and_sees_its_row() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn registration_after_an_activation_sees_the_new_active_kek() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_register_after_activate").await;
         e.store.initialize(&k1()).await.unwrap();
@@ -1348,8 +1356,8 @@ async fn registration_after_an_activation_sees_the_new_active_kek() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn heartbeat_loop_refused_reregistration_is_not_ready_until_it_succeeds() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let logs = LogBuf::default();
         let subscriber = tracing_subscriber::fmt()
@@ -1389,6 +1397,7 @@ async fn heartbeat_loop_refused_reregistration_is_not_ready_until_it_succeeds() 
         writer.set_started();
         let (_ready_tx, ready_rx) = watch::channel(true);
         let shutdown = CancellationToken::new();
+        let loops = Arc::new(RecordedLoops::default());
         let task = tokio::spawn(HeartbeatLoop::run(
             e.registry.clone(),
             template,
@@ -1396,6 +1405,7 @@ async fn heartbeat_loop_refused_reregistration_is_not_ready_until_it_succeeds() 
             ready_rx,
             Arc::clone(&writer),
             Duration::from_millis(50),
+            Arc::clone(&loops) as Arc<dyn LoopMetrics>,
             shutdown.clone(),
         ));
         let refusal_lines = || {
@@ -1428,6 +1438,9 @@ async fn heartbeat_loop_refused_reregistration_is_not_ready_until_it_succeeds() 
         assert_eq!(report.checks["kek"], "registration_refused");
         assert_eq!(report.status, ReadyStatus::NotReady);
         assert!(e.heartbeat_row(instance).await.is_none());
+        // A refused registration is a failed heartbeat (§8.9).
+        loops.reported(LoopName::InstanceHeartbeat, 0, 3).await;
+        assert_eq!(loops.successes_of(LoopName::InstanceHeartbeat), 0);
 
         // Once every data key is rewrapped under k2 the registration succeeds and the mark
         // clears.
@@ -1444,6 +1457,7 @@ async fn heartbeat_loop_refused_reregistration_is_not_ready_until_it_succeeds() 
         assert_eq!(kek_check, "ok", "{}", logs.text());
         assert!(e.heartbeat_row(instance).await.is_some());
         assert!(logs.text().contains("heartbeat_reregistered"));
+        loops.reported(LoopName::InstanceHeartbeat, 1, 3).await;
 
         shutdown.cancel();
         task.await.unwrap();
@@ -1476,8 +1490,8 @@ fn readiness_pair(
 /// the KEK; a row written under the old KEK while the finish waits for the state lock keeps the
 /// rotation open, and the next run completes it.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rewrap_job_edge_paths() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_edges").await;
         e.seed().await;
@@ -1591,8 +1605,8 @@ impl litellm_ports::alerting::OpsAlertWriter for BlockedAlerts {
 /// A rotation that waits for an instance without the target raises `kek_rotation_blocked`; once
 /// every instance holds it the rotation proceeds and nothing more is raised.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kek_rotation_blocked_emits_on_refusal() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let e = env("kek_rotation_blocked_alert").await;
         e.seed().await;
@@ -1618,6 +1632,164 @@ async fn kek_rotation_blocked_emits_on_refusal() {
         e.beat(lagging, &[k1(), k2()], true).await;
         job.run_once(&lease).await.unwrap();
         assert_eq!(alerts.0.lock().unwrap().len(), 1, "no alert once unblocked");
+        e.lock.release(&lease).await.unwrap();
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn live_instances_loop_counts_serving_instances_and_reports_each_refresh() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let e = env("kek_live_instances_loop").await;
+        e.store.initialize(&k1()).await.unwrap();
+        e.heartbeat(&[k1()], true, Duration::ZERO).await;
+        e.heartbeat(&[k1()], true, Duration::ZERO).await;
+        e.registry
+            .register(&InstanceHeartbeat {
+                role: Role::Admin,
+                ..heartbeat_template(&[k1()], true)
+            })
+            .await
+            .unwrap();
+        let (tx, rx) = watch::channel(1);
+        let loops = Arc::new(RecordedLoops::default());
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(LiveInstancesLoop::run(
+            e.registry.clone(),
+            TTL,
+            Duration::from_millis(50),
+            tx,
+            Arc::clone(&loops) as Arc<dyn LoopMetrics>,
+            shutdown.clone(),
+        ));
+        loops.reported(LoopName::LiveInstances, 1, 0).await;
+        assert_eq!(*rx.borrow(), 2, "only the roles that admit requests count");
+
+        // An unreadable registry keeps the last count and is a failed pass (§8.9).
+        e.pools.close().await.unwrap();
+        loops.reported(LoopName::LiveInstances, 1, 1).await;
+        assert_eq!(*rx.borrow(), 2);
+        shutdown.cancel();
+        task.await.unwrap();
+        e.lock.close().await;
+        e.pool.close().await;
+    })
+    .await;
+}
+
+/// A KEK store that answers with a fixed state and finds a live instance without the target on
+/// every activation, as when one registers between the gate and the activation.
+struct ScriptedKekStore(KekState);
+
+impl KekStore for ScriptedKekStore {
+    async fn initialize(&self, _: &KekId) -> Result<KekState, KekStoreError> {
+        Err(KekStoreError::InvalidTransition("scripted".to_owned()))
+    }
+
+    async fn state(&self) -> Result<KekState, KekStoreError> {
+        Ok(self.0.clone())
+    }
+
+    async fn request_rotation(&self, _: &KekId) -> Result<KekState, KekStoreError> {
+        Err(KekStoreError::InvalidTransition("scripted".to_owned()))
+    }
+
+    async fn activate(
+        &self,
+        _: &LeaderLease,
+        _: &KekId,
+        _: Duration,
+    ) -> Result<ActivateOutcome, KekStoreError> {
+        Ok(ActivateOutcome::InstancesMissing)
+    }
+
+    async fn finish(&self, _: &LeaderLease) -> Result<FinishOutcome, KekStoreError> {
+        Err(KekStoreError::InvalidTransition("scripted".to_owned()))
+    }
+}
+
+/// An ops alert writer whose store is down; it keeps the summaries it was asked to write.
+#[derive(Default)]
+struct DownAlerts(std::sync::Mutex<Vec<String>>);
+
+impl litellm_ports::alerting::OpsAlertWriter for DownAlerts {
+    fn emit<'a>(
+        &'a self,
+        alert: &'a litellm_ports::alerting::OpsAlert,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), litellm_ports::alerting::AlertWriteError>>
+    {
+        self.0.lock().unwrap().push(alert.summary.clone());
+        Box::pin(std::future::ready(Err(
+            litellm_ports::alerting::AlertWriteError::Db("ops outbox unavailable".to_owned()),
+        )))
+    }
+}
+
+impl Env {
+    fn scripted_job(
+        &self,
+        state: KekState,
+        alerts: &Arc<DownAlerts>,
+    ) -> KekRewrapJob<ScriptedKekStore, PgWrappedDekRepo, PgInstanceRegistry, KeyRing> {
+        KekRewrapJob {
+            store: ScriptedKekStore(state),
+            deks: self.deks.clone(),
+            registry: self.registry.clone(),
+            envelope: self.material.ring(&[k1(), k2()]),
+            ttl: TTL,
+            batch: 500,
+            blocked_alerts: Some(
+                Arc::clone(alerts) as Arc<dyn litellm_ports::alerting::OpsAlertWriter>
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_rotation_without_a_target_fails_the_run_and_writes_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let e = env("kek_rotation_no_target").await;
+        let alerts = Arc::new(DownAlerts::default());
+        let no_target = KekState {
+            active: k1(),
+            target: None,
+            phase: RewrapPhase::WaitingForInstances,
+        };
+        let lease = e.lease().await;
+        assert_eq!(
+            e.scripted_job(no_target, &alerts).run_once(&lease).await,
+            Err(JobError::Job(
+                "kek_rewrap_failed: waiting_for_instances without a target kek".to_owned()
+            ))
+        );
+        assert!(alerts.0.lock().unwrap().is_empty());
+        e.lock.release(&lease).await.unwrap();
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_instance_missing_at_activation_alerts_and_waits_even_when_the_alert_fails() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let e = env("kek_rotation_missing_at_activation").await;
+        let alerts = Arc::new(DownAlerts::default());
+        let lease = e.lease().await;
+        // No heartbeat is live, so the gate opens and the activation finds the instance missing.
+        assert_eq!(
+            e.scripted_job(waiting_for(&k1(), &k2()), &alerts)
+                .run_once(&lease)
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            *alerts.0.lock().unwrap(),
+            vec![format!("kek rotation to `{}` is blocked", k2().0)]
+        );
         e.lock.release(&lease).await.unwrap();
         e.close().await;
     })

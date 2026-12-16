@@ -26,7 +26,10 @@ where
 {
     Router::new()
         .route("/admin/v1/oauth-clients", get(list::<Au, S>))
-        .route("/admin/v1/oauth-clients/{grant_id}", delete(revoke::<Au, S>))
+        .route(
+            "/admin/v1/oauth-clients/{grant_id}",
+            delete(revoke::<Au, S>),
+        )
         .with_state(Group {
             auth,
             service,
@@ -68,7 +71,7 @@ async fn revoke<Au: AdminAuthority, S: OAuthClientFlows>(
     Ok(no_content())
 }
 
-/// One grant family: which client a user authorized, of which kind (`mcp` or `cli`), for which
+/// One grant family: which client a user authorized, of which kind (`mcp`, `cli` or `proxy_api`), for which
 /// scopes, and whether it is revoked.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct OauthGrantView {

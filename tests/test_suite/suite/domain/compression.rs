@@ -198,3 +198,110 @@ fn stub_text_never_contains_the_dropped_content() {
     assert_eq!(extract_key(secret, 4, &mut used), "plan.md_2");
     assert_eq!(extract_key("no path here", 7, &mut used), "message_7");
 }
+
+#[test]
+fn a_document_without_tokens_scores_zero_next_to_a_prefix_match() {
+    // n = 2 and no document holds the exact token "auth": idf = ln((2 - 0 + 0.5) / 0.5 + 1) = ln 6.
+    // d0 = [authentication, flow], d1 = [] so avgdl = 1; "auth" expands to "authentication" (tf 1):
+    // ln6 * 2.5 / (1 + 1.5 * (0.25 + 0.75 * 2 / 1)) = ln6 * 2.5 / 3.625.
+    let scores = score(
+        "auth",
+        &["authentication flow".to_owned(), "!!! ---".to_owned()],
+        K1,
+        B,
+    );
+    assert_eq!(scores.len(), 2);
+    assert!(close(scores[0], 6f64.ln() * 2.5 / 3.625), "{scores:?}");
+    assert_eq!(scores[1], 0.0);
+}
+
+#[test]
+fn the_protected_set_answers_membership_by_index() {
+    let msgs = vec![
+        msg(Role::System, "You are terse.", 5),
+        msg(Role::User, "first question", 10),
+        msg(Role::Assistant, "first answer", 10),
+        msg(Role::User, "second question", 10),
+    ];
+    let protected = Protected::of(&msgs);
+    assert!(protected.contains(0));
+    assert!(!protected.contains(1));
+    assert!(protected.contains(2));
+    assert!(protected.contains(3));
+    assert!(!protected.contains(4));
+}
+
+#[test]
+fn a_tool_exchange_with_one_protected_side_is_kept_whole() {
+    let mut call = msg(Role::Assistant, "reading the config", 10);
+    call.tool_use_ids = vec!["toolu_01".to_owned()];
+    call.cache_control = true;
+    let mut result = msg(Role::User, "[server]\nport = 8080", 300);
+    result.tool_result_ids = vec!["toolu_01".to_owned()];
+    let msgs = vec![
+        msg(Role::User, "what port does it use?", 10),
+        call,
+        result,
+        msg(Role::Assistant, "It listens on 8080.", 10),
+        msg(Role::User, "thanks", 10),
+    ];
+    let protected = Protected::of(&msgs);
+    assert_eq!(protected.indices(), &BTreeSet::from([0, 1, 3, 4]));
+    let planned = plan(&msgs, 100, 70, &protected, &Scores::default()).unwrap();
+    assert_eq!(
+        planned,
+        Plan {
+            keep: BTreeSet::from([0, 1, 2, 3, 4]),
+            ..Plan::default()
+        },
+        "the answer to a protected call is kept even past the target"
+    );
+}
+
+#[test]
+fn a_message_without_text_that_is_cut_counts_no_tokens() {
+    // Index 0 carries only non-text content (its text is empty) yet is counted at 500 tokens.
+    // keep = {1, 2} (20 tokens), target 120 leaves 100: the message is cut to 100 tokens and,
+    // having no characters, adds nothing to the running total.
+    let msgs = vec![
+        msg(Role::User, "", 500),
+        msg(Role::Assistant, "ok", 10),
+        msg(Role::User, "next", 10),
+    ];
+    let protected = Protected::of(&msgs);
+    let planned = plan(&msgs, 100, 120, &protected, &Scores::default()).unwrap();
+    assert_eq!(
+        planned,
+        Plan {
+            keep: BTreeSet::from([0, 1, 2]),
+            truncate: [(0, 100)].into_iter().collect(),
+            ..Plan::default()
+        }
+    );
+}
+
+#[test]
+fn text_within_the_budget_or_on_too_few_lines_is_not_truncated() {
+    assert_eq!(truncate_text("short note", 10), "short note");
+    // 400 characters on one line: the target is max(10 * 3, 100) = 100 characters, the average
+    // line is 400 characters, so the target is max(100 / 400, 2) = 2 lines and one line fits.
+    let one_line = "a".repeat(400);
+    assert_eq!(truncate_text(&one_line, 10), one_line);
+}
+
+#[test]
+fn content_type_reads_blank_json_code_and_text() {
+    use litellm_domain::platform::compression::select::content_type;
+
+    for (text, expected) in [
+        ("   \n\t", "text"),
+        ("{\"port\": 8080, \"hosts\": [\"a\", \"b\"]}", "json"),
+        ("[1, 2, 3]", "json"),
+        ("{not json at all", "text"),
+        ("import os\nimport sys\ndef main():\n    return 0", "code"),
+        ("line one\n    a\n    b\n    c\nline five\nline six", "code"),
+        ("The port is 8080 and the host is a.", "text"),
+    ] {
+        assert_eq!(content_type(text), expected, "{text:?}");
+    }
+}

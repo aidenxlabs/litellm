@@ -70,6 +70,27 @@ pub enum AlertType {
     /// The attestation of a running appended provider spec is no longer in force; its output cap
     /// is not trusted until it is attested again (design §7.4.6, user ruling 88, 2026-12-06).
     AppendedSpecAttestationBreached,
+    /// A stored CEL expression (a `cel_rule` guardrail, a policy condition, an alert route or
+    /// silence filter) fails the checks of the running CEL engine and fails closed until it is
+    /// saved again (design §8.20.8, ruling 192, 2026-12-07).
+    CelExpressionRefused,
+    /// A rate-limit reservation or concurrency permit that admission had to give back could not
+    /// be returned; the counter recovers only when its window or lease expires (design E-T21-4,
+    /// ruling 216, 2026-12-08).
+    RateLimitCompensationFailed,
+    /// Redis is unavailable and `fail_open` rate limits are judged with this instance's own
+    /// counters (design D34; routable since ruling 225, 2026-12-08).
+    RatelimitDegraded,
+    /// The upstream of an MCP server refuses the server's own credential (platform or
+    /// organization); the server reads `unhealthy` (design §8.10.19, ruling 209, 2026-12-08).
+    McpServerCredentialRejected,
+    /// The sandbox runner of the stdio MCP servers cannot be reached (design §8.10.19, ruling
+    /// 209, 2026-12-08).
+    SandboxRunnerUnavailable,
+    /// A settlement's upstream-reported usage exceeded the operation's contract bound (R8): the
+    /// deployment's hard-budget admission is paused for a `Billable` operation and not for a
+    /// `MeteredOnly` one (design §8.2, user ruling 261, 2026-12-12).
+    ContractOverage,
 }
 
 persisted_names!(AlertType, name, {
@@ -120,10 +141,16 @@ persisted_names!(AlertType, name, {
     OpsAlertChannelDown => "ops_alert_channel_down",
     KeyRotated => "key_rotated",
     AppendedSpecAttestationBreached => "appended_spec_attestation_breached",
+    CelExpressionRefused => "cel_expression_refused",
+    RateLimitCompensationFailed => "rate_limit_compensation_failed",
+    RatelimitDegraded => "ratelimit_degraded",
+    McpServerCredentialRejected => "mcp_server_credential_rejected",
+    SandboxRunnerUnavailable => "sandbox_runner_unavailable",
+    ContractOverage => "contract_overage",
 });
 
 impl AlertType {
-    pub const ALL: [AlertType; 47] = [
+    pub const ALL: [AlertType; 53] = [
         AlertType::LlmExceptions,
         AlertType::LlmTooSlow,
         AlertType::LlmRequestsHanging,
@@ -171,6 +198,12 @@ impl AlertType {
         AlertType::LicenseUsageDrift,
         AlertType::KeyRotated,
         AlertType::AppendedSpecAttestationBreached,
+        AlertType::CelExpressionRefused,
+        AlertType::RateLimitCompensationFailed,
+        AlertType::RatelimitDegraded,
+        AlertType::McpServerCredentialRejected,
+        AlertType::SandboxRunnerUnavailable,
+        AlertType::ContractOverage,
     ];
 
     /// The 27 types of the legacy system; the remainder is the `ops` group.
@@ -196,6 +229,12 @@ impl AlertType {
                 | AlertType::UncertainBacklog
                 | AlertType::OpsAlertChannelDown
                 | AlertType::AppendedSpecAttestationBreached
+                | AlertType::CelExpressionRefused
+                | AlertType::RateLimitCompensationFailed
+                | AlertType::RatelimitDegraded
+                | AlertType::McpServerCredentialRejected
+                | AlertType::SandboxRunnerUnavailable
+                | AlertType::ContractOverage
         )
     }
 
@@ -218,7 +257,10 @@ impl AlertType {
             | AlertType::LicenseGrace
             | AlertType::LicenseOverLimit
             | AlertType::LicenseLapsed
-            | AlertType::UncertainBacklog => Category::Detector,
+            | AlertType::UncertainBacklog
+            | AlertType::CelExpressionRefused
+            | AlertType::McpServerCredentialRejected
+            | AlertType::SandboxRunnerUnavailable => Category::Detector,
             AlertType::LlmExceptions
             | AlertType::BudgetAlerts
             | AlertType::CooldownDeployment
@@ -246,7 +288,10 @@ impl AlertType {
             | AlertType::JobFailed
             | AlertType::KekRotationBlocked
             | AlertType::OpsAlertChannelDown
-            | AlertType::AppendedSpecAttestationBreached => Category::Transactional,
+            | AlertType::AppendedSpecAttestationBreached
+            | AlertType::RateLimitCompensationFailed
+            | AlertType::RatelimitDegraded
+            | AlertType::ContractOverage => Category::Transactional,
         }
     }
 
@@ -275,7 +320,9 @@ impl AlertType {
             | AlertType::LicenseFeatureSkipped
             | AlertType::LicenseUsageDrift
             | AlertType::JobFailed
-            | AlertType::OpsAlertChannelDown => Level::Medium,
+            | AlertType::OpsAlertChannelDown
+            | AlertType::RateLimitCompensationFailed
+            | AlertType::McpServerCredentialRejected => Level::Medium,
             AlertType::LlmExceptions
             | AlertType::BudgetAlerts
             | AlertType::FailedTrackingSpend
@@ -300,7 +347,11 @@ impl AlertType {
             | AlertType::BreakGlassUsed
             | AlertType::KekRotationBlocked
             | AlertType::UncertainBacklog
-            | AlertType::AppendedSpecAttestationBreached => Level::High,
+            | AlertType::AppendedSpecAttestationBreached
+            | AlertType::CelExpressionRefused
+            | AlertType::RatelimitDegraded
+            | AlertType::SandboxRunnerUnavailable
+            | AlertType::ContractOverage => Level::High,
         }
     }
 }

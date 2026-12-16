@@ -114,6 +114,7 @@ async fn joinable_lists_and_joins_only_teams_of_organizations_the_caller_belongs
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -182,6 +183,124 @@ async fn joinable_lists_and_joins_only_teams_of_organizations_the_caller_belongs
     assert_eq!(try_open.status(), StatusCode::FORBIDDEN);
 }
 
+/// Two joins of one user racing: the membership the other join committed after this join read
+/// none answers 409 (`conflict`), never 500, and leaves exactly one membership and no audit row of
+/// the losing join.
+#[tokio::test]
+async fn a_join_that_loses_the_race_to_a_concurrent_join_answers_conflict() {
+    let rig = AdminRig::new("teams_join_race").await;
+    let base = &rig.base;
+    let open = base
+        .tenancy
+        .create_team(
+            &base.root,
+            NewTeam {
+                org: base.org,
+                name: "race-team".into(),
+                limit_policy: None,
+                allowed_models: None,
+            },
+        )
+        .await
+        .unwrap();
+    set_joinable(&rig, open, true).await;
+    let user = base
+        .user_with_password("racer@example.test", PASSWORD)
+        .await;
+    base.tenancy
+        .add_membership(
+            &base.root,
+            NewMembership {
+                user,
+                org: base.org,
+                team: Some(base.team),
+                project: None,
+                role: Role::Member,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let racer = rig.login("racer@example.test", PASSWORD).await;
+    let audits_before = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = 'membership.add' AND target_kind = 'membership'"#
+    )
+    .fetch_one(&base.pool)
+    .await
+    .unwrap();
+
+    // The concurrent join holds its membership row uncommitted, so the request reads no
+    // membership and its insert waits on the unique key until the other join commits.
+    let mut other = base.pool.begin().await.unwrap();
+    sqlx::query!(
+        "INSERT INTO memberships (id, user_id, org_id, team_id, role) VALUES ($1, $2, $3, $4, 'member')",
+        to_uuid(ulid::Ulid::new()),
+        to_uuid(user.ulid()),
+        to_uuid(base.org.ulid()),
+        to_uuid(open.ulid())
+    )
+    .execute(&mut *other)
+    .await
+    .unwrap();
+    let join = racer
+        .write(Method::POST, &format!("/admin/v1/teams/{open}/join"))
+        .json(&serde_json::json!({}))
+        .send(&rig.app);
+    let commit_once_blocked = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting = sqlx::query_scalar!(
+                    r#"SELECT count(*) AS "n!" FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'"#
+                )
+                .fetch_one(&base.pool)
+                .await
+                .unwrap();
+                if waiting > 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the join waits on the concurrent membership");
+        other.commit().await.unwrap();
+    };
+    let (lost, ()) = tokio::join!(join, commit_once_blocked);
+    assert_eq!(lost.status(), StatusCode::CONFLICT);
+    assert_eq!(code(&body_json(lost).await), "conflict");
+    let memberships = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM memberships WHERE user_id = $1 AND team_id = $2"#,
+        to_uuid(user.ulid()),
+        to_uuid(open.ulid())
+    )
+    .fetch_one(&base.pool)
+    .await
+    .unwrap();
+    assert_eq!(memberships, 1, "the concurrent join's membership only");
+    let audits_after = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = 'membership.add' AND target_kind = 'membership'"#
+    )
+    .fetch_one(&base.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audits_after, audits_before,
+        "the losing join rolled back its audit row"
+    );
+
+    let again = racer
+        .write(Method::POST, &format!("/admin/v1/teams/{open}/join"))
+        .json(&serde_json::json!({}))
+        .send(&rig.app)
+        .await;
+    assert_eq!(
+        again.status(),
+        StatusCode::CREATED,
+        "a retry finds the committed membership"
+    );
+}
+
 #[tokio::test]
 async fn blocked_and_system_teams_are_not_joinable_and_the_list_rejects_odd_queries() {
     let rig = AdminRig::new("teams_joinable_blocked").await;
@@ -222,6 +341,7 @@ async fn blocked_and_system_teams_are_not_joinable_and_the_list_rejects_odd_quer
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();

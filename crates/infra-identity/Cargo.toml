@@ -28,8 +28,9 @@ serde.workspace = true
 serde_json.workspace = true
 moka.workspace = true
 base64.workspace = true
-sha2 = { workspace = true, features = ["oid"] }
+sha2.workspace = true
 rsa.workspace = true
+getrandom.workspace = true
 bergshamra-dsig.workspace = true
 bergshamra-keys.workspace = true
 uppsala.workspace = true

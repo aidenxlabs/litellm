@@ -37,14 +37,15 @@ use litellm_app::jobs::runs::{
     InteractionsBackground, InteractionsService,
 };
 use litellm_app::jobs::video::{VideoConfig, VideoEndpoint, VideoService};
+use litellm_app::ops::edge::{IpCounter, IpThrottle};
 use litellm_app::passthrough::{
-    AnonymousThrottle, ConfigError, Hit, PassthroughConfig, PassthroughConfigService,
-    PassthroughParts, PassthroughService, PassthroughSockets, RouteTable, SocketConfig,
-    SocketParts,
+    ConfigError, Hit, PassthroughConfig, PassthroughConfigService, PassthroughParts,
+    PassthroughService, PassthroughSockets, RouteTable, SocketConfig, SocketParts,
 };
 use litellm_app::pricing::versions::{PriceBook, StoredPriceBook};
-use litellm_app::resources::files::{FilesConfig, FilesEndpoint, FilesService};
-use litellm_app::resources::misc::{self, MiscConfig, UpstreamAccess};
+use litellm_app::providers::aliases::AliasTable;
+use litellm_app::resources::files::{FileUseCounter, FilesConfig, FilesEndpoint, FilesService};
+use litellm_app::resources::misc::{self, ContainerFileUploads, MiscConfig, UpstreamAccess};
 use litellm_app::resources::storage_meter::{
     StorageMeter, StoragePrices, StoragePricing, StorageSizes,
 };
@@ -330,6 +331,8 @@ pub(crate) struct SurfaceParts<'a> {
     pub(crate) metrics: Arc<MetricsRegistry>,
     pub(crate) instance: InstanceId,
     pub(crate) listen_url: SecretValue,
+    /// The provider aliases catalog rows are read under.
+    pub(crate) aliases: &'a AliasTable,
 }
 
 /// What the management routes that run as a store's owner are built from.
@@ -348,6 +351,7 @@ pub(crate) struct Surface {
     files: Arc<FilesService>,
     file_copier: Arc<dyn FileCopier>,
     uploads: Arc<MediaUploads>,
+    container_uploads: Arc<ContainerFileUploads>,
     documents: Arc<OcrDocuments>,
     /// Mounts the RAG ingest service on the routes of a router.
     rag_ingest: RouteMount,
@@ -409,6 +413,7 @@ where
         metrics,
         instance,
         listen_url,
+        aliases,
     } = parts;
     let clock: Arc<dyn Clock> = Arc::clone(&svc.clock);
     let ids: Arc<dyn IdGen> = Arc::clone(&svc.ids);
@@ -418,15 +423,23 @@ where
     let job_repo = Arc::new(PgAsyncJobRepo::new(pools));
 
     let file_copier: Arc<dyn FileCopier> = files.clone();
-    let files_service = Arc::new(FilesService::new(
-        Arc::clone(&svc.resources),
-        files,
-        parser.clone(),
-        svc.snapshot.clone(),
-        Arc::clone(&clock),
-        files_config(&limits),
-    ));
+    let use_counter = Arc::clone(&limiter) as Arc<dyn FileUseCounter>;
+    let files_service = Arc::new(
+        FilesService::new(
+            Arc::clone(&svc.resources),
+            files,
+            parser.clone(),
+            svc.snapshot.clone(),
+            Arc::clone(&clock),
+            FilesConfig {
+                uses: cfg.uploads.file_use_limits(),
+                ..files_config(&limits)
+            },
+        )
+        .with_use_counter(use_counter),
+    );
     let uploads = Arc::new(MediaUploads::new(parser.clone(), limits.clone()));
+    let container_uploads = Arc::new(ContainerFileUploads::new(parser.clone(), limits.clone()));
     let documents = Arc::new(OcrDocuments::new(Arc::new(HttpDocumentFetcher::new(
         Arc::new(http.clone()),
         cfg.http.client_url_policy(),
@@ -498,7 +511,10 @@ where
             snapshot: svc.snapshot.clone(),
             clock: Arc::clone(&clock),
         },
-        ExecutedBatchConfig::default(),
+        ExecutedBatchConfig {
+            max_lines: limits.batch_file_max_lines(),
+            ..ExecutedBatchConfig::default()
+        },
     ));
 
     let batches = Arc::new(
@@ -538,10 +554,13 @@ where
         svc.snapshot.clone(),
         Arc::clone(&clock),
     ));
-    let prices: Arc<dyn PriceBook> = Arc::new(StoredPriceBook::new(
-        PgCatalogStore::new(pools, Arc::new(UlidGen)),
-        PgPricingAdminRepo::new(pools),
-    ));
+    let prices: Arc<dyn PriceBook> = Arc::new(
+        StoredPriceBook::new(
+            PgCatalogStore::new(pools, Arc::new(UlidGen)),
+            PgPricingAdminRepo::new(pools),
+        )
+        .with_aliases(aliases.clone()),
+    );
     let assistants = Arc::new(AssistantsRunsService::new(
         Arc::clone(&svc.jobs),
         Arc::clone(&assistants_endpoint),
@@ -620,8 +639,9 @@ where
         snapshot: svc.snapshot.clone(),
         clock: Arc::clone(&clock),
         ids,
-        gate: Arc::new(AnonymousThrottle::new(
+        gate: Arc::new(IpThrottle::new(
             limiter,
+            IpCounter::Passthrough,
             cfg.passthrough.anonymous_per_minute(),
         )),
         table: Arc::clone(&table),
@@ -639,7 +659,7 @@ where
             Arc::new(SystemResolver),
             cfg.http.global_url_policy(),
             cfg.http.connect_timeout(),
-            cfg.http.proxy_required(),
+            http.egress_rules(),
         )?),
         audit: Arc::new(PgAuditSink::new(pools)),
         cfg: SocketConfig {
@@ -653,6 +673,7 @@ where
         files: files_service,
         file_copier,
         uploads,
+        container_uploads,
         documents,
         rag_ingest,
         vector_store_owner,
@@ -762,7 +783,10 @@ where
                     seats,
                     (audit, Arc::clone(&clock), Arc::clone(&ids)),
                     svc.tasks.clone(),
-                ),
+                )
+                .with_pending_records(Arc::new(
+                    litellm_infra_postgres::idempotency::PgIdempotencyRepo::new(pools),
+                )),
             ),
             identity.edge(),
         )
@@ -781,6 +805,8 @@ impl Surface {
         let router = files::attach(router, Arc::clone(&self.files));
         let router = (self.rag_ingest)(router);
         let router = resources::attach_file_copier(router, Arc::clone(&self.file_copier));
+        let router =
+            resources::attach_container_uploads(router, Arc::clone(&self.container_uploads));
         let router = media::attach(
             router,
             Arc::clone(&self.uploads),
@@ -807,8 +833,10 @@ impl Surface {
         (self.vector_store_owner)(parts)
     }
 
-    /// The requests whose body the inbound limit leaves to their handler: multipart uploads and
-    /// the requests a passthrough endpoint serves under its own limit.
+    /// The requests whose inbound size bound waits for their handler: multipart uploads and the
+    /// requests that may be passthrough requests (judged before authentication). The bound is
+    /// applied at the first read unless the upload parser or the passthrough endpoint that serves
+    /// the request lifted it ([`litellm_api_http::inbound::lift_size_limit`]).
     pub(crate) fn exemption(&self) -> BodyLimitExemption {
         let table = Arc::clone(&self.table);
         BodyLimitExemption::uploads_and(move |parts| {
@@ -834,13 +862,20 @@ impl Surface {
 
     /// Starts the loops every instance that admits requests runs by itself: the job poller, the
     /// compensation of managed resources, the sweep of unanswered cancel requests, the listener
-    /// of cancels announced by other instances and the reload of the route table.
-    pub(crate) fn spawn(&self, stop: &CancellationToken, set: &mut JoinSet<()>) {
+    /// of cancels announced by other instances and the reload of the route table. The
+    /// compensation passes are reported to `loops` (§8.9).
+    pub(crate) fn spawn(
+        &self,
+        stop: &CancellationToken,
+        set: &mut JoinSet<()>,
+        loops: Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+    ) {
         let poller = Arc::clone(&self.poller);
         let poll_stop = stop.clone();
         set.spawn(async move { poller.run(poll_stop).await });
         set.spawn(ManagedResourceReconcile::run(
             Arc::clone(&self.resources),
+            loops,
             stop.clone(),
         ));
         set.spawn(

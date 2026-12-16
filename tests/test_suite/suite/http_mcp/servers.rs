@@ -299,6 +299,21 @@ async fn server_crud_rbac_global_vs_org_private() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    // So is a short prefix, across every live server.
+    for (name, expected) in [
+        ("prefixed_one", StatusCode::CREATED),
+        ("prefixed_two", StatusCode::CONFLICT),
+    ] {
+        let mut body = server(name, None, "https://prefixed.example.com/mcp");
+        body["short_prefix"] = json!("gp");
+        let (status, reply) = w
+            .call("POST", "/admin/v1/mcp-servers", "platform", &[], Some(body))
+            .await;
+        assert_eq!(status, expected, "{reply}");
+        if expected == StatusCode::CONFLICT {
+            assert_eq!(reply["error"]["code"], "short_prefix_taken");
+        }
+    }
 
     // Update needs the version last read.
     let path = format!("/admin/v1/mcp-servers/{global_id}");
@@ -440,7 +455,7 @@ async fn submission_goes_pending_review_invisible_and_member_cannot_review() {
     stdio["transport"] = json!("stdio");
     stdio["url"] = Value::Null;
     stdio["stdio_spec_id"] = json!(Ulid::new().to_string());
-    let (status, _) = w
+    let (status, refused) = w
         .call(
             "POST",
             "/admin/v1/mcp-server-submissions",
@@ -450,6 +465,7 @@ async fn submission_goes_pending_review_invisible_and_member_cannot_review() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["error"]["code"], "stdio_not_submittable");
     let (status, _) = w
         .call(
             "POST",
@@ -494,21 +510,23 @@ async fn submission_goes_pending_review_invisible_and_member_cannot_review() {
         .await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["approval_status"], "rejected");
-    let (code, _) = w.call("POST", &reject, &admin, &[], Some(json!({}))).await;
+    let (code, body) = w.call("POST", &reject, &admin, &[], Some(json!({}))).await;
     assert_eq!(
         code,
         StatusCode::CONFLICT,
         "a rejected submission is not rejected twice"
     );
+    assert_eq!(body["error"]["code"], "not_reviewable");
     let (code, body) = w.call("POST", &approve, &admin, &[], Some(json!({}))).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["approval_status"], "active");
-    let (code, _) = w.call("POST", &approve, &admin, &[], Some(json!({}))).await;
+    let (code, body) = w.call("POST", &approve, &admin, &[], Some(json!({}))).await;
     assert_eq!(
         code,
         StatusCode::CONFLICT,
         "an active server is not approved again"
     );
+    assert_eq!(body["error"]["code"], "not_reviewable");
     w.close().await;
 }
 
@@ -657,6 +675,40 @@ async fn toolset_replace_needs_the_version_and_every_write_is_audited() {
         StatusCode::NOT_FOUND,
         "a global toolset is not an org admin's to read by id"
     );
+    // A toolset still granted to an organization is not deleted.
+    let (status, granted) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-toolsets",
+            "platform",
+            &[],
+            Some(json!({"name": "granted_kit", "tools": {global.clone(): ["a"]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{granted}");
+    let granted_id: litellm_domain::ids::McpToolsetId =
+        granted["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query!(
+        "INSERT INTO grants (id, mcp_toolset_id, org_id, created_by_user_id) VALUES ($1, $2, $3, $4)",
+        litellm_infra_postgres::ids::to_uuid(Ulid::new()),
+        litellm_infra_postgres::ids::to_uuid(granted_id.ulid()),
+        litellm_infra_postgres::ids::to_uuid(w.org_a.ulid()),
+        litellm_infra_postgres::ids::to_uuid(w.admin.ulid())
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    let (status, refused) = w
+        .call(
+            "DELETE",
+            &format!("/admin/v1/mcp-toolsets/{granted_id}"),
+            "platform",
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "toolset_in_use");
     let (status, _) = w.call("DELETE", &path, "platform", &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let actions: Vec<String> =
@@ -1147,12 +1199,18 @@ async fn an_org_admin_lists_its_org_servers_without_org_id_and_never_another_org
     let mine = created_server(&w, &w.org_admin(w.org_a), "org_a_one", Some(w.org_a)).await;
     let theirs = created_server(&w, &w.org_admin(w.org_b), "org_b_one", Some(w.org_b)).await;
     let (status, listed) = w
-        .call("GET", "/admin/v1/mcp-servers", &w.org_admin(w.org_a), &[], None)
+        .call(
+            "GET",
+            "/admin/v1/mcp-servers",
+            &w.org_admin(w.org_a),
+            &[],
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(
         listed_ids(&listed),
-        [mine.clone()],
+        std::slice::from_ref(&mine),
         "org A lists its own servers without naming them, not the global or org B's"
     );
     let (status, _) = w
@@ -1164,7 +1222,11 @@ async fn an_org_admin_lists_its_org_servers_without_org_id_and_never_another_org
             None,
         )
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "org B's server is 404 on get");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "org B's server is 404 on get"
+    );
     let (status, _) = w
         .call(
             "GET",
@@ -1190,7 +1252,11 @@ async fn a_platform_viewer_list_includes_org_rows_like_get() {
     assert_eq!(status, StatusCode::OK, "{listed}");
     let mut all = vec![global, mine.clone(), theirs];
     all.sort();
-    assert_eq!(listed_ids(&listed), all, "ruling 81: global and every org's rows");
+    assert_eq!(
+        listed_ids(&listed),
+        all,
+        "ruling 81: global and every org's rows"
+    );
     for id in &all {
         let (status, _) = w
             .call(
@@ -1213,7 +1279,11 @@ async fn a_platform_viewer_list_includes_org_rows_like_get() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed_ids(&narrowed), [mine], "org_id narrows inside the scope");
+    assert_eq!(
+        listed_ids(&narrowed),
+        [mine],
+        "org_id narrows inside the scope"
+    );
     w.close().await;
 }
 
@@ -1235,7 +1305,13 @@ async fn an_org_admin_lists_its_toolsets_without_org_id_and_another_orgs_toolset
         ids.push(created["id"].as_str().unwrap().to_owned());
     }
     let (status, listed) = w
-        .call("GET", "/admin/v1/mcp-toolsets", &w.org_admin(w.org_a), &[], None)
+        .call(
+            "GET",
+            "/admin/v1/mcp-toolsets",
+            &w.org_admin(w.org_a),
+            &[],
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed_ids(&listed), [ids[0].clone()]);

@@ -12,13 +12,15 @@ use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, header};
 use litellm_app::error::AppError;
 use litellm_app::uploads::{
-    BodyError, BodyLimits, BodyStream, CapError, Fanout, FanoutEnd, FanoutSpec, FileCheck,
-    LimitChangeError, Tap, UploadRoute, cap_stream,
+    BodyError, BodyLimits, BodyStream, CapError, ExtensionListError, Fanout, FanoutEnd, FanoutSpec,
+    FileCheck, LimitChangeError, Tap, UploadRoute, cap_stream,
 };
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{DeploymentId, UserId};
+use litellm_domain::jobs::bounds::MAX_BATCH_LINES;
 use litellm_infra_http::multipart::MultipartUploadParser;
 use litellm_ports::upload::{FileBody, TEXT_FIELDS_BYTES, UploadError, UploadParser};
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use crate::support::bounded;
@@ -186,7 +188,7 @@ fn first_bytes_must_match_the_extension() {
 
 #[test]
 fn every_route_accepts_only_its_own_kinds_of_file() {
-    let table: [(UploadRoute, &str, bool); 20] = [
+    let table: [(UploadRoute, &str, bool); 18] = [
         (UploadRoute::AudioTranscription, "a.mp3", true),
         (UploadRoute::AudioTranscription, "a.png", false),
         (UploadRoute::AudioTranscription, "a.pdf", false),
@@ -204,8 +206,6 @@ fn every_route_accepts_only_its_own_kinds_of_file() {
         (UploadRoute::Videos, "a.pdf", false),
         (UploadRoute::ContainerFiles, "a.csv", true),
         (UploadRoute::ContainerFiles, "a.png", false),
-        (UploadRoute::VectorStoreFiles, "a.md", true),
-        (UploadRoute::VectorStoreFiles, "a.mp3", false),
         (UploadRoute::FilesBatch, "a.jsonl", true),
     ];
     for (route, file, ok) in table {
@@ -219,6 +219,64 @@ fn every_route_accepts_only_its_own_kinds_of_file() {
         let verdict = FileCheck::of(route, Some("a.exe"), None);
         assert!(verdict.is_err(), "{route:?} must not accept an executable");
     }
+}
+
+#[test]
+fn a_route_extension_allowlist_only_narrows_and_refuses_what_it_leaves_out() {
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut limits = BodyLimits::default();
+    assert!(
+        limits
+            .check_file(UploadRoute::FilesCreate, Some("a.png"), None)
+            .is_ok(),
+        "no allowlist: the built-in table applies"
+    );
+    assert_eq!(
+        limits.set_allowed_extensions(UploadRoute::FilesCreate, &[]),
+        Err(ExtensionListError::Empty)
+    );
+    assert_eq!(
+        limits.set_allowed_extensions(UploadRoute::FilesCreate, &names(&["exe"])),
+        Err(ExtensionListError::NotAccepted("exe".to_owned()))
+    );
+    assert_eq!(
+        limits.set_allowed_extensions(UploadRoute::ImageEdit, &names(&["pdf"])),
+        Err(ExtensionListError::NotAccepted("pdf".to_owned())),
+        "an allowlist cannot add a type the route does not take"
+    );
+    limits
+        .set_allowed_extensions(UploadRoute::FilesCreate, &names(&["jsonl", ".PDF"]))
+        .unwrap();
+    assert!(
+        limits
+            .check_file(UploadRoute::FilesCreate, Some("batch.jsonl"), None)
+            .is_ok()
+    );
+    assert!(
+        limits
+            .check_file(
+                UploadRoute::FilesCreate,
+                Some("doc.pdf"),
+                Some("application/pdf")
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        limits
+            .check_file(UploadRoute::FilesCreate, Some("a.png"), Some("image/png"))
+            .unwrap_err(),
+        UploadError::UnsupportedMedia
+    );
+    assert!(
+        limits
+            .check_file(UploadRoute::FilesBatch, Some("a.png"), None)
+            .is_ok(),
+        "another route keeps its own table"
+    );
 }
 
 #[test]
@@ -239,7 +297,6 @@ fn the_default_limit_table_is_the_design_table() {
     assert_eq!(one(UploadRoute::RagIngest).file_bytes, 512 * MIB);
     assert_eq!(one(UploadRoute::Videos).file_bytes, 100 * MIB);
     assert_eq!(one(UploadRoute::ContainerFiles).file_bytes, 512 * MIB);
-    assert_eq!(one(UploadRoute::VectorStoreFiles).file_bytes, 512 * MIB);
     assert_eq!(one(UploadRoute::Passthrough).file_bytes, 32 * MIB);
 }
 
@@ -311,6 +368,45 @@ fn a_route_limit_is_raised_only_by_a_platform_administrator() {
             Err(LimitChangeError::Zero)
         );
     }
+}
+
+#[test]
+fn the_batch_line_limit_only_narrows_and_zero_or_above_the_ceiling_is_refused() {
+    let mut limits = BodyLimits::default();
+    assert_eq!(limits.batch_file_max_lines(), MAX_BATCH_LINES);
+    for refused in [0, MAX_BATCH_LINES + 1] {
+        assert_eq!(
+            limits.set_batch_file_max_lines(refused),
+            Err(LimitChangeError::BatchLinesOutOfRange),
+            "{refused}"
+        );
+        assert_eq!(limits.batch_file_max_lines(), MAX_BATCH_LINES, "{refused}");
+    }
+    limits.set_batch_file_max_lines(MAX_BATCH_LINES).unwrap();
+    limits.set_batch_file_max_lines(10).unwrap();
+    assert_eq!(limits.batch_file_max_lines(), 10);
+    assert_eq!(
+        limits.resolve(UploadRoute::FilesBatch, None).max_lines,
+        Some(10)
+    );
+    assert_eq!(
+        limits.resolve(UploadRoute::FilesBatch, Some(MIB)).max_lines,
+        Some(10),
+        "a team byte cap keeps the line limit"
+    );
+    limits
+        .set_route(&admin(), UploadRoute::FilesBatch, 300 * MIB)
+        .unwrap();
+    assert_eq!(
+        limits.batch_file_max_lines(),
+        10,
+        "changing the byte limit never widens the line limit"
+    );
+    assert_eq!(
+        limits.resolve(UploadRoute::FilesCreate, None).max_lines,
+        None,
+        "only the batch route counts lines"
+    );
 }
 
 fn headers() -> HeaderMap {
@@ -573,7 +669,12 @@ async fn tee_slow_upstream_applies_backpressure_not_buffering() {
             }
         });
         let fast_read = tokio::spawn(collect(fast));
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        wait::holds_for(
+            "at most the buffers' worth taken from the source while one upstream reads nothing",
+            Duration::from_millis(500),
+            || std::future::ready(sent.load(Ordering::SeqCst) <= 8 + 8 + 4),
+        )
+        .await;
         let held = sent.load(Ordering::SeqCst);
         assert!(
             held <= 8 + 8 + 4,
@@ -855,7 +956,18 @@ async fn nothing_is_read_until_every_branch_is_taken() {
                 produced.fetch_add(1, Ordering::SeqCst);
             }
         });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::until(
+            "the source channel to fill",
+            Duration::from_secs(10),
+            || std::future::ready(sent.load(Ordering::SeqCst) >= 8),
+        )
+        .await;
+        wait::holds_for(
+            "nothing read past the channel before every branch is taken",
+            Duration::from_millis(300),
+            || std::future::ready(sent.load(Ordering::SeqCst) == 8),
+        )
+        .await;
         assert_eq!(sent.load(Ordering::SeqCst), 8, "only the channel filled");
         let second = fanout.take(ids[1]).unwrap();
         let (a, b) = tokio::join!(collect(first), collect(second));

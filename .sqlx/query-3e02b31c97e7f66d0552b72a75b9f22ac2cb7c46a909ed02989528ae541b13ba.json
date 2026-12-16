@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rotation_interval_s, allowed_passthrough_routes, denied_passthrough_routes,\n                    allowed_agents, allowed_vector_stores\n               FROM api_keys WHERE id = $1 AND deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rotation_interval_s",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "rotation_interval_s"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "allowed_passthrough_routes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_passthrough_routes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "denied_passthrough_routes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "denied_passthrough_routes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "allowed_agents",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_agents"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "allowed_vector_stores",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_vector_stores"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3e02b31c97e7f66d0552b72a75b9f22ac2cb7c46a909ed02989528ae541b13ba"
+}

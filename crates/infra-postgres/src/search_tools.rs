@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use litellm_domain::platform::prompt::allowance::names_hash;
 use litellm_domain::platform::search::check_fallback_graph;
 use litellm_ports::config::{ConfigScope, Grantee};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::platform::{
     AgentScope, HolderAllowance, NewSearchTool, PolicyHolder, SearchAllowanceRepo, SearchRepoError,
     SearchToolGrant, SearchToolRepo, SearchToolSettings, StoredSearchTool,
@@ -17,6 +18,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
@@ -232,8 +234,22 @@ impl SearchToolRepo for PgSearchToolRepo {
         &self,
         entry: &AuditEntry,
         new: &NewSearchTool,
-    ) -> Result<StoredSearchTool, SearchRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredSearchTool>, SearchRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<SearchToolId>()
+                    .map_err(|_| db("unreadable idempotent search tool id"))?;
+                return fetch_tool(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(SearchRepoError::NotFound);
+            }
+        }
         check_credential(&mut tx, new.owner_org, &new.provider, new.credential).await?;
         check_fallbacks(&mut tx, new.owner_org, (new.id, &new.name), &new.fallbacks).await?;
         sqlx::query!(
@@ -265,8 +281,11 @@ impl SearchToolRepo for PgSearchToolRepo {
         let stored = fetch_tool(&mut tx, new.id)
             .await?
             .ok_or(SearchRepoError::NotFound)?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(stored)
+        Ok(Guarded::New(stored))
     }
 
     async fn get(&self, id: SearchToolId) -> Result<Option<StoredSearchTool>, SearchRepoError> {
@@ -464,9 +483,20 @@ impl SearchToolRepo for PgSearchToolRepo {
         tool: SearchToolId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> Result<(), SearchRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<GrantId>, SearchRepoError> {
         let (org, team, project) = grantee_columns(grantee);
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<GrantId>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent grant id"));
+            }
+        }
         let live = lock_live_grantee(&mut tx, grantee).await.map_err(db)?;
         let current = lock_tool(&mut tx, tool, false).await?;
         if !live {
@@ -503,7 +533,11 @@ impl SearchToolRepo for PgSearchToolRepo {
             &json!({"grant": id.to_string()}),
         )
         .await?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Guarded::New(id))
     }
 
     async fn revoke_grant(

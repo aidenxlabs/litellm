@@ -34,3 +34,17 @@ fn table_shows_scalar_columns_of_a_list() {
     );
     assert!(lines[2].contains("second"));
 }
+
+#[test]
+fn table_of_one_object_lists_its_fields_and_a_scalar_is_one_line() {
+    let answer = json!({"id": "k1", "spend": 1.5, "team": null});
+    let mut out = Vec::new();
+    render(OutputFormat::Table, &answer, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["id     k1", "spend  1.5", "team   -"]);
+
+    let mut out = Vec::new();
+    render(OutputFormat::Table, &json!(true), &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "true\n");
+}

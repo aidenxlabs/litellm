@@ -14,10 +14,12 @@ use litellm_domain::ids::{CredentialId, OrgId};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::Value;
+use utoipa::openapi::schema::Object;
 
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
 use super::models::with_etag;
+use super::openapi::secret_document;
 use super::{created, no_content, ok, page_reply, parsed, path_id, shape, version_reply};
 use crate::session::PublicEdge;
 
@@ -101,8 +103,7 @@ pub(crate) struct CreateBody {
     owner_org_id: Option<String>,
     name: String,
     kind: String,
-    /// The JSON document of the kind; accepted here and never returned.
-    #[schema(value_type = Object)]
+    #[schema(schema_with = create_payload_schema)]
     payload: Value,
     allowed_provider: Option<String>,
     #[serde(default)]
@@ -139,9 +140,21 @@ async fn create<Au: AdminAuthority, C: CredentialsFlows>(
 #[schema(as = CredentialPatchBody)]
 pub(crate) struct PatchBody {
     name: Option<String>,
-    /// Replaces the payload; write-only.
-    #[schema(value_type = Option<Object>)]
+    #[schema(schema_with = patch_payload_schema)]
     payload: Option<Value>,
+}
+
+/// The `payload` of a create body, a secret document (user ruling 155).
+fn create_payload_schema() -> Object {
+    secret_document(
+        false,
+        "The JSON document of the kind; accepted here and never returned.",
+    )
+}
+
+/// The `payload` of a patch body, a secret document (user ruling 155).
+fn patch_payload_schema() -> Object {
+    secret_document(true, "Replaces the payload; write-only.")
 }
 
 /// Renames a credential or replaces its payload (one of the two per request); the reply carries

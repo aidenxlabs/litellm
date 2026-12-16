@@ -6,6 +6,7 @@
 //! waits for the same account.
 
 use litellm_domain::billing::BillingOpState;
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::billing::{
     AdmitEffect, AdmitEffectResult, AdmitError, AdmittedOp, BillingError, EffectError, SettleEffect,
 };
@@ -17,6 +18,7 @@ use crate::ids::to_uuid;
 use crate::responses::{
     ParentLock, insert_queued, lock_parent, persist_terminal_in, record_conversation_in,
 };
+use crate::tenancy::write_audit_entry;
 use litellm_domain::ids::OperationId;
 use litellm_domain::managed::ManagedId;
 
@@ -83,6 +85,10 @@ pub(super) async fn admit_effects(
                 enqueued::reserve(tx, admitted, quotas, *tokens, n).await?;
                 AdmitEffectResult::EnqueuedReserved
             }
+            AdmitEffect::ReserveAsyncPending { cap } => {
+                async_jobs::reserve_pending(tx, admitted, *cap, n).await?;
+                AdmitEffectResult::AsyncPendingReserved
+            }
         };
         results.push(result);
     }
@@ -129,9 +135,35 @@ pub(super) async fn settle_effects(
                 async_jobs::record_streamed_run(tx, *op, run, n).await?;
             }
             SettleEffect::ReleaseEnqueued { op } => enqueued::release(tx, *op, n).await?,
+            SettleEffect::RecordAudit { audit, .. } => record_audit(tx, audit, n).await?,
         }
     }
     Ok(())
+}
+
+/// Writes the audit row `audit` and its `admin_audit` outbox event unless a row with its id
+/// exists: a repeated settlement of the same batch (its operation rows locked by this
+/// transaction) writes it once.
+async fn record_audit(
+    tx: &mut Transaction<'static, Postgres>,
+    audit: &AuditEntry,
+    n: &mut Statements,
+) -> Result<(), BillingError> {
+    n.sent();
+    let written = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM audit_log WHERE id = $1) AS "written!""#,
+        to_uuid(audit.id.ulid())
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(persistence)?;
+    if written {
+        return Ok(());
+    }
+    n.sent();
+    write_audit_entry(tx, audit, None)
+        .await
+        .map_err(persistence)
 }
 
 /// Activates `resource` when `op` is a live operation (present and not cancelled) and the
@@ -177,6 +209,14 @@ pub(super) async fn apply(
     }) {
         return Err(BillingError::InvalidBatch(
             "a job effect needs the transition of its operation",
+        ));
+    }
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, SettleEffect::RecordAudit { .. }))
+    {
+        return Err(BillingError::InvalidBatch(
+            "an audit effect needs the settlement of its operation",
         ));
     }
     n.sent();

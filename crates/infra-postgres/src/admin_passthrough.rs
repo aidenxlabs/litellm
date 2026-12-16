@@ -4,6 +4,7 @@
 
 use litellm_domain::ids::{CredentialId, OrgId, PassthroughEndpointId};
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::passthrough::{
     EndpointAuth, EndpointDraft, EndpointRow, EndpointVisibility, PassthroughAdminRepo,
     PassthroughStoreError,
@@ -13,6 +14,7 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::passthrough::{bytes_of, corrupt, db, methods_of, write_error};
 use crate::pools::PgPools;
@@ -242,10 +244,24 @@ impl PassthroughAdminRepo for PgPassthroughAdminRepo {
         audit: &AuditEntry,
         id: PassthroughEndpointId,
         d: &EndpointDraft,
-    ) -> Result<EndpointRow, PassthroughStoreError> {
+        idem: &IdempotencyKey,
+    ) -> Result<Guarded<EndpointRow>, PassthroughStoreError> {
         let methods = method_names(d);
         let limit = bytes_of(d.body_limit_bytes)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, Some(idem)).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<PassthroughEndpointId>()
+                    .map_err(|_| corrupt("idempotent endpoint id"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self.get(first).await.map(Guarded::Replay);
+            }
+        }
         let version = sqlx::query_scalar!(
             r#"INSERT INTO passthrough_endpoints
                  (id, org_id, path, target, inject_credential_id, auth, cost_per_request,
@@ -280,12 +296,15 @@ impl PassthroughAdminRepo for PgPassthroughAdminRepo {
             &d.path,
         )
         .await?;
+        finish_create(&mut tx, Some(idem), &id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(EndpointRow {
+        Ok(Guarded::New(EndpointRow {
             id,
             version: u64::try_from(version).map_err(|_| corrupt("version"))?,
             draft: d.clone(),
-        })
+        }))
     }
 
     async fn update(

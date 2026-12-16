@@ -1024,6 +1024,8 @@ impl PlatformMetrics for Recorder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) += 1;
     }
+
+    fn config_entry_isolated(&self, _kind: &'static str) {}
 }
 
 impl Recorder {

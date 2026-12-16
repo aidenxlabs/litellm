@@ -63,6 +63,9 @@ pub struct OAuthConfig {
     /// Whether the gateway serves its own console under `/ui` of `public_base` (`console.enabled`):
     /// the page a draft's upstream authorization comes back to lives there.
     console_served: bool,
+    /// Whether a device authorization answer carries `verification_uri_complete`
+    /// (`oauth.device_verification_uri_complete`, off unless configured; ruling 152).
+    device_verification_uri_complete: bool,
 }
 
 impl OAuthConfig {
@@ -77,6 +80,7 @@ impl OAuthConfig {
             device_interval: Duration::from_secs(5),
             console_url: None,
             console_served: false,
+            device_verification_uri_complete: false,
         }
     }
 
@@ -92,6 +96,13 @@ impl OAuthConfig {
                 && url.query().is_none()
                 && url.fragment().is_none()
         });
+        self
+    }
+
+    /// Lets the device authorization answer carry the user-code-filled link; only configuration
+    /// turns it on.
+    pub fn with_device_verification_uri_complete(mut self, on: bool) -> OAuthConfig {
+        self.device_verification_uri_complete = on;
         self
     }
 
@@ -316,10 +327,13 @@ pub trait OAuthFlows: Send + Sync + 'static {
         server: McpServerId,
     ) -> impl Future<Output = Result<Url, OAuthError>> + Send;
 
+    /// The upstream redirect back to `/callback` of an aggregate flow, found by its `SameSite=Lax`
+    /// handle and run for the user the flow stores; `session` is the user of the session cookie
+    /// when the callback carried one, and must be that user.
     fn upstream_callback(
         &self,
         handle: &Secret,
-        user: UserId,
+        session: Option<UserId>,
         result: UpstreamResult<'_>,
     ) -> impl Future<Output = Result<(), OAuthError>> + Send;
 
@@ -667,7 +681,7 @@ where
             let fetched = fetcher
                 .fetch(scope, &metadata, MAX_PASSTHROUGH_BYTES)
                 .await
-                .map_err(|_| OAuthError::unavailable())?;
+                .map_err(|e| OAuthError::from_cause(&e))?;
             serde_json::from_slice(&fetched.data).map_err(|_| OAuthError::unavailable())
         }
     }
@@ -733,10 +747,10 @@ where
     fn upstream_callback(
         &self,
         handle: &Secret,
-        user: UserId,
+        session: Option<UserId>,
         result: UpstreamResult<'_>,
     ) -> impl Future<Output = Result<(), OAuthError>> + Send {
-        self.authorize.upstream_callback(handle, user, result)
+        self.authorize.upstream_callback(handle, session, result)
     }
 
     fn complete(

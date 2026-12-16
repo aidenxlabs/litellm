@@ -349,7 +349,26 @@ impl CatalogCredentials for FakeCreds {
                 kind,
                 signer: None,
             },
+            user_token: None,
         })
+    }
+
+    async fn renew(
+        &self,
+        _: &McpPrincipal,
+        _: &McpServerRow,
+        _: &ServerAccess,
+    ) -> Result<ServerAccess, AccessIssue> {
+        Err(AccessIssue::AuthRequired)
+    }
+
+    async fn discard(
+        &self,
+        _: &McpPrincipal,
+        _: &McpServerRow,
+        _: &ServerAccess,
+    ) -> Result<Option<Url>, AccessIssue> {
+        Ok(None)
     }
 }
 
@@ -1819,6 +1838,7 @@ async fn semantic_filter_tool_source_only_names_tools_the_caller_reaches() {
                 },
                 priced_at: Timestamp::UNIX_EPOCH,
                 max_output: 0,
+                choices: 1,
                 carried: &[],
             };
             source

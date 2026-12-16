@@ -1,5 +1,6 @@
 # Cortecs (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.cortecs.ai/serverless-inference/api/chat-completions, https://docs.cortecs.ai/llms-full.txt. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the page describes max_tokens as "The maximum number of tokens to generate in the completion" and its context limit, but does not say generation stops at it (no finish_reason length or hard-ceiling text) nor that reasoning tokens count toward it. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "cortecs"
 display_name = "Cortecs"

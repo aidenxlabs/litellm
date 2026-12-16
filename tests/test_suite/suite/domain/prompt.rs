@@ -672,3 +672,113 @@ mod source {
         assert_eq!(config.environment, "production");
     }
 }
+
+#[test]
+fn dotprompt_roles_are_named_as_chat_message_roles() {
+    for (role, name) in [
+        (Role::System, "system"),
+        (Role::User, "user"),
+        (Role::Assistant, "assistant"),
+    ] {
+        assert_eq!(role.as_str(), name);
+    }
+}
+
+#[test]
+fn a_phoenix_template_of_another_type_is_refused() {
+    use litellm_domain::platform::prompt::source::{SourceInvalid, phoenix_template};
+
+    let body = json!({"data": {
+        "id": "v1", "model_name": "gpt-4o", "template_type": "CHAT",
+        "template_format": "MUSTACHE",
+        "template": {"type": "completion", "template": "Hello {{name}}"},
+    }});
+    assert_eq!(phoenix_template(&body), Err(SourceInvalid::Content));
+}
+
+#[test]
+fn a_humanloop_prompt_without_a_model_keeps_the_requested_one() {
+    use litellm_domain::platform::prompt::source::humanloop_template;
+
+    for body in [
+        json!({
+            "id": "pr_1", "path": "folder/greet", "model": null, "temperature": 0.2,
+            "template": {"role": "user", "content": "Hi {{name}}"},
+        }),
+        json!({
+            "id": "pr_1", "path": "folder/greet", "temperature": 0.2,
+            "template": {"role": "user", "content": "Hi {{name}}"},
+        }),
+    ] {
+        let template = humanloop_template(&body).unwrap();
+        assert_eq!(template.content(), "User: Hi {{name}}");
+        assert_eq!(template.model(), None);
+        assert_eq!(
+            Value::Object(template.params()),
+            json!({"temperature": 0.2})
+        );
+    }
+}
+
+#[test]
+fn front_matter_keeps_booleans_negative_integers_and_nulls() {
+    use litellm_domain::platform::prompt::template::PromptTemplate;
+
+    let source = "---\nmodel: gpt-4o\nstream: true\nseed: -7\nstop: null\n---\nHello {{name}}";
+    let parsed = PromptTemplate::from_dotprompt(source).unwrap();
+    assert_eq!(parsed.content(), "Hello {{name}}");
+    assert_eq!(
+        Value::Object(parsed.metadata().clone()),
+        json!({"model": "gpt-4o", "stream": true, "seed": -7, "stop": null})
+    );
+    assert_eq!(
+        Value::Object(parsed.params()),
+        json!({"stream": true, "seed": -7, "stop": null})
+    );
+}
+
+#[test]
+fn front_matter_with_a_custom_tag_is_not_valid_yaml_for_a_template() {
+    use litellm_domain::platform::prompt::template::{PromptTemplate, TemplateInvalid};
+
+    assert_eq!(
+        PromptTemplate::from_dotprompt("---\nmodel: !Custom gpt-4o\n---\nHello"),
+        Err(TemplateInvalid::Yaml)
+    );
+}
+
+#[test]
+fn oversized_front_matter_or_metadata_is_refused() {
+    use litellm_domain::platform::prompt::template::{
+        METADATA_MAX_BYTES, PromptTemplate, TemplateInvalid,
+    };
+
+    let notes = "x".repeat(METADATA_MAX_BYTES + 1);
+    assert_eq!(
+        PromptTemplate::from_dotprompt(&format!("---\nnotes: {notes}\n---\nHello")),
+        Err(TemplateInvalid::MetadataTooLarge)
+    );
+    let metadata = json!({"notes": notes}).as_object().unwrap().clone();
+    assert_eq!(
+        PromptTemplate::new("Hello".to_owned(), metadata),
+        Err(TemplateInvalid::MetadataTooLarge)
+    );
+}
+
+#[test]
+fn only_inline_and_dotprompt_prompts_are_authored_through_the_api() {
+    use litellm_domain::platform::prompt::template::SourceKind;
+
+    for (kind, authored) in [
+        (SourceKind::Inline, true),
+        (SourceKind::Dotprompt, true),
+        (SourceKind::Gitlab, false),
+        (SourceKind::Bitbucket, false),
+        (SourceKind::GenericApi, false),
+        (SourceKind::ArizePhoenix, false),
+        (SourceKind::Langfuse, false),
+        (SourceKind::Humanloop, false),
+    ] {
+        assert_eq!(kind.is_authored(), authored, "{kind:?}");
+    }
+}

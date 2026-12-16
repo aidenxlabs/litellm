@@ -55,6 +55,7 @@ use litellm_ports::shadow_evals::{
     ShadowEvalRunRepo, ShadowEvalStoreError, Target, TargetKind,
 };
 use litellm_ports::smart_state::{ShadowStage, SmartStateError};
+use litellm_ports::telemetry::LoopName;
 use litellm_protocol::chat;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -64,6 +65,7 @@ use tokio_util::task::TaskTracker;
 use ulid::Ulid;
 
 use crate::app::router::fixture::World;
+use crate::support::RecordedLoops;
 
 fn u(n: u64) -> Ulid {
     Ulid::from_parts(n, u128::from(n))
@@ -1074,11 +1076,15 @@ async fn a_replay_over_the_concurrency_cap_is_shed() {
         "the second replay found every permit taken"
     );
 
-    gate.notify_waiters();
-    for _ in 0..50 {
-        gate.notify_waiters();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    litellm_test_suite::wait::until(
+        "the gated first replay to record its attempt",
+        Duration::from_secs(10),
+        || {
+            gate.notify_waiters();
+            std::future::ready(!w.repo.attempts().is_empty())
+        },
+    )
+    .await;
     w.tracker.close();
     w.tracker.wait().await;
     assert_eq!(w.repo.attempts().len(), 1, "only the first replay ran");
@@ -1159,7 +1165,12 @@ async fn the_funnel_is_added_on_flush_and_a_failed_flush_keeps_its_counts() {
     counters.add(leg, Stage::NotSampled);
     counters.add(leg, Stage::NotSampled);
     counters.add(leg, Stage::Shed);
-    let flusher = FunnelFlusher::new(Arc::clone(&counters), repo.clone());
+    let loops = Arc::new(RecordedLoops::default());
+    let flusher = FunnelFlusher::new(
+        Arc::clone(&counters),
+        repo.clone(),
+        Arc::clone(&loops) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+    );
 
     repo.flush_fails.store(true, Ordering::SeqCst);
     flusher.flush_once().await;
@@ -1167,6 +1178,14 @@ async fn the_funnel_is_added_on_flush_and_a_failed_flush_keeps_its_counts() {
         counters.pending_of(leg).not_sampled,
         2,
         "a failed flush loses nothing"
+    );
+    assert_eq!(
+        (
+            loops.successes_of(LoopName::ShadowEvalFunnelFlush),
+            loops.failures_of(LoopName::ShadowEvalFunnelFlush)
+        ),
+        (0, 1),
+        "a failed flush is a failed pass"
     );
     counters.add(leg, Stage::Withheld);
 
@@ -1178,6 +1197,15 @@ async fn the_funnel_is_added_on_flush_and_a_failed_flush_keeps_its_counts() {
         (2, 1, 1, 0)
     );
     assert_eq!(counters.pending_of(leg), LegFunnel::default());
+    assert_eq!(loops.successes_of(LoopName::ShadowEvalFunnelFlush), 1);
+
+    flusher.flush_once().await;
+    assert_eq!(
+        loops.successes_of(LoopName::ShadowEvalFunnelFlush),
+        2,
+        "a flush with nothing to add is a success"
+    );
+    assert_eq!(loops.failures_of(LoopName::ShadowEvalFunnelFlush), 1);
 }
 
 fn lease(epoch: u64) -> LeaderLease {

@@ -6,22 +6,46 @@
       {
         "ordinal": 0,
         "name": "not_sampled!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "shadow_eval_funnel",
+            "name": "not_sampled"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "unjudgeable!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "shadow_eval_funnel",
+            "name": "unjudgeable"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "shed!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "shadow_eval_funnel",
+            "name": "shed"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "withheld!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "shadow_eval_funnel",
+            "name": "withheld"
+          }
+        }
       }
     ],
     "parameters": {

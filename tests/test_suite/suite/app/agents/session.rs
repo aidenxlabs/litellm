@@ -7,16 +7,21 @@ use std::time::Duration;
 use litellm_app::admission::AdmissionFailure;
 use litellm_app::agents::session::limits;
 use litellm_app::error::AppError;
+use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::billing::SettlementBasis;
 use litellm_domain::money::Money;
 use litellm_infra_a2a::A2aLimits;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::limits::LimitKind;
 use litellm_test_suite::recording_server::Reply;
+use litellm_test_suite::tenant::GroupPolicy;
 use serde_json::{Value, json};
 
 use super::call::{answer, basis, dec, flat, json_body, message, world_with};
 use crate::app::admission::e2e::Setup;
+use crate::app::inference::attached::call as chat_call;
+use crate::app::inference::rig::{STUB, chat, closed_base};
+use crate::app::inference::success::PRICED_MODEL;
 use crate::support::bounded;
 
 const SESSION: &str = "x-litellm-session-id";
@@ -225,6 +230,79 @@ async fn usage_event_carries_actor_target_and_billing_agent_ids() {
         assert_eq!(rows[0].agent_target_id, Some(to_uuid(id.ulid())));
         assert_eq!(rows[0].agent_billing_id, Some(to_uuid(id.ulid())));
         assert_eq!(rows[0].agent_actor_id, None, "no agent key made this call");
+        w.close().await;
+    })
+    .await;
+}
+
+/// An event no agent took part in (a plain chat call by an ordinary key) writes NULL into all
+/// three agent attribution columns, while the agent call in the same ledger carries its ids
+/// (design §8.23.7): the writer fills them from the call's attribution, never by default.
+#[tokio::test]
+async fn attribution_columns_are_null_for_non_agent_events() {
+    bounded(async {
+        let mut w = world_with(
+            "a2a_attribution_none",
+            Setup::default(),
+            A2aLimits::default(),
+            Duration::from_secs(60),
+        )
+        .await;
+        let mut agent = w.spec_of("planner");
+        agent.price = Some(flat("0.1"));
+        let id = w.add(agent).await;
+        w.server.queue(Reply::json(200, &answer()));
+        let response = w
+            .call("planner", &message("message/send"), &[])
+            .await
+            .unwrap();
+        assert_eq!(json_body(response).0, 200);
+
+        let group = w
+            .env
+            .rig
+            .group("plain", ModelGroupKind::Exact, GroupPolicy::default())
+            .await;
+        w.env
+            .rig
+            .deployment(group, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        w.env.rig.publish().await;
+        let (request, outcome) = chat_call(&w.env.rig, chat("plain")).await;
+        outcome.unwrap();
+
+        let plain = sqlx::query!(
+            "SELECT resource_kind, agent_actor_id, agent_target_id, agent_billing_id
+               FROM spend_events WHERE request_id = $1",
+            to_uuid(request.ulid())
+        )
+        .fetch_all(w.env.rig.pg())
+        .await
+        .unwrap();
+        assert!(!plain.is_empty(), "the chat call wrote its events");
+        for row in &plain {
+            assert_eq!(
+                (
+                    row.agent_actor_id,
+                    row.agent_target_id,
+                    row.agent_billing_id
+                ),
+                (None, None, None),
+                "a {} event of a non-agent call",
+                row.resource_kind
+            );
+        }
+        let agent_rows = sqlx::query!(
+            "SELECT agent_target_id, agent_billing_id FROM spend_events
+              WHERE resource_kind = 'agent' AND resource_id = $1",
+            to_uuid(id.ulid())
+        )
+        .fetch_all(w.env.rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(agent_rows.len(), 1);
+        assert_eq!(agent_rows[0].agent_target_id, Some(to_uuid(id.ulid())));
+        assert_eq!(agent_rows[0].agent_billing_id, Some(to_uuid(id.ulid())));
         w.close().await;
     })
     .await;

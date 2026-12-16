@@ -673,3 +673,68 @@ fn a_search_api_model_declares_no_model_protocol_and_vertex_declares_vector_stor
     );
     assert!(adapter.ports().families.vector_stores.is_some());
 }
+
+/// A RAG Engine corpus against Vertex AI (plan P9 live table, RAG vector backends): one
+/// `:retrieveContexts` search on a real corpus under the service account's token. Without the
+/// variables the case is skipped and recorded in `skipped.tsv`; it is a debt in
+/// `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    /// A real service answers within a minute; the suite's bounds are for local peers.
+    fn live_timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            ttft: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            total_non_stream: Duration::from_secs(90),
+        }
+    }
+
+    #[tokio::test]
+    async fn rag_engine_search_answers_from_a_real_corpus() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_GCP_SA_JSON_PATH",
+            "LITELLM_TEST_VERTEX_PROJECT",
+            "LITELLM_TEST_VERTEX_LOCATION",
+            "LITELLM_TEST_RAG_VERTEX_CORPUS",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let json = std::fs::read_to_string(&env[vars[0]]).unwrap();
+        let adapter = VertexAdapter::new(deps());
+        let credentials = adapter
+            .service_account_credentials(&SecretValue::new(json))
+            .await
+            .unwrap();
+        let location = env[vars[2]].as_str();
+        let base = if location == "global" {
+            "https://aiplatform.googleapis.com".to_owned()
+        } else {
+            format!("https://{location}-aiplatform.googleapis.com")
+        };
+        let target = Target::vertex(
+            &base,
+            GEMINI_MODEL,
+            &[("project", env[vars[1]].as_str()), ("location", location)],
+        );
+        let (view, span) = (target.view(), tracing::Span::none());
+        let mut search = call(
+            search_request(json!({"max_num_results": 3})),
+            &view,
+            &credentials,
+            &span,
+        );
+        search.timeouts = live_timeouts();
+        let (response, usage) = adapter
+            .search_on(&ProviderResourceRef::new(&env[vars[3]]), search)
+            .await
+            .unwrap();
+        assert!(response.data.len() <= 3, "the cap holds on a real answer");
+        assert_eq!(usage.requests, 1);
+    }
+}

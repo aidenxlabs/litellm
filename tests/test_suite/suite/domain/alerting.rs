@@ -122,7 +122,7 @@ fn reject_all(_: &str, _: &Alert) -> bool {
 #[test]
 fn alert_type_names_match_appendix_a38() {
     let names: Vec<&str> = AlertType::ALL.iter().map(|a| a.name()).collect();
-    assert_eq!(names.len(), 47);
+    assert_eq!(names.len(), 53);
     assert_eq!(names[..27], A38_DESIGNED);
     assert_eq!(names[27..42], A38_OPS);
     assert_eq!(names[42], "ops_alert_channel_down");
@@ -132,8 +132,19 @@ fn alert_type_names_match_appendix_a38() {
     );
     assert_eq!(names[45], "key_rotated");
     assert_eq!(names[46], "appended_spec_attestation_breached");
+    assert_eq!(names[47], "cel_expression_refused");
+    assert_eq!(
+        names[48..],
+        [
+            "rate_limit_compensation_failed",
+            "ratelimit_degraded",
+            "mcp_server_credential_rejected",
+            "sandbox_runner_unavailable",
+            "contract_overage",
+        ]
+    );
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
-    assert_eq!(unique.len(), 47);
+    assert_eq!(unique.len(), 53);
     for a in AlertType::ALL {
         assert_eq!(AlertType::from_str(a.name()), Ok(a));
     }
@@ -145,6 +156,10 @@ fn alert_type_names_match_appendix_a38() {
     assert!(
         ops[46],
         "a breached appended spec attestation is an ops alert (ruling 88)"
+    );
+    assert!(
+        ops[47..].iter().all(|o| *o),
+        "a refused CEL expression, the rate-limit faults, the MCP upstream faults and a contract overage are ops alerts (rulings 192, 216, 225, 209, 261)"
     );
 }
 
@@ -786,4 +801,50 @@ fn silence_matches_type_scope_and_expiry() {
     assert!(check(&filtered, &a, 150, &accept_all));
     assert!(!check(&filtered, &a, 150, &reject_all));
     assert!(!silenced(&[], &a, t(150), &accept_all));
+}
+
+#[test]
+fn the_legacy_pagerduty_rules_default_to_60_failures_a_minute_and_60_hanging_in_10_minutes() {
+    use litellm_domain::alerting::{
+        PAGERDUTY_FAILURE_RATE, PAGERDUTY_HANGING, PagerDutyArgs, RulePreset, pagerduty_presets,
+        preset_fires,
+    };
+    let args = PagerDutyArgs::default();
+    assert_eq!(
+        args,
+        PagerDutyArgs {
+            failure_threshold: 60,
+            failure_window: Duration::from_secs(60),
+            hanging_after: Duration::from_secs(60),
+            hanging_threshold: 60,
+            hanging_window: Duration::from_secs(600),
+        }
+    );
+    let [failures, hanging] = pagerduty_presets(&args);
+    assert_eq!(
+        failures,
+        RulePreset {
+            name: PAGERDUTY_FAILURE_RATE,
+            min_count: 60,
+            window: Duration::from_secs(60),
+            item_age: None,
+        }
+    );
+    assert_eq!(
+        hanging,
+        RulePreset {
+            name: PAGERDUTY_HANGING,
+            min_count: 60,
+            window: Duration::from_secs(600),
+            item_age: Some(Duration::from_secs(60)),
+        }
+    );
+    assert!(!preset_fires(&failures, 59));
+    assert!(preset_fires(&failures, 60));
+    let custom = pagerduty_presets(&PagerDutyArgs {
+        failure_threshold: 3,
+        hanging_threshold: 7,
+        ..args
+    });
+    assert_eq!((custom[0].min_count, custom[1].min_count), (3, 7));
 }

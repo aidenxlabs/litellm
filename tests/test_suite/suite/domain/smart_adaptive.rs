@@ -2,8 +2,8 @@
 //! `litellm/router_strategy/adaptive_router/{classifier,bandit,signals,adaptive_router}.py`.
 
 use litellm_domain::smart_routing::adaptive::bandit::{
-    BanditError, Beta, COLD_START_MASS, Candidate, Prefs, SAMPLE_CAP, SplitMix64, apply, eligible,
-    min_quality_tier, normalized_cost, prior, sample_pick, score,
+    BanditError, Beta, COLD_START_MASS, Candidate, InvalidFloor, Prefs, SAMPLE_CAP, SplitMix64,
+    apply, eligible, min_quality_tier, normalized_cost, prior, sample_pick, score,
 };
 use litellm_domain::smart_routing::adaptive::request_type::{
     RULE_COUNT, RequestType, classify, compiled_rule_count,
@@ -221,28 +221,53 @@ fn beta_samples_stay_in_range_and_centre_on_the_mean() {
 #[test]
 fn min_quality_tier_comes_from_header_then_metadata() {
     let meta = json!({"min_quality_tier": 3});
-    assert_eq!(min_quality_tier(Some("2"), Some(&meta)), Some(2));
-    // A bad header means no floor and does not fall through to the metadata.
-    assert_eq!(min_quality_tier(Some("abc"), Some(&meta)), None);
-    assert_eq!(min_quality_tier(None, Some(&meta)), Some(3));
-    assert_eq!(
-        min_quality_tier(None, Some(&json!({"min_quality_tier": "2"}))),
-        Some(2)
-    );
-    assert_eq!(
-        min_quality_tier(None, Some(&json!({"min_quality_tier": 2.7}))),
-        Some(2)
-    );
-    assert_eq!(
-        min_quality_tier(None, Some(&json!({"min_quality_tier": "x"}))),
-        None
-    );
+    assert_eq!(min_quality_tier(Some("2"), Some(&meta)), Ok(Some(2)));
+    assert_eq!(min_quality_tier(Some(" 4 "), None), Ok(Some(4)));
+    assert_eq!(min_quality_tier(None, Some(&meta)), Ok(Some(3)));
     assert_eq!(
         min_quality_tier(None, Some(&json!({"min_quality_tier": null}))),
-        None
+        Ok(None)
     );
-    assert_eq!(min_quality_tier(None, Some(&json!({}))), None);
-    assert_eq!(min_quality_tier(None, None), None);
+    assert_eq!(min_quality_tier(None, Some(&json!({}))), Ok(None));
+    assert_eq!(min_quality_tier(None, None), Ok(None));
+}
+
+/// Ruling 208: a floor that is not an integer is refused, naming its field, and is never read as
+/// "no floor"; a bad header does not fall through to the metadata.
+#[test]
+fn a_floor_that_is_not_an_integer_is_refused_naming_its_field() {
+    let meta = json!({"min_quality_tier": 3});
+    for header in ["abc", "2.5", "", "true"] {
+        assert_eq!(
+            min_quality_tier(Some(header), Some(&meta)),
+            Err(InvalidFloor::Header),
+            "{header:?}"
+        );
+    }
+    for raw in [
+        json!("2"),
+        json!(2.5),
+        json!(3.0),
+        json!(true),
+        json!([3]),
+        json!({"tier": 3}),
+    ] {
+        assert_eq!(
+            min_quality_tier(None, Some(&json!({ "min_quality_tier": raw.clone() }))),
+            Err(InvalidFloor::Metadata),
+            "{raw}"
+        );
+    }
+    assert!(
+        InvalidFloor::Header
+            .to_string()
+            .contains("x-litellm-min-quality-tier")
+    );
+    assert!(
+        InvalidFloor::Metadata
+            .to_string()
+            .contains("metadata.min_quality_tier")
+    );
 }
 
 fn feedback(prev: Option<&str>, curr: Option<&str>) -> Signals {
@@ -551,4 +576,70 @@ fn an_unpriced_candidate_takes_the_dearest_cost_and_is_never_free() {
     // The unpriced one scores like the dearest priced one: no cost advantage.
     let costs = without_cost_advantage(&[Some(1.0), None, Some(4.0)]);
     assert!(close(normalized_cost(costs[1], &costs), 0.0));
+}
+
+#[test]
+fn a_posterior_whose_gamma_draws_are_all_rejected_samples_its_mean() {
+    use litellm_domain::smart_routing::adaptive::bandit::Draws;
+
+    // u1 = 0 gives the smallest uniform and u2 = 2^63 a half, so every normal draw is about
+    // -8.65: (1 + c * x) is negative for shapes 1 and 3, every attempt is rejected and the
+    // sampler falls back to the mean.
+    struct Alternating {
+        low_next: bool,
+    }
+    impl Draws for Alternating {
+        fn next_u64(&mut self) -> u64 {
+            self.low_next = !self.low_next;
+            if self.low_next { 0 } else { 1 << 63 }
+        }
+    }
+    let cell = Beta {
+        alpha: 3.0,
+        beta: 1.0,
+    };
+    assert!(close(cell.mean(), 0.75));
+    assert!(close(
+        cell.sample(&mut Alternating { low_next: false }),
+        0.75
+    ));
+}
+
+#[test]
+fn a_posterior_without_mass_samples_and_averages_to_one_half() {
+    // Shape 0 draws gamma(1) times u^(1/0) = 0 for both sides, so x + y is 0.
+    let empty = Beta {
+        alpha: 0.0,
+        beta: 0.0,
+    };
+    assert!(close(empty.mean(), 0.5));
+    assert!(close(empty.sample(&mut SplitMix64(7)), 0.5));
+}
+
+#[test]
+fn an_is_error_flag_counts_as_a_failure_only_when_truthy() {
+    let table = [
+        (Value::Null, 0),
+        (json!(true), 1),
+        (json!(false), 0),
+        (json!(1), 1),
+        (json!(0), 0),
+        (json!(0.0), 0),
+        (json!("yes"), 1),
+        (json!(""), 0),
+        (json!([1]), 1),
+        (json!([]), 0),
+        (json!({"code": 1}), 1),
+        (json!({}), 0),
+    ];
+    for (flag, expected) in table {
+        let signals = detect_user_feedback(None, None, &[json!({"is_error": flag})], false);
+        assert_eq!(signals.failure, expected, "{flag}");
+    }
+}
+
+#[test]
+fn two_messages_without_words_are_not_a_rephrasing() {
+    let signals = detect_user_feedback(Some("???"), Some("!!!"), &[], false);
+    assert_eq!(signals.misalignment, 0);
 }

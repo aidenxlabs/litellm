@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::call::{granted_agents, reachable_by};
 use super::kill_switch::{AgentCredentials, Fired, KILL_SWITCH_TIMEOUT, fire};
+use crate::admin::idempotent::{create_key, grantee_fields};
 use crate::admin::tenancy::audit_entry;
 use crate::admission::AdmissionFailure;
 use crate::auth::Principal;
@@ -72,6 +73,9 @@ pub enum AgentError {
     VersionConflict,
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    IdempotencyKeyInvalid,
     #[error("only a global agent can be made public")]
     NotGlobal,
     #[error("semantic search needs an embedding model for the organization")]
@@ -88,6 +92,15 @@ pub enum AgentError {
     KekRotating,
     #[error("the service is unavailable")]
     Unavailable,
+}
+
+impl AgentError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`AgentError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> AgentError {
+        litellm_ports::cause::report("agents", litellm_ports::cause::Severity::Transient, cause);
+        AgentError::Unavailable
+    }
 }
 
 impl From<AgentRepoError> for AgentError {
@@ -598,7 +611,7 @@ where
                 .credentials
                 .owner(id)
                 .await
-                .map_err(|_| AgentError::Unavailable)?;
+                .map_err(|e| AgentError::from_cause(&e))?;
             let usable =
                 owner.is_some_and(|owner| owner.user.is_none() && owner.org == spec.owner_org);
             if !usable {
@@ -901,7 +914,12 @@ where
             max_body_bytes: CARD_MAX_BYTES + 1,
             network,
         };
-        let reply = self.outbound.send(&call).await.ok()?;
+        let reply = self
+            .outbound
+            .send(&call)
+            .await
+            .inspect_err(|error| tracing::debug!(event = "agent_card_fetch_failed", %error))
+            .ok()?;
         if reply.status >= 400 || reply.body.len() > CARD_MAX_BYTES {
             return None;
         }
@@ -910,19 +928,36 @@ where
             .filter(Value::is_object)
     }
 
+    /// Grants the agent to `grantee`; with `idem_key` a retry of the same request answers the
+    /// first grant id and writes nothing, another request under the key is a mismatch (§8.11).
     pub async fn grant(
         &self,
         actor: &Actor,
         agent: AgentId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> Result<GrantId, AgentError> {
         self.load_for_write(actor, agent).await?;
         let created_by = acting_user(actor).ok_or(AgentError::Forbidden)?;
+        let idem = create_key(
+            actor,
+            "agent-grants-create",
+            idem_key,
+            &json!({"agent_id": agent.to_string(), "grantee": grantee_fields(grantee)}),
+        )
+        .map_err(|_| AgentError::IdempotencyKeyInvalid)?;
         let id = GrantId::new(self.ids.ulid());
-        self.repo
-            .grant(&self.audit(actor), id, agent, grantee, created_by)
-            .await?;
-        Ok(id)
+        Ok(self
+            .repo
+            .grant(
+                &self.audit(actor),
+                id,
+                agent,
+                grantee,
+                created_by,
+                idem.as_ref(),
+            )
+            .await?)
     }
 
     pub async fn revoke_grant(

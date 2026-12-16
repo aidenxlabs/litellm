@@ -395,6 +395,7 @@ pub(crate) struct DraftBody {
     provider: String,
     #[schema(value_type = Object)]
     endpoint: Value,
+    #[schema(format = Password)]
     credential_secret: Option<String>,
 }
 

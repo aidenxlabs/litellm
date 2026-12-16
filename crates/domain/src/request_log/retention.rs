@@ -81,8 +81,8 @@ pub fn check_patterns(patterns: &[String], limits: &PatternLimits) -> Result<(),
 
 impl RequestLoggingSettings {
     /// The effective policy of a team: the platform's, made stricter by the organization's and
-    /// the team's. Modes take the stricter, numbers the smaller, the upstream request is kept
-    /// only if every layer keeps it, extra patterns add up and a layer that asks for the
+    /// the team's. Modes take the stricter, numbers the smaller, the upstream request and the
+    /// caller's address are kept only if every layer keeps them, extra patterns add up and a layer that asks for the
     /// guardrail-masked body gets it. A layer can never loosen what is above it.
     pub fn tighten(platform: &Self, org: Option<&Self>, team: Option<&Self>) -> Self {
         let mut policy = platform.clone();
@@ -91,6 +91,7 @@ impl RequestLoggingSettings {
             policy.body_retention_days = policy.body_retention_days.min(layer.body_retention_days);
             policy.max_body_bytes = policy.max_body_bytes.min(layer.max_body_bytes);
             policy.store_upstream_request &= layer.store_upstream_request;
+            policy.store_client_ip &= layer.store_client_ip;
             policy.success_sample_rate = policy.success_sample_rate.min(layer.success_sample_rate);
             policy.redaction.use_guardrail_mask |= layer.redaction.use_guardrail_mask;
             let known: BTreeSet<String> = policy.redaction.extra_patterns.iter().cloned().collect();
@@ -120,6 +121,9 @@ impl RequestLoggingSettings {
         }
         if self.store_upstream_request && !above.store_upstream_request {
             return Some("store_upstream_request");
+        }
+        if self.store_client_ip && !above.store_client_ip {
+            return Some("store_client_ip");
         }
         if self.success_sample_rate > above.success_sample_rate {
             return Some("success_sample_rate");

@@ -30,6 +30,10 @@ Secrets the server reads itself through a `secret://gcp-sm/...` reference are li
 
 Memorystore has AUTH enabled and server authentication TLS by default, so the Redis URL must be `rediss://` with the AUTH string, and the gateway must trust the instance CA, which is in the `redis_server_ca_certs` output. How the gateway trusts a private Redis CA has not been checked.
 
+## PDF parsing
+
+The bootstrap names the PDF worker the image ships (`rag.pdf_worker_path = "/litellm-pdf-worker"`), so a RAG ingest parses each PDF in a child process that is killed when its time is up. The child shares the container memory limit of the chart (`resources.limits.memory`, 3Gi by default: the gateway baseline of 1024 MiB plus the workers): in the worst case `rag.pdf_max_concurrent` children (default 2) each use up to `rag.pdf_worker_memory_mib` of address space (default 1024 MiB). The child sandboxes itself with landlock and refuses to parse when the kernel or the seccomp profile does not allow it (`rag.pdf_worker_require_sandbox`, default true). Whether landlock is available on this platform has not been checked; run `/litellm-pdf-worker --check-sandbox` in the image on the target platform before you open RAG ingest.
+
 ## Not done yet
 
 There is no external HTTPS load balancer. The chart now ships an optional Ingress and HTTPRoute, but this module does not enable them or create a load balancer, and a bare `LoadBalancer` Service would expose the gateway without TLS, so `service_type` only accepts `ClusterIP` and `NodePort`. The chart runs `litellm-server db init` as a pre-install Helm hook, so the first `terraform apply` initializes an empty database and later applies run no DDL. The server health command used by the chart depends on Task 3 and the image on Task 32.

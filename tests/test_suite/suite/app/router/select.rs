@@ -19,10 +19,12 @@ use litellm_domain::router::policy::{CooldownPolicy, K8sScheme};
 use litellm_domain::router::strategy::Strategy;
 use litellm_domain::router::unavailable::Unavailable;
 use litellm_ports::config::Grantee;
+use litellm_ports::health::HealthKey;
 use litellm_ports::provider::Protocol;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
-use super::fixture::{Fx, World, ask, away_from_minute_end, gid, k8s, routing};
+use super::fixture::{Fx, World, ask, away_from_minute_end, gid, k8s, now_ms, routing};
 use crate::support::bounded;
 
 #[tokio::test]
@@ -453,7 +455,18 @@ async fn probe_loser_routes_elsewhere() {
         let other = w.deployment(g, "openai");
         let fx = w.start("router_probe_loser").await;
         fx.cool(recovering, 100).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let fx_ref = &fx;
+        wait::until(
+            "the 100 ms cooldown to elapse",
+            Duration::from_secs(10),
+            move || async move {
+                match fx_ref.state(recovering).await {
+                    HealthState::CoolingDown { until_ms } => now_ms() > until_ms,
+                    _ => true,
+                }
+            },
+        )
+        .await;
 
         let request = ask(g);
         let decisions = join_all((0..16).map(|_| fx.route(&request))).await;
@@ -481,7 +494,18 @@ async fn a_probe_right_that_cannot_be_taken_leaves_the_deployment_cooling() {
         let other = w.deployment(g, "openai");
         let fx = w.start("router_probe_error").await;
         fx.cool(recovering, 100).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let fx_ref = &fx;
+        wait::until(
+            "the 100 ms cooldown to elapse",
+            Duration::from_secs(10),
+            move || async move {
+                match fx_ref.state(recovering).await {
+                    HealthState::CoolingDown { until_ms } => now_ms() > until_ms,
+                    _ => true,
+                }
+            },
+        )
+        .await;
         fx.store
             .fail_probe
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -770,7 +794,17 @@ async fn an_exhausted_capacity_filters_the_deployment_and_rate_limits_the_group(
         let flight = fx.flight(solo, only).await;
         fx.router.observe(flight, fx.outcome(solo, None, 1));
         fx.view.flush().await;
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let (view, capped_key, only_key) = (&fx.view, fx.key(capped), fx.key(only));
+        let (capped_key, only_key) = (&capped_key, &only_key);
+        wait::until(
+            "the router's health view to see both deployments at capacity",
+            Duration::from_secs(10),
+            move || async move {
+                view.read(capped_key).await.usage.requests >= 2
+                    && view.read(only_key).await.usage.requests >= 1
+            },
+        )
+        .await;
 
         for _ in 0..3 {
             assert_eq!(fx.chosen(g).await, open);
@@ -829,7 +863,18 @@ async fn a_wildcard_deployment_shares_its_capacity_across_captured_models() {
             fx.router.observe(flight, outcome);
         }
         fx.view.flush().await;
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let third_key = HealthKey {
+            deployment: only,
+            captured: Some("gpt-5".to_owned()),
+            org: Some(fx.org),
+        };
+        let (view, third_key) = (&fx.view, &third_key);
+        wait::until(
+            "the router's health view to see both attempts",
+            Duration::from_secs(10),
+            move || async move { view.read(third_key).await.usage.requests >= 2 },
+        )
+        .await;
 
         let mut third = ask(wild);
         third.group.captured = Some("gpt-5".to_owned());

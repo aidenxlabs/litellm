@@ -4,12 +4,11 @@
 use std::time::{Duration, Instant};
 
 use litellm_test_suite::runner_harness::{RigOptions, RunnerRig};
-use serial_test::serial;
 
 use super::config::check_config;
 use super::p3_wiring::{Live, Setup, post_request, send};
 use super::p6_wiring::{ADMIN_EMAIL, MASTER, http, with_master_key};
-use super::{Fixture, STARTUP, set, str_field};
+use super::{Fixture, STARTUP, set, set_pdf_worker, str_field};
 use litellm_infra_postgres::ids::to_uuid;
 
 fn rag_config(fx: &Fixture, key: &str, value: toml::Value) -> String {
@@ -19,8 +18,8 @@ fn rag_config(fx: &Fixture, key: &str, value: toml::Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rag_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_rag_check");
     let cases: [(&str, toml::Value); 9] = [
         ("rag.pdf_buffer_limit", 1024.into()),
@@ -54,8 +53,8 @@ async fn rag_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rag_defaults_and_boundary_values_are_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_rag_ok");
     let mut config = fx.config();
     set(&mut config, "rag.pdf_buffer_limit", (1_i64 << 20).into());
@@ -73,19 +72,15 @@ async fn rag_defaults_and_boundary_values_are_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_logs_the_effective_pdf_extraction_settings() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_rag_log");
     let worker = litellm_test_suite::workspace_root().join("Cargo.toml");
     let mut config = fx.config();
     set(&mut config, "rag.pdf_max_concurrent", 5.into());
     set(&mut config, "rag.pdf_max_concurrent_per_org", 2.into());
     set(&mut config, "rag.pdf_buffer_limit", (8_i64 << 20).into());
-    set(
-        &mut config,
-        "rag.pdf_worker_path",
-        worker.to_str().unwrap().into(),
-    );
+    set_pdf_worker(&mut config, worker.to_str().unwrap());
     let server = fx.spawn("server_p9_rag_log", &config, &[]);
     let line = server
         .wait_for_log(
@@ -116,17 +111,13 @@ async fn startup_logs_the_effective_pdf_extraction_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn the_pdf_worker_sandbox_is_required_unless_the_operator_turns_it_off() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_rag_sandbox");
     let worker = litellm_test_suite::workspace_root().join("Cargo.toml");
     for (require, flag) in [(None, "required"), (Some(false), "best_effort")] {
         let mut config = fx.config();
-        set(
-            &mut config,
-            "rag.pdf_worker_path",
-            worker.to_str().unwrap().into(),
-        );
+        set_pdf_worker(&mut config, worker.to_str().unwrap());
         if let Some(require) = require {
             set(
                 &mut config,
@@ -163,8 +154,8 @@ async fn the_pdf_worker_sandbox_is_required_unless_the_operator_turns_it_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn prompts_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_prompts_check");
     let cases: [(&str, toml::Value); 6] = [
         ("prompts.sync_interval", "29s".into()),
@@ -194,8 +185,8 @@ async fn prompts_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn prompts_boundary_values_are_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_prompts_ok");
     let mut config = fx.config();
     set(&mut config, "prompts.max_instructions", 1_000.into());
@@ -215,8 +206,8 @@ async fn prompts_boundary_values_are_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn p9_admin_routes_answer_the_platform_admin_and_refuse_everyone_else() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_admin_routes");
     let server = fx.spawn("server_p9_admin_routes", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -265,6 +256,7 @@ async fn p9_admin_routes_answer_the_platform_admin_and_refuse_everyone_else() {
         serde_json::json!([
             "agentcore",
             "apiserpent",
+            "bing_grounding",
             "brave",
             "dataforseo",
             "deepseek",
@@ -276,11 +268,13 @@ async fn p9_admin_routes_answer_the_platform_admin_and_refuse_everyone_else() {
             "linkup",
             "nimble",
             "parallel_ai",
+            "perplexity",
             "searchapi",
             "searxng",
             "serper",
             "tavily",
             "tinyfish",
+            "xai",
             "you_com"
         ]),
         "{body}"
@@ -300,8 +294,8 @@ async fn p9_admin_routes_answer_the_platform_admin_and_refuse_everyone_else() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn search_routes_refuse_a_caller_without_a_valid_key() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p9_search_auth", Setup::default()).await;
     let port = live.server().port();
     let body = r#"{"query":"a"}"#;
@@ -321,8 +315,8 @@ async fn search_routes_refuse_a_caller_without_a_valid_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_virtual_key_reaches_the_search_routes_and_sees_only_registered_tools() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p9_search_key", Setup::default()).await;
     let port = live.server().port();
     let key = live.key().to_owned();
@@ -342,8 +336,8 @@ async fn a_virtual_key_reaches_the_search_routes_and_sees_only_registered_tools(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn search_allowance_routes_need_the_admin_and_hide_unknown_entities() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_search_allowance");
     let server = fx.spawn("server_p9_search_allowance", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -388,8 +382,8 @@ async fn search_allowance_routes_need_the_admin_and_hide_unknown_entities() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a2a_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_a2a_check");
     let cases: [(&str, toml::Value); 8] = [
         ("a2a.forward_timeout", "0s".into()),
@@ -418,8 +412,8 @@ async fn a2a_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a2a_boundary_values_are_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_a2a_ok");
     let mut config = fx.config();
     set(&mut config, "a2a.forward_timeout", "1s".into());
@@ -448,8 +442,8 @@ pub(crate) fn with_public_base_url(config: &mut toml::Table) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a2a_routes_authenticate_the_caller_and_hide_unknown_agents() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open(
         "server_p9_a2a_routes",
         Setup {
@@ -495,8 +489,8 @@ async fn a2a_routes_authenticate_the_caller_and_hide_unknown_agents() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn without_a_public_base_url_the_a2a_routes_are_not_mounted_and_startup_says_so() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p9_a2a_unmounted", Setup::default()).await;
     assert!(
         live.server()
@@ -506,8 +500,8 @@ async fn without_a_public_base_url_the_a2a_routes_are_not_mounted_and_startup_sa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn mcp_settings_routes_need_the_platform_admin_and_guard_against_lost_updates() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_mcp_settings");
     let server = fx.spawn("server_p9_mcp_settings", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -602,30 +596,35 @@ fn harness_config(fx: &Fixture, rig: &RunnerRig) -> toml::Table {
 /// identity, the request signing key and the envelope key, and the public base URL the session
 /// CLIs call back.
 pub(crate) fn with_harness_runner(config: &mut toml::Table, rig: &RunnerRig) {
-    let dir = &rig.dir;
+    let dir = std::fs::canonicalize(&rig.dir).unwrap();
     let client_cert = dir.join("gateway-client.pem");
+    let client_key = dir.join("gateway-client-key.pem");
     let envelope = dir.join("envelope-public.pem");
     std::fs::write(&client_cert, &rig.pki.gateway.cert_pem).unwrap();
+    std::fs::write(&client_key, &rig.pki.gateway.key_pem).unwrap();
     std::fs::write(&envelope, &rig.envelope_public_pem).unwrap();
-    let signing = std::fs::read_to_string(dir.join("gateway-signing.pem")).unwrap();
     let path = |file: &std::path::Path| toml::Value::from(file.to_str().unwrap());
+    // The two private keys are secrets: `secret://file/` references, never inline (ruling 144).
+    let secret = |file: &std::path::Path| {
+        toml::Value::from(format!("secret://file{}", file.to_str().unwrap()))
+    };
     with_public_base_url(config);
     set(config, "harness.runner_url", rig.base.as_str().into());
     set(config, "harness.runner_ca_file", path(&dir.join("ca.pem")));
     set(config, "harness.client_cert_file", path(&client_cert));
+    set(config, "harness.client_key", secret(&client_key));
     set(
         config,
-        "harness.client_key",
-        rig.pki.gateway.key_pem.as_str().into(),
+        "harness.signing_key",
+        secret(&dir.join("gateway-signing.pem")),
     );
-    set(config, "harness.signing_key", signing.into());
     set(config, "harness.signing_key_id", "gw1".into());
     set(config, "harness.envelope_public_key_file", path(&envelope));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_configured_runner_mounts_the_harness_api_and_registers_the_reaper() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = RunnerRig::start("server_p9_harness_runner", RigOptions::default())
         .await
         .unwrap();
@@ -670,8 +669,8 @@ async fn a_configured_runner_mounts_the_harness_api_and_registers_the_reaper() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn without_a_runner_there_is_no_harness_api_and_no_reaper() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_harness_none");
     let server = fx.spawn("server_p9_harness_none", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -697,8 +696,8 @@ async fn without_a_runner_there_is_no_harness_api_and_no_reaper() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn harness_keys_that_cannot_work_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_harness_check");
     let rig = RunnerRig::start("server_p9_harness_check_runner", RigOptions::default())
         .await
@@ -806,8 +805,8 @@ fn sandbox_client_config(fx: &Fixture, rig: &RunnerRig) -> toml::Table {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_configured_sandbox_client_serves_stdio_servers_and_mounts_the_stdio_admin_routes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rig = RunnerRig::start("server_sandbox_client_runner", RigOptions::default())
         .await
         .unwrap();
@@ -830,8 +829,8 @@ async fn a_configured_sandbox_client_serves_stdio_servers_and_mounts_the_stdio_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn without_a_sandbox_client_no_stdio_runner_is_configured() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_sandbox_client_none");
     let server = fx.spawn("server_sandbox_client_none", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -850,8 +849,8 @@ async fn without_a_sandbox_client_no_stdio_runner_is_configured() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sandbox_client_keys_that_cannot_work_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_sandbox_client_check");
     let rig = RunnerRig::start("server_sandbox_client_check_runner", RigOptions::default())
         .await
@@ -953,8 +952,8 @@ pub(crate) async fn with_second_org(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn memory_routes_answer_and_one_organization_never_sees_anothers_rows() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open("server_p9_memory_plane", Setup::default()).await;
     let one = live.key().to_owned();
     let (_, two) = with_second_org(&mut live, "server_p9_memory_plane_restart").await;
@@ -1003,8 +1002,8 @@ async fn memory_routes_answer_and_one_organization_never_sees_anothers_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn skill_routes_answer_and_one_organization_never_sees_anothers_skills() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open("server_p9_skills_plane", Setup::default()).await;
     let one = live.key().to_owned();
     let owner = format!("user:{}", live.ids().user);
@@ -1061,8 +1060,8 @@ async fn skill_routes_answer_and_one_organization_never_sees_anothers_skills() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn marketplace_serves_by_reader_and_auth_required_refuses_anonymous_and_url_keys() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut live = Live::open("server_p9_marketplace_plane", Setup::default()).await;
     let one = live.key().to_owned();
     let org_one = live.ids().org;
@@ -1114,8 +1113,8 @@ async fn marketplace_serves_by_reader_and_auth_required_refuses_anonymous_and_ur
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn the_skill_hub_is_off_until_the_hub_settings_publish_it_and_lists_global_plugins_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p9_skill_hub", Setup::default()).await;
     let port = live.server().port();
     for (owner, name) in [
@@ -1163,8 +1162,8 @@ async fn the_skill_hub_is_off_until_the_hub_settings_publish_it_and_lists_global
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_routes_of_memories_skills_and_plugins_answer_the_platform_admin_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_resource_admin");
     let server = fx.spawn("server_p9_resource_admin", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -1216,8 +1215,8 @@ async fn admin_routes_of_memories_skills_and_plugins_answer_the_platform_admin_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_key_in_the_marketplace_url_leaves_no_trace_in_the_request_log_the_logs_or_the_headers() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let live = Live::open("server_p9_marketplace_key_trace", Setup::default()).await;
     let key = live.key().to_owned();
     let secret = key.rsplit('-').next().unwrap().to_owned();
@@ -1299,8 +1298,8 @@ async fn a_key_in_the_marketplace_url_leaves_no_trace_in_the_request_log_the_log
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn policy_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_policy_check");
     let cases: [(&str, toml::Value); 6] = [
         ("policy.templates_refresh_interval", "30s".into()),
@@ -1336,8 +1335,8 @@ async fn policy_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_onl
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn search_retry_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_search_check");
     // What the message names: the key's leaf, except for a map key that is not an error class,
     // which the path reader cannot name (`per_class.?`), so the map's own path and the refusal are.
@@ -1375,8 +1374,8 @@ async fn search_retry_keys_outside_their_range_or_unknown_exit_2_with_the_key_pa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn search_retry_boundary_values_are_accepted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p9_search_ok");
     let mut config = fx.config();
     set(&mut config, "search.retry.base_ms", 1.into());
@@ -1388,4 +1387,555 @@ async fn search_retry_boundary_values_are_accepted() {
         &toml::to_string(&config).unwrap(),
     );
     assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// The base configuration without its `rag.pdf_in_process` acknowledgment.
+fn without_pdf_ack(fx: &Fixture) -> toml::Table {
+    let mut config = fx.config();
+    if let Some(rag) = config.get_mut("rag").and_then(toml::Value::as_table_mut) {
+        rag.remove("pdf_in_process");
+    }
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rag_without_pdf_worker_requires_explicit_in_process_ack() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p9_rag_ack");
+    let worker = litellm_test_suite::workspace_root().join("Cargo.toml");
+    let (code, stderr) = check_config(
+        "server_p9_rag_ack_missing",
+        &toml::to_string(&without_pdf_ack(&fx)).unwrap(),
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("rag.pdf_in_process"), "{stderr}");
+
+    let mut both = fx.config();
+    set(
+        &mut both,
+        "rag.pdf_worker_path",
+        worker.to_str().unwrap().into(),
+    );
+    let (code, stderr) = check_config("server_p9_rag_ack_both", &toml::to_string(&both).unwrap());
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("rag.pdf_in_process"), "{stderr}");
+    assert!(
+        stderr.contains("must not be set together with rag.pdf_worker_path"),
+        "{stderr}"
+    );
+
+    let mut worker_only = fx.config();
+    set_pdf_worker(&mut worker_only, worker.to_str().unwrap());
+    for (case, config) in [
+        ("server_p9_rag_ack_worker", worker_only),
+        ("server_p9_rag_ack_in_process", fx.config()),
+    ] {
+        let (code, stderr) = check_config(case, &toml::to_string(&config).unwrap());
+        assert_eq!(code, Some(0), "{case}: {stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_without_the_pdf_worker_or_its_acknowledgment_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p9_rag_ack_start");
+    let mut server = fx.spawn("server_p9_rag_ack_start", &without_pdf_ack(&fx), &[]);
+    let status = server.wait_exit(STARTUP).await.unwrap();
+    assert_eq!(status.code(), Some(2), "{}", server.output_text());
+    assert!(
+        server.output_text().contains("rag.pdf_in_process"),
+        "{}",
+        server.output_text()
+    );
+    assert!(
+        !server
+            .log_lines()
+            .iter()
+            .any(|line| line["message"] == "http_listening"),
+        "the port was bound: {}",
+        server.output_text()
+    );
+
+    let acknowledged = fx.spawn("server_p9_rag_ack_start_ok", &fx.config(), &[]);
+    acknowledged
+        .wait_for_log(
+            |line| line["message"] == "pdf_extraction_in_process",
+            STARTUP,
+        )
+        .await
+        .unwrap();
+}
+
+/// The P9 jobs that are \`admin_only\`: elected only on the admin and all roles.
+const P9_ADMIN_JOBS: [&str; 4] = [
+    "prompt_external_sync",
+    "harness_reaper",
+    "shadow_eval_close",
+    "platform_retention",
+];
+
+/// The router embeddings job runs the inference pipeline, so it is registered on the roles that
+/// serve one (all and data-plane) and never on the admin role (design §8.24.2).
+const P9_PIPELINE_JOB: &str = "router_embeddings";
+
+/// The jobs of \`names\` some instance leads (\`job_runs.leader_instance_id\` is set).
+async fn led_jobs(pool: &sqlx::PgPool, names: &[String]) -> Vec<String> {
+    sqlx::query!(
+        "SELECT job_name FROM job_runs WHERE job_name = ANY($1) AND leader_instance_id IS NOT NULL",
+        names
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.job_name)
+    .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn p9_jobs_register_only_on_admin_or_all_roles_and_run_on_the_leader() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let rig = RunnerRig::start("server_p9_job_roles_runner", RigOptions::default())
+        .await
+        .unwrap();
+    let mut names: Vec<String> = P9_ADMIN_JOBS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    names.push(P9_PIPELINE_JOB.to_owned());
+    // (role, the jobs it leads, the jobs it never leads)
+    let roles: [(&str, Vec<&str>, Vec<&str>); 3] = [
+        (
+            "all",
+            [&P9_ADMIN_JOBS[..], &[P9_PIPELINE_JOB]].concat(),
+            vec![],
+        ),
+        ("admin", P9_ADMIN_JOBS.to_vec(), vec![P9_PIPELINE_JOB]),
+        ("data-plane", vec![P9_PIPELINE_JOB], P9_ADMIN_JOBS.to_vec()),
+    ];
+    for (role, leads, never) in roles {
+        let case = format!("server_p9_job_roles_{}", role.replace('-', "_"));
+        let fx = Fixture::new(&case);
+        let server = fx.spawn(&case, &harness_config(&fx, &rig), &["--role", role]);
+        server.wait_ready(STARTUP).await.unwrap();
+        let pool = fx.db.pool().await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let led = loop {
+            let led = led_jobs(&pool, &names).await;
+            if leads.iter().all(|job| led.iter().any(|name| name == job)) {
+                break led;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{role}: led {led:?}, expected every one of {leads:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        // One election round covers every slot, so a job this role registered is led by now.
+        for job in &never {
+            assert!(
+                !led.iter().any(|name| name == job),
+                "{role} leads {job}: {led:?}"
+            );
+        }
+        let all_runs: Vec<String> = sqlx::query_scalar!("SELECT job_name FROM job_runs")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        for job in &never {
+            assert!(
+                !all_runs.iter().any(|name| name == job),
+                "{role} recorded a run of {job}: {all_runs:?}"
+            );
+        }
+        pool.close().await;
+        drop(server);
+    }
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn readiness_does_not_depend_on_external_prompt_sources_runner_or_a2a_agents() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let rig = RunnerRig::start("server_p9_ready_runner", RigOptions::default())
+        .await
+        .unwrap();
+    let fx = Fixture::new("server_p9_ready_unreachable");
+    let mut config = with_master_key(&fx);
+    with_harness_runner(&mut config, &rig);
+    set(&mut config, "prompts.sync_interval", "30s".into());
+    // The configured runner is down before the server starts.
+    rig.stop().await;
+    // An A2A agent whose backend does not resolve.
+    let pool = fx.db.pool().await.unwrap();
+    sqlx::query!(
+        "INSERT INTO agents (id, owner_org, name, card, card_version, backend_kind, backend_url)
+             VALUES ($1, $2, 'keyed', '{}'::jsonb, '1.0', 'a2a', 'https://agent.example.test')",
+        to_uuid(ulid::Ulid::new()),
+        None::<sqlx::types::Uuid>,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let server = fx.spawn("server_p9_ready_unreachable", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let bearer = format!("Bearer {MASTER}");
+    let json_auth = [
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let (status, body) = http(
+        &server,
+        "POST",
+        "/admin/v1/bootstrap",
+        &json_auth,
+        &serde_json::json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    // An external prompt source whose host does not resolve.
+    let (status, body) = http(
+        &server,
+        "POST",
+        "/admin/v1/prompts",
+        &json_auth,
+        &serde_json::json!({
+            "name": "unreachable-source",
+            "source_kind": "gitlab",
+            "source_config": {
+                "project": "group/proj",
+                "path": "prompts/a.prompt",
+                "base_url": "https://prompts.example.test/api/v4",
+            },
+            "tracked_refs": ["main"],
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+
+    let ready = |status: u16, body: &str| {
+        assert_eq!(status, 200, "{body}");
+        let report: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(report["status"], "ready", "{body}");
+        let checks = report["checks"].as_object().unwrap();
+        for word in ["prompt", "runner", "harness", "a2a", "agent", "sandbox"] {
+            assert!(
+                !checks.keys().any(|check| check.contains(word)),
+                "readiness checks {word}: {body}"
+            );
+        }
+    };
+    let auth = [("Authorization", bearer.as_str())];
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let (status, body) = http(&server, "GET", "/health/ready", &[], "").await;
+        ready(status, &body);
+        let (status, body) = http(&server, "GET", "/admin/v1/prompts/sync-status", &auth, "").await;
+        assert_eq!(status, 200, "{body}");
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let failed =
+            reply["sources"].as_array().unwrap().iter().any(|source| {
+                source["name"] == "unreachable-source" && source["outcome"] == "failed"
+            });
+        if failed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the external source was never synced: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // The failed sync, the stopped runner and the unresolvable agent leave the instance ready.
+    let (status, body) = http(&server, "GET", "/health/ready", &[], "").await;
+    ready(status, &body);
+    pool.close().await;
+}
+
+/// Bootstraps the gateway with the master key, so the management routes answer it.
+async fn bootstrap(server: &litellm_test_suite::server::ServerProcess) {
+    let bearer = format!("Bearer {MASTER}");
+    let (status, body) = http(
+        server,
+        "POST",
+        "/admin/v1/bootstrap",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        &serde_json::json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+}
+
+/// `POST <path>` with the master key and a JSON body: status and parsed answer (`Null` when the
+/// answer has no body).
+async fn admin_post(
+    server: &litellm_test_suite::server::ServerProcess,
+    path: &str,
+    extra: &[(&str, &str)],
+    body: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let bearer = format!("Bearer {MASTER}");
+    let mut headers = vec![
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    headers.extend_from_slice(extra);
+    let (status, text) = http(server, "POST", path, &headers, &body.to_string()).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// `[cache.object]` on `store` (an origin on loopback, which `[http.egress]` must allow).
+fn object_cache(config: &mut toml::Table, backend: &str, endpoint: &url::Url) {
+    set(config, "cache.object.backend", backend.into());
+    set(config, "cache.object.endpoint", endpoint.as_str().into());
+    set(config, "cache.object.bucket", OBJECT_BUCKET.into());
+    set(
+        config,
+        "http.egress.allow_private_cidrs",
+        toml::Value::Array(vec!["127.0.0.0/8".into()]),
+    );
+}
+
+const OBJECT_BUCKET: &str = "cache-bucket";
+const S3_REGION: &str = "eu-west-1";
+const S3_ACCESS: &str = "AKIDSERVERCACHE";
+const S3_SECRET: &str = "server-cache-secret-key";
+
+/// The 64 hex digits of a cache digest of 32 equal bytes.
+fn digest_hex(seed: u8) -> String {
+    format!("{seed:02x}").repeat(32)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_s3_object_l2_signs_with_the_configured_keys_and_the_cache_routes_reach_it() {
+    use litellm_test_suite::fake_s3::{Auth, FakeS3};
+    use litellm_test_suite::sigv4::SigV4Credentials;
+
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let store = FakeS3::start(Auth::SigV4(SigV4Credentials {
+        access_key: S3_ACCESS.to_owned(),
+        secret_key: S3_SECRET.to_owned(),
+        region: S3_REGION.to_owned(),
+        service: "s3".to_owned(),
+    }))
+    .await
+    .unwrap();
+    let fx = Fixture::new("server_p9_cache_s3");
+    let mut config = with_master_key(&fx);
+    object_cache(&mut config, "s3", &store.endpoint());
+    set(&mut config, "cache.object.region", S3_REGION.into());
+    set(
+        &mut config,
+        "cache.object.access_key_id",
+        fx.secret_file("cache_s3_access_key_id", S3_ACCESS).into(),
+    );
+    set(
+        &mut config,
+        "cache.object.secret_access_key",
+        fx.secret_file("cache_s3_secret_access_key", S3_SECRET)
+            .into(),
+    );
+    set(&mut config, "cache.semantic.backend", "redis".into());
+    let server = fx.spawn("server_p9_cache_s3", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    bootstrap(&server).await;
+
+    let team = litellm_domain::ids::TeamId::new(ulid::Ulid::new()).to_string();
+    let other = litellm_domain::ids::TeamId::new(ulid::Ulid::new()).to_string();
+    let object =
+        |team: &str, seed: u8| format!("/{OBJECT_BUCKET}/cache/{team}/{}", digest_hex(seed));
+    for path in [object(&team, 1), object(&team, 2), object(&other, 1)] {
+        store.plant(&path, b"cached", &[]);
+    }
+
+    let (status, reply) = admin_post(
+        &server,
+        "/admin/v1/cache/flush",
+        &[("Idempotency-Key", "server-cache-s3-flush")],
+        &serde_json::json!({"namespace": team}),
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["replayed"], false, "{reply}");
+    assert!(reply["removed"].as_u64().unwrap() >= 2, "{reply}");
+    assert_eq!(
+        store.paths(),
+        [object(&other, 1)],
+        "the flush removed the team's objects only"
+    );
+
+    let (status, reply) = admin_post(
+        &server,
+        "/admin/v1/cache/keys:delete",
+        &[],
+        &serde_json::json!({"cache_key": format!("{other}:{}", digest_hex(1))}),
+    )
+    .await;
+    assert_eq!(status, 204, "{reply}");
+    assert!(store.paths().is_empty(), "the named entry was deleted");
+    let received = store.received();
+    assert!(
+        received
+            .iter()
+            .any(|request| request.method == axum::http::Method::DELETE),
+        "{received:?}"
+    );
+    assert!(
+        !server.output_text().contains(S3_SECRET),
+        "the secret access key never reaches the output"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gcs_object_l2_with_a_service_account_and_a_qdrant_semantic_layer_start_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let store = litellm_test_suite::fake_gcs::start().await.unwrap();
+    let qdrant = litellm_test_suite::fake_qdrant::FakeQdrant::start(true)
+        .await
+        .unwrap();
+    let fx = Fixture::new("server_p9_cache_gcs");
+    let dir = litellm_test_suite::dist_dir("server_p9_cache_gcs_identity").unwrap();
+    let (_cert, key) = litellm_test_suite::http_fixture::generate_identity(&dir, "sa").unwrap();
+    let account = serde_json::json!({
+        "type": "service_account",
+        "project_id": "p",
+        "private_key": key,
+        "client_email": "cache@p.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token",
+    });
+    let mut config = with_master_key(&fx);
+    object_cache(&mut config, "gcs", &store.endpoint());
+    set(
+        &mut config,
+        "cache.object.service_account_json",
+        fx.secret_file("cache_gcs_service_account", &account.to_string())
+            .into(),
+    );
+    set(&mut config, "cache.semantic.backend", "qdrant".into());
+    set(
+        &mut config,
+        "cache.semantic.qdrant.url",
+        qdrant.endpoint().as_str().into(),
+    );
+    set(
+        &mut config,
+        "cache.semantic.qdrant.collection",
+        "server-semantic".into(),
+    );
+    set(
+        &mut config,
+        "cache.semantic.qdrant.api_key",
+        fx.secret_file(
+            "cache_qdrant_api_key",
+            litellm_test_suite::fake_qdrant::API_KEY,
+        )
+        .into(),
+    );
+    let server = fx.spawn("server_p9_cache_gcs", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let output = server.output_text();
+    assert!(
+        !output.contains("PRIVATE KEY"),
+        "the service account key never reaches the output"
+    );
+    assert!(!output.contains(litellm_test_suite::fake_qdrant::API_KEY));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_azure_blob_object_l2_with_a_client_secret_starts_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let store = litellm_test_suite::fake_azure_blob::start().await.unwrap();
+    let fx = Fixture::new("server_p9_cache_azure");
+    let secret = "azure-cache-client-secret-value";
+    let mut config = with_master_key(&fx);
+    object_cache(&mut config, "azure_blob", &store.endpoint());
+    set(
+        &mut config,
+        "cache.object.tenant_id",
+        "8f2c3c6e-4b1d-4f0e-9a51-6d0c2b7e1a90".into(),
+    );
+    set(
+        &mut config,
+        "cache.object.client_id",
+        "2d6f1b9a-7c3e-4e58-b0a4-91f5c8d2e367".into(),
+    );
+    set(
+        &mut config,
+        "cache.object.client_secret",
+        fx.secret_file("cache_azure_client_secret", secret).into(),
+    );
+    let server = fx.spawn("server_p9_cache_azure", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    assert!(!server.output_text().contains(secret));
+}
+
+/// The `plugins` field of the `gateway_plugins_registered` line: the ids in chain order.
+async fn registered_plugins(server: &litellm_test_suite::server::ServerProcess) -> String {
+    let line = server
+        .wait_for_log(
+            |line| str_field(line, "event") == Some("gateway_plugins_registered"),
+            STARTUP,
+        )
+        .await
+        .unwrap();
+    line["fields"]["plugins"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compression_and_web_search_interception_register_their_plugins_in_chain_order() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p9_plugins_compression");
+    let mut config = fx.config();
+    set(&mut config, "compression.enabled", true.into());
+    set(
+        &mut config,
+        "compression.embedding_model",
+        "compression-embeddings".into(),
+    );
+    set(&mut config, "search.interception", true.into());
+    let server = fx.spawn("server_p9_plugins_compression", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    assert_eq!(
+        registered_plugins(&server).await,
+        r#"["compression_interception", "websearch_interception"]"#
+    );
+
+    let plain = fx.spawn("server_p9_plugins_none", &fx.config(), &[]);
+    plain.wait_ready(STARTUP).await.unwrap();
+    assert_eq!(registered_plugins(&plain).await, "[]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn code_execution_plugins_register_over_the_sandbox_runner_connection() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let rig = RunnerRig::start("server_p9_plugins_code_exec_runner", RigOptions::default())
+        .await
+        .unwrap();
+    let fx = Fixture::new("server_p9_plugins_code_exec");
+    let mut config = sandbox_client_config(&fx, &rig);
+    set(&mut config, "code_exec.skills", true.into());
+    set(&mut config, "code_exec.code_interpreter", true.into());
+    set(
+        &mut config,
+        "code_exec.profile",
+        ulid::Ulid::new().to_string().into(),
+    );
+    let server = fx.spawn("server_p9_plugins_code_exec", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    assert_eq!(
+        registered_plugins(&server).await,
+        r#"["litellm_skills", "code_interpreter_interception"]"#
+    );
+    drop(server);
+    rig.stop().await;
 }

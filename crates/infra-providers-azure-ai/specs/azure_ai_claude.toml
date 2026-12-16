@@ -3,6 +3,24 @@
 # A10 = Foundry troubleshooting). Messages and `count_tokens` are native and take the Anthropic
 # shape under `/anthropic`. The key goes in `x-api-key` with `anthropic-version`, an Azure AD token
 # is a bearer (the adapter maps it).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12):
+# https://platform.claude.com/docs/en/build-with-claude/extended-thinking (supportedPlatforms lists
+# "Microsoft Foundry: stable"): "Thinking tokens count toward the `max_tokens` limit for the turn" and
+# "`max_tokens` remains the hard ceiling on total output."; https://platform.claude.com/docs/en/build-with-claude/thinking
+# (also "Microsoft Foundry: stable"): thinking tokens "count toward `max_tokens` alongside the response
+# text"; https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons: `max_tokens` "The
+# response reached your `max_tokens` limit."; https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry:
+# "Claude in Microsoft Foundry supports most Claude features" (the exclusions do not touch max_tokens).
+# The cap stays enforced with reasoning in it. proven_zero: neither the Foundry troubleshooting
+# (401, 403, 429) nor https://platform.claude.com/docs/en/api/errors says a failed request is not
+# billed; the value follows the design §7.3.8 "rejected before execution 4xx" rule (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12:
+# https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry: 400 "Requests that use these features
+# against a deployment hosted on Azure return a 400 Bad Request error by design."; 401 "Error: 401 Unauthorized or
+# Invalid API key"; 403 "Error: 403 Forbidden Cause: Your Azure account might lack the necessary permissions."; 429
+# "Error: 429 Too Many Requests Solution: You’ve exceeded your rate limit." The Foundry page names no 402, 404, 409
+# or 413 and https://platform.claude.com/docs/en/api/errors does not cover Foundry deployments, so those four are
+# removed (fail closed).
 schema_version = 1
 id = "azure_ai"
 display_name = "Azure AI Foundry (Claude)"
@@ -54,7 +72,7 @@ body_contains = "exceed context limit"
 class = "ContextWindow"
 
 [settlement]
-proven_zero = [400, 401, 402, 403, 404, 409, 413, 429]
+proven_zero = [400, 401, 403, 429]
 
 # count_tokens is an estimate with no stated error figure (matrix note 1), so the bound widens it
 # by the safety margin. Server tools, MCP connectors and containers cannot be bounded.

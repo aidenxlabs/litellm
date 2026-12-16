@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "uppsala"
-version = "0.12.0"
+version = "0.12.1"
 build = false
 exclude = [
     "test-data/",
@@ -142,6 +142,10 @@ path = "tests/xsd_conformance.rs"
 [[test]]
 name = "xslt_conformance"
 path = "tests/xslt_conformance.rs"
+
+[[test]]
+name = "xslt_namespace_review"
+path = "tests/xslt_namespace_review.rs"
 
 [[test]]
 name = "xslt_parameters"

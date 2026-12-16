@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.alert_type, r.scope_type, r.scope_id, t.org_id AS \"team_org?\",\n                          r.min_level, r.channel_id, r.filter_cel, r.digest_interval_s, r.enabled\n                     FROM alert_routes r\n                     LEFT JOIN teams t ON r.scope_type = 'team' AND t.id = r.scope_id\n                    WHERE $1 OR (r.scope_type = 'org' AND r.scope_id = ANY($2))\n                       OR (r.scope_type = 'team' AND t.org_id = ANY($2))\n                    ORDER BY r.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "alert_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "alert_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "scope_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "scope_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "scope_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "team_org?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "min_level",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "min_level"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "filter_cel",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "filter_cel"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "digest_interval_s",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "digest_interval_s"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "alert_routes",
+            "name": "enabled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "5a525d2d71810f7e9376fa950b37a126b50f3e86cb3f8d1068edc2788139dd40"
+}

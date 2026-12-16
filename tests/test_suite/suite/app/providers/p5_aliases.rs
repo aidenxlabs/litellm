@@ -242,6 +242,7 @@ fn aliased_rows() -> (Rows, AliasTable) {
         kek: None,
         overrides_revision: 0,
         price_overrides: None,
+        websearch_interception: Default::default(),
         mcp: Default::default(),
         guardrails: Default::default(),
         policies: Default::default(),

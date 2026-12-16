@@ -6,52 +6,112 @@
       {
         "ordinal": 0,
         "name": "router",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "model_groups",
+            "name": "name"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "router_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "router_type"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "turns",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "turns"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "last_group",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "last_group"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "cost",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "cost"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "saved_cost",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "saved_cost"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "estimated_turns",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "estimated_turns"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "estimated_actual_cost",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "estimated_actual_cost"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "estimated_saved_cost",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "estimated_saved_cost"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "baseline_models",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "smart_router_session_rollups",
+            "name": "baseline_models"
+          }
+        }
       }
     ],
     "parameters": {

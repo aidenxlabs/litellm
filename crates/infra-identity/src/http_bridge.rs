@@ -10,7 +10,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use litellm_infra_http::{
-    ClientTimeouts, Egress, HttpClients, HttpError, OutboundClient, PoolKey, TlsProfile, UrlPolicy,
+    ClientTimeouts, HttpClients, HttpError, OutboundClient, PoolKey, TargetScope, TlsProfile,
+    UrlPolicy,
 };
 use litellm_ports::identity::{IdpError, ProviderRow};
 use litellm_util::secret::SecretValue;
@@ -58,13 +59,11 @@ impl Bridge {
     }
 
     fn client(&self, p: &ProviderRow, url: &Url) -> Result<OutboundClient, BridgeError> {
-        let (policy, egress) = match p.owner_org {
-            Some(_) => (
-                UrlPolicy::public_only(),
-                self.http.org_egress(url).map_err(failed)?,
-            ),
-            None => (self.platform_policy.clone(), Egress::Configured),
+        let target = match p.owner_org {
+            Some(_) => TargetScope::Tenant,
+            None => TargetScope::Platform(self.platform_policy.clone()),
         };
+        let (policy, egress) = self.http.egress_for(&target, url).map_err(failed)?;
         let origin = PoolKey::origin_of(url).ok_or(BridgeError::Failed)?;
         self.http
             .client_with(

@@ -221,10 +221,13 @@ impl GatewayHttpBackend {
         )?;
         tokio::time::timeout(self.limits.request_timeout, async {
             if let Some(signer) = &self.signer {
-                signer
-                    .sign(&mut req)
-                    .await
-                    .map_err(|_| HttpError::Request("request signing failed".to_owned()))?;
+                signer.sign(&mut req).await.map_err(|e| {
+                    litellm_ports::cause::unexpected(
+                        "mcp_http",
+                        &e,
+                        HttpError::Request("request signing failed".to_owned()),
+                    )
+                })?;
             }
             client.send(req).await
         })
@@ -438,12 +441,15 @@ impl StreamableHttpClient for GatewayHttpBackend {
                     Err(_) if is_notification_like(&message) => {
                         Ok(StreamableHttpPostResponse::Accepted)
                     }
-                    Err(_) => self.fail(
-                        FailureClass::Protocol,
-                        StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(
-                            "response is not a json-rpc message",
-                        )),
-                    ),
+                    Err(error) => {
+                        tracing::debug!(%error, "mcp upstream response is not a json-rpc message");
+                        self.fail(
+                            FailureClass::Protocol,
+                            StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(
+                                "response is not a json-rpc message",
+                            )),
+                        )
+                    }
                 }
             }
             other => self.fail(

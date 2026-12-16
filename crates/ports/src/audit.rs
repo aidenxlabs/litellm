@@ -2,16 +2,20 @@
 //! row stands alone, with no outbox event.
 
 use futures_util::future::BoxFuture;
+use litellm_domain::authz::JwtSubject;
 use litellm_domain::ids::{EventId, OrgId};
 
 use crate::tenancy::AuditActorKind;
 
 /// One `audit_log` row. `details` is an object without secrets or content.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     pub id: EventId,
     pub actor_kind: AuditActorKind,
     pub actor_id: String,
+    /// The JWT subject that acted through the actor's key (§8.21.8), stored as
+    /// `details.jwt_subject`; `None` for every other actor.
+    pub jwt_subject: Option<JwtSubject>,
     pub action: &'static str,
     pub target_kind: &'static str,
     pub target_id: String,

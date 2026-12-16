@@ -1,5 +1,9 @@
 # Amazon Nova API (plan P5 Task 30, batch D1). Evidence: reference litellm/llms/amazon_nova (pre-rewrite gateway) for the base URL https://api.nova.amazon.com/v1 and the parameter list, https://reference.langchain.com/python/langchain-amazon-nova/chat_models/ChatAmazonNova (search result, checked 2026-11-16, not read in full) for the OpenAI-compatible endpoint. nova.amazon.com/dev/documentation returns an empty page to the fetcher and no readable API reference was found, so nothing else is documented here.
 # The reference hook only renames the response model to amazon-nova/<model> for its own cost lookup, which no settlement here reads (OD-15), so the spec needs no hook and is config only. The parameter list is the reference's, reasoning_effort values are not restricted (AWS pages list low and high for the SageMaker custom models, a third party lists low, medium and high). The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources tried: https://nova.amazon.com/dev/documentation (only its
+# title when fetched) and the AWS Nova user guide (https://docs.aws.amazon.com/nova/latest/nova2-userguide/nova-sagemaker-inference-api-reference.html),
+# which documents the SageMaker route, not api.nova.amazon.com. Conclusion: no public evidence (2026-12-11), every cell
+# stays conservative (matrix unverified).
 schema_version = 1
 id = "amazon_nova"
 display_name = "Amazon Nova"

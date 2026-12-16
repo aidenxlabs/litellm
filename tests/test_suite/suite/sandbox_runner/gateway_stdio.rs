@@ -19,6 +19,7 @@ use litellm_infra_mcp::{RoutedConnector, StdioConnectorConfig, StdioUpstreamConn
 use litellm_ports::mcp::{
     CallContext, CallerScope, ConnectError, CredentialSource, OutboundHeaders, ResolvedCredential,
     SessionEndHook, StdioInputError, StdioInputs, StdioLaunch, UpstreamClient, UpstreamConnector,
+    UpstreamError,
 };
 use litellm_ports::sandbox::SpecRef;
 use litellm_test_suite::runner_harness::{RigOptions, RunnerRig, fixture_spec};
@@ -238,6 +239,124 @@ async fn stdio_server_through_gateway_lists_and_calls_tools_and_reuses_the_sessi
     let second = gateway.connect(&server, &cred, None, &ctx).await.unwrap();
     assert_eq!(first.session_id(), second.session_id());
     assert_eq!(live_count(&rig).await, 1);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stdio_server_through_gateway_serves_prompts_and_resources_and_passes_upstream_errors() {
+    let rig = RunnerRig::start("gw_stdio_features", RigOptions::default())
+        .await
+        .unwrap();
+    let gateway = connector(
+        &rig,
+        &rig.base,
+        inputs(&rig),
+        spec_with_token(Isolation::Shared),
+    );
+    let client = gateway
+        .connect(&server(), &cred(), None, &ctx("shared|s3cret"))
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+
+    let prompts = client.list_prompts(None, &cancel).await.unwrap();
+    assert_eq!(prompts.items[0]["name"], "greet");
+    assert_eq!(prompts.next_cursor.as_deref(), Some("prompts-2"));
+    let prompt = client
+        .get_prompt("greet", Some(json!({"name": "Ada"})), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(prompt["messages"][0]["content"]["text"], "Hello Ada");
+    let resources = client.list_resources(None, &cancel).await.unwrap();
+    assert_eq!(resources.items[0]["uri"], "file:///notes.txt");
+    assert_eq!(resources.next_cursor, None);
+    let templates = client.list_resource_templates(None, &cancel).await.unwrap();
+    assert_eq!(templates.items[0]["uriTemplate"], "file:///{path}");
+    let read = client
+        .read_resource("file:///notes.txt", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(read["contents"][0]["text"], "the notes");
+    client
+        .subscribe("file:///notes.txt", &cancel)
+        .await
+        .unwrap();
+    client.cancel("7").await.unwrap();
+    client.cancel("call-abc").await.unwrap();
+
+    assert_eq!(
+        client.call_tool("rpc_error", None, None, &cancel).await,
+        Err(UpstreamError::Rpc {
+            code: -32001,
+            message: "tool exploded".to_owned(),
+            data: Some(json!({"step": 2})),
+        })
+    );
+    for bad in [json!(["not", "an", "object"]), json!(1)] {
+        assert!(matches!(
+            client
+                .call_tool("echo", Some(bad.clone()), None, &cancel)
+                .await,
+            Err(UpstreamError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.get_prompt("greet", Some(bad), &cancel).await,
+            Err(UpstreamError::Protocol(_))
+        ));
+    }
+    // The session still serves after the refusals.
+    let echoed = client
+        .call_tool("echo", Some(json!({"text": "still here"})), None, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(echoed["content"][0]["text"], "still here");
+    rig.stop().await;
+}
+
+/// Inputs that cannot be resolved.
+struct FailingInputs(StdioInputError);
+
+impl StdioInputs for FailingInputs {
+    fn resolve<'a>(
+        &'a self,
+        _server: &'a McpServerDef,
+        _cred: &'a ResolvedCredential,
+        _ctx: &'a CallContext,
+    ) -> BoxFuture<'a, Result<StdioLaunch, StdioInputError>> {
+        Box::pin(async move { Err(self.0) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unresolvable_stdio_inputs_refuse_the_connect_before_the_runner_starts_anything() {
+    let rig = RunnerRig::start("gw_stdio_inputs", RigOptions::default())
+        .await
+        .unwrap();
+    for (failure, expected) in [
+        (StdioInputError::Missing, ConnectError::AuthRejected),
+        (
+            StdioInputError::Invalid,
+            ConnectError::Protocol("invalid stdio input".to_owned()),
+        ),
+        (StdioInputError::Unavailable, ConnectError::Unavailable),
+    ] {
+        let gateway = StdioUpstreamConnector::new(
+            Arc::new(client_for(
+                &rig,
+                &rig.base,
+                spec_with_token(Isolation::Shared),
+            )),
+            Arc::new(FailingInputs(failure)),
+            config(),
+        );
+        let err = gateway
+            .connect(&server(), &cred(), None, &ctx("shared|s3cret"))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err, expected, "{failure:?}");
+    }
+    assert_eq!(live_count(&rig).await, 0);
     rig.stop().await;
 }
 

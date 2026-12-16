@@ -34,13 +34,15 @@ use litellm_domain::ids::{
     ApiKeyId, EmailDomainClaimId, EventId, IdentityProviderId, InstanceId, MembershipId, OrgId,
     TeamId, UserId, UserIdentityId,
 };
+use litellm_domain::license::limits::Limits;
 use litellm_infra_http::TxtResolver;
 use litellm_infra_postgres::identity::{PgDomainRepo, PgIdentityRepo, PgUserIdentityRepo};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_redis::{KeySpace, RedisSessionStore};
 use litellm_ports::identity::{
-    AppliedPlan, DnsTxtResolver, IdpError, LoginIds, LoginRepo, LoginRepoError, MergeError,
+    AppliedPlan, DnsTxtResolver, IdentityRepoError, IdpError, LoginIds, LoginRepo, LoginRepoError,
+    MergeError, MergeParty, MergeReport, MergeRequest, UserIdentityRepo, UserIdentityRow,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
@@ -51,7 +53,7 @@ use tokio::sync::Notify;
 use ulid::Ulid;
 
 use super::faults::{DomainSwitches, FlakyDomain};
-use crate::app::keys::{Fx, TestClock, fixture};
+use crate::app::keys::{Fx, TestClock, fixture, own_pools};
 use crate::app::tenancy::{at, session};
 use crate::infra_redis::limiter::connect;
 use crate::support::bounded;
@@ -430,7 +432,7 @@ impl Rig {
     async fn claim(&self, domain: &str) -> (EmailDomainClaimId, String) {
         let info = self
             .domains
-            .claim(self.root(), self.fx.org, domain)
+            .claim(self.root(), self.fx.org, domain, None)
             .await
             .unwrap();
         (info.id, info.txt_value.expose().to_owned())
@@ -493,6 +495,52 @@ fn domain_normalization_table() {
     assert_eq!(email_domain_of("no-at-sign.example"), None);
 }
 
+/// A retried claim under its `Idempotency-Key` answers the first claim's challenge, read again,
+/// instead of `AlreadyClaimed`, and opens nothing; another request under the key is a mismatch;
+/// once the first claim is no longer pending its challenge is gone and the retry is `NotFound`
+/// (design §8.11).
+#[tokio::test]
+async fn claim_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let rig = Rig::new("domains_idempotent").await;
+        let a = rig.fx.org;
+        let (_, admin_a) = rig.org_admin(a).await;
+        let first = rig
+            .domains
+            .claim(&admin_a, a, "acme.example", Some("dom-1"))
+            .await
+            .unwrap();
+        let replay = rig
+            .domains
+            .claim(&admin_a, a, "acme.example", Some("dom-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first challenge");
+        assert_eq!(
+            rig.domains
+                .claim(&admin_a, a, "other.example", Some("dom-1"))
+                .await
+                .unwrap_err(),
+            DomainsError::IdempotencyMismatch
+        );
+        assert_eq!(
+            rig.domains.list(&admin_a, Some(a)).await.unwrap().len(),
+            1,
+            "the replay opened nothing"
+        );
+        rig.domains.approve(rig.root(), first.id).await.unwrap();
+        assert_eq!(
+            rig.domains
+                .claim(&admin_a, a, "acme.example", Some("dom-1"))
+                .await
+                .unwrap_err(),
+            DomainsError::NotFound,
+            "a verified claim has no challenge to answer again"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn domain_is_claimable_by_only_one_org() {
     bounded(async {
@@ -503,7 +551,7 @@ async fn domain_is_claimable_by_only_one_org() {
 
         let first = rig
             .domains
-            .claim(&admin_a, a, "Acme.Example.")
+            .claim(&admin_a, a, "Acme.Example.", None)
             .await
             .unwrap();
         assert_eq!(first.txt_name, "_litellm-verify.acme.example");
@@ -513,18 +561,24 @@ async fn domain_is_claimable_by_only_one_org() {
 
         for variant in ["acme.example", "ACME.EXAMPLE", "acme.example."] {
             assert_eq!(
-                rig.domains.claim(&admin_b, b, variant).await.unwrap_err(),
+                rig.domains
+                    .claim(&admin_b, b, variant, None)
+                    .await
+                    .unwrap_err(),
                 DomainsError::AlreadyClaimed,
                 "pending claim holds {variant}"
             );
         }
         assert_eq!(
-            rig.domains.claim(&admin_b, b, "1.2.3.4").await.unwrap_err(),
+            rig.domains
+                .claim(&admin_b, b, "1.2.3.4", None)
+                .await
+                .unwrap_err(),
             DomainsError::InvalidDomain
         );
         assert_eq!(
             rig.domains
-                .claim(&admin_a, b, "other.example")
+                .claim(&admin_a, b, "other.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::Forbidden,
@@ -534,7 +588,7 @@ async fn domain_is_claimable_by_only_one_org() {
         rig.domains.approve(rig.root(), first.id).await.unwrap();
         assert_eq!(
             rig.domains
-                .claim(&admin_b, b, "acme.example")
+                .claim(&admin_b, b, "acme.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::AlreadyClaimed,
@@ -548,7 +602,7 @@ async fn domain_is_claimable_by_only_one_org() {
         rig.domains.revoke(rig.root(), first.id).await.unwrap();
         let second = rig
             .domains
-            .claim(&admin_b, b, "acme.example")
+            .claim(&admin_b, b, "acme.example", None)
             .await
             .unwrap();
         assert_ne!(second.txt_value.expose(), value);
@@ -559,13 +613,13 @@ async fn domain_is_claimable_by_only_one_org() {
 
         let idn_a = rig
             .domains
-            .claim(&admin_a, a, "b\u{fc}cher.example")
+            .claim(&admin_a, a, "b\u{fc}cher.example", None)
             .await
             .unwrap();
         assert_eq!(idn_a.txt_name, "_litellm-verify.xn--bcher-kva.example");
         assert_eq!(
             rig.domains
-                .claim(&admin_b, b, "xn--bcher-kva.example")
+                .claim(&admin_b, b, "xn--bcher-kva.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::AlreadyClaimed,
@@ -585,7 +639,7 @@ async fn an_org_admin_withdraws_its_own_pending_claim_and_nothing_else() {
 
         let own = rig
             .domains
-            .claim(&admin_a, a, "withdraw.example")
+            .claim(&admin_a, a, "withdraw.example", None)
             .await
             .unwrap();
         assert_eq!(
@@ -605,13 +659,13 @@ async fn an_org_admin_withdraws_its_own_pending_claim_and_nothing_else() {
             "a revoked claim is nobody's to withdraw but the platform's"
         );
         rig.domains
-            .claim(&admin_b, b, "withdraw.example")
+            .claim(&admin_b, b, "withdraw.example", None)
             .await
             .expect("the withdrawn claim freed the domain");
 
         let verified = rig
             .domains
-            .claim(&admin_a, a, "verified.example")
+            .claim(&admin_a, a, "verified.example", None)
             .await
             .unwrap();
         rig.domains.approve(rig.root(), verified.id).await.unwrap();
@@ -624,7 +678,7 @@ async fn an_org_admin_withdraws_its_own_pending_claim_and_nothing_else() {
 
         let pending = rig
             .domains
-            .claim(&admin_a, a, "platform-withdraws.example")
+            .claim(&admin_a, a, "platform-withdraws.example", None)
             .await
             .unwrap();
         rig.domains.revoke(rig.root(), pending.id).await.unwrap();
@@ -643,7 +697,7 @@ async fn concurrent_claims_have_one_winner() {
         }
         let outcomes = join_all(
             orgs.iter()
-                .map(|org| rig.domains.claim(rig.root(), *org, "race.example")),
+                .map(|org| rig.domains.claim(rig.root(), *org, "race.example", None)),
         )
         .await;
         assert_eq!(outcomes.iter().filter(|o| o.is_ok()).count(), 1);
@@ -673,7 +727,7 @@ async fn manual_approval_by_platform_admin_only() {
         let (_, admin_b) = rig.org_admin(b).await;
         let info = rig
             .domains
-            .claim(&admin_a, a, "approve.example")
+            .claim(&admin_a, a, "approve.example", None)
             .await
             .unwrap();
         let before = rig.fx.h.revision(a).await;
@@ -725,7 +779,7 @@ async fn claim_list_shows_the_challenge_to_its_owner_only() {
         let (_, admin_b) = rig.org_admin(b).await;
         let info = rig
             .domains
-            .claim(&admin_a, a, "list.example")
+            .claim(&admin_a, a, "list.example", None)
             .await
             .unwrap();
 
@@ -882,7 +936,11 @@ async fn verify_now_checks_dns_for_the_claims_own_org() {
         let (a, b) = (rig.fx.org, rig.org("beta").await);
         let (_, admin_a) = rig.org_admin(a).await;
         let (_, admin_b) = rig.org_admin(b).await;
-        let info = rig.domains.claim(&admin_a, a, "now.example").await.unwrap();
+        let info = rig
+            .domains
+            .claim(&admin_a, a, "now.example", None)
+            .await
+            .unwrap();
 
         assert_eq!(
             rig.domains.verify_now(&admin_a, info.id).await.unwrap(),
@@ -957,7 +1015,7 @@ async fn verify_job_marks_verified_on_matching_txt() {
         let Some(env) = litellm_test_suite::live::require(
             "app::identity::domains::verify_job_marks_verified_on_matching_txt",
             &[
-                "LITELLM_TEST_NETWORK",
+                litellm_test_suite::live::NETWORK,
                 "LITELLM_TEST_DNS_TXT_DOMAIN",
                 "LITELLM_TEST_DNS_TXT_TOKEN",
             ],
@@ -997,7 +1055,7 @@ async fn verify_job_leaves_pending_without_txt() {
     bounded(async {
         let Some(_) = litellm_test_suite::live::require(
             "app::identity::domains::verify_job_leaves_pending_without_txt",
-            &["LITELLM_TEST_NETWORK"],
+            &[litellm_test_suite::live::NETWORK],
         )
         .unwrap() else {
             return;
@@ -1513,29 +1571,52 @@ async fn identity_list_is_judged_per_row() {
 
         let own = session(plain, vec![]);
         assert_eq!(
-            ids(rig.links.list(&own, Some(plain), None).await.unwrap()),
+            ids(rig
+                .links
+                .list(&own, Some(plain), None, None, 51)
+                .await
+                .unwrap()),
             sorted(vec![l_plain, l_platform, l_other])
         );
         let stranger = session(UserId::new(Ulid::new()), vec![]);
         assert_eq!(
-            ids(rig.links.list(&stranger, Some(plain), None).await.unwrap()),
+            ids(rig
+                .links
+                .list(&stranger, Some(plain), None, None, 51)
+                .await
+                .unwrap()),
             vec![]
         );
         assert_eq!(
-            ids(rig.links.list(&admin_a, None, Some(a)).await.unwrap()),
+            ids(rig
+                .links
+                .list(&admin_a, None, Some(a), None, 51)
+                .await
+                .unwrap()),
             sorted(vec![l_plain, l_spread]),
             "no platform-role owner, no link of another organization's provider"
         );
         assert_eq!(
-            ids(rig.links.list(&admin_b, None, Some(a)).await.unwrap()),
+            ids(rig
+                .links
+                .list(&admin_b, None, Some(a), None, 51)
+                .await
+                .unwrap()),
             vec![]
         );
         assert_eq!(
-            rig.links.list(&admin_a, None, None).await.unwrap_err(),
+            rig.links
+                .list(&admin_a, None, None, None, 51)
+                .await
+                .unwrap_err(),
             DomainsError::Forbidden
         );
         assert_eq!(
-            ids(rig.links.list(rig.root(), None, None).await.unwrap()),
+            ids(rig
+                .links
+                .list(rig.root(), None, None, None, 51)
+                .await
+                .unwrap()),
             sorted(vec![l_plain, l_platform, l_viewer, l_spread, l_other])
         );
     })
@@ -1757,32 +1838,32 @@ async fn pending_claims_are_capped_per_org() {
         for i in 0..MAX_PENDING_CLAIMS_PER_ORG {
             let info = rig
                 .domains
-                .claim(&admin_a, a, &format!("cap-{i}.example"))
+                .claim(&admin_a, a, &format!("cap-{i}.example"), None)
                 .await
                 .unwrap();
             first.get_or_insert(info.id);
         }
         assert_eq!(
             rig.domains
-                .claim(&admin_a, a, "one-too-many.example")
+                .claim(&admin_a, a, "one-too-many.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::TooManyPending
         );
         rig.domains
-            .claim(&admin_b, b, "other-org.example")
+            .claim(&admin_b, b, "other-org.example", None)
             .await
             .unwrap();
 
         let first = first.unwrap();
         rig.domains.approve(rig.root(), first).await.unwrap();
         rig.domains
-            .claim(&admin_a, a, "after-approval.example")
+            .claim(&admin_a, a, "after-approval.example", None)
             .await
             .unwrap();
         assert_eq!(
             rig.domains
-                .claim(&admin_a, a, "full-again.example")
+                .claim(&admin_a, a, "full-again.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::TooManyPending,
@@ -1820,7 +1901,7 @@ async fn stale_pending_claims_expire_in_the_verify_task() {
         assert_eq!(rig.audits("email_domain.expire").await, 1);
         let (_, admin_b) = rig.org_admin(b).await;
         rig.domains
-            .claim(&admin_b, b, "stale.example")
+            .claim(&admin_b, b, "stale.example", None)
             .await
             .unwrap();
 
@@ -1847,7 +1928,7 @@ async fn verify_now_has_a_minimum_interval() {
         let (_, admin_a) = rig.org_admin(a).await;
         let info = rig
             .domains
-            .claim(&admin_a, a, "interval.example")
+            .claim(&admin_a, a, "interval.example", None)
             .await
             .unwrap();
 
@@ -1886,7 +1967,7 @@ async fn verify_now_reports_verified_when_a_concurrent_check_won() {
         let (_, admin_a) = rig.org_admin(a).await;
         let info = rig
             .domains
-            .claim(&admin_a, a, "race-verify.example")
+            .claim(&admin_a, a, "race-verify.example", None)
             .await
             .unwrap();
         let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -1946,6 +2027,7 @@ async fn unlinking_the_only_login_method_keeps_the_account_but_blocks_jit() {
             id: EventId::new(Ulid::new()),
             actor_kind: AuditActorKind::System,
             actor_id: "test".to_owned(),
+            jwt_subject: None,
         };
         assert_eq!(
             rig.logins.apply_login(&audit, &plan).await.unwrap_err(),
@@ -2023,7 +2105,7 @@ async fn verifying_a_verified_claim_answers_verified_and_a_revoked_one_is_gone()
         let (_, admin) = rig.org_admin(org).await;
         let approved = rig
             .domains
-            .claim(&admin, org, "settled.example")
+            .claim(&admin, org, "settled.example", None)
             .await
             .unwrap();
         rig.domains.approve(rig.root(), approved.id).await.unwrap();
@@ -2034,7 +2116,7 @@ async fn verifying_a_verified_claim_answers_verified_and_a_revoked_one_is_gone()
 
         let dropped = rig
             .domains
-            .claim(&admin, org, "dropped.example")
+            .claim(&admin, org, "dropped.example", None)
             .await
             .unwrap();
         rig.domains.revoke(rig.root(), dropped.id).await.unwrap();
@@ -2088,13 +2170,16 @@ async fn repository_failures_are_persistence_errors_and_leave_claims_unverified(
         switches.claim_invalid.store(true, Ordering::SeqCst);
         assert_eq!(
             domains
-                .claim(&admin, org, "fault.example")
+                .claim(&admin, org, "fault.example", None)
                 .await
                 .unwrap_err(),
             DomainsError::InvalidDomain
         );
         switches.claim_invalid.store(false, Ordering::SeqCst);
-        let info = domains.claim(&admin, org, "fault.example").await.unwrap();
+        let info = domains
+            .claim(&admin, org, "fault.example", None)
+            .await
+            .unwrap();
         rig.dns.set(
             "fault.example",
             Answer::Records(vec![info.txt_value.expose().to_owned()]),
@@ -2170,7 +2255,10 @@ async fn an_org_admin_cannot_withdraw_a_claim_that_was_verified_after_it_was_jud
             rig.dns.clone(),
             UlidGen,
         );
-        let claim = domains.claim(&admin, org, "raced.example").await.unwrap();
+        let claim = domains
+            .claim(&admin, org, "raced.example", None)
+            .await
+            .unwrap();
 
         // The verification commits after the claim was read as pending and before the revoke.
         switches.verify_before_revoke.store(true, Ordering::SeqCst);
@@ -2181,6 +2269,145 @@ async fn an_org_admin_cannot_withdraw_a_claim_that_was_verified_after_it_was_jud
         );
         assert_eq!(rig.claim_state(claim.id).await.0, "verified");
         assert_eq!(rig.audits("email_domain.revoke").await, 0);
+    })
+    .await;
+}
+
+/// The real link store, except that the merge source is deleted just before the merge runs, as
+/// when another administrator removes the user between the checks and the write.
+struct SourceVanishes {
+    inner: PgUserIdentityRepo,
+    pool: sqlx::PgPool,
+}
+
+impl UserIdentityRepo for SourceVanishes {
+    async fn list(
+        &self,
+        user: Option<UserId>,
+        org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        limit: u32,
+    ) -> Result<Vec<UserIdentityRow>, IdentityRepoError> {
+        self.inner.list(user, org, after, limit).await
+    }
+
+    async fn get(&self, id: UserIdentityId) -> Result<UserIdentityRow, IdentityRepoError> {
+        self.inner.get(id).await
+    }
+
+    async fn unlink(
+        &self,
+        audit: &AuditEntry,
+        id: UserIdentityId,
+        user: UserId,
+        limits: Option<&Limits>,
+    ) -> Result<(), IdentityRepoError> {
+        self.inner.unlink(audit, id, user, limits).await
+    }
+
+    async fn merge_party(&self, user: UserId) -> Result<MergeParty, MergeError> {
+        self.inner.merge_party(user).await
+    }
+
+    async fn merge(
+        &self,
+        audit: &AuditEntry,
+        req: &MergeRequest,
+    ) -> Result<MergeReport, MergeError> {
+        sqlx::query!(
+            "UPDATE users SET deleted_at = now() WHERE id = $1",
+            to_uuid(req.from.ulid())
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        self.inner.merge(audit, req).await
+    }
+}
+
+#[tokio::test]
+async fn verify_job_deposed_while_resolving_writes_nothing() {
+    bounded(async {
+        let rig = Rig::new("domains_job_deposed_midway").await;
+        let (id, value) = rig.claim("raced.example").await;
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        rig.dns.set(
+            "raced.example",
+            Answer::Gate {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                records: vec![value],
+            },
+        );
+        let lease = rig.elect(1, 1).await;
+
+        let (outcome, ()) = tokio::join!(rig.job.run_once(&lease), async {
+            entered.notified().await;
+            rig.elect(1, 2).await;
+            release.notify_one();
+        });
+
+        assert!(
+            matches!(outcome, Err(JobError::Fenced { .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            rig.claim_state(id).await,
+            ("pending".to_owned(), None, false)
+        );
+        assert_eq!(rig.audits("email_domain.verify").await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn link_store_outage_is_persistence_for_listing_and_merging() {
+    bounded(async {
+        let rig = Rig::new("domains_links_down").await;
+        let pair = rig.pair(rig.fx.org, rig.fx.team).await;
+        let closed = own_pools(&rig.fx, 1, false).await;
+        closed.close().await.unwrap();
+        let down = IdentityLinks::new(
+            PgUserIdentityRepo::new(&closed),
+            UlidGen,
+            LicenseHandle::new().0,
+        );
+
+        assert!(matches!(
+            down.list(rig.root(), None, None, None, 10).await,
+            Err(DomainsError::Persistence(_))
+        ));
+        assert!(matches!(
+            down.merge(rig.root(), pair.from, pair.into).await,
+            Err(DomainsError::Merge(_))
+        ));
+        assert_eq!(rig.status(pair.from).await, "active", "nothing was merged");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn merge_of_a_source_deleted_meanwhile_is_not_found() {
+    bounded(async {
+        let rig = Rig::new("domains_merge_source_gone").await;
+        let pair = rig.pair(rig.fx.org, rig.fx.team).await;
+        let links = IdentityLinks::new(
+            SourceVanishes {
+                inner: PgUserIdentityRepo::new(&rig.fx.h.pools),
+                pool: rig.fx.h.pool.clone(),
+            },
+            UlidGen,
+            LicenseHandle::new().0,
+        );
+
+        assert!(matches!(
+            links.merge(rig.root(), pair.from, pair.into).await,
+            Err(DomainsError::NotFound)
+        ));
+        assert!(
+            rig.alive(&pair.s_into).await,
+            "the target keeps its session"
+        );
     })
     .await;
 }

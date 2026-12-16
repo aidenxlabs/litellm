@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use litellm_app::SystemClock;
+use litellm_app::auth::Credentials;
 use litellm_app::sandbox::{
     BillingScope, ExecutionCharge, ExecutionScope, PriceVersionSource, SandboxBilling,
     SandboxBillingError, SandboxTerms, SessionBilling, SessionEnd, TurnReport, TurnSettlement,
 };
+use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::cost::backfill::parse_model_prices;
 use litellm_domain::cost::catalog::{Capabilities, CatalogEntry};
 use litellm_domain::cost::price::Markup;
@@ -29,7 +31,9 @@ use rust_decimal::Decimal;
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::app::inference::rig::offset_from_now;
+use crate::app::admission::e2e::Setup;
+use crate::app::inference::rig::{Rig, STUB, chat, closed_base, offset_from_now};
+use crate::app::sandbox::session::claude_code_session;
 use crate::infra_postgres::billing::{Ledger, Table, dec, monthly};
 use crate::support::bounded;
 
@@ -75,22 +79,22 @@ fn entry(profile: SandboxProfileId, price: &SandboxPrice) -> Arc<CatalogEntry> {
     })
 }
 
-struct Fixture {
-    ledger: Ledger,
-    billing: SandboxBilling<PgBillingRepo, SystemClock>,
-    profile: SandboxProfileId,
-    terms: SandboxTerms,
+pub(crate) struct Fixture {
+    pub(crate) ledger: Ledger,
+    pub(crate) billing: SandboxBilling<PgBillingRepo, SystemClock>,
+    pub(crate) profile: SandboxProfileId,
+    pub(crate) terms: SandboxTerms,
     scope: BillingScope,
 }
 
-fn priced(per_second: &str, per_session: &str) -> SandboxPrice {
+pub(crate) fn priced(per_second: &str, per_session: &str) -> SandboxPrice {
     SandboxPrice {
         per_second: dec(per_second),
         per_session: dec(per_session),
     }
 }
 
-fn billing_for(
+pub(crate) fn billing_for(
     ledger: &Ledger,
     profile: SandboxProfileId,
     price: Option<&SandboxPrice>,
@@ -107,7 +111,7 @@ fn billing_for(
     )
 }
 
-async fn fixture(case: &str, price: Option<SandboxPrice>, hard: &str) -> Fixture {
+pub(crate) async fn fixture(case: &str, price: Option<SandboxPrice>, hard: &str) -> Fixture {
     let ledger = Ledger::open(case, 2).await;
     let profile = SandboxProfileId::new(Ulid::new());
     let billing = billing_for(&ledger, profile, price.as_ref());
@@ -127,7 +131,7 @@ async fn fixture(case: &str, price: Option<SandboxPrice>, hard: &str) -> Fixture
     }
 }
 
-fn stored(
+pub(crate) fn stored(
     id: HarnessSessionId,
     turns: u32,
     seconds: u64,
@@ -169,20 +173,20 @@ fn report(turn: u32, seconds: u64) -> TurnReport {
 }
 
 impl Fixture {
-    async fn reserve(&self, session: HarnessSessionId) -> SessionBillingState {
+    pub(crate) async fn reserve(&self, session: HarnessSessionId) -> SessionBillingState {
         self.billing
             .reserve(&self.scope, &self.terms, session)
             .await
             .unwrap()
     }
 
-    async fn settled(&self) -> Decimal {
+    pub(crate) async fn settled(&self) -> Decimal {
         let scope = self.ledger.scope(ScopeKind::Team);
         let accounts = self.ledger.accounts(ScopeKind::Team, &scope.id).await;
         accounts.first().map_or(Decimal::ZERO, |account| account.2)
     }
 
-    async fn reserved(&self) -> Decimal {
+    pub(crate) async fn reserved(&self) -> Decimal {
         let scope = self.ledger.scope(ScopeKind::Team);
         let accounts = self.ledger.accounts(ScopeKind::Team, &scope.id).await;
         accounts.first().map_or(Decimal::ZERO, |account| account.1)
@@ -198,7 +202,7 @@ impl Fixture {
             .collect()
     }
 
-    async fn basis(&self, op: OperationId) -> Option<String> {
+    pub(crate) async fn basis(&self, op: OperationId) -> Option<String> {
         sqlx::query_scalar!(
             "SELECT settlement_basis FROM billing_operations WHERE id = $1",
             to_uuid(op.ulid())
@@ -723,7 +727,7 @@ async fn a_turn_settles_at_the_instant_its_operation_was_priced_not_when_it_sett
     .await;
 }
 
-fn execution_of(f: &Fixture, session: HarnessSessionId) -> ExecutionScope {
+pub(crate) fn execution_of(f: &Fixture, session: HarnessSessionId) -> ExecutionScope {
     ExecutionScope {
         request: RequestId::from_ulid(session.ulid()),
         scope: f.scope.clone(),
@@ -830,6 +834,64 @@ async fn an_execution_the_hard_budget_cannot_hold_or_a_profile_without_a_price_i
         );
         assert_eq!(unpriced.ledger.count(Table::Operations).await, 0);
         unpriced.ledger.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn harness_model_calls_are_attributed_to_the_parent_team_with_origin_harness_and_tags() {
+    bounded(async {
+        let mut rig = Rig::open("harness_model_call_attribution", Setup::default()).await;
+        let group = rig
+            .group("alpha", ModelGroupKind::Exact, Default::default())
+            .await;
+        rig.deployment(group, STUB, closed_base(), "gpt-4o").await;
+        rig.publish().await;
+        // The session is created the way production creates it (ruling 258/259): its key carries the
+        // default tags `harness` and `claude_code`, registered in the organization by the creation.
+        let (session_key, secret) = claude_code_session(&mut rig, &["alpha"]).await;
+        let session_key = session_key.map(|key| to_uuid(key.ulid()));
+        let tags = ["harness", "claude_code"];
+        let org = rig.org();
+
+        let mut inbound = rig.inbound(chat("alpha"), &[]);
+        inbound.creds = Some(Credentials::Bearer(secret));
+        inbound.ctx.route = "/harness/v1/chat/completions".to_owned();
+        let request = inbound.request_id;
+        rig.pipe.run(inbound).await.unwrap();
+        let standard = rig.inbound(chat("alpha"), &[]);
+        let user_request = standard.request_id;
+        rig.pipe.run(standard).await.unwrap();
+
+        let event = |request: litellm_domain::ids::RequestId| {
+            let pool = rig.pg().clone();
+            async move {
+                let e = sqlx::query!(
+                    "SELECT key_id, team_id, org_id, origin, tags FROM spend_events
+                      WHERE request_id = $1",
+                    to_uuid(request.ulid())
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                (e.key_id, e.team_id, e.org_id, e.origin, e.tags)
+            }
+        };
+        let (key, team, org_id, origin, recorded) = event(request).await;
+        assert_eq!(key, session_key);
+        assert_eq!(
+            team,
+            to_uuid(rig.stack.fx.team.ulid()),
+            "the session key's calls are spent by the team of its parent key"
+        );
+        assert_eq!(org_id, to_uuid(org.ulid()));
+        assert_eq!(origin, "harness");
+        for tag in tags {
+            assert!(recorded.iter().any(|t| t == tag), "{tag}: {recorded:?}");
+        }
+        let (_, _, _, origin, _) = event(user_request).await;
+        assert_eq!(origin, "user", "a standard key's call stays the user's");
+        rig.close().await;
     })
     .await;
 }

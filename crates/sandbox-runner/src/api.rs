@@ -137,7 +137,13 @@ impl RunnerState {
             .registry()
             .get(id)
             .await
-            .map_err(|_| ApiError::Unavailable("registry_unavailable"))?
+            .map_err(|e| {
+                crate::cause::transient(
+                    "sandbox_registry",
+                    &e,
+                    ApiError::Unavailable("registry_unavailable"),
+                )
+            })?
             .ok_or(ApiError::NotFound)?;
         let matches = claims.instance_key == instance_key_digest(&row.key)
             && row.org == Some(claims.org)
@@ -303,7 +309,13 @@ async fn list_instances(
         .registry()
         .list(Some(claims.org))
         .await
-        .map_err(|_| ApiError::Unavailable("registry_unavailable"))?;
+        .map_err(|e| {
+            crate::cause::transient(
+                "sandbox_registry",
+                &e,
+                ApiError::Unavailable("registry_unavailable"),
+            )
+        })?;
     let replies: Vec<InstanceReply> = rows
         .into_iter()
         .filter_map(|row| {

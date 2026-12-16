@@ -157,7 +157,10 @@ async fn a_grant_that_carries_a_key_selects_that_key() {
     .unwrap();
     assert_eq!(
         admitted.granted.unwrap().selection.entity,
-        Selected::Key(key)
+        Selected::Key {
+            key,
+            jwt_subject: None,
+        }
     );
 }
 

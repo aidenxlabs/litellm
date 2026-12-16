@@ -20,7 +20,6 @@ use litellm_test_suite::drill_probe::{ledger_check, parse_request_ids};
 use litellm_test_suite::http_fixture::LocalHttp;
 use litellm_test_suite::pg::TestDb;
 use rust_decimal::Decimal;
-use serial_test::serial;
 use sqlx::PgPool;
 use ulid::Ulid;
 use uuid::Uuid;
@@ -43,7 +42,7 @@ async fn operation(l: &Ledger, settle: bool) -> String {
     if settle {
         let lease = l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap()
             .lease;
@@ -78,8 +77,8 @@ async fn schema_hashes(pool: &PgPool) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn dump_restore_into_a_fresh_database_preserves_the_ledger() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     if !require_binary(test, &pg_tool("pg_dump"), "--version")
         || !require_binary(test, &pg_tool("pg_restore"), "--version")
@@ -150,8 +149,8 @@ async fn dump_restore_into_a_fresh_database_preserves_the_ledger() {
 /// and the ledger, which holds no wrapped material, is untouched. Re-entering credentials and the
 /// expiry of stored Responses are not asserted here.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn kek_loss_without_backup_makes_the_instance_not_ready_and_leaves_the_ledger() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(std::time::Duration::ZERO).await;
     let gateway = Gateway::open_configured(
         "e2e_drills_kek_loss",
@@ -214,8 +213,8 @@ async fn kek_loss_without_backup_makes_the_instance_not_ready_and_leaves_the_led
 /// here with the test's own copy of the KEK, then looked for, in every encoding a dump or a log line
 /// could hold, in the data of every table and in the output of the server.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_team_data_key_in_plaintext_is_in_no_table_and_no_log() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     if !require_binary(test, &pg_tool("pg_dump"), "--version") {
         return;

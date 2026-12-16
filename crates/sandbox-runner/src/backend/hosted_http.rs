@@ -3,6 +3,7 @@
 //! overall deadline and a cap on the bytes it reads. Plain HTTP is refused unless the operator
 //! allowed it, and no error text carries a header value or a URL.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -10,11 +11,12 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
+use litellm_domain::net::is_never_reachable;
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use url::Url;
+use url::{Host, Url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HostedHttpError {
@@ -30,6 +32,8 @@ pub enum HostedHttpError {
     Scheme,
     #[error("the URL is not usable")]
     BadUrl,
+    #[error("the address is never reachable")]
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,9 +112,10 @@ impl HostedHttp {
         };
         let host = url.host_str().ok_or(HostedHttpError::BadUrl)?;
         let port = url.port_or_known_default().ok_or(HostedHttpError::BadUrl)?;
-        let tcp = TcpStream::connect((host, port))
+        let addresses = addresses_of(url, port).await?;
+        let tcp = TcpStream::connect(addresses.as_slice())
             .await
-            .map_err(|_| HostedHttpError::Connect)?;
+            .map_err(|e| crate::cause::transient("hosted_http", &e, HostedHttpError::Connect))?;
         let target = match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
             None => url.path().to_owned(),
@@ -140,12 +145,39 @@ impl HostedHttp {
             let stream = connector
                 .connect(name, tcp)
                 .await
-                .map_err(|_| HostedHttpError::Tls)?;
+                .map_err(|e| crate::cause::transient("hosted_http", &e, HostedHttpError::Tls))?;
             send(TokioIo::new(stream), request, max_body).await
         } else {
             send(TokioIo::new(tcp), request, max_body).await
         }
     }
+}
+
+/// Every address of `url`'s host, refused whole when one is never reachable (cloud metadata,
+/// link-local, unspecified, multicast; loopback stays usable for a local service), so a URL that
+/// a hosted service's reply shaped cannot reach them (design §8.14). The socket connects only to
+/// these checked addresses.
+async fn addresses_of(url: &Url, port: u16) -> Result<Vec<SocketAddr>, HostedHttpError> {
+    let addresses: Vec<SocketAddr> = match url.host() {
+        Some(Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+        Some(Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+        Some(Host::Domain(name)) => tokio::net::lookup_host((name, port))
+            .await
+            .map_err(|e| crate::cause::transient("hosted_http", &e, HostedHttpError::Connect))?
+            .collect(),
+        None => return Err(HostedHttpError::BadUrl),
+    };
+    if addresses.is_empty() {
+        return Err(HostedHttpError::Connect);
+    }
+    let never = |address: &SocketAddr| {
+        let ip = address.ip().to_canonical();
+        is_never_reachable(ip) && !ip.is_loopback()
+    };
+    if addresses.iter().any(never) {
+        return Err(HostedHttpError::Refused);
+    }
+    Ok(addresses)
 }
 
 async fn send<I>(
@@ -158,7 +190,7 @@ where
 {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(|_| HostedHttpError::Protocol)?;
+        .map_err(|e| crate::cause::transient("hosted_http", &e, HostedHttpError::Protocol))?;
     tokio::spawn(async move {
         if connection.await.is_err() {
             tracing::debug!("a hosted HTTP connection ended with an error");
@@ -167,7 +199,7 @@ where
     let response = sender
         .send_request(request)
         .await
-        .map_err(|_| HostedHttpError::Protocol)?;
+        .map_err(|e| crate::cause::transient("hosted_http", &e, HostedHttpError::Protocol))?;
     let status = response.status().as_u16();
     let mut body = response.into_body();
     let mut out: Vec<u8> = Vec::new();

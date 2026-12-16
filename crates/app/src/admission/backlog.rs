@@ -16,6 +16,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_ports::billing::{AdmissionAlert, BacklogSnapshot, BillingError, BillingRepo};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -73,17 +74,19 @@ pub struct BacklogGuard {
 impl BacklogGuard {
     /// The guard and its refresh task, which the caller runs (and owns) until `shutdown`: its
     /// first refresh runs at once. The task owns the alert writes it starts: on `shutdown` it
-    /// waits for them before it returns, and dropping (aborting) it aborts them.
+    /// waits for them before it returns, and dropping (aborting) it aborts them. Every refresh is
+    /// reported to `loops` as `backlog_refresh` (§8.9).
     pub fn new<R>(
         repo: R,
         cfg: BacklogConfig,
+        loops: Arc<dyn LoopMetrics>,
         shutdown: CancellationToken,
     ) -> (BacklogGuard, impl Future<Output = ()> + Send + 'static)
     where
         R: BillingRepo + 'static,
     {
         let blocked = Arc::new(ArcSwap::from_pointee(Blocked::default()));
-        let refresh = refresh_loop(Arc::new(repo), cfg, Arc::clone(&blocked), shutdown);
+        let refresh = refresh_loop(Arc::new(repo), cfg, Arc::clone(&blocked), loops, shutdown);
         (BacklogGuard { blocked }, refresh)
     }
 
@@ -121,6 +124,7 @@ async fn refresh_loop<R: BillingRepo + 'static>(
     repo: Arc<R>,
     cfg: BacklogConfig,
     blocked: Arc<ArcSwap<Blocked>>,
+    loops: Arc<dyn LoopMetrics>,
     shutdown: CancellationToken,
 ) {
     let mut ticker = tokio::time::interval(cfg.refresh.max(MIN_REFRESH));
@@ -136,7 +140,9 @@ async fn refresh_loop<R: BillingRepo + 'static>(
         while let Some(done) = writes.try_join_next() {
             report_write(done);
         }
-        match load(&*repo, &cfg).await {
+        let loaded = load(&*repo, &cfg).await;
+        loops.pass(LoopName::BacklogRefresh, loaded.is_ok());
+        match loaded {
             Ok(fresh) => {
                 let new = lock(&alerted).new_subjects(alerts(&fresh.backlog));
                 blocked.store(Arc::new(fresh));

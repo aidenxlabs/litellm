@@ -16,7 +16,9 @@ use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::admission::models::{
     ModelGroupKind, WildcardPolicy, conflicting_patterns, validate_group_name,
 };
-use litellm_domain::admission::priority::GroupAdmission;
+use litellm_domain::admission::priority::{
+    CapacityWrite, DeploymentCapacity, GroupAdmission, RequiredCapacity,
+};
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{
     CredentialId, DeploymentId, EventId, ModelGroupId, OrgId, SubscriptionAccountId,
@@ -27,8 +29,7 @@ use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::router::lar1::validate_type as validate_lar1_type;
 use litellm_domain::router::policy::{
     Endpoint, check_extra_endpoints, check_failed_job_billing, check_transcription_models,
-    validate_deployment_tags,
-    validate_upstream_model,
+    validate_deployment_tags, validate_upstream_model,
 };
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_ports::admin::{
@@ -238,6 +239,7 @@ pub struct ModelsAdmin<R, TR: TenancyRepo, G: IdGen, L> {
     prices: Arc<dyn ModelPrices>,
     probe: Arc<dyn DeploymentProbe>,
     info: Option<Arc<dyn ModelInfoSource>>,
+    required_capacity: Option<RequiredCapacity>,
 }
 
 impl<R, TR, G, L> ModelsAdmin<R, TR, G, L>
@@ -265,7 +267,15 @@ where
             prices,
             probe,
             info: None,
+            required_capacity: None,
         }
+    }
+
+    /// Makes every new or changed deployment declare the capacity `rule` requires
+    /// (`[admin.required_capacity]`, ruling 186); without it no capacity field is required.
+    pub fn with_required_capacity(mut self, rule: RequiredCapacity) -> Self {
+        self.required_capacity = Some(rule);
+        self
     }
 
     /// Lets group reads carry the catalog's price and capability fields.
@@ -435,6 +445,9 @@ where
             next.wildcard = Some(wildcard);
         }
         self.check_group(&next, Some(current.id)).await?;
+        if next.name != current.name {
+            self.check_renamed_capacity(&current, &next.name).await?;
+        }
         self.gate_admission(actor, &next, Some(&current)).await?;
         next.version = self
             .repo
@@ -660,7 +673,7 @@ where
             DeploymentId::new(self.ids.ulid()),
             1,
         );
-        self.check_deployment(&row, &group).await?;
+        self.check_deployment(&row, &group, None).await?;
         self.repo
             .insert_deployment(&self.audit(actor), &row)
             .await
@@ -791,7 +804,7 @@ where
         if let Some(lar1_type) = patch.lar1_type {
             next.lar1_type = lar1_type;
         }
-        self.check_deployment(&next, &group).await?;
+        self.check_deployment(&next, &group, Some(&current)).await?;
         next.version = self
             .repo
             .update_deployment(
@@ -936,11 +949,54 @@ where
         }
     }
 
-    /// The document rules of a deployment against its group.
+    /// A renamed group may come under another `[admin.required_capacity]` entry (the reference
+    /// checks the model name a deployment write changes): every deployment of the group must
+    /// declare what the new name newly requires, or the rename is refused naming the first field.
+    async fn check_renamed_capacity(
+        &self,
+        current: &GroupRecord,
+        name: &str,
+    ) -> Result<(), AdminFailure> {
+        let Some(rule) = &self.required_capacity else {
+            return Ok(());
+        };
+        let mut after = None;
+        loop {
+            let page = self
+                .repo
+                .deployments(&ListScope::All, Some(current.id), after, RENAME_CHECK_PAGE)
+                .await
+                .map_err(repo_failure)?;
+            for d in &page {
+                let before = capacity_write(&current.name, d);
+                if let Some(dim) = rule
+                    .missing(Some(&before), &capacity_write(name, d))
+                    .first()
+                {
+                    return Err(field(
+                        "name",
+                        &format!(
+                            "deployment {} does not declare {}, which admin.required_capacity requires under this name",
+                            d.id,
+                            dim.name()
+                        ),
+                    ));
+                }
+            }
+            match page.last() {
+                Some(last) if page.len() == RENAME_CHECK_PAGE as usize => after = Some(last.id),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// The document rules of a deployment against its group; `before` is the stored deployment a
+    /// change starts from, `None` for a new one.
     async fn check_deployment(
         &self,
         d: &DeploymentRow,
         group: &GroupRecord,
+        before: Option<&DeploymentRow>,
     ) -> Result<(), AdminFailure> {
         let mut fields = Fields::default();
         if self.providers.canonical(&d.provider).is_none() {
@@ -1006,6 +1062,12 @@ where
         if d.cost_per_ptu_per_hour.is_some_and(|c| c < Decimal::ZERO) {
             fields.fail("cost_per_ptu_per_hour", "must not be negative");
         }
+        if let Some(rule) = &self.required_capacity {
+            let before = before.map(|b| capacity_write(&group.name, b));
+            for dim in rule.missing(before.as_ref(), &capacity_write(&group.name, d)) {
+                fields.fail(dim.name(), REQUIRED_CAPACITY_UNDECLARED);
+            }
+        }
         if let Some(credential) = d.credential_id {
             self.check_credential(&mut fields, d, credential).await?;
         }
@@ -1065,6 +1127,27 @@ where
             }
         }
         Ok(())
+    }
+}
+
+/// Why a deployment write that leaves out a capacity field `[admin.required_capacity]` requires is
+/// refused.
+const REQUIRED_CAPACITY_UNDECLARED: &str =
+    "must be declared: admin.required_capacity requires it for this deployment";
+/// Deployments read per page when a group rename is checked against `[admin.required_capacity]`.
+const RENAME_CHECK_PAGE: u32 = 500;
+
+/// `d` as a capacity rule sees it, under the name of its group.
+fn capacity_write<'a>(group: &'a str, d: &'a DeploymentRow) -> CapacityWrite<'a> {
+    CapacityWrite {
+        group,
+        provider: &d.provider,
+        capacity: DeploymentCapacity {
+            enabled: d.enabled,
+            rpm: d.rpm,
+            tpm: d.tpm,
+            ptu_count: d.ptu_count,
+        },
     }
 }
 
@@ -1321,6 +1404,7 @@ impl ProviderDirectory for RegistryDirectory {
             row: deployment,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &deployment.params.provider,
             flags: None,
         };

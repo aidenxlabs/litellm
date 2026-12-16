@@ -1017,3 +1017,145 @@ fn the_billing_agent_is_the_actor_when_there_is_one_else_the_target() {
     );
     assert_eq!(AgentAttribution::default().billing(), None);
 }
+
+#[test]
+fn watsonx_and_agentcore_bridges_hand_over_their_parameters_as_configured() {
+    use litellm_domain::platform::agent::bridge::{BridgeConfig, BridgeConfigInvalid};
+
+    let watsonx = json!({
+        "instance_id": "20250101-0000-0000-0000-000000000000",
+        "wxo_agent_id": "support-agent",
+        "auth_mode": "ibm_cloud",
+    });
+    let config = BridgeConfig::parse("watsonx_orchestrate", &watsonx).unwrap();
+    assert_eq!(serde_json::Value::Object(config.params()), watsonx);
+    assert_eq!(
+        BridgeConfig::parse(
+            "watsonx_orchestrate",
+            &json!({"instance_id": "i-1", "wxo_agent_id": "support-agent"}),
+        ),
+        Err(BridgeConfigInvalid::Empty),
+        "cp4d is the default mode and needs the username"
+    );
+
+    let agentcore = json!({
+        "runtime_arn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/support-agent-a1b2c3",
+        "qualifier": "DEFAULT",
+    });
+    let config = BridgeConfig::parse("agentcore", &agentcore).unwrap();
+    assert_eq!(serde_json::Value::Object(config.params()), agentcore);
+}
+
+#[test]
+fn a_card_that_is_not_an_object_is_served_and_rewritten_unchanged() {
+    let gateway = "https://gw.example.com/a2a/support";
+    for card in [json!("support agent"), json!(["support"]), json!(null)] {
+        assert_eq!(rewrite_url(&card, gateway), card);
+        assert_eq!(served(&card, gateway, CardVersion::V0_3), card);
+        assert_eq!(served(&card, gateway, CardVersion::V1_0), card);
+    }
+}
+
+#[test]
+fn kill_switch_methods_are_named_as_their_wire_form() {
+    use litellm_domain::platform::agent::kill_switch::KillMethod;
+
+    for (method, name) in [
+        (KillMethod::Post, "POST"),
+        (KillMethod::Put, "PUT"),
+        (KillMethod::Patch, "PATCH"),
+        (KillMethod::Delete, "DELETE"),
+        (KillMethod::Get, "GET"),
+    ] {
+        assert_eq!(method.as_str(), name);
+        assert_eq!(serde_json::to_value(method).unwrap(), json!(name));
+    }
+}
+
+mod managed_identity_claims {
+    use std::collections::BTreeSet;
+
+    use litellm_domain::platform::agent::identity::{
+        AgentSubject, IdentityBinding, IdentityDenied, classify,
+    };
+    use litellm_domain::platform::agent::record::ExecutionMode;
+    use serde_json::{Map, Value, json};
+
+    const TENANT: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+    const ISSUER: &str =
+        "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0";
+    const CLIENT: &str = "6e0b7a2c-1f3d-4c5e-9a8b-0c1d2e3f4a5b";
+    const SERVICE_PRINCIPAL: &str = "0f9e8d7c-6b5a-4938-2716-05f4e3d2c1b0";
+
+    fn binding(required_roles: &[&str]) -> IdentityBinding {
+        IdentityBinding {
+            active: true,
+            issuer: ISSUER.to_owned(),
+            tenant_id: TENANT.to_owned(),
+            client_id: CLIENT.to_owned(),
+            service_principal_id: Some(SERVICE_PRINCIPAL.to_owned()),
+            required_roles: required_roles.iter().map(|r| (*r).to_owned()).collect(),
+            required_scopes: BTreeSet::new(),
+            revision: 1,
+        }
+    }
+
+    fn claims(extra: Value) -> Map<String, Value> {
+        let mut claims = json!({
+            "iss": ISSUER,
+            "tid": TENANT,
+            "azp": CLIENT,
+            "oid": SERVICE_PRINCIPAL,
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        claims.extend(extra.as_object().unwrap().clone());
+        claims
+    }
+
+    #[test]
+    fn an_application_token_without_a_roles_claim_passes_only_when_no_role_is_required() {
+        assert_eq!(
+            classify(&binding(&[]), &claims(json!({})), ExecutionMode::Autonomous),
+            Ok(AgentSubject::Application {
+                oid: SERVICE_PRINCIPAL.to_owned()
+            })
+        );
+        assert_eq!(
+            classify(
+                &binding(&["Agent.Invoke"]),
+                &claims(json!({})),
+                ExecutionMode::Autonomous
+            ),
+            Err(IdentityDenied::MissingRoles)
+        );
+    }
+
+    #[test]
+    fn a_roles_or_scope_claim_of_the_wrong_json_type_is_refused() {
+        let cases = [
+            (
+                json!({"roles": "Agent.Invoke"}),
+                IdentityDenied::InvalidRoles,
+            ),
+            (
+                json!({"roles": ["Agent.Invoke", 7]}),
+                IdentityDenied::InvalidRoles,
+            ),
+            (json!({"scp": 5}), IdentityDenied::InvalidScope),
+            (json!({"scp": ["agent.call"]}), IdentityDenied::InvalidScope),
+        ];
+        for (extra, expected) in cases {
+            assert_eq!(
+                classify(
+                    &binding(&["Agent.Invoke"]),
+                    &claims(extra.clone()),
+                    ExecutionMode::Autonomous
+                ),
+                Err(expected),
+                "{extra}"
+            );
+        }
+    }
+}

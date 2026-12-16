@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE guardrail_configs SET stream_policy = 'no_such_policy' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2948c68bdea33f4b1eeaf34e3311d7addc122ec027b21ec642025d7925be8a4a"
+}

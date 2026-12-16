@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ed25519_dalek::pkcs8::EncodePrivateKey;
+use ed25519_dalek::pkcs8::EncodePrivateKey as _;
 use litellm_domain::ids::{InstanceId, McpStdioSpecId};
 use litellm_domain::mcp::stdio::{EgressTarget, ImageRef, Isolation, Runtime};
 use litellm_domain::sandbox::egress::EgressPolicy;
@@ -429,7 +429,7 @@ async fn egress_proxy_connect_allowlist_is_exact_host_and_port() {
 
 fn signing_pair() -> (SigningKey, KeySet) {
     let mut seed = [0u8; 32];
-    rsa::rand_core::RngCore::fill_bytes(&mut rsa::rand_core::OsRng, &mut seed);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
     let key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap();
     let jwks = json!({ "keys": [{
@@ -486,7 +486,7 @@ fn token_signing_roundtrip_with_runner_verification() {
 
 #[test]
 fn envelope_opens_only_with_the_matching_key_and_associated_data() {
-    let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+    let private = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
     let public_pem = private
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)

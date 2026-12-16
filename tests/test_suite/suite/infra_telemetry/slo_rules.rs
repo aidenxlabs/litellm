@@ -25,7 +25,6 @@ use litellm_ports::telemetry::{
 use litellm_test_suite::workspace_root;
 use rust_decimal::Decimal;
 use serde_yaml::Value;
-use serial_test::serial;
 
 use crate::server::p3_wiring::Gateway;
 
@@ -324,6 +323,7 @@ async fn driven_registry_names() -> BTreeSet<String> {
     registry.lock_wait(Duration::from_millis(1));
     registry.config_notify_latency(Duration::from_millis(5));
     registry.config_listen_reconnect();
+    registry.config_entry_isolated("deployment");
     registry.register_source(
         "ledger",
         Arc::new(LedgerSource::new(
@@ -339,7 +339,7 @@ async fn driven_registry_names() -> BTreeSet<String> {
 }
 
 /// Every name a running server exposes once a request has been counted.
-async fn server_names() -> BTreeSet<String> {
+pub(super) async fn server_names() -> BTreeSet<String> {
     let gateway = Gateway::open_configured(
         "slo_rules_registry",
         "http://127.0.0.1:9/v1",
@@ -365,8 +365,8 @@ async fn server_names() -> BTreeSet<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_referenced_metric_exists_in_the_registry_render() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut exposed = server_names().await;
     exposed.extend(driven_registry_names().await);
     let rules = rules();
@@ -433,6 +433,7 @@ const FAMILIES: [(&str, &[&str]); 12] = [
             "litellm_config_snapshot_age_seconds",
             "litellm_config_notify_latency_seconds_bucket",
             "litellm_config_listen_reconnects_total",
+            "litellm_config_entry_isolated_total",
         ],
     ),
     (

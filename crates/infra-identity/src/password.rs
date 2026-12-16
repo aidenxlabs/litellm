@@ -37,14 +37,13 @@ impl Argon2Hasher {
         T: Send + 'static,
         F: FnOnce() -> Result<T, IdpError> + Send + 'static,
     {
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .map_err(|_| IdpError::Unavailable)?;
+        let _permit =
+            self.permits.acquire().await.map_err(|e| {
+                litellm_ports::cause::unexpected("password", &e, IdpError::Unavailable)
+            })?;
         tokio::task::spawn_blocking(work)
             .await
-            .map_err(|_| IdpError::Unavailable)?
+            .map_err(|e| litellm_ports::cause::unexpected("password", &e, IdpError::Unavailable))?
     }
 }
 

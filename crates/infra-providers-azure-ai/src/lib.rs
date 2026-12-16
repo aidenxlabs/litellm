@@ -39,6 +39,7 @@ use litellm_util::secret::SecretValue;
 use url::Url;
 
 pub mod agents;
+pub mod bing_grounding;
 mod doc_intelligence;
 mod listing;
 pub mod vector_stores;
@@ -352,6 +353,7 @@ macro_rules! retarget {
         let base = $base;
         let view = DeploymentView {
             base_url: &base,
+            client_base: false,
             ..*deployment
         };
         let mapped: Option<ResolvedCredentials> = $mapped;
@@ -741,7 +743,7 @@ const AZURE_OPENAI_ID: &str = "azure";
 /// never minted for a deployment that is not Azure's.
 pub fn ad_scope(provider: &str) -> Option<&'static str> {
     match provider {
-        agents::PROVIDER_ID => Some(agents::AD_SCOPE),
+        agents::PROVIDER_ID | bing_grounding::PROVIDER_ID => Some(agents::AD_SCOPE),
         PROVIDER_ID | AZURE_OPENAI_ID => Some(COGNITIVE_SERVICES_SCOPE),
         _ => None,
     }
@@ -753,7 +755,8 @@ pub fn all(
 ) -> Result<Vec<ProviderPorts>, BuildError> {
     Ok(vec![
         AzureAiAdapter::new(deps)?.with_betas(betas).ports(),
-        agents::AzureAiAgentsAdapter::new(deps).ports(),
+        agents::AzureAiAgentsAdapter::new(deps)?.ports(),
+        bing_grounding::BingGroundingAdapter::new(deps)?.ports(),
     ])
 }
 

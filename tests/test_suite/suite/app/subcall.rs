@@ -292,7 +292,7 @@ async fn hard_budget_denies_the_subcall_not_bypasses_it() {
 }
 
 /// A leg budget as large as any call can reserve, used to learn the bound one call reserves.
-async fn reserved_bound_of_one_call(
+pub(crate) async fn reserved_bound_of_one_call(
     rig: &Rig,
     runner: &SubCallRunner<Api>,
     parent: &SubCallParent,
@@ -599,6 +599,64 @@ fn run_internal_does_not_accept_credentials_from_the_network() {
             }
         }
     }
+}
+
+/// Plan P9 Task 5b (design §8.18.8): an attached operation and the `ModelCaller` of a guardrail
+/// have no model-call body of their own. A booked call runs through the one
+/// `CallPipeline::run_internal`, and the unbooked call an attached operation pays for runs through
+/// `SubCallRunner`, whose single adapter call is the only place a subcall reaches a provider
+/// outside the pipeline.
+#[test]
+fn attached_and_model_caller_share_one_execution_body() {
+    let root = litellm_test_suite::workspace_root();
+    let mut sources: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut stack = vec![root.join("crates/app/src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                sources.push((path, source));
+            }
+        }
+    }
+    let bodies: Vec<&std::path::PathBuf> = sources
+        .iter()
+        .filter(|(_, source)| source.contains("fn run_internal"))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(bodies[0].ends_with("crates/app/src/inference/pipeline.rs"));
+
+    let callers: Vec<&(std::path::PathBuf, String)> = sources
+        .iter()
+        .filter(|(path, source)| {
+            source.contains("AttachedRuntime for") || path.ends_with("guardrails/model_caller.rs")
+        })
+        .collect();
+    assert!(
+        callers
+            .iter()
+            .any(|(path, _)| path.ends_with("guardrails/model_caller.rs")),
+        "the guardrail model caller is scanned"
+    );
+    assert!(callers.len() >= 3, "the attached runtimes are scanned");
+    for (path, source) in callers {
+        for direct in [".providers", "ProviderPorts", ".credentials.resolve("] {
+            assert!(
+                !source.contains(direct),
+                "{} reaches a provider itself through {direct}",
+                path.display()
+            );
+        }
+    }
+
+    let runner = std::fs::read_to_string(root.join("crates/app/src/subcall/runner.rs")).unwrap();
+    assert_eq!(runner.matches(".run_internal(").count(), 1);
+    assert_eq!(runner.matches(".providers").count(), 1);
+    assert_eq!(runner.matches(".credentials.resolve(").count(), 1);
 }
 
 fn team_row_id(rig: &Rig) -> uuid::Uuid {

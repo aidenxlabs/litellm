@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use litellm_test_suite::server::{ServerProcess, run};
 use serde_json::{Value, json};
-use serial_test::serial;
 use sqlx::PgPool;
 
 use super::config::check_config;
@@ -77,8 +76,8 @@ async fn wait_for_logged_requests(pool: &PgPool, wanted: i64) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_and_console_routes_exist_for_all_and_admin_roles_and_are_absent_for_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_roles");
     let all = fx.spawn("server_p10_roles_all", &fx.config(), &["--role", "all"]);
     let admin = fx.spawn("server_p10_roles_admin", &fx.config(), &["--role", "admin"]);
@@ -115,8 +114,8 @@ async fn admin_and_console_routes_exist_for_all_and_admin_roles_and_are_absent_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn vector_store_admin_routes_are_served_by_all_and_admin_and_not_by_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_vector_store_roles");
     let all = fx.spawn("server_p10_vs_roles_all", &fx.config(), &["--role", "all"]);
     let admin = fx.spawn(
@@ -154,8 +153,8 @@ async fn vector_store_admin_routes_are_served_by_all_and_admin_and_not_by_data_p
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn console_toggle_off_removes_ui_routes_but_keeps_the_admin_api() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_console_off");
     let mut config = fx.config();
     console_off(&mut config);
@@ -170,8 +169,8 @@ async fn console_toggle_off_removes_ui_routes_but_keeps_the_admin_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_steps_unchanged_and_p10_jobs_registered() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_steps");
     let server = fx.spawn("server_p10_steps", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -221,8 +220,8 @@ fn writer_started(server: &ServerProcess) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn request_log_writer_runs_on_data_plane_roles_and_flushes_on_sigterm_within_grace() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     {
         let fx = Fixture::new("server_p10_writer_roles");
         let all = fx.spawn("server_p10_writer_all", &fx.config(), &["--role", "all"]);
@@ -306,8 +305,8 @@ async fn answered_call(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn full_request_step_order_with_request_log_enqueue() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (logged_answer, logged_ledger, logged_rows) =
         answered_call("server_p10_step_order_logged", |_| {}, 1).await;
     let (plain_answer, plain_ledger, plain_rows) =
@@ -326,8 +325,8 @@ async fn full_request_step_order_with_request_log_enqueue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn bad_p10_config_exits_2_with_key_paths_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_bad_config");
     let cases: [(&str, toml::Value, &str); 11] = [
         (
@@ -420,8 +419,8 @@ async fn bearer_json(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_throttle_and_idempotency_work_across_two_instances() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_two_instances");
     let mut config = with_master_key(&fx);
     set(
@@ -522,8 +521,8 @@ fn openapi_subcommand_prints_the_document_without_starting_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn split_roles_serve_console_and_data_plane_with_cross_origin_playground_call() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     const CONSOLE_ORIGIN: &str = "https://console.example.test";
     let fx = Fixture::new("server_p10_split_roles");
     let mut data_config = fx.config();
@@ -593,8 +592,8 @@ async fn split_roles_serve_console_and_data_plane_with_cross_origin_playground_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn policy_previews_and_templates_are_served_by_all_and_admin_and_absent_on_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_policy_roles");
     let all = fx.spawn("server_policy_roles_all", &fx.config(), &["--role", "all"]);
     let admin = fx.spawn(
@@ -632,4 +631,138 @@ async fn policy_previews_and_templates_are_served_by_all_and_admin_and_absent_on
             "{method} {path} must not exist on the data plane: {body}"
         );
     }
+}
+
+/// `GET <path>` with the master key: status and parsed answer.
+async fn admin_get(server: &ServerProcess, path: &str) -> (u16, Value) {
+    let auth = format!("Bearer {MASTER}");
+    let (status, text) = http(server, "GET", path, &[("Authorization", auth.as_str())], "").await;
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// The dependency of `name` in a `/admin/v1/system/dependencies` answer.
+fn dependency<'a>(reply: &'a Value, name: &str) -> &'a Value {
+    reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {reply}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn system_routes_report_this_instances_warnings_and_probe_its_dependencies() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p10_system_routes");
+    let server = fx.spawn("server_p10_system_routes", &with_master_key(&fx), &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let (status, body) = bearer_json(
+        &server,
+        "POST",
+        "/admin/v1/bootstrap",
+        &[],
+        &json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+
+    // The fixture turns break-glass on, and nothing else is wrong with a fresh instance.
+    let (status, warnings) = admin_get(&server, "/admin/v1/system/warnings").await;
+    assert_eq!(status, 200, "{warnings}");
+    let kinds: Vec<&str> = warnings["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["break_glass_enabled"], "{warnings}");
+    assert_eq!(warnings["items"][0]["severity"], "warning", "{warnings}");
+
+    // Without a test the answer is what readiness last observed; nothing is timed.
+    let (status, observed) = admin_get(&server, "/admin/v1/system/dependencies").await;
+    assert_eq!(status, 200, "{observed}");
+    for name in ["postgres", "redis"] {
+        let item = dependency(&observed, name);
+        assert_eq!(item["configured"], true, "{observed}");
+        assert_eq!(item["reachable"], true, "{observed}");
+        assert_eq!(item["latency_ms"], Value::Null, "{observed}");
+        assert_eq!(item["basis"], "live", "{observed}");
+    }
+    let otel = dependency(&observed, "otel");
+    assert_eq!(otel["configured"], false, "{observed}");
+    assert_eq!(otel["reachable"], Value::Null, "{observed}");
+    assert_eq!(otel["basis"], "configuration_only", "{observed}");
+
+    // A test pings PostgreSQL and Redis now and times each answer.
+    let (status, tested) = bearer_json(
+        &server,
+        "POST",
+        "/admin/v1/system/dependencies:test",
+        &[],
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "{tested}");
+    for name in ["postgres", "redis"] {
+        let item = dependency(&tested, name);
+        assert_eq!(item["reachable"], true, "{tested}");
+        assert!(item["latency_ms"].is_u64(), "{tested}");
+        assert_eq!(item["error_class"], Value::Null, "{tested}");
+    }
+    assert_eq!(dependency(&tested, "otel")["reachable"], Value::Null);
+}
+
+/// A `tools/list` call of the hosted admin MCP server with the master key.
+async fn admin_mcp_call(server: &ServerProcess) -> (u16, String) {
+    let auth = format!("Bearer {MASTER}");
+    http(
+        server,
+        "POST",
+        "/admin/v1/mcp",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string(),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_mcp_server_is_mounted_only_when_enabled_and_asks_for_its_license_first() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p10_admin_mcp");
+    let mut config = with_master_key(&fx);
+    set(&mut config, "admin_mcp.enabled", toml::Value::Boolean(true));
+    set(
+        &mut config,
+        "admin_mcp.read_only",
+        toml::Value::Boolean(true),
+    );
+    let server = fx.spawn("server_p10_admin_mcp", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let mounted = server
+        .wait_for_log(|line| line["message"] == "admin_mcp_mounted", STARTUP)
+        .await
+        .unwrap();
+    assert_eq!(mounted["fields"]["read_only"], true, "{mounted}");
+    assert_eq!(mounted["fields"]["allowed_tools"], 0, "{mounted}");
+    let (status, body) = admin_mcp_call(&server).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"error": "license_required", "feature_id": "admin_mcp", "mount": "/admin/v1/mcp"})
+    );
+    drop(server);
+
+    let off = fx.spawn("server_p10_admin_mcp_off", &with_master_key(&fx), &[]);
+    off.wait_ready(STARTUP).await.unwrap();
+    let (status, body) = admin_mcp_call(&off).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(
+        !off.log_lines()
+            .iter()
+            .any(|line| line["message"] == "admin_mcp_mounted")
+    );
 }

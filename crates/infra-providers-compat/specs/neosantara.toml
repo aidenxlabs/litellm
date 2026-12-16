@@ -1,6 +1,7 @@
 # Neosantara (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens on chat.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: E1 = https://docs.neosantara.xyz/api-reference/chat/create-chat-completion.md (served as https://docs.neosantara.xyz/id/gateway/chat-completions.md), max_tokens: "Batas maksimum token output yang dihasilkan." ("the maximum limit of output tokens generated"); E2 = https://docs.neosantara.xyz/api-reference/responses/generate-a-response.md lists max_output_tokens with no description. Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): a stated limit is not an enforcement statement. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "neosantara"
 display_name = "Neosantara"

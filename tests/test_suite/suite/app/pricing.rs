@@ -25,7 +25,9 @@ use litellm_ports::billing::{
     ReservationReason, SettleItem, SettleOutcome,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderEpoch, LeaderLease};
-use litellm_test_suite::billing::{LEGACY_PRICE_MISSING_BOUND, as_legacy_zero_settled};
+use litellm_test_suite::billing::{
+    LEGACY_PRICE_MISSING_BOUND, as_legacy_zero_settled, legacy_settlement_cost,
+};
 use litellm_test_suite::pg::test_pool_sizes;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -182,7 +184,7 @@ impl Rig {
         let dispatched = self
             .l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap();
         (op, dispatched.lease, admitted.ops[0].event_at)
@@ -235,7 +237,7 @@ impl Rig {
         let (op, lease, at) = self
             .dispatched_at(deployment, scopes, LEGACY_PRICE_MISSING_BOUND)
             .await;
-        let item = self.unpriced_item(
+        let mut item = self.unpriced_item(
             op,
             deployment,
             usage,
@@ -243,9 +245,13 @@ impl Rig {
             explicit_cache,
             SettlementBasis::Authoritative,
         );
+        let unpriced = item.cost.clone();
+        item.cost = legacy_settlement_cost(&unpriced);
         let outcome = settle_item(&self.l, Some(lease), item).await.unwrap();
         assert!(matches!(outcome, SettleOutcome::Applied { .. }));
-        as_legacy_zero_settled(&self.l.pool, &[op]).await.unwrap();
+        as_legacy_zero_settled(&self.l.pool, &[op], &unpriced)
+            .await
+            .unwrap();
         op
     }
 
@@ -584,7 +590,7 @@ async fn backfill_outside_retention_skipped() {
     bounded(async {
         let rig = Rig::open("pricing_retention").await;
         let old = rig.standard_call().await;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await; // scenario sleep: spaces the two calls' timestamps so a retention boundary falls between them
         let recent = rig.standard_call().await;
         let retention = rig.midway_age(old, recent).await;
         rig.publish(1, both_priced()).await;
@@ -714,7 +720,7 @@ async fn adjustments_of_concurrent_batches_lock_accounts_in_one_order() {
                 ScopeKind::Key,
             ] {
                 ops.push(rig.unpriced_call(&[scope]).await);
-                tokio::time::sleep(Duration::from_millis(2)).await;
+                tokio::time::sleep(Duration::from_millis(2)).await; // scenario sleep: distinct, ordered operation ULID timestamps
             }
             let mut forward = Vec::new();
             let mut backward = Vec::new();
@@ -851,7 +857,11 @@ async fn resolved_events_are_never_price_missing() {
         let lease: Lease = rig
             .l
             .repo
-            .take_over(op, InstanceId::new(Ulid::new()))
+            .take_over(
+                op,
+                InstanceId::new(Ulid::new()),
+                &rig.l.worker_facts(op).await,
+            )
             .await
             .unwrap();
         rig.l
@@ -1022,10 +1032,10 @@ impl Rig {
         let dispatched = self
             .l
             .repo
-            .dispatch(&[op], InstanceId::new(Ulid::new()))
+            .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
             .await
             .unwrap();
-        let item = self.unpriced_item(
+        let mut item = self.unpriced_item(
             op,
             deployment,
             chat_usage(),
@@ -1033,10 +1043,14 @@ impl Rig {
             false,
             SettlementBasis::Authoritative,
         );
+        let unpriced = item.cost.clone();
+        item.cost = legacy_settlement_cost(&unpriced);
         settle_item(&self.l, Some(dispatched.lease), item)
             .await
             .unwrap();
-        as_legacy_zero_settled(&self.l.pool, &[op]).await.unwrap();
+        as_legacy_zero_settled(&self.l.pool, &[op], &unpriced)
+            .await
+            .unwrap();
         op
     }
 

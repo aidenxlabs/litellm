@@ -1,5 +1,6 @@
 # Poe (plan P5 Task 26, batch C3). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/poe (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://creator.poe.com/docs/external-applications/openai-compatible-api. Conclusion: no public evidence (2026-12-11). The field table says only "max_tokens Fully supported" and the page adds "Most unsupported fields are silently ignored rather than producing errors"; support is not enforcement. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "poe"
 display_name = "Poe"

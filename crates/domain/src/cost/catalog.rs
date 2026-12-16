@@ -42,6 +42,24 @@ pub enum Support {
 }
 
 impl Capabilities {
+    /// Whether the entry is a price row of `provider` (ruling 204), as the reference decides it
+    /// (`litellm/utils.py` `_check_provider_match`): an entry that names no provider fits any; one
+    /// that names another provider fits only the reference's stated families (the `vertex_ai-*`,
+    /// `fireworks_ai-*` and `bedrock*` rows of their provider, `azure` and `openai` rows for
+    /// `azure_ai`, any row for `litellm_proxy`, `github` and `nadir`). A provider never prices
+    /// a model from another provider's row otherwise: the model is unpriced (ruling 118).
+    pub fn serves(&self, provider: &str) -> bool {
+        let Some(own) = self.provider.as_deref() else {
+            return true;
+        };
+        own == provider
+            || (provider == "vertex_ai" && own.starts_with("vertex_ai"))
+            || (provider == "fireworks_ai" && own.starts_with("fireworks_ai"))
+            || (provider.starts_with("bedrock") && own.starts_with("bedrock"))
+            || (provider == "azure_ai" && matches!(own, "azure" | "openai"))
+            || matches!(provider, "litellm_proxy" | "github" | "nadir")
+    }
+
     /// The catalog's statement on `flag` (`vision`, `reasoning`, ...).
     pub fn support(&self, flag: &str) -> Support {
         if self.supports.contains(flag) {
@@ -131,6 +149,23 @@ impl CatalogDocument {
                 _ => None,
             }
         })
+    }
+
+    /// The document whose entries name their provider by its id: an entry whose `litellm_provider`
+    /// is a key of `ids` (an alias spelling, `cohere_chat`) names the provider id it maps to
+    /// (`cohere`), the name deployments carry.
+    pub fn with_provider_ids(mut self, ids: &BTreeMap<String, String>) -> CatalogDocument {
+        for entry in self.entries.values_mut() {
+            if let Some(id) = entry
+                .capabilities
+                .provider
+                .as_ref()
+                .and_then(|name| ids.get(name))
+            {
+                entry.capabilities.provider = Some(id.clone());
+            }
+        }
+        self
     }
 
     /// The document with the prices of `overrides` laid over its entries (§8.8): the override

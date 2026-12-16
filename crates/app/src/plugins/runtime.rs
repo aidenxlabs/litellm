@@ -18,6 +18,7 @@ use super::rerun::{RerunFailure, RerunModel};
 use crate::admission::AdmissionFailure;
 use crate::error::AppError;
 use crate::identity::api_auth::ApiAuthentication;
+use crate::inference::search::{SearchCalls, SearchRequest};
 use crate::inference::{
     CallEndpoint, CallPipeline, CallResponse, CallScope, ChatEndpoint, InternalCall,
     MessagesEndpoint, PipelineServices, ResponseBody, ResponsesEndpoint,
@@ -26,6 +27,7 @@ use crate::platform::compression::{EmbedFailure, SavingsSink, ScoreEmbedder, con
 use crate::platform::skills::{CallerResolver, SkillBundle, SkillSource, SkillSourceError};
 use crate::router::smart::Embedder;
 use crate::sandbox::code_exec::{ExecutionScopes, MeterFailure, Wire};
+use crate::sandbox::interception::{WebSearchCall, WebSearchFailure, WebSearcher};
 use crate::sandbox::{BillingScope, ExecutionScope, SessionCaller};
 use crate::subcall::{SubCallParent, internal_inbound};
 
@@ -138,6 +140,74 @@ impl SavingsSink for ControlsSavings {
     }
 }
 
+/// [`WebSearcher`] over the search calls: the search runs as the principal of the hook that is
+/// running, so the tool is resolved with that caller's allowance and the search is admitted and
+/// billed under the call's request as the part and slot the plugin gives (ruling 262). The plugin
+/// never holds the principal.
+pub struct ScopedWebSearch<S> {
+    calls: Arc<S>,
+}
+
+impl<S> ScopedWebSearch<S> {
+    pub fn new(calls: Arc<S>) -> ScopedWebSearch<S> {
+        ScopedWebSearch { calls }
+    }
+}
+
+fn search_failure(error: AppError) -> WebSearchFailure {
+    match error {
+        AppError::NotFound
+        | AppError::Admission(
+            AdmissionFailure::Blocked(_)
+            | AdmissionFailure::Expired(_)
+            | AdmissionFailure::Forbidden,
+        ) => WebSearchFailure::NotAllowed,
+        AppError::Admission(AdmissionFailure::BudgetExceeded { .. }) => {
+            WebSearchFailure::BudgetDenied
+        }
+        AppError::Admission(AdmissionFailure::Unboundable(_)) => WebSearchFailure::Unpriced,
+        AppError::Admission(AdmissionFailure::RateLimited(_)) => WebSearchFailure::RateLimited,
+        AppError::InvalidRequest { .. } => WebSearchFailure::Invalid,
+        AppError::Upstream(_) => WebSearchFailure::Upstream,
+        AppError::Cancelled => WebSearchFailure::Cancelled,
+        other => {
+            tracing::warn!(error = %other, "an intercepted web search failed");
+            WebSearchFailure::Unavailable
+        }
+    }
+}
+
+impl<S: SearchCalls> WebSearcher for ScopedWebSearch<S> {
+    fn search<'a>(
+        &'a self,
+        ctx: &'a CallContextView,
+        call: WebSearchCall<'a>,
+    ) -> BoxFuture<'a, Result<Value, WebSearchFailure>> {
+        Box::pin(async move {
+            let scope = scope_of(&ctx.principal).ok_or(WebSearchFailure::Unavailable)?;
+            let request = serde_json::from_value(serde_json::json!({ "query": call.query }))
+                .map_err(|_| WebSearchFailure::Invalid)?;
+            let reply = self
+                .calls
+                .search(
+                    &scope.principal,
+                    SearchRequest {
+                        name: Some(call.tool.to_owned()),
+                        request,
+                        request_id: scope.request_id,
+                        part_index: call.part,
+                        slot: call.slot,
+                        cancel: scope.cancel.clone(),
+                    },
+                )
+                .await
+                .map_err(search_failure)?;
+            serde_json::from_str(reply.response.results.get())
+                .map_err(|_| WebSearchFailure::Unavailable)
+        })
+    }
+}
+
 /// [`RerunModel`] on the call pipelines: a rerun is a call of its own as the principal of the
 /// call it serves, under the same request id as part `n`, so it is admitted, bounded, billed and
 /// checked by the request's guardrails like the call before it. It is an internal call, so the
@@ -176,6 +246,7 @@ impl<A: ApiAuthentication + 'static> PipelineRerun<A> {
             guarded: true,
             run_gateway_plugins: false,
             job_budget: None,
+            deadline: None,
         };
         let CallResponse { body, .. } = pipeline
             .run_internal(scope.principal, inbound, typed, call)
@@ -256,6 +327,19 @@ impl RerunModel for Late<dyn RerunModel> {
         match self.get() {
             Some(inner) => inner.rerun(ctx, request, part_index),
             None => Box::pin(std::future::ready(Err(RerunFailure::Failed))),
+        }
+    }
+}
+
+impl WebSearcher for Late<dyn WebSearcher> {
+    fn search<'a>(
+        &'a self,
+        ctx: &'a CallContextView,
+        call: WebSearchCall<'a>,
+    ) -> BoxFuture<'a, Result<Value, WebSearchFailure>> {
+        match self.get() {
+            Some(inner) => inner.search(ctx, call),
+            None => Box::pin(std::future::ready(Err(WebSearchFailure::Unavailable))),
         }
     }
 }

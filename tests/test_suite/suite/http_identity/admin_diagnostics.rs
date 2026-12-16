@@ -12,12 +12,14 @@ use litellm_app::identity::diagnostics::{Check, ProviderDiagnostics};
 use litellm_app::identity::providers::IdentityError;
 use litellm_app::identity::sso::SsoError;
 use litellm_domain::authz::Role;
-use litellm_domain::identity::provider::ProviderKind;
+use litellm_domain::identity::provider::{JwtConfig, ProviderKind};
 use litellm_domain::ids::IdentityProviderId;
 use litellm_domain::license::feature::FeatureId;
+use litellm_infra_identity::saml::BergshamraSamlVerifier;
 use litellm_infra_identity::{HttpIntrospector, HttpWebhookClient, JwtVerifier, OpenIdClient};
 use litellm_infra_postgres::identity::PgIdentityRepo;
 use litellm_infra_redis::RedisFlowStore;
+use litellm_ports::identity::{IdpError, JwtProbe, ProviderRow};
 use litellm_test_suite::webhook_peer::{Reply, WebhookPeer};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -456,6 +458,20 @@ async fn debug_callback_is_one_shot_and_binding_bound() {
             .send(&rig.app)
             .await;
         assert_eq!(forged.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_json(forged).await,
+            json!({"code": "debug_login_failed"})
+        );
+
+        let no_code = Req::get("/auth/v1/oidc/debug/callback?state=nope")
+            .cookie(&started.cookie)
+            .send(&rig.app)
+            .await;
+        assert_eq!(no_code.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_json(no_code).await,
+            json!({"code": "debug_login_failed"})
+        );
     })
     .await;
 }
@@ -889,6 +905,145 @@ async fn a_successful_jwks_refresh_is_recorded_on_the_provider_and_bumps_the_rev
             "the revision bump reaches the other instances"
         );
         assert_eq!(audits().await, audits_before + 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_jwks_address_the_egress_policy_refuses_is_reported_as_a_policy_violation() {
+    bounded(async {
+        let rig = AdminRig::new("admin_diag_jwks_policy").await;
+        rig.bootstrap().await;
+        let jwt = IdentityProviderId::new(Ulid::new());
+        rig.base
+            .provider(
+                jwt,
+                None,
+                ProviderKind::Jwt,
+                json!({
+                    "issuer": "https://jwt.example.test", "audience": "gateway",
+                    "jwks_uri": "https://10.0.0.1/jwks",
+                }),
+            )
+            .await;
+        assert_eq!(
+            test_checks(&rig, jwt).await,
+            vec![pair("jwks", "error:policy_violation")]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_debug_callback_needs_a_well_formed_state_and_the_org_idp_license_when_it_returns() {
+    use litellm_ports::sessions::{FlowKind, FlowStore};
+    use litellm_util::secret::SecretValue;
+    use sha2::{Digest, Sha256};
+
+    bounded(async {
+        let rig = AdminRig::new("admin_diag_callback_license").await;
+        let id = IdentityProviderId::new(Ulid::new());
+        rig.base
+            .provider(
+                id,
+                Some(rig.base.org),
+                ProviderKind::Oidc,
+                json!({
+                    "template": "generic", "issuer": "https://idp.example.test",
+                    "client_id": "gateway", "scopes": ["openid", "email"],
+                    "email_trust": "verified_claim",
+                }),
+            )
+            .await;
+        let peer = WebhookPeer::start(WEBHOOK_SECRET, |_| Reply::Status(500))
+            .await
+            .unwrap();
+        let diagnostics = peer_diagnostics(&rig, &peer);
+        let binding = SecretValue::new("debug-binding-secret");
+
+        assert_eq!(
+            diagnostics
+                .debug_callback("not a state!", SecretValue::new("code"), &binding)
+                .await,
+            Err(SsoError::UnknownState)
+        );
+
+        // A debug login parked for the organization's provider, whose org_idp license is gone by
+        // the time the browser comes back.
+        let parked = json!({
+            "provider": id.to_string(), "nonce": "nonce-1", "verifier": "verifier-1",
+            "binding_sha256": hex::encode(Sha256::digest(binding.expose().as_bytes())),
+        });
+        rig.base
+            .flows()
+            .put(
+                FlowKind::OidcDebug,
+                "parked-debug-state",
+                parked.to_string().as_bytes(),
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            diagnostics
+                .debug_callback("parked-debug-state", SecretValue::new("code"), &binding)
+                .await,
+            Err(SsoError::LicenseRequired(FeatureId::OrgIdp))
+        );
+    })
+    .await;
+}
+
+/// A JWT issuer whose key-set refresh is answered as a rejected token.
+struct RejectingJwks;
+
+impl JwtProbe for RejectingJwks {
+    async fn refresh_jwks(&self, _p: &ProviderRow, _cfg: &JwtConfig) -> Result<(), IdpError> {
+        Err(IdpError::IdTokenRejected("kid".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn a_jwks_refresh_rejected_as_a_token_is_reported_by_its_kind() {
+    bounded(async {
+        let rig = AdminRig::new("admin_diag_jwks_rejected").await;
+        let jwt = IdentityProviderId::new(Ulid::new());
+        rig.base
+            .provider(
+                jwt,
+                None,
+                ProviderKind::Jwt,
+                json!({
+                    "issuer": "https://jwt.example.test", "audience": "gateway",
+                    "jwks_uri": "https://jwt.example.test/jwks",
+                }),
+            )
+            .await;
+        let diagnostics = ProviderDiagnostics::new(
+            rig.base.directory.clone(),
+            OpenIdClient::new(rig.base.http.clone()),
+            RejectingJwks,
+            Secrets(None),
+            HttpIntrospector::new(rig.base.http.clone()),
+            HttpWebhookClient::with_policy(
+                &rig.base.http,
+                loopback_policy(),
+                StaticSecrets(WEBHOOK_SECRET),
+            ),
+            Arc::new(BergshamraSamlVerifier::new()),
+            rig.base.flows(),
+            rig.base.license.clone(),
+            &Url::parse(BASE_URL).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            diagnostics.test(&rig.base.root, jwt).await.unwrap(),
+            vec![Check {
+                name: "jwks",
+                result: Err("id_token_rejected"),
+            }]
+        );
     })
     .await;
 }

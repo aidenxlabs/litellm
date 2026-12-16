@@ -47,6 +47,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -54,7 +55,6 @@ fn limit(point: LimitPoint) -> LimitContext {
     LimitContext {
         point,
         limits: None,
-        auto_router_entitled: false,
         audit_id: EventId::new(Ulid::new()),
         alert_id: EventId::new(Ulid::new()),
     }
@@ -221,8 +221,8 @@ async fn token_lookup_stamps_last_used_at_once_a_minute() {
 
         let found = h.repo.token_lookup(&[7; 32]).await.unwrap().unwrap();
         assert_eq!(
-            (found.id, found.provider, found.revoked),
-            (row.id, h.provider, false)
+            (found.id, found.provider, found.token_hash, found.revoked),
+            (row.id, h.provider, [7; 32], false)
         );
         let first = h.last_used_us(row.id).await.unwrap();
 

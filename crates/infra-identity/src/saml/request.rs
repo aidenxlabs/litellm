@@ -7,12 +7,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
+use getrandom::SysRng;
 use litellm_domain::identity::provider::SamlConfig;
 use litellm_ports::identity::{SamlRejection, SpKeys};
+use litellm_util::jws::rsa_too_large;
+use rand::RngCore;
+use rand::rngs::OsRng;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::rand_core::OsRng;
+use rsa::sha2::Sha256;
 use rsa::signature::{RandomizedSigner, SignatureEncoding};
-use sha2::Sha256;
 use url::{Url, form_urlencoded};
 
 use super::metadata::{NS_SAML, NS_SAMLP, parse_idp_metadata};
@@ -31,7 +34,9 @@ pub(crate) fn authn_request(
     let endpoint = parse_idp_metadata(&cfg.idp_metadata_xml, &cfg.idp_entity_id)?
         .sso_redirect
         .ok_or(SamlRejection::Configuration)?;
-    let id = format!("_{}", hex::encode(rand::random::<[u8; REQUEST_ID_BYTES]>()));
+    let mut id_bytes = [0u8; REQUEST_ID_BYTES];
+    OsRng.fill_bytes(&mut id_bytes);
+    let id = format!("_{}", hex::encode(id_bytes));
     let xml = request_xml(cfg, &id, &endpoint, acs);
     let query = redirect_query(cfg, sp_keys, &xml, &id)?;
     let mut url = endpoint;
@@ -98,30 +103,36 @@ fn redirect_query(
         .key_pem();
     let signing_key = SigningKey::parse(key.expose())?;
     let signed_part = format!("{base}&SigAlg={}", encode(signing_key.algorithm()));
-    let signature = signing_key.sign_bytes(signed_part.as_bytes());
+    let signature = signing_key.sign_bytes(signed_part.as_bytes())?;
     Ok(format!(
         "{signed_part}&Signature={}",
         encode(&STANDARD.encode(signature))
     ))
 }
 
-/// The SP private key for a signed request. Only RSA is accepted: the EC curves of this workspace sit
-/// on `crypto-bigint` 0.5.5, which RUSTSEC-2026-0387 says leaks timing, and `saml_start` signs on an
-/// unauthenticated route. An EC keypair can still be published in metadata.
+/// The SP private key for a signed request. Only RSA is accepted (`saml_start` signs on an
+/// unauthenticated route, with the blinded RSA signer). An EC keypair can still be published in
+/// metadata.
 struct SigningKey(rsa::pkcs1v15::SigningKey<Sha256>);
 
 impl SigningKey {
     fn parse(pem: &str) -> Result<SigningKey, SamlRejection> {
-        rsa::RsaPrivateKey::from_pkcs8_pem(pem)
+        rsa::PrivateKey::from_pkcs8_pem(pem)
+            .ok()
+            .filter(|key| !rsa_too_large(key))
             .map(|key| SigningKey(rsa::pkcs1v15::SigningKey::new(key)))
-            .map_err(|_| SamlRejection::Configuration)
+            .ok_or(SamlRejection::Configuration)
     }
 
     fn algorithm(&self) -> &'static str {
         RSA_SHA256
     }
 
-    fn sign_bytes(&self, data: &[u8]) -> Vec<u8> {
-        self.0.sign_with_rng(&mut OsRng, data).to_vec()
+    /// The randomized signer blinds the private-key operation (RUSTSEC-2023-0071).
+    fn sign_bytes(&self, data: &[u8]) -> Result<Vec<u8>, SamlRejection> {
+        self.0
+            .try_sign_with_rng(&mut SysRng, data)
+            .map(|signature| signature.to_vec())
+            .map_err(|_| SamlRejection::Configuration)
     }
 }

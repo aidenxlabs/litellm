@@ -10,7 +10,7 @@ use litellm_ports::passthrough::{
     FaultKind, PassthroughUpstream, UpstreamFault, UpstreamRequest, UpstreamResponse, UpstreamScope,
 };
 
-use crate::client::{ClientTimeouts, Egress, HttpClients, PoolKey, TlsProfile};
+use crate::client::{ClientTimeouts, HttpClients, PoolKey, TargetScope, TlsProfile};
 use crate::error::HttpError;
 use crate::policy::UrlPolicy;
 
@@ -76,13 +76,14 @@ impl HttpPassthroughUpstream {
             url.query_pairs_mut().append_pair(name, value.expose());
         }
         let origin = PoolKey::origin_of(&url).ok_or_else(|| before_send(FaultKind::Request))?;
-        let (policy, egress) = match scope {
-            UpstreamScope::Org => (
-                UrlPolicy::public_only(),
-                self.clients.org_egress(&url).map_err(|e| fault_of(&e))?,
-            ),
-            UpstreamScope::Global => (self.global_policy.clone(), Egress::Configured),
+        let target = match scope {
+            UpstreamScope::Org => TargetScope::Tenant,
+            UpstreamScope::Global => TargetScope::Platform(self.global_policy.clone()),
         };
+        let (policy, egress) = self
+            .clients
+            .egress_for(&target, &url)
+            .map_err(|e| fault_of(&e))?;
         let key = PoolKey {
             purpose: PURPOSE.to_owned(),
             origin,

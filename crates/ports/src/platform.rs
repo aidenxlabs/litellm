@@ -156,6 +156,8 @@ pub trait AgentRepo: Send + Sync {
         details: &serde_json::Value,
     ) -> impl Future<Output = Result<(), AgentRepoError>> + Send;
 
+    /// With `idem` the claim, the grant and the completed record are one transaction: a retry of
+    /// the same request returns the id the first attempt created and writes nothing (§8.11).
     fn grant(
         &self,
         audit: &AuditEntry,
@@ -163,7 +165,8 @@ pub trait AgentRepo: Send + Sync {
         agent: AgentId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), AgentRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<GrantId, AgentRepoError>> + Send;
 
     fn revoke_grant(
         &self,
@@ -188,12 +191,14 @@ pub enum NetworkScope {
 }
 
 /// What the grants on agents say about one caller: the lists of its key and of its team (`None` is
-/// the column NULL, unrestricted), and the agent a key of an agent identity acts as.
+/// the column NULL, unrestricted), the agent a key of an agent identity acts as, and whether the
+/// team's organization denies by default (`agent_access_default_deny`, ruling 152).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentGrantFacts {
     pub key: Option<Vec<AgentId>>,
     pub team: Option<Vec<AgentId>>,
     pub actor: Option<AgentId>,
+    pub default_deny: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1091,11 +1096,16 @@ pub trait PolicyAdminRepo: Send + Sync {
         id: litellm_domain::ids::PolicyAttachmentId,
     ) -> impl Future<Output = Result<Option<AttachmentRecord>, PolicyAdminError>> + Send;
 
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request reads the first attachment again and writes nothing (design §8.11).
     fn create_attachment(
         &self,
         audit: &AuditEntry,
         new: &NewAttachment,
-    ) -> impl Future<Output = Result<AttachmentRecord, PolicyAdminError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<AttachmentRecord>, PolicyAdminError>,
+    > + Send;
 
     fn update_attachment(
         &self,
@@ -1464,12 +1474,16 @@ pub struct NewSandboxTool {
 /// with its outbox event and, when a price changes, publishes the next price override revision.
 pub trait SandboxProfileRepo: Send + Sync {
     /// Under the parent's row lock, so a derived profile is checked against the parent it is
-    /// written under.
+    /// written under. With `idem` the claim, the row and the completed record are one
+    /// transaction: a retry of the same request reads the first profile again (§8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         new: &NewSandboxProfile,
-    ) -> impl Future<Output = Result<StoredSandboxProfile, SandboxRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<StoredSandboxProfile>, SandboxRepoError>,
+    > + Send;
 
     fn get(
         &self,
@@ -1506,6 +1520,7 @@ pub trait SandboxProfileRepo: Send + Sync {
         id: SandboxProfileId,
     ) -> impl Future<Output = Result<(), SandboxRepoError>> + Send;
 
+    /// With `idem` a retry of the same request answers the first grant id and writes nothing.
     fn grant(
         &self,
         audit: &AuditEntry,
@@ -1513,7 +1528,8 @@ pub trait SandboxProfileRepo: Send + Sync {
         profile: SandboxProfileId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), SandboxRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<GrantId>, SandboxRepoError>> + Send;
 
     fn revoke_grant(
         &self,
@@ -1540,11 +1556,15 @@ pub trait SandboxProfileRepo: Send + Sync {
         profile: SandboxProfileId,
     ) -> impl Future<Output = Result<AdmittedSandboxPrice, SandboxRepoError>> + Send;
 
+    /// With `idem` a retry of the same request reads the first tool again and writes nothing.
     fn create_tool(
         &self,
         audit: &AuditEntry,
         new: &NewSandboxTool,
-    ) -> impl Future<Output = Result<StoredSandboxTool, SandboxRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<StoredSandboxTool>, SandboxRepoError>,
+    > + Send;
 
     fn get_tool(
         &self,
@@ -1647,11 +1667,15 @@ pub struct SearchToolGrant {
 /// locks the owner's live tools and refuses fallbacks that name none of them or close a cycle
 /// (`Fallbacks`); the list checks that need no rows (length, self, duplicates) are the caller's.
 pub trait SearchToolRepo: Send + Sync {
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request reads the first tool again and writes nothing (§8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         new: &NewSearchTool,
-    ) -> impl Future<Output = Result<StoredSearchTool, SearchRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<StoredSearchTool>, SearchRepoError>>
+    + Send;
 
     fn get(
         &self,
@@ -1692,6 +1716,7 @@ pub trait SearchToolRepo: Send + Sync {
         id: SearchToolId,
     ) -> impl Future<Output = Result<(), SearchRepoError>> + Send;
 
+    /// With `idem` a retry of the same request answers the first grant id and writes nothing.
     fn grant(
         &self,
         audit: &AuditEntry,
@@ -1699,7 +1724,8 @@ pub trait SearchToolRepo: Send + Sync {
         tool: SearchToolId,
         grantee: Grantee,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), SearchRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<GrantId>, SearchRepoError>> + Send;
 
     fn revoke_grant(
         &self,
@@ -1783,6 +1809,18 @@ pub struct NewHarnessSession {
     /// The lifetime the session was reserved for (ruling 134).
     pub max_session_seconds: u32,
     pub billing: SessionBillingState,
+    /// The default tags of the session key, registered for the organization in the session's
+    /// transaction when it has no live tag of the name (ruling 258).
+    pub tags: Vec<SessionTag>,
+}
+
+/// One default tag of a session key. `id` and `audit` are used only when the tag is registered;
+/// a live tag of the name is reused and nothing is written for it (ruling 258).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTag {
+    pub tag: crate::tenancy::NewTag,
+    pub id: litellm_domain::ids::TagId,
+    pub audit: AuditEntry,
 }
 
 /// The ledger operation that holds a session's reservation: the one operation of the turn that
@@ -1833,6 +1871,13 @@ pub struct ParentGrants {
     pub session_key: bool,
 }
 
+/// The parent key's lifecycle state and expiry, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentKey {
+    pub state: litellm_domain::state::api_key::ApiKeyState,
+    pub expires_at: Option<jiff::Timestamp>,
+}
+
 /// A session the reaper must end, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DueSession {
@@ -1856,7 +1901,8 @@ pub trait HarnessSessionStats: Send + Sync {
 /// Harness sessions and their callback keys. A session and the key it runs under are written in
 /// one transaction, and a session that ends revokes its key in the transaction that ends it.
 pub trait HarnessSessionRepo: Send + Sync {
-    /// Writes the `active` session key and the `ready` session row together.
+    /// Writes the session's default tags the organization does not have yet, the `active`
+    /// session key and the `ready` session row together (ruling 258).
     fn create(
         &self,
         w: &crate::keys::KeyWrite,
@@ -1871,10 +1917,13 @@ pub trait HarnessSessionRepo: Send + Sync {
         id: litellm_domain::ids::HarnessSessionId,
     ) -> impl Future<Output = Result<Option<StoredHarnessSession>, HarnessRepoError>> + Send;
 
-    /// The sessions of `team`, newest first.
+    /// At most `limit` sessions of `team` with an id above `after`, in id order (a keyset page,
+    /// ruling 144 C1).
     fn list_team(
         &self,
         team: TeamId,
+        after: Option<litellm_domain::ids::HarnessSessionId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<StoredHarnessSession>, HarnessRepoError>> + Send;
 
     /// Moves the session by `event` under its row lock. An event that ends the session revokes its
@@ -1914,6 +1963,12 @@ pub trait HarnessSessionRepo: Send + Sync {
         parent: litellm_domain::ids::ApiKeyId,
         team: TeamId,
     ) -> impl Future<Output = Result<ParentGrants, HarnessRepoError>> + Send;
+
+    /// The live parent key's state and expiry; `None` when the key is gone.
+    fn parent_key(
+        &self,
+        parent: litellm_domain::ids::ApiKeyId,
+    ) -> impl Future<Output = Result<Option<ParentKey>, HarnessRepoError>> + Send;
 
     /// Moves the billing cursor of a live session from `from_turns` to `from_turns + 1`, adding
     /// `add_seconds` to the seconds already charged and holding `next` as the operation that

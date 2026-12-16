@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE integration_cursors SET state = 'misconfigured', last_error = $2\n              WHERE integration_id = $1 AND state <> 'misconfigured'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "768551855f43e1a66778da002e407baa94a75a5977ef77082bf51278e66634f1"
+}

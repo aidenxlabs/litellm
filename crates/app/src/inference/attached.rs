@@ -21,15 +21,17 @@ use litellm_domain::guardrails::block::GuardrailBlocked;
 use litellm_domain::guardrails::failure::GuardrailUnavailable;
 use litellm_domain::ids::{ModelGroupId, RequestId};
 use litellm_domain::money::Money;
+use litellm_domain::request_log::PluginStop;
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::usage::detail::UsageDetail;
 use litellm_ports::billing::{OperationKey, SettleItem};
+use litellm_ports::config::DeploymentRow;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::CallEndpoint;
 use super::pipeline::{CallPipeline, Frozen};
-use super::settle::{Admitted, OwnedPricing};
+use super::settle::{Admitted, OwnedPricing, failed_item};
 use crate::admission::{CallPlan, PlannedOp, Ticket};
 use crate::auth::{Principal, RequestContext};
 use crate::billing::settle_item_for_end;
@@ -278,8 +280,10 @@ pub struct AttachedCall<'a> {
     pub price: PriceVersion,
     /// The instant the call is priced at, the one its main operation records.
     pub priced_at: jiff::Timestamp,
-    /// The output token cap the call is admitted with.
+    /// The output token cap the call is admitted with, per choice.
     pub max_output: u64,
+    /// The most choices the response carries ([`CallEndpoint::generated_choices`]).
+    pub choices: u64,
     /// What the earlier operations of this request carried for the later ones, oldest first.
     pub carried: &'a [AttachedCarry],
 }
@@ -386,6 +390,19 @@ pub enum AttachedReject {
     /// The operation failed in a way that ends the request (a retrieval that could not be
     /// served): the error is the one the request answers.
     Failed(AttachedFailure),
+}
+
+impl AttachedReject {
+    /// The stop the request log records when this reject ends a request before the upstream call
+    /// (§8.20.6): a guardrail block is `blocked_by_guardrail`, an unavailable guardrail
+    /// `aborted_by_plugin`; a failed operation is no plugin's stop.
+    pub fn plugin_stop(&self) -> Option<PluginStop> {
+        match self {
+            AttachedReject::Blocked(_) => Some(PluginStop::of(true, true)),
+            AttachedReject::Unavailable { .. } => Some(PluginStop::of(true, false)),
+            AttachedReject::Failed(_) => None,
+        }
+    }
 }
 
 /// The failures an attached operation can end its request with.
@@ -502,7 +519,12 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         request: &Value,
         (guardrails, controls): (&BoundGuardrails, &RequestControls),
         (cancel, deadline, edge): (&CancellationToken, Instant, Option<&RequestEdge>),
-        (snapshot, price, max_output, priced_at): (&Snapshot, PriceVersion, u64, jiff::Timestamp),
+        (snapshot, price, (max_output, choices), priced_at): (
+            &Snapshot,
+            PriceVersion,
+            (u64, u64),
+            jiff::Timestamp,
+        ),
     ) -> Result<AttachedPlan, AppError> {
         let call = AttachedCall {
             principal,
@@ -517,6 +539,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             price,
             priced_at,
             max_output,
+            choices,
             carried: &[],
         };
         self.svc.attached.plan(&call).await
@@ -539,14 +562,20 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     }
 
     /// Dispatches `keys` and the attached operations of the attempt that run with the upstream
-    /// call, in one transaction. Until one of them runs it ends as not invoked.
+    /// call, in one transaction. Until one of them runs it ends as not invoked. `routed` is the
+    /// deployment `keys` call: an operation admitted before routing gets it on its row (ruling
+    /// 232); a cache hit calls none.
     pub(super) async fn dispatch_attempt(
         &self,
         f: &Frozen<E>,
         ticket: &mut Ticket,
         keys: &[OperationKey],
         attempt: u16,
+        routed: Option<&DeploymentRow>,
     ) -> Result<(), crate::admission::AdmissionFailure> {
+        if let Some(deployment) = routed {
+            ticket.route(keys, deployment.id, &deployment.provider);
+        }
         let attached: Vec<(OperationKey, &AttachedItem)> = f
             .attached
             .items()
@@ -621,6 +650,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             price: f.price,
             priced_at: f.frozen.priced_at,
             max_output: f.max_output,
+            choices: u64::from(E::generated_choices(&f.req)),
             carried: &[],
         };
         for item in f
@@ -643,7 +673,11 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         }
     }
 
-    /// The settlement of the attached operation in `key` by how it `run`.
+    /// The settlement of the attached operation in `key` by how it `run`. A run that ended
+    /// partial (its upstream failed before any answer, user ruling 254) settles through the one
+    /// rule of the attempts ([`failed_item`]) on the usage its detail carries, the estimate it was
+    /// admitted on; every other end as [`settle_item_for_end`] settles it. A run that cannot be
+    /// settled as it ended settles with no evidence.
     fn attached_item(
         &self,
         f: &Frozen<E>,
@@ -658,17 +692,23 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .as_ref()
             .and_then(|priced| priced.rates(&f.snapshot, f.frozen.priced_at));
         let pricing = OwnedPricing::from_rates(rates, admitted.event_at, f.price);
-        let mut settle =
-            settle_item_for_end(admitted.op, run.end, run.detail.clone(), &pricing.view())
-                .or_else(|_| {
-                    settle_item_for_end(
-                        admitted.op,
-                        CallEnd::NoEvidence,
-                        run.detail,
-                        &pricing.view(),
-                    )
-                })
-                .map_err(|_| AppError::Internal("the attached operation cannot be settled"))?;
+        let estimate = run.detail.usage().cloned();
+        let mut settle = failed_item(
+            admitted.op,
+            run.end,
+            run.detail.clone(),
+            &pricing.view(),
+            |_| estimate.ok_or(AppError::Internal("the partial run carries no usage")),
+        )
+        .or_else(|_| {
+            settle_item_for_end(
+                admitted.op,
+                CallEnd::NoEvidence,
+                run.detail,
+                &pricing.view(),
+            )
+            .map_err(|_| AppError::Internal("the attached operation cannot be settled"))
+        })?;
         if run.end == CallEnd::NotInvoked {
             settle.evidence = Some(serde_json::json!({
                 "source": "in_process_confirmation",
@@ -722,6 +762,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 price: f.price,
                 priced_at: f.frozen.priced_at,
                 max_output: f.max_output,
+                choices: u64::from(E::generated_choices(&f.req)),
                 carried: &carried,
             };
             let mut run = svc.attached.run(&call, item).await;
@@ -740,6 +781,9 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             }
             if let Some(reject) = reject {
                 svc.admission.abandon(ticket).await;
+                if let Some(stop) = reject.plugin_stop() {
+                    crate::request_log::RequestLogContext::note_plugin_stop(stop);
+                }
                 return Err(reject.into());
             }
             if let Some(changed) = rewrite {
@@ -772,7 +816,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     async fn reframe(
         &self,
         f: Frozen<E>,
-        ticket: Ticket,
+        mut ticket: Ticket,
         body: Value,
     ) -> Result<(Frozen<E>, Ticket), AppError> {
         let svc = &*self.svc;
@@ -814,7 +858,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             }
             if let Err(failure) = svc
                 .admission
-                .rebound(&f.principal, &ticket, &new.key, new.bound.clone())
+                .rebound(&f.principal, &mut ticket, &new.key, new.bound.clone())
                 .await
             {
                 svc.admission.abandon(ticket).await;

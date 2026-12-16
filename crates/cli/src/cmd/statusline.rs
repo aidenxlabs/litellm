@@ -81,7 +81,13 @@ async fn fetch(ctx: &Ctx, session: &str, agent: Agent) -> Option<Cached> {
         .ok()??
         .secret;
     let client = ctx.client_with_key(key).ok()?;
-    let summary = client.data().session_summary(session).await.ok()?;
+    let summary = match client.data().session_summary(session).await {
+        Ok(summary) => summary,
+        Err(error) => {
+            eprintln!("litellm: the session summary could not be fetched: {error}");
+            return None;
+        }
+    };
     Some(Cached {
         fetched_at: now_seconds(),
         session_id: summary.session_id,

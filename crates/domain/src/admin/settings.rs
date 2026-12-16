@@ -12,13 +12,6 @@ pub const MAX_ASSET_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PricingSettings {
-    /// Refuse a request for a model that has no price instead of serving it unmetered.
-    pub block_requests_without_pricing: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ObservabilitySettings {
     /// A link template with a `{trace_id}` placeholder, `https` only.
     pub trace_url_template: Option<String>,
@@ -360,6 +353,9 @@ pub struct RequestLoggingSettings {
     pub redaction: RedactionSettings,
     pub store_upstream_request: bool,
     pub success_sample_rate: f64,
+    /// Whether a record keeps the caller's address (`client_ip`). On by default, as before; a
+    /// layer may only turn it off (old `disable_requester_ip_address_logging`, ruling 152).
+    pub store_client_ip: bool,
 }
 
 impl Default for RequestLoggingSettings {
@@ -371,6 +367,7 @@ impl Default for RequestLoggingSettings {
             redaction: RedactionSettings::default(),
             store_upstream_request: false,
             success_sample_rate: 1.0,
+            store_client_ip: true,
         }
     }
 }
@@ -415,26 +412,66 @@ impl RequestLoggingSettings {
 
 /// Web search interception (`websearch-interception`): which providers' tool calls the gateway
 /// answers itself, and with which search tool (§8.23.9). The design names the namespace and
-/// leaves the fields to the legacy settings, `enabled_providers` and `search_tool_name`.
+/// leaves the fields to the legacy settings (`websearch_interception_params`):
+/// `enabled_providers` (absent means the reference's default, `bedrock`; an empty list means no
+/// provider), `search_tool_name` and `max_agentic_loops` (the follow-up model calls one request
+/// may chain, 3 when absent) [用户裁定 262].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebsearchInterceptionSettings {
     pub enabled: bool,
-    pub enabled_providers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_providers: Option<Vec<String>>,
     pub search_tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_agentic_loops: Option<u32>,
 }
 
+/// The provider interception applies to when `enabled_providers` is absent (the reference's
+/// `WebSearchInterceptionLogger` default).
+pub const WEBSEARCH_DEFAULT_PROVIDER: &str = "bedrock";
+/// The follow-up model calls one intercepted request may chain when the setting names none.
+pub const WEBSEARCH_DEFAULT_MAX_LOOPS: u32 = 3;
+/// The most follow-up model calls a setting may allow: every loop is a billed model call and a
+/// billed search, so the ceiling is bounded.
+pub const WEBSEARCH_MAX_LOOPS_LIMIT: u32 = 10;
+
 impl WebsearchInterceptionSettings {
-    pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.enabled_providers.len() > MAX_LIST
-            || self
-                .enabled_providers
+    /// Whether interception is on for a call every one of whose candidate deployments is served
+    /// by a provider of `providers`. A call the gateway cannot place (no candidate) is never
+    /// intercepted, and neither is one that may be served by a provider that is not enabled.
+    pub fn applies_to(&self, providers: &[String]) -> bool {
+        self.enabled
+            && !providers.is_empty()
+            && providers
                 .iter()
-                .any(|p| p.is_empty() || p.len() > 64)
-        {
+                .all(|provider| match &self.enabled_providers {
+                    Some(enabled) => enabled.contains(provider),
+                    None => provider == WEBSEARCH_DEFAULT_PROVIDER,
+                })
+    }
+
+    /// The follow-up model calls one intercepted request may chain.
+    pub fn max_loops(&self) -> u32 {
+        self.max_agentic_loops
+            .unwrap_or(WEBSEARCH_DEFAULT_MAX_LOOPS)
+    }
+
+    pub fn validate(&self) -> Result<(), SettingsError> {
+        let providers: &[String] = self.enabled_providers.as_deref().unwrap_or(&[]);
+        if providers.len() > MAX_LIST || providers.iter().any(|p| p.is_empty() || p.len() > 64) {
             return Err(SettingsError {
                 path: "enabled_providers",
                 reason: "at most 100 provider names of 1 to 64 bytes",
+            });
+        }
+        if self
+            .max_agentic_loops
+            .is_some_and(|loops| loops == 0 || loops > WEBSEARCH_MAX_LOOPS_LIMIT)
+        {
+            return Err(SettingsError {
+                path: "max_agentic_loops",
+                reason: "must be 1 to 10",
             });
         }
         match (&self.search_tool_name, self.enabled) {

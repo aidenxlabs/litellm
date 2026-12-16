@@ -1,4 +1,5 @@
 # DataForSEO search (plan P5 follow-up to Task 42). Evidence: litellm/llms/dataforseo/search/transformation.py (reference gateway, read 2026-11-27, not recorded). POST /v3/serp/google/organic/live/advanced with one task object (keyword, depth, language_code, location_code, device, os). The vendor bills per task and per ten results, so depth is capped at 10. The reference builds the Basic header from login:password, here the deployment key is the base64 of login:password and goes after Basic. Failures arrive in the body status_code (20000 is the only success): the error table was not read, so every other code fails closed as a server failure carrying the code. The answer keeps the organic items only.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): the spec declares no chat, responses, messages or text completion protocol, so the output cap cells do not apply; its services are bounded by their declared units and [cost_bound] keeps the safe values (the other cells are 矩阵未核实, no source was read for them). Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "dataforseo"
 display_name = "DataForSEO"

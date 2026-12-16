@@ -72,6 +72,8 @@ struct StubStores {
     fail_attach: AtomicBool,
     file_status: Mutex<Option<String>>,
     answer: Mutex<Option<SearchResponse>>,
+    /// The failure the searches answer with after they were sent, when set.
+    fail_search: Mutex<Option<litellm_ports::provider::UpstreamError>>,
     /// The stub searches by the query vector the gateway computes.
     by_vector: AtomicBool,
     vector_searches: Mutex<Vec<(String, VectorQuery)>>,
@@ -319,6 +321,9 @@ impl VectorStoresProvider for StubStores {
         Box::pin(async move {
             self.touch();
             locked(&self.searches).push((store.expose().to_owned(), call.request.clone()));
+            if let Some(failure) = locked(&self.fail_search).clone() {
+                return Err(failure);
+            }
             let answer = locked(&self.answer).clone().unwrap_or(SearchResponse {
                 object: Some("vector_store.search_results.page".to_owned()),
                 search_query: None,
@@ -1624,6 +1629,89 @@ async fn a_search_is_a_billable_operation_of_the_owner_and_a_foreign_search_crea
     .await;
 }
 
+/// User ruling 254: a search whose store failed with a 5xx before any answer settles on the
+/// queries it was admitted for (`partial_evidence`), never uncertain; an answer the gateway
+/// received and could not read (no status) still goes uncertain.
+#[tokio::test]
+async fn a_search_whose_store_failed_before_answering_settles_on_its_admitted_queries() {
+    bounded(async {
+        let v = vs_world("vs_search_unanswered", 2, true).await;
+        let owner = v.w.owner().await;
+        let file = v.file(&owner, "a").await;
+        let store = v.store(&owner, &[&file]).await;
+        price_searches(&v).await;
+        let resources = litellm_app::resources::vector_store_api::VectorStoreResources::with_stores(
+            Arc::clone(&v.w.rig.svc),
+            VectorStores::new(
+                Arc::clone(&v.w.rig.svc.resources),
+                Arc::new(VectorStoresEndpoint::new(Arc::clone(&v.upstream))),
+                Arc::new(VectorStoreFilesEndpoint::new(Arc::clone(&v.upstream))),
+                Arc::clone(&v.upstream),
+                None,
+            ),
+        );
+        let failure = |status| litellm_ports::provider::UpstreamError {
+            class: UpstreamErrorClass::Server,
+            status,
+            provider_code: None,
+            retry_after: None,
+            sent: true,
+        };
+        *locked(&v.stub.fail_search) = Some(failure(Some(500)));
+        let failed = resources
+            .search(&owner, &store.id, search_req(json!(["q1", "q2"])))
+            .await;
+        assert!(matches!(failed, Err(AppError::Upstream(_))), "{failed:?}");
+        let settled = |rows: &[(String, Option<String>, Option<Value>)]| {
+            rows.iter()
+                .filter(|row| row.1.as_deref() == Some("partial_evidence"))
+                .count()
+        };
+        let rows = basis_rows(&v).await;
+        assert_eq!(settled(&rows), 1, "{rows:?}");
+        let partial = rows
+            .iter()
+            .find(|row| row.1.as_deref() == Some("partial_evidence"))
+            .unwrap();
+        assert_eq!(partial.0, "settled");
+        assert_eq!(
+            partial.2.as_ref().unwrap()["reason"],
+            "upstream_failed_before_answer"
+        );
+        assert_eq!(v.w.rig.stack.in_state("uncertain").await, 0);
+
+        *locked(&v.stub.fail_search) = Some(failure(None));
+        let unreadable = resources
+            .search(&owner, &store.id, search_req(json!("q")))
+            .await;
+        assert!(
+            matches!(unreadable, Err(AppError::Upstream(_))),
+            "{unreadable:?}"
+        );
+        assert_eq!(
+            v.w.rig.stack.in_state("uncertain").await,
+            1,
+            "an answer the gateway could not read proves nothing"
+        );
+        assert_eq!(settled(&basis_rows(&v).await), 1);
+        v.close().await;
+    })
+    .await;
+}
+
+/// Every operation's state, basis and evidence, oldest first.
+async fn basis_rows(v: &Vs) -> Vec<(String, Option<String>, Option<Value>)> {
+    sqlx::query!(
+        "SELECT state, settlement_basis, evidence FROM billing_operations ORDER BY created_at"
+    )
+    .fetch_all(&v.w.rig.stack.fx.h.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| (row.state, row.settlement_basis, row.evidence))
+    .collect()
+}
+
 #[derive(Default)]
 struct Gate {
     denied: Mutex<std::collections::BTreeSet<DeploymentId>>,
@@ -1787,6 +1875,9 @@ async fn cp_world(case: &str, racing: bool) -> Cp {
             .with(Arc::clone(&stores))
             .with(Arc::clone(&vsf)),
         ResourcesConfig::default(),
+        Arc::new(litellm_infra_postgres::resources::PgVectorStoreGrants::new(
+            &w.rig.stack.pools,
+        )),
     ));
     let copier: Arc<dyn FileCopier> = if racing {
         Arc::new(Racing {
@@ -2256,10 +2347,11 @@ async fn the_copier_refuses_a_deployment_of_another_organization() {
 }
 
 /// Publishes a price for the queries of the stores' deployment model: a search with no price is
-/// refused at admission under every scope (user ruling 71, 2026-12-06).
+/// refused at admission under every scope (user ruling 71, 2026-12-06). The override names the
+/// row the stores' provider prices the model from, `{STUB_RESPONSES}/gpt-4o` (ruling 228).
 async fn price_searches(v: &Vs) {
     let mut content = price_content(None, None);
-    content["model_price_overrides"] = json!({ "gpt-4o": {
+    content["model_price_overrides"] = json!({ format!("{STUB_RESPONSES}/gpt-4o"): {
         "input_cost_per_token": 0.0,
         "output_cost_per_token": 0.0,
         "input_cost_per_query": 0.01,
@@ -2279,7 +2371,7 @@ async fn a_provider_margin_prices_the_vector_store_search_bound_and_settlement()
             Some((STUB_RESPONSES, "1", (offset_from_now(3600), None))),
             None,
         );
-        content["model_price_overrides"] = json!({ "gpt-4o": {
+        content["model_price_overrides"] = json!({ format!("{STUB_RESPONSES}/gpt-4o"): {
             "input_cost_per_token": 0.0,
             "output_cost_per_token": 0.0,
             "input_cost_per_query": 0.01,
@@ -2394,18 +2486,36 @@ async fn an_unpriced_vector_store_search_is_refused_under_no_soft_or_hard_budget
     }
 }
 
-/// What the management API deletes leaves its audit row here.
-#[derive(Default)]
-struct RecordedAudit(Mutex<Vec<litellm_ports::audit::AuditEntry>>);
+/// One `vector_store.deleted` audit row as committed with the store's move to `deleting`.
+#[derive(Debug, PartialEq)]
+struct DeletedAudit {
+    target_kind: String,
+    target_id: String,
+    org: Option<uuid::Uuid>,
+    team_outboxed: Option<uuid::Uuid>,
+}
 
-impl litellm_ports::audit::AuditSink for RecordedAudit {
-    fn record(
-        &self,
-        entry: litellm_ports::audit::AuditEntry,
-    ) -> BoxFuture<'_, Result<(), litellm_ports::audit::AuditError>> {
-        locked(&self.0).push(entry);
-        Box::pin(std::future::ready(Ok(())))
-    }
+/// The `vector_store.deleted` audit rows, each joined to its `admin_audit` outbox event (same
+/// id); a row without its outbox event has `team_outboxed: None`.
+async fn deleted_audits(v: &Vs) -> Vec<DeletedAudit> {
+    sqlx::query!(
+        r#"SELECT a.target_kind, a.target_id, a.org_id AS "org_id?", e.team_id AS "team_id?"
+           FROM audit_log a
+           LEFT JOIN event_outbox e ON e.event_id = a.id AND e.kind = 'admin_audit'
+          WHERE a.action = 'vector_store.deleted'
+          ORDER BY a.id"#
+    )
+    .fetch_all(&v.w.rig.stack.fx.h.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| DeletedAudit {
+        target_kind: r.target_kind,
+        target_id: r.target_id,
+        org: r.org_id,
+        team_outboxed: r.team_id,
+    })
+    .collect()
 }
 
 fn actor_with(
@@ -2424,7 +2534,7 @@ fn actor_with(
     }
 }
 
-fn admin_over(v: &Vs, audit: &Arc<RecordedAudit>) -> VectorStoreAdmin {
+fn admin_over(v: &Vs) -> VectorStoreAdmin {
     let stores = Arc::new(VectorStoresEndpoint::new(Arc::clone(&v.upstream)));
     let files = Arc::new(VectorStoreFilesEndpoint::new(Arc::clone(&v.upstream)));
     let use_cases = VectorStores::new(
@@ -2437,7 +2547,6 @@ fn admin_over(v: &Vs, audit: &Arc<RecordedAudit>) -> VectorStoreAdmin {
     VectorStoreAdmin::new(
         Arc::clone(&v.svc),
         Arc::new(use_cases),
-        Arc::clone(audit) as Arc<dyn litellm_ports::audit::AuditSink>,
         Arc::clone(&v.w.rig.svc.clock),
         Arc::new(litellm_app::UlidGen),
     )
@@ -2453,8 +2562,7 @@ async fn an_org_admin_lists_reads_and_deletes_the_stores_of_its_own_organization
         let first = v.store(&owner, &[&file]).await;
         let second = v.store(&owner, &[]).await;
         let third = v.store(&owner, &[]).await;
-        let audit = Arc::new(RecordedAudit::default());
-        let admin = admin_over(&v, &audit);
+        let admin = admin_over(&v);
         let actor = actor_with(Role::OrgAdmin, RoleScope::Org(owner.org));
 
         let page = admin.list(&actor, None, 2).await.unwrap();
@@ -2490,12 +2598,16 @@ async fn an_org_admin_lists_reads_and_deletes_the_stores_of_its_own_organization
         );
         assert_eq!(locked(&v.stub.deleted_files).len(), 1, "with its cascade");
         assert!(v.vs.get(&owner, &second.id).await.is_ok());
-        let rows = locked(&audit.0).clone();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].action, "vector_store.deleted");
-        assert_eq!(rows[0].target_kind, "vector_store");
-        assert_eq!(rows[0].target_id, first.id);
-        assert_eq!(rows[0].org, Some(owner.org));
+        assert_eq!(
+            deleted_audits(&v).await,
+            vec![DeletedAudit {
+                target_kind: "vector_store".to_owned(),
+                target_id: first.id.clone(),
+                org: Some(litellm_infra_postgres::ids::to_uuid(owner.org.ulid())),
+                team_outboxed: Some(litellm_infra_postgres::ids::to_uuid(owner.team.ulid())),
+            }],
+            "one audit row, committed with its admin_audit event in the delete's transaction"
+        );
         v.close().await;
     })
     .await;
@@ -2509,8 +2621,7 @@ async fn an_administrator_outside_the_owners_scope_sees_and_deletes_nothing() {
         let owner = v.w.owner().await;
         let other = v.w.other_team().await;
         let store = v.store(&owner, &[]).await;
-        let audit = Arc::new(RecordedAudit::default());
-        let admin = admin_over(&v, &audit);
+        let admin = admin_over(&v);
         let foreign_org = actor_with(
             Role::OrgAdmin,
             RoleScope::Org(litellm_domain::ids::OrgId::new(ulid::Ulid::new())),
@@ -2558,7 +2669,7 @@ async fn an_administrator_outside_the_owners_scope_sees_and_deletes_nothing() {
         }
         assert!(v.vs.get(&owner, &store.id).await.is_ok());
         assert!(locked(&v.stub.deleted_stores).is_empty());
-        assert!(locked(&audit.0).is_empty());
+        assert!(deleted_audits(&v).await.is_empty());
         v.close().await;
     })
     .await;
@@ -2571,8 +2682,7 @@ async fn a_platform_viewer_reads_every_store_and_a_team_admin_deletes_its_own_te
         let v = vs_world("vs_admin_roles", 2, true).await;
         let owner = v.w.owner().await;
         let store = v.store(&owner, &[]).await;
-        let audit = Arc::new(RecordedAudit::default());
-        let admin = admin_over(&v, &audit);
+        let admin = admin_over(&v);
         let viewer = actor_with(Role::PlatformViewer, RoleScope::Platform);
         assert_eq!(admin.list(&viewer, None, 10).await.unwrap().items.len(), 1);
         assert!(admin.get(&viewer, &store.id).await.is_ok());
@@ -2591,7 +2701,7 @@ async fn a_platform_viewer_reads_every_store_and_a_team_admin_deletes_its_own_te
             Err(litellm_app::admin::failure::AdminFailure::Forbidden),
             "a store that is gone is refused like one that is not the caller's"
         );
-        assert_eq!(locked(&audit.0).len(), 1);
+        assert_eq!(deleted_audits(&v).await.len(), 1);
         v.close().await;
     })
     .await;
@@ -2604,8 +2714,7 @@ async fn a_file_id_or_another_kind_of_resource_is_not_a_vector_store_to_the_mana
         let v = vs_world("vs_admin_kind", 2, true).await;
         let owner = v.w.owner().await;
         let file = v.file(&owner, "a").await;
-        let audit = Arc::new(RecordedAudit::default());
-        let admin = admin_over(&v, &audit);
+        let admin = admin_over(&v);
         let actor = actor_with(Role::OrgAdmin, RoleScope::Org(owner.org));
         assert_eq!(
             admin.get(&actor, &file).await,
@@ -2825,3 +2934,255 @@ async fn a_tombstone_that_cannot_be_written_logs_the_orphaned_copy() {
     })
     .await;
 }
+
+/// The vector store grants of `p`'s key, team and user, as the admin writes leave them (ruling
+/// 157): `None` is the column NULL (unrestricted), a list is what the layer allows.
+async fn set_vector_store_grants(
+    v: &Vs,
+    p: &litellm_app::auth::Principal,
+    key: Option<&[&str]>,
+    team: Option<&[&str]>,
+    user: Option<&[&str]>,
+) {
+    let owned = |list: Option<&[&str]>| -> Option<Vec<String>> {
+        list.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect())
+    };
+    let pool = &v.w.rig.stack.fx.h.pool;
+    let to_uuid = litellm_infra_postgres::ids::to_uuid;
+    let (key, team, user) = (owned(key), owned(team), owned(user));
+    sqlx::query!(
+        "UPDATE api_keys SET allowed_vector_stores = $2 WHERE id = $1",
+        to_uuid(p.key.unwrap().ulid()),
+        key.as_deref()
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE teams SET allowed_vector_stores = $2 WHERE id = $1",
+        to_uuid(p.team.ulid()),
+        team.as_deref()
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE users SET allowed_vector_stores = $2 WHERE id = $1",
+        to_uuid(p.user.unwrap().ulid()),
+        user.as_deref()
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn set_vector_store_default_deny(v: &Vs, p: &litellm_app::auth::Principal, on: bool) {
+    sqlx::query!(
+        "UPDATE organizations SET vector_store_deny_by_default = $2 WHERE id = $1",
+        litellm_infra_postgres::ids::to_uuid(p.org.ulid()),
+        on
+    )
+    .execute(&v.w.rig.stack.fx.h.pool)
+    .await
+    .unwrap();
+}
+
+fn listed_ids(page: &litellm_protocol::vector_stores::VectorStorePage) -> Vec<String> {
+    page.data.iter().map(|store| store.id.clone()).collect()
+}
+
+#[tokio::test]
+async fn deny_by_default_refuses_an_unlisted_store_and_the_list_shows_only_listed_ones() {
+    bounded(async {
+        let v = vs_world("vs_grants_default_deny", 1, false).await;
+        let owner = v.w.owner().await;
+        let listed = v.store(&owner, &[]).await.id;
+        let unlisted = v.store(&owner, &[]).await.id;
+        let mut both = vec![listed.clone(), unlisted.clone()];
+        both.sort();
+        let mut seen = listed_ids(&v.vs.list(&owner, None, 10).await.unwrap());
+        seen.sort();
+        assert_eq!(
+            seen, both,
+            "without grants or default deny every own store shows"
+        );
+
+        set_vector_store_default_deny(&v, &owner, true).await;
+        let searches = locked(&v.stub.searches).len();
+        for store in [&listed, &unlisted] {
+            let got = v.vs.get(&owner, store).await;
+            assert!(matches!(got, Err(AppError::NotFound)), "{got:?}");
+            let searched = v.vs.search(&owner, store, search_req(json!("q"))).await;
+            assert!(matches!(searched, Err(AppError::NotFound)), "{searched:?}");
+        }
+        assert_eq!(
+            locked(&v.stub.searches).len(),
+            searches,
+            "no refused search ran"
+        );
+        assert!(
+            v.vs.list(&owner, None, 10).await.unwrap().data.is_empty(),
+            "no layer lists a store: nothing is reachable under default deny"
+        );
+
+        set_vector_store_grants(&v, &owner, None, Some(&[listed.as_str()]), None).await;
+        v.vs.get(&owner, &listed).await.unwrap();
+        let refused = v.vs.get(&owner, &unlisted).await;
+        assert!(matches!(refused, Err(AppError::NotFound)), "{refused:?}");
+        assert_eq!(
+            listed_ids(&v.vs.list(&owner, None, 10).await.unwrap()),
+            std::slice::from_ref(&listed),
+            "the list and get agree"
+        );
+        v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_store_outside_the_key_team_or_user_list_is_not_found_on_every_path() {
+    bounded(async {
+        let v = vs_world("vs_grants_every_path", 1, true).await;
+        let owner = v.w.owner().await;
+        let file = v.file(&owner, "a").await;
+        let store = v.store(&owner, &[&file]).await.id;
+        let other = ManagedId::generate("vs", ulid::Ulid::new())
+            .unwrap()
+            .to_string();
+        let calls = v.stub.calls();
+        let none: [&str; 0] = [];
+        let another = [other.as_str()];
+        let layers: [(&str, [Option<&[&str]>; 3]); 3] = [
+            ("key lists none", [Some(&none), None, None]),
+            ("team lists another store", [None, Some(&another), None]),
+            ("user lists another store", [None, None, Some(&another)]),
+        ];
+        for (case, [key, team, user]) in layers {
+            set_vector_store_grants(&v, &owner, key, team, user).await;
+            let results: [(&str, Result<(), AppError>); 11] = [
+                ("get", v.vs.get(&owner, &store).await.map(drop)),
+                (
+                    "update",
+                    v.vs.update(&owner, &store, update_req("x")).await.map(drop),
+                ),
+                ("delete", v.vs.delete(&owner, &store).await.map(drop)),
+                (
+                    "list_files",
+                    v.vs.list_files(&owner, &store, None, 10).await.map(drop),
+                ),
+                (
+                    "attach",
+                    v.vs.attach(&owner, &store, attach_req(&file))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "get_file",
+                    v.vs.get_file(&owner, &store, &file).await.map(drop),
+                ),
+                (
+                    "delete_file",
+                    v.vs.delete_file(&owner, &store, &file).await.map(drop),
+                ),
+                (
+                    "update_file",
+                    v.vs.update_file(&owner, &store, &file, update_file_req())
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "file_content",
+                    v.vs.file_content(&owner, &store, &file).await.map(drop),
+                ),
+                (
+                    "search",
+                    v.vs.search(&owner, &store, search_req(json!("q")))
+                        .await
+                        .map(drop),
+                ),
+                (
+                    "reference",
+                    v.svc
+                        .resolve_refs(std::slice::from_ref(&store), &owner)
+                        .await
+                        .map(drop),
+                ),
+            ];
+            for (entry, result) in results {
+                let error = result.expect_err(&format!("{case}: {entry}"));
+                assert!(
+                    matches!(error, AppError::NotFound),
+                    "{case}: {entry}: {error:?}"
+                );
+            }
+            assert!(
+                v.vs.list(&owner, None, 10).await.unwrap().data.is_empty(),
+                "{case}: the list shows no store the grants refuse"
+            );
+        }
+        assert_eq!(
+            v.stub.calls(),
+            calls,
+            "no refused request reached the provider"
+        );
+        assert_eq!(
+            v.state_of(&store).await,
+            ResourceState::Active,
+            "nothing was deleted"
+        );
+
+        set_vector_store_grants(
+            &v,
+            &owner,
+            Some(&[store.as_str(), other.as_str()]),
+            Some(&[store.as_str()]),
+            Some(&[store.as_str()]),
+        )
+        .await;
+        v.vs.get(&owner, &store).await.unwrap();
+        assert_eq!(
+            listed_ids(&v.vs.list(&owner, None, 10).await.unwrap()),
+            std::slice::from_ref(&store),
+            "a store every listing layer names is reachable"
+        );
+        v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn creating_with_files_under_restricted_grants_is_refused_before_any_provider_call() {
+    bounded(async {
+        let v = vs_world("vs_grants_create", 1, true).await;
+        let owner = v.w.owner().await;
+        let file = v.file(&owner, "a").await;
+        set_vector_store_grants(&v, &owner, None, Some(&[]), None).await;
+        let created_before = locked(&v.stub.created).len();
+        let refused =
+            v.vs.create(&owner, vec![v.w.group], create_req("docs", &[&file]))
+                .await;
+        assert!(
+            matches!(refused, Err(AppError::InvalidRequest { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            locked(&v.stub.created).len(),
+            created_before,
+            "no store was created"
+        );
+
+        let made = v.store(&owner, &[]).await.id;
+        assert_eq!(locked(&v.stub.created).len(), created_before + 1);
+        let unlisted = v.vs.get(&owner, &made).await;
+        assert!(
+            matches!(unlisted, Err(AppError::NotFound)),
+            "a new store is not reachable before a grant lists it: {unlisted:?}"
+        );
+        v.close().await;
+    })
+    .await;
+}
+
+mod vector_store_admin_edges;
+mod vector_store_api_edges;
+mod vector_stores_edges;

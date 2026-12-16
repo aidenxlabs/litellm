@@ -3,6 +3,19 @@
 # read (Z4), so the output cap counts as not enforced and the matrix cell stays Unboundable. The
 # base URL is the resource endpoint with the `/models` route, set on every deployment. The
 # `api-version` query is composed by the adapter.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources read: the model inference chat reference
+# https://learn.microsoft.com/en-us/rest/api/aifoundry/model-inference/get-chat-completions/get-chat-completions (still a 404)
+# and its overview https://learn.microsoft.com/en-us/azure/ai-foundry/model-inference/reference/reference-model-inference-chat-completions
+# (no request fields). The Foundry v1 reference https://learn.microsoft.com/en-us/azure/foundry/openai/latest documents
+# max_completion_tokens as "An upper bound for the number of tokens that can be generated for a completion, including
+# visible output tokens and reasoning tokens", but for the /openai/v1 route, not the /models route this spec calls.
+# Conclusion: no public evidence for this route (2026-12-11), the cells stay conservative (matrix unverified).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Sources read 2026-12-12:
+# https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/modelinference/ (redirected from
+# https://learn.microsoft.com/en-us/azure/ai-foundry/model-inference/reference/reference-model-inference-api): 422 "since the
+# model doesn't support such capability an error 422 is returned to the user." ({"status": 422, "code":
+# "parameter_not_supported"}); 400 https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter
+# "Prompts that are classified at a filtered category and severity level return an HTTP 400 error."
 schema_version = 1
 id = "azure_ai"
 display_name = "Azure AI Foundry"

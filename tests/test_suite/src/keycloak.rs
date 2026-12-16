@@ -1,7 +1,7 @@
 //! Real Keycloak realms for the identity tests (plan D18): one realm per case, created and
 //! deleted through the admin REST API of a Keycloak the user runs locally.
 //!
-//! Variables (see `ENVIRONMENT.md`): `LITELLM_TEST_KEYCLOAK_URL`,
+//! `[live]` settings (see `ENVIRONMENT.md`): `LITELLM_TEST_KEYCLOAK_URL`,
 //! `LITELLM_TEST_KEYCLOAK_ADMIN_USER`, `LITELLM_TEST_KEYCLOAK_ADMIN_PASSWORD`.
 
 use std::collections::BTreeMap;
@@ -467,7 +467,8 @@ impl Realm {
         .await
     }
 
-    /// An access token of the confidential client's service account (`client_credentials`).
+    /// An access token of the confidential client's service account (`client_credentials`), with
+    /// the `openid` scope so the realm's UserInfo endpoint answers for it.
     pub async fn service_account_token(
         &self,
         client: &ClientCreds,
@@ -484,6 +485,7 @@ impl Realm {
             ("grant_type", "client_credentials"),
             ("client_id", client.client_id.as_str()),
             ("client_secret", secret.expose()),
+            ("scope", "openid"),
         ];
         let (status, _, body) = self.admin.send_form(&url, &fields, None).await?;
         if status != StatusCode::OK {

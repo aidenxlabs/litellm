@@ -129,6 +129,7 @@ pub struct SessionClaimReply {
 #[serde(deny_unknown_fields)]
 pub struct VerifyTokenBody {
     pub plugin_name: String,
+    #[schema(format = Password)]
     pub token: String,
 }
 

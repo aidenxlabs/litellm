@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE billing_operations SET lease_until = clock_timestamp() - interval '1 second'\n              WHERE id = $1 AND lease_until IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e0a72b7b6d07a0f53a63f0dd62a8beb7986739793c37eb78068be1549bb053e"
+}

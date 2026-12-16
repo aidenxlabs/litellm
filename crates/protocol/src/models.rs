@@ -1,7 +1,5 @@
 //! OpenAI model listing (`GET /v1/models`) with the gateway's `x_litellm` extension (§8.27.2).
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
@@ -43,8 +41,9 @@ pub struct LitellmModelInfo {
     pub output_cost_per_mtok: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supported_reasoning_efforts: Option<Vec<String>>,
+    /// The capability names the catalog states the model has (the gateway lists names, §8.27.2).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<BTreeMap<String, bool>>,
+    pub capabilities: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Extra,
 }

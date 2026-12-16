@@ -5,17 +5,18 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use getrandom::SysRng;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, DATE, HOST};
 use http::{HeaderName, HeaderValue, Method};
 use litellm_ports::provider::{OciSigner, SigningError};
+use litellm_util::jws::rsa_too_large;
 use litellm_util::secret::SecretValue;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::rand_core::OsRng;
+use rsa::sha2::{Digest, Sha256};
 use rsa::signature::{RandomizedSigner, SignatureEncoding};
-use sha2::{Digest, Sha256};
 
 use crate::CloudAuthError;
 
@@ -46,9 +47,11 @@ impl OciAuth {
         private_key: &SecretValue,
     ) -> Result<OciAuth, CloudAuthError> {
         let pem = private_key.expose();
-        let key = RsaPrivateKey::from_pkcs8_pem(pem)
-            .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem))
-            .map_err(|_| {
+        let key = PrivateKey::from_pkcs8_pem(pem)
+            .or_else(|_| PrivateKey::from_pkcs1_pem(pem))
+            .ok()
+            .filter(|key| !rsa_too_large(key))
+            .ok_or_else(|| {
                 CloudAuthError::Credentials("the oci private key is not an RSA PEM key".to_owned())
             })?;
         if tenancy.is_empty() || user.is_empty() || fingerprint.is_empty() {
@@ -146,7 +149,8 @@ impl OciSigner for OciAuth {
         }
         let signature = self
             .key
-            .sign_with_rng(&mut OsRng, lines.join("\n").as_bytes());
+            .try_sign_with_rng(&mut SysRng, lines.join("\n").as_bytes())
+            .map_err(|_| failed("the request could not be signed"))?;
         let mut authorization = value(&format!(
             "Signature version=\"1\",keyId=\"{}\",algorithm=\"rsa-sha256\",headers=\"{}\",signature=\"{}\"",
             self.key_id,

@@ -102,6 +102,8 @@ fn plus(at: Timestamp, by: SignedDuration) -> Timestamp {
 }
 
 /// The windows to export at `now`, oldest first and at most [`MAX_WINDOWS_PER_RUN`].
+/// `backfill_days` is the destination's checked setting (at most [`MAX_BACKFILL_DAYS`], refused
+/// above it when the settings are read).
 pub fn plan(
     now: Timestamp,
     last: Option<LastDone>,
@@ -109,9 +111,9 @@ pub fn plan(
     backfill_days: u32,
 ) -> Vec<Planned> {
     let today = day_start(now);
-    let days = i64::from(backfill_days.min(MAX_BACKFILL_DAYS));
+    let back = i32::try_from(backfill_days).map_or(i32::MIN, |days| -days);
     let first = match last {
-        None => plus(today, DAY.saturating_mul(-i32::try_from(days).unwrap_or(0))),
+        None => plus(today, DAY.saturating_mul(back)),
         Some(done) if done.finished_at >= plus(done.window.end, GRACE) => done.window.end,
         Some(done) => done.window.start,
     };

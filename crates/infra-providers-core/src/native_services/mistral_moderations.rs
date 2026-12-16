@@ -43,11 +43,10 @@ impl ServiceImpl for MistralModerations {
         if !request.extra.is_empty() {
             return Err(refused(UpstreamErrorClass::BadRequest));
         }
-        let mut body = json!({ "input": request.input });
-        if let Some(model) = request.model {
-            body["model"] = Value::String(model);
-        }
-        Ok(body)
+        Ok(match request.model {
+            Some(model) => json!({ "input": request.input, "model": model }),
+            None => json!({ "input": request.input }),
+        })
     }
 
     fn response(&self, wire: Bytes) -> Result<Bytes, UpstreamError> {

@@ -14,6 +14,7 @@ use litellm_app::auth::Principal;
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::inference::search::{SearchCalls, SearchRequest};
+use litellm_domain::billing::Slot;
 use litellm_domain::ids::RequestId;
 use litellm_protocol::search::Request as SearchBody;
 use serde_json::{Value, json};
@@ -138,6 +139,8 @@ where
         name,
         request,
         request_id: RequestId::from_ulid(Ulid::new()),
+        part_index: 0,
+        slot: Slot::PRIMARY,
         cancel,
     };
     let service = Arc::clone(&api.service);

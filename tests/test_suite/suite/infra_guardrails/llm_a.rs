@@ -21,6 +21,7 @@ use litellm_ports::guardrail::{
     GuardrailCx, GuardrailDriver, ModelCallError, ModelCallReply, ModelCallRequest, ModelCaller,
     ResolvedGuardrail, UnitMeter,
 };
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{FakeGuardrailVendor, LoopbackEgressProvider};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -87,6 +88,13 @@ fn guardrail(config: Value) -> ResolvedGuardrail {
         config,
         secrets: BTreeMap::new(),
     }
+}
+
+/// What `validate` returns when the configuration field at `path` is refused.
+fn refused(path: &str) -> Result<(), ConfigError> {
+    Err(ConfigError::InvalidField {
+        path: path.to_owned(),
+    })
 }
 
 fn judge_config(extra: &Value) -> Value {
@@ -333,25 +341,29 @@ async fn the_judge_needs_weights_that_add_up_and_a_group() {
             .map(|(i, w)| json!({ "name": format!("c{i}"), "description": "d", "weight": w }))
             .collect::<Vec<_>>()
     };
-    for extra in [
-        json!({ "criteria": criteria(&[50.0, 40.0]) }),
-        json!({ "criteria": criteria(&[60.0, 41.0]) }),
-        json!({ "criteria": [] }),
-        json!({ "criteria": criteria(&[100.0, 0.0]) }),
-        json!({ "criteria": criteria(&[-10.0, 110.0]) }),
-        json!({ "criteria": [{ "name": "", "description": "d", "weight": 100 }] }),
-        json!({ "criteria": [{ "name": "n", "description": "", "weight": 100 }] }),
-        json!({ "judge_model": "" }),
-        json!({ "overall_threshold": 101 }),
-        json!({ "max_output_tokens": 8 }),
-        json!({ "on_violation": "mask" }),
-        json!({ "surprise": 1 }),
+    for (extra, path) in [
+        (json!({ "criteria": criteria(&[50.0, 40.0]) }), "criteria"),
+        (json!({ "criteria": criteria(&[60.0, 41.0]) }), "criteria"),
+        (json!({ "criteria": [] }), "criteria"),
+        (json!({ "criteria": criteria(&[100.0, 0.0]) }), "criteria"),
+        (json!({ "criteria": criteria(&[-10.0, 110.0]) }), "criteria"),
+        (
+            json!({ "criteria": [{ "name": "", "description": "d", "weight": 100 }] }),
+            "criteria",
+        ),
+        (
+            json!({ "criteria": [{ "name": "n", "description": "", "weight": 100 }] }),
+            "criteria",
+        ),
+        (json!({ "judge_model": "" }), "judge_model"),
+        (json!({ "overall_threshold": 101 }), "overall_threshold"),
+        (json!({ "max_output_tokens": 8 }), "max_output_tokens"),
+        (json!({ "on_violation": "mask" }), "on_violation"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
-            driver
-                .validate(&guardrail(judge_config(&extra)))
-                .await
-                .is_err(),
+        assert_eq!(
+            driver.validate(&guardrail(judge_config(&extra))).await,
+            refused(path),
             "{extra}"
         );
     }
@@ -506,23 +518,31 @@ async fn llama_guard_is_during_call_only_and_fails_by_the_cause_of_the_call() {
 #[tokio::test]
 async fn an_unusable_llama_guard_config_is_refused() {
     let driver = LlamaGuardDriver::new();
-    for extra in [
-        json!({ "model": "" }),
-        json!({ "unsafe_content_categories": "   " }),
-        json!({ "unsafe_content_categories": "x".repeat(8_001) }),
-        json!({ "surprise": 1 }),
+    for (extra, path) in [
+        (json!({ "model": "" }), "model"),
+        (
+            json!({ "unsafe_content_categories": "   " }),
+            "unsafe_content_categories",
+        ),
+        (
+            json!({ "unsafe_content_categories": "x".repeat(8_001) }),
+            "unsafe_content_categories",
+        ),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
-            driver
-                .validate(&guardrail(guard_config(&extra)))
-                .await
-                .is_err(),
+        assert_eq!(
+            driver.validate(&guardrail(guard_config(&extra))).await,
+            refused(path),
             "{extra}"
         );
     }
     let mut missing = guard_config(&json!({}));
     missing.as_object_mut().unwrap().remove("model");
-    assert!(driver.validate(&guardrail(missing)).await.is_err());
+    assert_eq!(
+        driver.validate(&guardrail(missing)).await,
+        refused("."),
+        "a missing field is named at the config root"
+    );
 }
 
 mod llama_guard_license {

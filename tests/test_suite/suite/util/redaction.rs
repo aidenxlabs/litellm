@@ -1,4 +1,6 @@
-use litellm_util::redaction::{DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH, REDACTED, SecretRedactor};
+use litellm_util::redaction::{
+    DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH, JsonKeys, REDACTED, SecretRedactor,
+};
 
 #[rstest::rstest]
 #[case::bearer("auth failed: Bearer abcdefghijklmnop", "auth failed: REDACTED")]
@@ -180,4 +182,48 @@ fn count_and_plain_fields_keep_their_value(#[case] key: &str) {
 fn url_userinfo_is_redacted_and_the_host_kept(#[case] input: &str, #[case] expected: &str) {
     let r = SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     assert_eq!(r.redact(input), expected);
+}
+
+#[test]
+fn redact_json_keeping_keys_scrubs_every_string_at_any_depth_and_keeps_scalars() {
+    let r = SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let value = serde_json::json!({
+        "reply": {"excerpt": "echo Authorization: Bearer abcdefghijklmnop"},
+        "items": ["sk-abcdefghijklmnopqrstuvwxyz", "plain"],
+        "count": 3,
+        "ok": true
+    });
+    assert_eq!(
+        r.redact_json(&value, JsonKeys::Keep),
+        serde_json::json!({
+            "reply": {"excerpt": "echo Authorization: REDACTED"},
+            "items": ["REDACTED", "plain"],
+            "count": 3,
+            "ok": true
+        })
+    );
+}
+
+#[test]
+fn redact_json_by_key_replaces_values_under_sensitive_names_and_keeps_counts() {
+    let r = SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let value = serde_json::json!({
+        "api_key": "plain-looking",
+        "headers": {"authorization": ["a", "b"]},
+        "prompt_tokens": 12,
+        "note": "Bearer abcdefghijklmnop"
+    });
+    assert_eq!(
+        r.redact_json(&value, JsonKeys::Redact),
+        serde_json::json!({
+            "api_key": "REDACTED",
+            "headers": {"authorization": "REDACTED"},
+            "prompt_tokens": 12,
+            "note": "REDACTED"
+        })
+    );
+    assert_eq!(
+        r.redact_json(&serde_json::json!({"credential_id": "c1"}), JsonKeys::Keep),
+        serde_json::json!({"credential_id": "c1"})
+    );
 }

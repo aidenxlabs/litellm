@@ -13,6 +13,7 @@ use litellm_api_http::admin::{
     router_profiles, sandbox, search_tools, shadow_evals, skills, subscription_accounts,
     vector_stores, workflows as admin_workflows,
 };
+use litellm_api_http::capability_switch::EndpointFamily;
 use litellm_api_http::claude_code::{self, MarketplaceApi};
 use litellm_api_http::claude_code_gateway::{self, TelemetryApi};
 use litellm_api_http::inference::Edge;
@@ -41,6 +42,7 @@ use litellm_app::inference::search::{
     SearchToolService,
 };
 use litellm_app::inference::{CredentialResolver, PipelineServices};
+use litellm_app::ops::edge::{IpCounter, IpThrottle};
 use litellm_app::platform::beta_headers::{BetaHeaderAdmin, BetaHeaderLimits};
 use litellm_app::platform::claude_code_marketplace::PluginAdmin;
 use litellm_app::platform::claude_code_marketplace::{HubSettingsSwitch, Marketplace, SkillHub};
@@ -48,7 +50,7 @@ use litellm_app::platform::compliance::ComplianceAdmin;
 use litellm_app::platform::memory::MemoryAdmin;
 use litellm_app::platform::memory::MemoryService;
 use litellm_app::platform::skills::SkillAdmin;
-use litellm_app::platform::skills::{SkillDeps, SkillEdge, SkillService, SkillsThrottle};
+use litellm_app::platform::skills::{SkillDeps, SkillEdge, SkillService};
 use litellm_app::platform::subscription_accounts::SubscriptionAccountAdmin;
 use litellm_app::platform::traces::TraceService;
 use litellm_app::platform::workflows::WorkflowService;
@@ -78,7 +80,6 @@ use litellm_infra_postgres::adaptive::PgAdaptiveStore;
 use litellm_infra_postgres::admin_router_profiles::PgRouterProfileAdminRepo;
 use litellm_infra_postgres::agent_identities::PgAgentIdentityRepo;
 use litellm_infra_postgres::agents::{PgAgentGrants, PgAgentRepo, PgSearchModels};
-use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::beta_headers::PgBetaHeaderRepo;
 use litellm_infra_postgres::billing::PgBillingRepo;
 use litellm_infra_postgres::blobs::PgBlobStore;
@@ -86,7 +87,6 @@ use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::claude_code_plugins::PgClaudeCodePluginRepo;
 use litellm_infra_postgres::compliance::PgComplianceRepo;
 use litellm_infra_postgres::harness_sessions::PgHarnessSessionRepo;
-use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::memories::PgMemoryRepo;
 use litellm_infra_postgres::provider_budgets::PgProviderBudgetRepo;
 use litellm_infra_postgres::search_tools::PgSearchToolRepo;
@@ -134,13 +134,13 @@ use litellm_infra_postgres::mcp_settings::PgMcpSettingsRepo;
 use litellm_infra_postgres::policies::PgPolicyRepo;
 use litellm_infra_postgres::pools::PgPools;
 use litellm_infra_postgres::prompts::PgPromptRepo;
-use litellm_infra_postgres::resources::PgResourceRepo;
+use litellm_infra_postgres::resources::{PgResourceRepo, PgVectorStoreGrants};
 use litellm_infra_postgres::sandbox_profiles::PgSandboxProfileRepo;
 use litellm_infra_prompt_sources::{EngineLimits, MiniJinjaEngine, RepositorySource};
 use litellm_infra_secrets::{KeyRing, Resolver};
 use litellm_ports::provider::ProviderRegistry;
 
-use litellm_domain::secret_ref::SecretField;
+use litellm_domain::secret_ref::SecretRef;
 
 use crate::config::{BootstrapConfig, RunnerSettings};
 use crate::identity_wiring::Identity;
@@ -214,6 +214,36 @@ pub(crate) fn search_providers(registry: &ProviderRegistry) -> BTreeSet<String> 
         .collect()
 }
 
+/// The search calls over the services of the model pipeline they share admission, credentials and
+/// the catalog with: the one the search routes serve and the one web search interception searches
+/// through.
+pub(crate) fn search_caller<A>(
+    pools: &PgPools,
+    services: &PipelineServices<A>,
+    providers: BTreeSet<String>,
+    retry: litellm_domain::router::retry::RetryPolicy,
+    max_fallbacks: usize,
+) -> SearchCaller<PgSearchToolRepo, UlidGen>
+where
+    A: ApiAuthentication + 'static,
+{
+    SearchCaller::new(SearchCallParts {
+        tools: Arc::new(
+            SearchToolService::new(PgSearchToolRepo::new(pools), UlidGen, providers)
+                .with_max_fallbacks(max_fallbacks),
+        ),
+        providers: Arc::clone(&services.providers),
+        credentials: Arc::clone(&services.credentials),
+        prices: Arc::new(SnapshotPrices::new(services.snapshot.clone())),
+        admission: Arc::clone(&services.admission),
+        snapshot: services.snapshot.clone(),
+        clock: Arc::clone(&services.clock),
+        tasks: services.tasks.clone(),
+        cfg: SearchCallConfig::default(),
+        retry,
+    })
+}
+
 /// The search data plane: `/v1/search`, `/v1/search/{name}` and `GET /v1/search/tools`, over the
 /// inference authentication and the services of the model pipeline it shares admission,
 /// credentials and the catalog with.
@@ -228,21 +258,7 @@ pub(crate) fn search_routes<A>(
 where
     A: ApiAuthentication + Clone + 'static,
 {
-    let caller = SearchCaller::new(SearchCallParts {
-        tools: Arc::new(
-            SearchToolService::new(PgSearchToolRepo::new(pools), UlidGen, providers)
-                .with_max_fallbacks(max_fallbacks),
-        ),
-        providers: Arc::clone(&services.providers),
-        credentials: Arc::clone(&services.credentials),
-        prices: Arc::new(SnapshotPrices::new(services.snapshot.clone())),
-        admission: Arc::clone(&services.admission),
-        snapshot: services.snapshot.clone(),
-        clock: Arc::clone(&services.clock),
-        tasks: services.tasks.clone(),
-        cfg: SearchCallConfig::default(),
-        retry,
-    });
+    let caller = search_caller(pools, services, providers, retry, max_fallbacks);
     search::router(SearchApi {
         auth: Arc::new(services.auth.clone()),
         service: Arc::new(caller),
@@ -277,6 +293,7 @@ fn vector_store_admin_routes(
         Arc::clone(&ids),
         resources.deleters,
         resources.cfg,
+        Arc::new(PgVectorStoreGrants::new(pools)),
     ));
     let upstream = Arc::new(VectorStoreUpstream::new(
         Arc::clone(providers),
@@ -292,13 +309,7 @@ fn vector_store_admin_routes(
     );
     vector_stores::router(
         identity.admin_auth(),
-        Arc::new(VectorStoreAdmin::new(
-            service,
-            Arc::new(stores),
-            Arc::new(PgAuditSink::new(pools)),
-            clock,
-            ids,
-        )),
+        Arc::new(VectorStoreAdmin::new(service, Arc::new(stores), clock, ids)),
         identity.edge(),
     )
 }
@@ -453,6 +464,7 @@ where
         models: Some(Arc::new(PipelineAgentModels::new(
             Arc::clone(services),
             edge.tool_loop.clone(),
+            cfg.endpoints.disabled.contains(&EndpointFamily::Mcp),
         ))),
     });
     let caller = Arc::new(caller);
@@ -675,7 +687,6 @@ pub(crate) fn admin_routes(parts: AdminParts<'_>) -> Router {
         identity.admin_auth(),
         Arc::new(SubscriptionAccountAdmin::new(
             PgSubscriptionAdminRepo::new(pools),
-            PgIdempotencyRepo::new(pools),
             UlidGen,
         )),
         identity.edge(),
@@ -684,7 +695,6 @@ pub(crate) fn admin_routes(parts: AdminParts<'_>) -> Router {
         identity.admin_auth(),
         Arc::new(RouterProfileAdmin::new(
             PgRouterProfileAdminRepo::new(pools),
-            PgIdempotencyRepo::new(pools),
             UlidGen,
             identity.gate.clone(),
         )),
@@ -845,13 +855,15 @@ fn callback_base(public_base_url: &Url) -> Result<Url, StartupError> {
     Ok(base)
 }
 
-async fn secret_of(field: &SecretField, resolver: &Resolver) -> Result<SecretValue, StartupError> {
-    match field {
-        SecretField::Inline(value) => Ok(value.clone()),
-        SecretField::Reference(reference) => resolver.bootstrap().resolve(reference).await.map_err(
-            fail(HARNESS_STEP, Exit::Dependency, "secret_resolve_failed"),
-        ),
-    }
+async fn secret_of(
+    reference: &SecretRef,
+    resolver: &Resolver,
+) -> Result<SecretValue, StartupError> {
+    resolver.bootstrap().resolve(reference).await.map_err(fail(
+        HARNESS_STEP,
+        Exit::Dependency,
+        "secret_resolve_failed",
+    ))
 }
 
 fn unreadable(error: std::io::Error) -> StartupError {
@@ -1148,7 +1160,7 @@ pub(crate) async fn cache_backends(parts: CacheParts<'_>) -> Result<CacheBackend
     let egress = litellm_infra_integrations_core::EgressFactory::new(
         Arc::new(parts.http.clone()),
         litellm_infra_integrations_core::EgressConfig {
-            allow_private: parts.cfg.http.allow_private_nets(),
+            allow_private: parts.cfg.http.private_networks(),
             request_timeout: parts.cfg.integrations.request_timeout,
         },
     );
@@ -1185,7 +1197,7 @@ pub(crate) async fn cache_backends(parts: CacheParts<'_>) -> Result<CacheBackend
 
 async fn reference(
     resolver: &litellm_infra_secrets::Resolver,
-    source: &litellm_domain::secret_ref::SecretRef,
+    source: &SecretRef,
 ) -> Result<SecretValue, StartupError> {
     resolver.bootstrap().resolve(source).await.map_err(fail(
         CACHE_STEP,
@@ -1487,7 +1499,11 @@ where
     let skills_edge: Arc<dyn SkillEdge> = skills;
     let public_skills = skills_local::public_router(PublicSkillsApi {
         edge: Arc::clone(&skills_edge),
-        gate: Arc::new(SkillsThrottle::new(limiter, skills_per_minute)),
+        gate: Arc::new(IpThrottle::new(
+            limiter,
+            IpCounter::Skills,
+            skills_per_minute,
+        )),
         trusted_proxies: edge.trusted_proxies.clone(),
     });
     let catalog_limiter = Arc::new(IpLimiter::new(CATALOG_RATE, CATALOG_RATE_ADDRESSES));
@@ -1598,11 +1614,21 @@ where
             .set
             .spawn(async move { refreshed.refresh_every(every, &stop).await });
     }
+    // The streamed enrichments run on their own tracker; a background task joins it on shutdown.
+    // Each model call of an enrichment is bounded by `policy.assist_timeout`, so the wait ends.
+    let enrichments = tokio_util::task::TaskTracker::new();
+    let drained = enrichments.clone();
+    let stop = tasks.stop.clone();
+    tasks.set.spawn(async move {
+        stop.cancelled().await;
+        drained.close();
+        drained.wait().await;
+    });
     let template_routes = policy_templates::router(
         identity.admin_auth(),
         templates,
         identity.edge(),
-        cfg.policy.enrich_keepalive,
+        (cfg.policy.enrich_keepalive, enrichments),
     );
     preview_routes.merge(template_routes)
 }
@@ -1640,15 +1666,18 @@ use litellm_app::platform::compression::{CompressionDeps, ScoreEmbedder};
 use litellm_app::platform::skills::{ServiceSkills, SkillSource};
 use litellm_app::plugins::PluginBinding;
 use litellm_app::plugins::assemble::{
-    CompressionParts, GatewayPluginParts, InterceptionParts, SkillsParts, gateway_bindings,
+    CompressionParts, GatewayPluginParts, InterceptionParts, SkillsParts, WebsearchParts,
+    gateway_bindings,
 };
 use litellm_app::plugins::rerun::RerunModel;
 use litellm_app::plugins::runtime::{
     ControlsSavings, Late, PipelineRerun, ScopedCaller, ScopedEmbedder, ScopedExecutionScopes,
+    ScopedWebSearch,
 };
 use litellm_app::sandbox::code_exec::{
     CodeExecLoop, ExecutionMeter, SandboxExecutionMeter, SharedRunner,
 };
+use litellm_app::sandbox::interception::WebSearcher;
 use litellm_infra_redis::{KeySpace, RedisClient, RedisOriginals, RedisSandboxCache};
 
 const PLUGIN_STEP: &str = "gateway_plugins";
@@ -1702,6 +1731,10 @@ pub(crate) struct GatewayPlugins {
     embedder: Late<dyn Embedder>,
     skills: Late<dyn SkillSource>,
     skills_on: bool,
+    websearch: Late<dyn WebSearcher>,
+    /// The `[search]` retry policy and fallback limit web search interception searches under, when
+    /// it is on.
+    websearch_on: Option<(litellm_domain::router::retry::RetryPolicy, usize)>,
 }
 
 impl GatewayPlugins {
@@ -1741,6 +1774,17 @@ impl GatewayPlugins {
                 ScopedCaller,
             )));
         }
+        if let Some((retry, max_fallbacks)) = &self.websearch_on {
+            let caller = search_caller(
+                pools,
+                services,
+                search_providers(&services.providers),
+                retry.clone(),
+                *max_fallbacks,
+            );
+            self.websearch
+                .bind(Arc::new(ScopedWebSearch::new(Arc::new(caller))));
+        }
     }
 }
 
@@ -1760,6 +1804,13 @@ pub(crate) fn gateway_plugins(parts: PluginParts<'_>) -> Result<GatewayPlugins, 
     } = parts;
     let embedder: Late<dyn Embedder> = Late::default();
     let skills: Late<dyn SkillSource> = Late::default();
+    let websearch: Late<dyn WebSearcher> = Late::default();
+    let websearch_parts = cfg.search.interception.then(|| WebsearchParts {
+        settings: Arc::new(snapshot.clone()),
+        searcher: Arc::new(websearch.clone()),
+        rerun: Arc::new(rerun.clone()),
+        timeout: cfg.search.interception_timeout(),
+    });
     let compression = if cfg.compression.enabled {
         let tokenizer = tokenizers
             .get(estimate_tokenizer)
@@ -1860,6 +1911,7 @@ pub(crate) fn gateway_plugins(parts: PluginParts<'_>) -> Result<GatewayPlugins, 
         compression,
         skills: skills_parts,
         interception,
+        websearch: websearch_parts,
     });
     tracing::info!(
         event = "gateway_plugins_registered",
@@ -1871,6 +1923,11 @@ pub(crate) fn gateway_plugins(parts: PluginParts<'_>) -> Result<GatewayPlugins, 
         embedder,
         skills,
         skills_on: cfg.code_exec.skills,
+        websearch,
+        websearch_on: cfg
+            .search
+            .interception
+            .then(|| (cfg.search.retry(), cfg.search.max_fallbacks())),
     })
 }
 
@@ -1978,10 +2035,13 @@ pub(crate) fn smart_routing(
             cfg.smart_routing.semantic_query_timeout,
         )),
     );
-    let adaptive = Arc::new(AdaptiveStrategy::new(
-        litellm_infra_postgres::adaptive::PgAdaptiveStore::new(pools),
-        cfg.smart_routing.adaptive_cells_refresh,
-    ));
+    let adaptive = Arc::new(
+        AdaptiveStrategy::new(
+            litellm_infra_postgres::adaptive::PgAdaptiveStore::new(pools),
+            cfg.smart_routing.adaptive_cells_refresh,
+        )
+        .with_local_updates(Arc::clone(&accumulator)),
+    );
     strategies.insert(
         RouterKind::Adaptive,
         Arc::clone(&adaptive) as Arc<dyn SmartStrategy>,
@@ -2055,6 +2115,8 @@ pub(crate) struct ShadowEvalParts<'a> {
     pub(crate) sealer: Arc<dyn ChunkSealer>,
     /// The billing scope a sampled request recorded, which its replays are billed to.
     pub(crate) scopes: Arc<dyn litellm_ports::billing::BillingScopes>,
+    /// Where the funnel flushes are reported (§8.9).
+    pub(crate) loops: Arc<dyn litellm_ports::telemetry::LoopMetrics>,
 }
 
 /// The shadow evaluation (design §8.24.7): what stages the bodies in the pipeline, the consumer
@@ -2088,6 +2150,7 @@ pub(crate) fn shadow_eval(parts: ShadowEvalParts<'_>, tasks: Tasks<'_>) -> Shado
         snapshot,
         sealer,
         scopes,
+        loops,
     } = parts;
     let calls: litellm_app::plugins::runtime::Late<dyn ReplayCalls> =
         litellm_app::plugins::runtime::Late::default();
@@ -2107,7 +2170,7 @@ pub(crate) fn shadow_eval(parts: ShadowEvalParts<'_>, tasks: Tasks<'_>) -> Shado
         stop.clone(),
     ));
     set.spawn(
-        FunnelFlusher::new(Arc::clone(&funnel), PgShadowEvalRunRepo::new(pools))
+        FunnelFlusher::new(Arc::clone(&funnel), PgShadowEvalRunRepo::new(pools), loops)
             .run(REFRESH_PERIOD, stop.clone()),
     );
     let staging = Arc::new(SealedStaging::new(

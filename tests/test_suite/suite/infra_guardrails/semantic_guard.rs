@@ -314,6 +314,68 @@ async fn built_in_templates_are_routes_named_after_themselves() {
     assert_eq!(labels(&verdict), vec!["prompt_injection".to_owned()]);
 }
 
+#[derive(serde::Deserialize)]
+struct TemplateFile {
+    route_name: String,
+    similarity_threshold: f64,
+    utterances: Vec<String>,
+}
+
+/// A vector at cosine similarity `cos` to `QUERY`.
+fn at_similarity(cos: f32) -> Vec<f32> {
+    vec![cos, (1.0 - cos * cos).sqrt()]
+}
+
+#[tokio::test]
+async fn semantic_templates_are_versioned_data_not_code() {
+    let dir = litellm_test_suite::workspace_root()
+        .join("crates/infra-guardrails-local/data/semantic_routes");
+    for name in ["prompt_injection", "sql_injection"] {
+        let source = std::fs::read_to_string(dir.join(format!("{name}.yaml"))).unwrap();
+        let file: TemplateFile = serde_yaml::from_str(&source).unwrap();
+        assert_eq!(file.route_name, name, "the file names its route");
+        let cfg = guardrail(json!({
+            "embedding_model": "embed-group",
+            "similarity_threshold": 0.5,
+            "route_templates": [name],
+        }));
+
+        let models = Embedder::with(&[("question", QUERY)]);
+        check(&cfg, &models, &["question"], None).await.unwrap();
+        let calls = models.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1[1..],
+            file.utterances[..],
+            "{name}: the utterances sent are the file's, in its order"
+        );
+
+        let threshold = file.similarity_threshold as f32;
+        let utterances = file.utterances.len();
+        let answering = |cos: f32| {
+            Embedder::answering(Ok(EmbedReply {
+                vectors: std::iter::once(QUERY.to_vec())
+                    .chain(std::iter::repeat_n(at_similarity(cos), utterances))
+                    .collect(),
+                tokens_in: 1,
+            }))
+        };
+        let below = check(&cfg, &answering(threshold - 0.02), &["question"], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            word(&below),
+            "allow",
+            "{name}: the file's threshold applies, not the instance's 0.5"
+        );
+        let above = check(&cfg, &answering(threshold + 0.02), &["question"], None)
+            .await
+            .unwrap();
+        assert_eq!(word(&above), "block", "{name}");
+        assert_eq!(labels(&above), vec![name.to_owned()]);
+    }
+}
+
 #[tokio::test]
 async fn an_embedding_that_cannot_be_read_never_allows() {
     let cfg = guardrail(config(&json!({})));

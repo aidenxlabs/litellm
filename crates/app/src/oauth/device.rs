@@ -66,7 +66,8 @@ pub struct DeviceStart {
     pub device_code: SecretValue,
     pub user_code: String,
     pub verification_uri: String,
-    pub verification_uri_complete: String,
+    /// Present only when `oauth.device_verification_uri_complete` is on (ruling 152).
+    pub verification_uri_complete: Option<String>,
     pub expires_in: Duration,
     pub interval: Duration,
 }
@@ -162,7 +163,7 @@ where
                 Duration::from_secs(remaining),
             )
             .await
-            .map_err(|_| OAuthError::unavailable())
+            .map_err(|e| OAuthError::from_cause(&e))
     }
 
     async fn read(&self, key: &str, consume: bool) -> Result<Option<DeviceRecord>, OAuthError> {
@@ -171,7 +172,7 @@ where
         } else {
             self.flows.peek(FlowKind::DeviceCode, key).await
         }
-        .map_err(|_| OAuthError::unavailable())?;
+        .map_err(|e| OAuthError::from_cause(&e))?;
         let Some(sealed) = sealed else {
             return Ok(None);
         };
@@ -242,18 +243,24 @@ where
                 lifetime,
             )
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         let verification_uri = self.cfg.url("authorize/device");
-        let mut complete = Url::parse(&verification_uri).map_err(|_| OAuthError::server_error())?;
-        complete
-            .query_pairs_mut()
-            .append_pair("user_code", &user_code.display());
+        let verification_uri_complete = if self.cfg.device_verification_uri_complete {
+            let mut complete =
+                Url::parse(&verification_uri).map_err(|_| OAuthError::server_error())?;
+            complete
+                .query_pairs_mut()
+                .append_pair("user_code", &user_code.display());
+            Some(complete.to_string())
+        } else {
+            None
+        };
         tracing::info!(event = "oauth_device_authorization_started", client = %client_id);
         Ok(DeviceStart {
             device_code,
             user_code: user_code.display(),
             verification_uri,
-            verification_uri_complete: complete.to_string(),
+            verification_uri_complete,
             expires_in: lifetime,
             interval: self.cfg.device_interval,
         })
@@ -265,7 +272,7 @@ where
             .flows
             .peek(FlowKind::DeviceCode, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         Ok(stored
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| text.parse().ok())
@@ -281,7 +288,7 @@ where
                 FAILURE_WINDOW,
             )
             .await
-            .map_err(|_| OAuthError::unavailable())
+            .map_err(|e| OAuthError::from_cause(&e))
     }
 
     /// The record behind a user code the logged in `user` typed. A wrong code counts against the
@@ -306,7 +313,7 @@ where
                 &format!("{USER_CODE_INDEX}{}", code.canonical()),
             )
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         let device_key = index.and_then(|bytes| String::from_utf8(bytes).ok());
         let record = match &device_key {
             Some(key) => self.read(key, false).await?,
@@ -380,7 +387,7 @@ where
                 &format!("{USER_CODE_INDEX}{}", record.user_code),
             )
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         tracing::info!(event = "oauth_device_authorization_decided", %user, approved = approve);
         Ok(())
     }

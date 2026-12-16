@@ -133,6 +133,26 @@ impl<T: UserUpstream> UserUpstream for Shared<T> {
     > + Send {
         self.0.variables(user, server)
     }
+
+    fn renew(
+        &self,
+        user: &CredentialUser,
+        server: &ServerCredentials<'_>,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<TokenOutcome, litellm_app::mcp::credentials::CredError>> + Send
+    {
+        self.0.renew(user, server, rejected)
+    }
+
+    fn discard(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> impl Future<Output = Result<url::Url, litellm_app::mcp::credentials::CredError>> + Send
+    {
+        self.0.discard(user, server, rejected)
+    }
 }
 
 /// The identity directory, available once the identity side is built. The login capture and the
@@ -341,6 +361,43 @@ where
                 exchange_failure(&error)
             })
     }
+
+    async fn renew(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<SecretValue, UserOAuthError> {
+        let prepared = self.prepare(user, server).await?;
+        let up = prepared.upstream(server);
+        self.client
+            .refresh(&up, &gateway_user(user), rejected)
+            .await
+            .map(|token| token.access_token)
+            .map_err(|error| {
+                tracing::warn!(server = %server, code = error.code(), "mcp_user_token_not_renewed");
+                exchange_failure(&error)
+            })
+    }
+
+    async fn discard(
+        &self,
+        user: &CredentialUser,
+        server: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<(), UserOAuthError> {
+        self.client
+            .discard(server, &gateway_user(user), rejected)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    server = %server,
+                    code = error.code(),
+                    "mcp_user_credential_not_discarded"
+                );
+                exchange_failure(&error)
+            })
+    }
 }
 
 /// What the instance channel delivers: responses of clients to server requests go to the session
@@ -371,6 +428,12 @@ impl<M: ClientResponseSink> ClientResponseSink for InstanceSink<M> {
                 .deliver_forwarded(sid.as_str(), &sender, body)
                 .await
         })
+    }
+
+    /// An administrator's termination, a key revocation or a disabled user reached the instance
+    /// that holds the session's legacy SSE stream: the session ends here and its stream closes.
+    fn revoke_legacy(&self, sid: SessionId) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move { self.legacy.revoke(sid.as_str()) })
     }
 }
 
@@ -412,6 +475,13 @@ impl litellm_ports::sandbox::SandboxRunner for OptionalRunner {
             Some(runner) => {
                 litellm_ports::sandbox::SandboxRunner::list_instances(runner, org).await
             }
+            None => Err(litellm_ports::sandbox::RunnerError::Unavailable),
+        }
+    }
+
+    async fn health(&self) -> Result<(), litellm_ports::sandbox::RunnerError> {
+        match &self.0 {
+            Some(runner) => litellm_ports::sandbox::SandboxRunner::health(runner).await,
             None => Err(litellm_ports::sandbox::RunnerError::Unavailable),
         }
     }
@@ -492,7 +562,7 @@ where
             .clients
             .for_server(server)
             .await
-            .map_err(|_| UserOAuthError::Unavailable)?
+            .map_err(|e| UserOAuthError::from_cause(&e))?
             .ok_or(UserOAuthError::ReauthorizationRequired)?;
         row.credential_id = registered.credential_id.or(row.credential_id);
         let secret = self.secrets.open(&row).await.map_err(|error| {
@@ -529,7 +599,7 @@ where
             .clients
             .for_server(id)
             .await
-            .map_err(|_| UserOAuthError::Unavailable)?;
+            .map_err(|e| UserOAuthError::from_cause(&e))?;
         Ok(registered.is_some_and(|client| client.auth_method != ClientAuthMethod::None))
     }
 

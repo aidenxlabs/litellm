@@ -185,6 +185,10 @@ pub struct TeamRow {
     pub allowed_tags: Vec<String>,
     pub default_tags: Vec<String>,
     pub end_user_sources: Vec<EndUserSource>,
+    /// A request must carry an end user through one of the sources (ruling 152).
+    pub end_user_required: bool,
+    /// Body parameters every inference request must carry (`name` or `name.field`, ruling 152).
+    pub enforced_params: Vec<String>,
     pub priority_class: Option<String>,
     /// Share of the PTU capacity one request may estimate, in (0, 1].
     pub ptu_share: Option<Decimal>,
@@ -605,6 +609,9 @@ pub struct GlobalConfig {
     pub guardrails: GuardrailConfigs,
     pub policies: PolicyConfigs,
     pub router_profiles: Vec<RouterProfileRow>,
+    /// The platform row of the `websearch-interception` settings (§8.23.9, ruling 262); the
+    /// defaults (off) when the row does not exist.
+    pub websearch_interception: litellm_domain::admin::settings::WebsearchInterceptionSettings,
 }
 
 /// Configuration of one organization.

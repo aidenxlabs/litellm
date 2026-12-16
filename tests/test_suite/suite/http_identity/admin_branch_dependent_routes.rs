@@ -207,6 +207,7 @@ async fn beta_header_schedule_is_set_read_and_cleared_by_platform_admins_only() 
     )
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(failed["error"]["code"], "upstream_unavailable");
     let versions = sqlx::query_scalar!(
         r#"SELECT count(*) AS "n!" FROM catalog_versions WHERE doc_kind = 'beta_headers'"#
     )

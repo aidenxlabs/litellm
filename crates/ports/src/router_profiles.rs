@@ -1,11 +1,14 @@
 //! Contracts of router profile management (design §8.24.1, §8.11.4).
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::ids::{OrgId, RouterProfileId};
+use litellm_domain::license::limits::LimitCounter;
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 
+use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::tenancy::AuditEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +28,16 @@ pub enum RouterProfileStoreError {
     /// Live model groups still point at the profile.
     #[error("{0} model groups use the profile")]
     InUse(u64),
+}
+
+/// How a profile write moves the `auto_router:<capability>` usage counters (§8.17.9, ruling
+/// 175a), in the transaction of the write: one up per licensed capability the profile starts to
+/// claim, one down per capability it stops claiming. The counters are accounting only; whether a
+/// profile may claim a capability is the `auto_router` license gate's to decide before the write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapabilityClaims {
+    pub claimed: Vec<LimitCounter>,
+    pub released: Vec<LimitCounter>,
 }
 
 /// The fields a profile is written with. `kind` is the kind of `config` and never changes.
@@ -85,12 +98,17 @@ pub trait RouterProfileAdminRepo: Send + Sync {
         owner: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<(String, ModelGroupKind)>, RouterProfileStoreError>> + Send;
 
+    /// Creates the profile under the caller's idempotency key: the claim, the row, the capability
+    /// counters of `claims` and the completed record are one transaction; a retry of the same
+    /// request reads the first row again.
     fn create(
         &self,
         audit: &AuditEntry,
         id: RouterProfileId,
         draft: &ProfileDraft,
-    ) -> impl Future<Output = Result<ProfileRow, RouterProfileStoreError>> + Send;
+        idem: &IdempotencyKey,
+        claims: &CapabilityClaims,
+    ) -> impl Future<Output = Result<Guarded<ProfileRow>, RouterProfileStoreError>> + Send;
 
     /// Replaces the profile while it is at `expected_version`; the owner and the kind never
     /// change.
@@ -100,6 +118,7 @@ pub trait RouterProfileAdminRepo: Send + Sync {
         id: RouterProfileId,
         expected_version: u64,
         draft: &ProfileDraft,
+        claims: &CapabilityClaims,
     ) -> impl Future<Output = Result<ProfileRow, RouterProfileStoreError>> + Send;
 
     /// Soft-deletes the profile of the owner scope `scope` while it is at `expected_version` and
@@ -110,5 +129,12 @@ pub trait RouterProfileAdminRepo: Send + Sync {
         id: RouterProfileId,
         scope: Option<OrgId>,
         expected_version: u64,
+        claims: &CapabilityClaims,
     ) -> impl Future<Output = Result<(), RouterProfileStoreError>> + Send;
+
+    /// The `auto_router:<capability>` usage counters as stored now, by capability: how many live
+    /// profiles claim each licensed capability.
+    fn capability_usage(
+        &self,
+    ) -> impl Future<Output = Result<BTreeMap<String, u64>, RouterProfileStoreError>> + Send;
 }

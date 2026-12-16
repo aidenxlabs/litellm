@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::end_users::EndUserInvalidation;
+use crate::providers::aliases::AliasTable;
 
 use super::snapshot::{
     Invalidation, InvalidationScope, Shared, Snapshot, SnapshotHandle, StaleReason, SyncState,
@@ -93,6 +94,8 @@ pub struct Reloader<S: SnapshotSource, K: CatalogStore, C: Clock> {
     metrics: Arc<dyn PlatformMetrics>,
     /// Whether a subscription was established before, so that the next one is a reconnect.
     subscribed_before: bool,
+    /// The provider names catalog rows are read under (`with_aliases`).
+    aliases: AliasTable,
 }
 
 impl<S: SnapshotSource, K: CatalogStore, C: Clock> Reloader<S, K, C> {
@@ -112,8 +115,17 @@ impl<S: SnapshotSource, K: CatalogStore, C: Clock> Reloader<S, K, C> {
             end_users,
             metrics: Arc::new(NoopPlatformMetrics),
             subscribed_before: false,
+            aliases: AliasTable::default(),
         };
         (reloader, handle)
+    }
+
+    /// Reads the catalog's rows under the provider ids deployments carry: a row of an alias
+    /// spelling prices the provider the alias stands for, as the snapshot source names
+    /// deployments (`AliasedSource`).
+    pub fn with_aliases(mut self, aliases: AliasTable) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     /// Counts every subscription established after the first as a LISTEN reconnect.
@@ -205,7 +217,10 @@ impl<S: SnapshotSource, K: CatalogStore, C: Clock> Reloader<S, K, C> {
                 }
                 retry = match self.recover().await {
                     Ok(()) => None,
-                    Err(_) => Some(delay.saturating_mul(2).min(RETRY_MAX)),
+                    Err(error) => {
+                        tracing::warn!(%error, "configuration recovery failed; retrying");
+                        Some(delay.saturating_mul(2).min(RETRY_MAX))
+                    }
                 };
                 continue;
             }
@@ -406,7 +421,10 @@ impl<S: SnapshotSource, K: CatalogStore, C: Clock> Reloader<S, K, C> {
         {
             return Ok(Some(Arc::clone(doc)));
         }
-        let document = self.catalog.load_document(meta.id).await?;
+        let document = crate::catalog::provider_named(
+            self.catalog.load_document(meta.id).await?,
+            &self.aliases,
+        );
         Ok(Some(overlaid(
             document,
             global.overrides_revision,

@@ -165,7 +165,7 @@ impl<C, R, U: CredentialUsers, O> UpstreamConnect<C, R, U, O> {
         self.users
             .resolve(user)
             .await
-            .map_err(|_| UpstreamAuthError::Unavailable)?
+            .map_err(|e| UpstreamAuthError::from_cause(&e))?
             .ok_or(UpstreamAuthError::Unknown)
     }
 }
@@ -198,7 +198,7 @@ where
             .credentials
             .visible_servers(&actor)
             .await
-            .map_err(|_| UpstreamAuthError::Unavailable)?;
+            .map_err(|e| UpstreamAuthError::from_cause(&e))?;
         Ok(visible
             .into_iter()
             .filter(|row| row.auth == "oauth")
@@ -257,7 +257,7 @@ where
             .credentials
             .visible_servers(&actor)
             .await
-            .map_err(|_| UpstreamAuthError::Unavailable)?;
+            .map_err(|e| UpstreamAuthError::from_cause(&e))?;
         Ok(visible
             .into_iter()
             .find(|row| row.auth == "bridge" && row.name == name)

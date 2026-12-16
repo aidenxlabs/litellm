@@ -188,7 +188,7 @@ where
         self.flows
             .put(FlowKind::ByokCode, &key, &sealed, BYOK_TTL)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         let mut url = Url::parse(&req.redirect_uri).map_err(|_| OAuthError::server_error())?;
         {
             let mut query = url.query_pairs_mut();
@@ -218,7 +218,7 @@ where
             .flows
             .take(FlowKind::ByokCode, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(invalid)?;
         let plain = self
             .sealer

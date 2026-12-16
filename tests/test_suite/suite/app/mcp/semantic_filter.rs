@@ -23,6 +23,7 @@ use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::controls::rules::Capability;
 use litellm_domain::ids::{DeploymentId, McpServerId, ModelGroupId, OrgId};
 use litellm_domain::mcp::semantic::{SemanticFilterSettings, cosine};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::mcp::{EmbeddingIndex, EmbeddingIndexError};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -32,14 +33,14 @@ use crate::app::inference::attached::{call, ops};
 use crate::app::inference::rig::{Rig, STUB, STUB_EMBED, chat, closed_base};
 use crate::support::bounded;
 
-const EMBED_MODEL: &str = "text-embedding-3-small";
+pub(super) const EMBED_MODEL: &str = "text-embedding-3-small";
 const UNPRICED_MODEL: &str = "embedding-model-without-a-price";
-const LIMITS: FilterLimits = FilterLimits {
+pub(super) const LIMITS: FilterLimits = FilterLimits {
     fetch_limit: 100,
     tools_header_max: 150,
 };
 
-struct FixedSettings(SemanticFilterSettings);
+pub(super) struct FixedSettings(pub(super) SemanticFilterSettings);
 
 impl FilterSettings for FixedSettings {
     fn effective(&self, _: OrgId) -> BoxFuture<'_, Result<SemanticFilterSettings, SettingsError>> {
@@ -48,7 +49,7 @@ impl FilterSettings for FixedSettings {
 }
 
 /// The MCP tools of a request are its function tools named `mcp_*`.
-struct PrefixedTools;
+pub(super) struct PrefixedTools;
 
 impl McpToolSource for PrefixedTools {
     fn candidates<'a>(
@@ -77,7 +78,7 @@ impl McpToolSource for PrefixedTools {
     }
 }
 
-fn vector_of(text: &str) -> Vec<f32> {
+pub(super) fn vector_of(text: &str) -> Vec<f32> {
     if text.contains("weather") {
         vec![1.0, 0.0]
     } else if text.contains("calendar") {
@@ -90,15 +91,15 @@ fn vector_of(text: &str) -> Vec<f32> {
     }
 }
 
-struct Embedder {
-    deployment: DeploymentId,
-    model: &'static str,
-    overflow: bool,
-    calls: Mutex<Vec<Vec<String>>>,
+pub(super) struct Embedder {
+    pub(super) deployment: DeploymentId,
+    pub(super) model: &'static str,
+    pub(super) overflow: bool,
+    pub(super) calls: Mutex<Vec<Vec<String>>>,
 }
 
 impl Embedder {
-    fn calls(&self) -> Vec<Vec<String>> {
+    pub(super) fn calls(&self) -> Vec<Vec<String>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -136,7 +137,7 @@ impl ToolEmbedder for Embedder {
 }
 
 #[derive(Default)]
-struct MemoryIndex(Mutex<BTreeMap<String, Vec<f32>>>);
+pub(super) struct MemoryIndex(Mutex<BTreeMap<String, Vec<f32>>>);
 
 impl MemoryIndex {
     fn keys(&self) -> Vec<String> {
@@ -149,7 +150,7 @@ impl MemoryIndex {
     }
 }
 
-struct SharedIndex(Arc<MemoryIndex>);
+pub(super) struct SharedIndex(pub(super) Arc<MemoryIndex>);
 
 impl EmbeddingIndex for SharedIndex {
     async fn upsert(&self, key: &str, vector: &[f32]) -> Result<(), EmbeddingIndexError> {
@@ -202,7 +203,7 @@ struct Mounted {
     alerts: Arc<Alerts>,
 }
 
-fn settings(enabled: bool) -> SemanticFilterSettings {
+pub(super) fn settings(enabled: bool) -> SemanticFilterSettings {
     SemanticFilterSettings {
         enabled,
         embedding_model_group: Some("embedder".to_owned()),
@@ -271,7 +272,7 @@ fn request(tools: Vec<Value>, query: &str) -> Value {
     body
 }
 
-fn five_mcp_tools() -> Vec<Value> {
+pub(super) fn five_mcp_tools() -> Vec<Value> {
     vec![
         function("native_clock", "the time"),
         function("mcp_weather_a", "weather in a city"),
@@ -425,6 +426,40 @@ async fn semantic_filter_embedding_group_without_a_price_refuses_the_request() {
             outcome.err(),
             Some(AppError::Admission(AdmissionFailure::Unboundable(_)))
         ));
+        assert!(m.embedder.calls().is_empty(), "nothing was embedded");
+        assert_eq!(
+            m.rig.stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        m.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn semantic_filter_embedding_group_without_an_enabled_deployment_refuses_as_no_deployment() {
+    bounded(async {
+        let mut m = mount("sf_no_deployment", settings(true), EMBED_MODEL, false).await;
+        sqlx::query!(
+            "UPDATE deployments SET admin_state = 'disabled' WHERE id = $1",
+            to_uuid(m.embedder.deployment.ulid())
+        )
+        .execute(&m.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        m.rig.publish().await;
+        let (_, outcome) = call(&m.rig, request(five_mcp_tools(), "weather today")).await;
+        let Err(error) = outcome else {
+            panic!("the request was admitted without an embedding deployment");
+        };
+        assert!(
+            matches!(
+                &error,
+                AppError::Admission(AdmissionFailure::Unboundable(failure))
+                    if failure.reason == "no_deployment" && failure.unit == "embedding"
+            ),
+            "{error:?}"
+        );
         assert!(m.embedder.calls().is_empty(), "nothing was embedded");
         assert_eq!(
             m.rig.stub.calls.load(std::sync::atomic::Ordering::SeqCst),

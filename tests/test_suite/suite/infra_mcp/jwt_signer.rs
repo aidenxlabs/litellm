@@ -23,7 +23,7 @@ use litellm_ports::mcp::{
     UpstreamTokenError,
 };
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
-use litellm_util::jws::{Jws, KeySet, SigningKey};
+use litellm_util::jws::{Jws, JwsError, KeySet, SigningKey};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -56,7 +56,7 @@ fn signer() -> JwtSigner {
 
 fn rsa_pem(bits: usize) -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits)
+    rsa::PrivateKey::new(&mut getrandom::SysRng, bits)
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
@@ -125,9 +125,9 @@ fn key_set(jwks: &Value) -> KeySet {
 }
 
 /// The check an upstream makes: the signature against the published JWKS, then the claims.
-fn verified_claims(token: &str, jwks: &Value) -> Result<serde_json::Map<String, Value>, ()> {
-    let jws = Jws::parse(token).map_err(|_| ())?;
-    jws.verify(&key_set(jwks)).map_err(|_| ())?;
+fn verified_claims(token: &str, jwks: &Value) -> Result<serde_json::Map<String, Value>, JwsError> {
+    let jws = Jws::parse(token)?;
+    jws.verify(&key_set(jwks))?;
     Ok(jws.claims)
 }
 
@@ -233,7 +233,10 @@ fn the_lifetime_comes_from_the_server_configuration() {
 #[test]
 fn a_token_does_not_verify_against_another_key_published_under_the_same_kid() {
     let impostor = json!({ "keys": [public_jwk(key_b(), "key-1")] });
-    assert!(verified_claims(&token(key_a(), "key-1", "user-42"), &impostor).is_err());
+    assert_eq!(
+        verified_claims(&token(key_a(), "key-1", "user-42"), &impostor).unwrap_err(),
+        JwsError::Signature
+    );
 }
 
 #[test]
@@ -242,8 +245,9 @@ fn during_the_overlap_both_kids_verify_and_after_it_only_the_new_one_does() {
     let new = token(key_b(), "key-2", "user-42");
     let only_new = json!({ "keys": [public_jwk(key_b(), "key-2")] });
     assert!(verified_claims(&new, &only_new).is_ok());
-    assert!(
-        verified_claims(&old, &only_new).is_err(),
+    assert_eq!(
+        verified_claims(&old, &only_new).unwrap_err(),
+        JwsError::Signature,
         "after its overlap window the retired kid is no longer published"
     );
     // Within the window the JWK Set holds the current key and the retired one (E-JWT-4): a token
@@ -256,7 +260,7 @@ fn during_the_overlap_both_kids_verify_and_after_it_only_the_new_one_does() {
 #[test]
 fn signing_refuses_what_is_not_a_complete_rsa_configuration() {
     use p256::pkcs8::{EncodePrivateKey, LineEnding};
-    let ec = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let ec = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
         .to_string();
@@ -309,7 +313,7 @@ fn the_public_jwk_exists_only_for_a_usable_rsa_key() {
     assert_eq!(jwk["use"], "sig");
     assert_eq!(jwk["kid"], "key-1");
     assert!(jwk.get("d").is_none() && jwk.get("p").is_none() && jwk.get("q").is_none());
-    let ec = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let ec = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
         .to_string();
@@ -432,7 +436,6 @@ fn connector() -> McpUpstreamConnector {
         HttpClients::new(HttpConfig::default()).unwrap(),
         ConnectorConfig {
             global_policy: UrlPolicy::with_allowed(vec![net]),
-            org_policy: UrlPolicy::public_only(),
             limits: BackendLimits {
                 max_response_bytes: 1 << 20,
                 max_sse_event_bytes: 64 << 10,

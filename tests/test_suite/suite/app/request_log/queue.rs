@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use litellm_app::request_log::RequestLogQueue;
+use litellm_app::request_log::{RequestLogQueue, ServiceLogMetrics};
 use litellm_domain::request_log::{Outcome, RollupAccumulator};
-use litellm_ports::request_log::{RecordSource, RequestLogSink};
+use litellm_infra_telemetry::metrics::MetricsRegistry;
+use litellm_ports::request_log::{DropReason, RecordSource, RequestLogMetrics, RequestLogSink};
+use litellm_ports::telemetry::ServiceMetrics;
 
 use super::{CountingMetrics, record};
 
@@ -75,4 +78,39 @@ fn a_stream_body_over_the_bound_is_counted_through_the_queue_sink() {
     sink.stream_body_over_bound();
     sink.stream_body_over_bound();
     assert_eq!(metrics.over_bound.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_record_offered_after_the_writer_is_gone_is_counted_as_a_shutdown_drop() {
+    let metrics = Arc::new(CountingMetrics::default());
+    let rollups = Arc::new(RollupAccumulator::new());
+    let (sink, rx) = RequestLogQueue::channel(4, metrics.clone(), rollups.clone());
+    drop(rx);
+    sink.try_record(record(Outcome::Success, 200), None);
+    assert_eq!(metrics.shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.queue_full.load(Ordering::SeqCst), 0);
+    let drained = rollups.drain();
+    let total: i64 = drained.requests.iter().map(|(_, c)| c.requests).sum();
+    assert_eq!(total, 1, "the dropped record is still counted");
+}
+
+#[test]
+fn the_service_metrics_receive_the_counters_the_log_reports() {
+    let registry = Arc::new(MetricsRegistry::new(BTreeSet::new()).expect("registry"));
+    let metrics = ServiceLogMetrics(Arc::clone(&registry) as Arc<dyn ServiceMetrics>);
+    metrics.dropped(DropReason::QueueFull, 3);
+    metrics.dropped(DropReason::Shutdown, 2);
+    metrics.written(5);
+    metrics.queue_depth(7);
+    metrics.stream_body_over_bound();
+    assert_eq!(registry.request_log_dropped_total(), 5);
+    let text = registry.render();
+    assert!(
+        text.contains("litellm_request_log_written_total 5"),
+        "{text}"
+    );
+    assert!(
+        text.contains("litellm_request_log_stream_body_over_bound_total 1"),
+        "{text}"
+    );
 }

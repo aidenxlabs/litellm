@@ -250,8 +250,8 @@ impl Site {
             .post(
                 token,
                 "/admin/v1/alert-channels",
-                json!({ "kind": "slack", "owner_org": owner.map(|o| o.to_string()),
-                         "config": { "webhook": "credential" } }),
+                json!({ "kind": "webhook", "owner_org": owner.map(|o| o.to_string()),
+                         "config": { "endpoint": "https://hooks.example.test/alerts" } }),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -410,6 +410,73 @@ async fn silence_roundtrip_and_expiry() {
                 .unwrap()
                 .is_empty()
         );
+        s.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn silence_keyset_pages_return_every_own_silence_once_and_refuse_bad_limits_and_cursors() {
+    bounded(async {
+        let s = Site::open("alerting_api_silence_pages").await;
+        let now = Timestamp::now();
+        let at = |secs: i64| (now + SignedDuration::from_secs(secs)).to_string();
+        let silence = |org: String| {
+            json!({ "alert_type": "budget_alerts", "scope": { "type": "org", "org_id": org },
+                    "starts_at": at(0), "ends_at": at(3600) })
+        };
+        let mut own = Vec::new();
+        for _ in 0..3 {
+            let (status, created) = s
+                .post(ORG_A, "/admin/v1/alert-silences", silence(s.a.to_string()))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            own.push(created["id"].as_str().unwrap().to_owned());
+        }
+        let (status, foreign) = s
+            .post(ORG_B, "/admin/v1/alert-silences", silence(s.b.to_string()))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{foreign}");
+        let foreign = foreign["id"].as_str().unwrap().to_owned();
+
+        let mut seen = Vec::new();
+        let mut path = "/admin/v1/alert-silences?limit=2".to_owned();
+        let mut pages = 0;
+        loop {
+            let (status, page) = s.get(ORG_A, &path).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let ids = page["data"].as_array().unwrap();
+            assert!(ids.len() <= 2, "{page}");
+            seen.extend(ids.iter().map(|row| row["id"].as_str().unwrap().to_owned()));
+            pages += 1;
+            match page["next_cursor"].as_str() {
+                Some(next) => path = format!("/admin/v1/alert-silences?limit=2&cursor={next}"),
+                None => break,
+            }
+        }
+        own.sort();
+        assert_eq!(pages, 2);
+        assert_eq!(seen, own, "every own silence once, in id order");
+        assert!(
+            !seen.contains(&foreign),
+            "no silence of another organization"
+        );
+
+        let (status, answer) = s.get(ORG_A, "/admin/v1/alert-silences?limit=201").await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "refused, not clamped"
+        );
+        assert_eq!(code(&answer), "invalid_limit");
+        let (status, answer) = s.get(ORG_A, "/admin/v1/alert-silences?limit=0").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&answer), "invalid_limit");
+        let (status, answer) = s
+            .get(ORG_A, "/admin/v1/alert-silences?cursor=not-a-ulid")
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&answer), "invalid_request");
         s.close().await;
     })
     .await;
@@ -586,6 +653,47 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
 }
 
 #[tokio::test]
+async fn channel_view_never_returns_webhook_path() {
+    bounded(async {
+        let s = Site::open("alerting_api_webhook_path").await;
+        let path = "T0CANARY/B0CANARY/webhookpathcanary";
+        for kind in ["slack", "teams"] {
+            let (status, answer) = s
+                .post(
+                    ORG_A,
+                    "/admin/v1/alert-channels",
+                    json!({ "kind": kind, "owner_org": s.a.to_string(),
+                             "config": { "endpoint": format!("https://hooks.slack.com/services/{path}") } }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            assert_eq!(code(&answer), "invalid_config", "{answer}");
+            assert!(!answer.to_string().contains(path), "{answer}");
+            let (status, answer) = s
+                .post(
+                    ORG_A,
+                    "/admin/v1/alert-channels",
+                    json!({ "kind": kind, "owner_org": s.a.to_string(), "config": {} }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            assert_eq!(code(&answer), "webhook_url_credential_required", "{answer}");
+        }
+        let (_, listed) = s.get(ORG_A, "/admin/v1/alert-channels").await;
+        assert!(!listed.to_string().contains(path), "{listed}");
+        let stored: String = sqlx::query_scalar!(
+            r#"SELECT COALESCE(string_agg(config::text, ' '), '') AS "all!" FROM alert_channels"#
+        )
+        .fetch_one(&s.w.pool)
+        .await
+        .unwrap();
+        assert!(!stored.contains(path));
+        s.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn secrets_never_appear_in_responses_or_audit_rows() {
     bounded(async {
         let s = Site::open("alerting_api_no_secrets").await;
@@ -645,7 +753,8 @@ async fn gated_channels_return_license_required_for_new_config() {
             .post(
                 ORG_A,
                 "/admin/v1/alert-channels",
-                json!({ "kind": "slack", "owner_org": s.a.to_string() }),
+                json!({ "kind": "webhook", "owner_org": s.a.to_string(),
+                         "config": { "endpoint": "https://hooks.example.test/alerts" } }),
             )
             .await;
         assert_eq!(
@@ -775,8 +884,8 @@ async fn management_authentication_takes_keys_and_sessions_with_the_csrf_rule() 
             super::SessionRules {
                 read: "/admin/v1/alert-channels",
                 write: "/admin/v1/alert-channels",
-                body: json!({ "kind": "slack", "owner_org": null,
-                              "config": { "webhook": "credential" } }),
+                body: json!({ "kind": "webhook", "owner_org": null,
+                              "config": { "endpoint": "https://hooks.example.test/alerts" } }),
                 reader: PLATFORM,
                 writer: PLATFORM,
                 nobody: super::NOBODY,
@@ -803,7 +912,7 @@ async fn channel_listing_and_removal_stay_available_when_the_license_lapses() {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let id = created["id"].as_str().unwrap().to_owned();
-        let slack = s.channel(ORG_A, Some(s.a)).await;
+        let hook = s.channel(ORG_A, Some(s.a)).await;
         *s.licence.0.lock().unwrap_or_else(PoisonError::into_inner) = RuntimeDecision::Block;
         let (status, listed) = s.get(ORG_A, "/admin/v1/alert-channels").await;
         assert_eq!(
@@ -818,7 +927,7 @@ async fn channel_listing_and_removal_stay_available_when_the_license_lapses() {
             .map(|row| row["kind"].as_str().unwrap())
             .collect();
         assert_eq!(kinds.len(), 2, "{listed}");
-        assert!(kinds.contains(&"pagerduty") && kinds.contains(&"slack"));
+        assert!(kinds.contains(&"pagerduty") && kinds.contains(&"webhook"));
         assert_eq!(
             s.get(ORG_A, &format!("/admin/v1/alert-channels/{id}"))
                 .await
@@ -832,7 +941,7 @@ async fn channel_listing_and_removal_stay_available_when_the_license_lapses() {
             "a lapsed license never traps a channel the organization wants gone"
         );
         assert_eq!(
-            s.delete(ORG_A, &format!("/admin/v1/alert-channels/{slack}"))
+            s.delete(ORG_A, &format!("/admin/v1/alert-channels/{hook}"))
                 .await,
             StatusCode::NO_CONTENT
         );

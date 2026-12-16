@@ -1,10 +1,14 @@
 //! Test-side fault injection on the billing ledger (plan D6). PostgreSQL time cannot be set in a
 //! test, so a cross-period case moves an admitted operation into an earlier period instead.
 
+use std::collections::BTreeSet;
+
 use jiff::Timestamp;
+use litellm_domain::cost::apply::CostBreakdown;
 use litellm_domain::ids::OperationId;
 use litellm_domain::limits::account::{AccountKey, account_id};
 use litellm_domain::limits::{BudgetPeriod, LimitScope, ScopeKind, period_start};
+use litellm_domain::money::Money;
 use litellm_domain::resource::{ResourceKind, ResourceRef};
 use litellm_infra_postgres::ids::{from_uuid, to_uuid, ts_to_micros};
 use sqlx::PgPool;
@@ -12,44 +16,57 @@ use sqlx::types::Uuid;
 
 use crate::SupportError;
 
-/// The reservation a legacy price-missing call is admitted at: settled at it (ruling 39), every
-/// amount the ledger writes for the call is zero, as a settlement before ruling 39 wrote.
+/// The reservation a legacy price-missing call is admitted at: every amount the ledger writes for
+/// the call is zero, as a settlement before ruling 39 wrote.
 pub const LEGACY_PRICE_MISSING_BOUND: &str = "0";
 
-/// Turns the settled `price_missing` operations `ops`, each admitted at
-/// [`LEGACY_PRICE_MISSING_BOUND`], into legacy events: each settled at zero before ruling 39, the
-/// only kind the price backfill handles (ruling 41). The settlement already wrote zero to the
-/// operation, its spend event, the accounts and the rollups; what is left is the `settled_by`
-/// evidence ruling 39 adds, which a legacy settlement never wrote. One statement per table, so a
-/// mass fixture stays one transaction; refuses when any operation is not a zero reserved
-/// settlement.
+/// What the ledger settles a legacy call at before [`as_legacy_zero_settled`]: its cost `unpriced`
+/// (zero, with the meters nothing priced) without those meters, so the ledger settles it at its
+/// zero cost. The ledger no longer writes a legacy event itself: a cost with an unpriced meter
+/// settles at the reservation (ruling 39), and a reservation of zero is refused (audit B5, user
+/// ruling 2026-12-06).
+pub fn legacy_settlement_cost(unpriced: &CostBreakdown) -> CostBreakdown {
+    CostBreakdown {
+        price_missing: BTreeSet::new(),
+        ..unpriced.clone()
+    }
+}
+
+/// Turns the operations `ops`, each admitted at [`LEGACY_PRICE_MISSING_BOUND`] and settled by the
+/// ledger at [`legacy_settlement_cost`] of `unpriced`, into legacy events: each settled at zero
+/// with the unpriced meters of `unpriced` before ruling 39, the only kind the price backfill
+/// handles (ruling 41). The settlement already wrote zero to the operation, its spend event, the
+/// accounts and the rollups; what is left is the event's `price_missing` flag and the breakdown
+/// listing the unpriced meters, which a legacy settlement wrote. One statement, so a mass fixture
+/// stays one transaction; refuses an `unpriced` that is not a zero cost with an unpriced meter,
+/// and rolls back when any operation has no zero, fully priced usage event.
 pub async fn as_legacy_zero_settled(
     pool: &PgPool,
     ops: &[OperationId],
+    unpriced: &CostBreakdown,
 ) -> Result<(), SupportError> {
+    if unpriced.is_complete() || unpriced.total != Money::ZERO {
+        return Err(SupportError::Fixture(
+            "a legacy cost must be zero with an unpriced meter".to_owned(),
+        ));
+    }
     let ids: Vec<Uuid> = ops.iter().map(|op| to_uuid(op.ulid())).collect();
     let mut tx = pool.begin().await?;
     let events = sqlx::query!(
-        "UPDATE spend_events SET evidence = NULL
-          WHERE operation_id = ANY($1) AND kind = 'usage' AND price_missing AND cost = 0
-            AND evidence ->> 'settled_by' = 'price_missing_reserved'",
-        &ids
+        "UPDATE spend_events SET price_missing = true, cost_breakdown = $2
+          WHERE operation_id = ANY($1) AND kind = 'usage' AND NOT price_missing AND cost = 0",
+        &ids,
+        serde_json::to_value(unpriced)?
     )
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if usize::try_from(events).ok() != Some(ids.len()) {
         return Err(SupportError::Fixture(format!(
-            "{events} of {} operations have a zero price_missing_reserved usage event",
+            "{events} of {} operations have a zero, fully priced usage event",
             ids.len()
         )));
     }
-    sqlx::query!(
-        "UPDATE billing_operations SET evidence = NULL WHERE id = ANY($1)",
-        &ids
-    )
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
     Ok(())
 }

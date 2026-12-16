@@ -205,6 +205,7 @@ fn store_failure(error: RepoError) -> AdminError {
     match error {
         RepoError::NotFound => AdminError::NotFound,
         RepoError::Conflict => AdminError::Conflict(ConflictReason::Changed),
+        RepoError::NameTaken => AdminError::Conflict(ConflictReason::NameTaken),
         RepoError::SecretInConfig { path } => invalid(&path, InvalidReason::InlineSecret),
         RepoError::IdempotencyMismatch => AdminError::IdempotencyMismatch,
         RepoError::Db(detail) => {
@@ -258,6 +259,19 @@ pub enum ExportRunError {
     Running,
     #[error("the export store is unavailable")]
     Unavailable,
+}
+
+impl ExportRunError {
+    /// A store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`ExportRunError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> ExportRunError {
+        litellm_ports::cause::report(
+            "export_run",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        ExportRunError::Unavailable
+    }
 }
 
 /// Starts the export of one scheduled integration now; the export job implements it.
@@ -704,10 +718,7 @@ impl<S: AdminStore> IntegrationAdmin<S> {
             .store
             .create_audited(&self.audit(actor), &rec, idem.as_ref())
             .await
-            .map_err(|error| match error {
-                RepoError::Conflict => AdminError::Conflict(ConflictReason::NameTaken),
-                other => store_failure(other),
-            })?;
+            .map_err(store_failure)?;
         match outcome {
             CreateOutcome::Created => Ok(Created {
                 record: self.load(rec.id).await?,

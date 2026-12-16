@@ -73,7 +73,7 @@ where
             .flows
             .take(FlowKind::OAuthCode, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(|| OAuthError::invalid_grant("the authorization code is not valid"))?;
         let invalid = || OAuthError::invalid_grant("the authorization code is not valid");
         let plain = self

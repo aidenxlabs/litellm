@@ -29,10 +29,12 @@ use litellm_ports::mcp::{
 };
 use litellm_ports::mcp_catalog::ToolPolicy;
 use litellm_ports::secrets::{SubkeyPurpose, SubkeySource};
+use litellm_util::secret::SecretValue;
 use moka::future::Cache;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use super::discovery::{
     Discovery, Entries, ItemKind, Kind, Loaded, UpstreamPage, outcome_of_connect,
@@ -69,13 +71,20 @@ pub enum CredentialScope {
 pub struct ServerAccess {
     pub scope: CredentialScope,
     pub credential: ResolvedCredential,
+    /// The caller's own OAuth access token the headers carry (an `oauth2_authorization_code`
+    /// server), kept so the upstream refusing it can renew or discard exactly that token (design
+    /// §8.10.19).
+    pub user_token: Option<SecretValue>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessIssue {
     /// The caller has no credential for the server or must set a variable first. Nothing is sent
     /// upstream.
     AuthRequired,
+    /// The caller's own OAuth grant for the server is missing or cannot be refreshed: the browser
+    /// authorization starts at the URL (design §8.10.19, ruling 226). Nothing is sent upstream.
+    Authorize(Url),
     Internal,
 }
 
@@ -86,6 +95,26 @@ pub trait CatalogCredentials: Send + Sync {
         principal: &McpPrincipal,
         server: &McpServerRow,
     ) -> impl std::future::Future<Output = Result<ServerAccess, AccessIssue>> + Send;
+
+    /// The credential again after the upstream refused `rejected`: the caller's own OAuth token
+    /// is refreshed (design §8.10.19). `AuthRequired` when it cannot be, `Internal` when the
+    /// store or the authorization server is unavailable.
+    fn renew(
+        &self,
+        principal: &McpPrincipal,
+        server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> impl std::future::Future<Output = Result<ServerAccess, AccessIssue>> + Send;
+
+    /// Deletes the caller's own OAuth credential that `rejected` carried, while it still holds
+    /// the refused token, and returns where the caller authorizes again (ruling 226). `None` when
+    /// `rejected` carried no token of the caller's own: nothing to delete.
+    fn discard(
+        &self,
+        principal: &McpPrincipal,
+        server: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> impl std::future::Future<Output = Result<Option<Url>, AccessIssue>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -116,6 +145,18 @@ pub enum ResolveError {
     Ambiguous,
     #[error("the server of the tool could not be listed")]
     Unavailable(ServerOutcome),
+    /// The caller authorizes the server of the tool at `link` first: a grant of the caller's own
+    /// that is missing or must be given again (design §8.10.19, ruling 226).
+    #[error("the server of the tool needs the caller's authorization")]
+    Authorize { server: McpServerId, link: Url },
+}
+
+/// How a server whose credentials did not resolve shows in a listing.
+fn unavailable(issue: AccessIssue) -> ServerOutcome {
+    match issue {
+        AccessIssue::AuthRequired | AccessIssue::Authorize(_) => ServerOutcome::AuthRequired,
+        AccessIssue::Internal => ServerOutcome::Internal,
+    }
 }
 
 /// One page of an aggregated listing. `outcomes` are keyed by the client visible server prefix.
@@ -292,6 +333,27 @@ where
         self.credentials.resolve(principal, row).await
     }
 
+    /// The credential of `row` again after the upstream refused `rejected` (design §8.10.19).
+    pub async fn renew_access(
+        &self,
+        principal: &McpPrincipal,
+        row: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<ServerAccess, AccessIssue> {
+        self.credentials.renew(principal, row, rejected).await
+    }
+
+    /// Deletes the caller's own credential the upstream refused even once renewed; the URL is
+    /// where the caller authorizes again.
+    pub async fn discard_access(
+        &self,
+        principal: &McpPrincipal,
+        row: &McpServerRow,
+        rejected: &ServerAccess,
+    ) -> Result<Option<Url>, AccessIssue> {
+        self.credentials.discard(principal, row, rejected).await
+    }
+
     /// A connection to one server for a caller that reaches it (subscriptions and log levels): the
     /// server must be live in the caller's own scope or global, the credential is the one a listing
     /// would use, and the connection is the pool's, so nothing is opened for a server the caller
@@ -317,7 +379,14 @@ where
             .iter()
             .chain(own)
             .find(|row| row.id == server)?;
-        let access = self.credentials.resolve(principal, row).await.ok()?;
+        let access = self
+            .credentials
+            .resolve(principal, row)
+            .await
+            .inspect_err(|issue| {
+                tracing::debug!(server = %row.id, ?issue, "mcp_catalog_credential_unresolved");
+            })
+            .ok()?;
         let cancel = CancellationToken::new();
         let ctx = CallContext {
             request_id: self.ids.ulid().to_string(),
@@ -327,14 +396,17 @@ where
             caller: principal.caller_scope(),
             server_requests: None,
         };
-        tokio::time::timeout(
-            row.timeout,
-            self.connector
-                .connect(&row.def, &access.credential, None, &ctx),
-        )
-        .await
-        .ok()?
-        .ok()
+        let connect = self
+            .connector
+            .connect(&row.def, &access.credential, None, &ctx);
+        match tokio::time::timeout(row.timeout, connect).await {
+            Ok(Ok(client)) => Some(client),
+            Ok(Err(error)) => {
+                tracing::warn!(server = %row.id, %error, "mcp_catalog_connect_failed");
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     pub fn hooks(&self) -> &H {
@@ -547,8 +619,19 @@ where
             .map_err(|_| ResolveError::UnknownTool)?;
         for candidate in self.name_candidates(&plan, external) {
             let view = Self::view_of(&plan, &candidate)?;
+            let access = self
+                .credentials
+                .resolve(principal, view.row)
+                .await
+                .map_err(|issue| match issue {
+                    AccessIssue::Authorize(link) => ResolveError::Authorize {
+                        server: view.row.id,
+                        link,
+                    },
+                    other => ResolveError::Unavailable(unavailable(other)),
+                })?;
             let loaded = self
-                .loaded(principal, view.row, Kind::Tools)
+                .fetched(principal, view.row, Kind::Tools, access)
                 .await
                 .map_err(ResolveError::Unavailable)?;
             let upstream = loaded.tools();
@@ -856,14 +939,22 @@ where
         row: &McpServerRow,
         kind: Kind,
     ) -> Result<Arc<Loaded>, ServerOutcome> {
-        let access =
-            self.credentials
-                .resolve(principal, row)
-                .await
-                .map_err(|issue| match issue {
-                    AccessIssue::AuthRequired => ServerOutcome::AuthRequired,
-                    AccessIssue::Internal => ServerOutcome::Internal,
-                })?;
+        let access = self
+            .credentials
+            .resolve(principal, row)
+            .await
+            .map_err(unavailable)?;
+        self.fetched(principal, row, kind, access).await
+    }
+
+    /// The listing of `row` under credentials already resolved, from the cache when it holds one.
+    async fn fetched(
+        &self,
+        principal: &McpPrincipal,
+        row: &McpServerRow,
+        kind: Kind,
+        access: ServerAccess,
+    ) -> Result<Arc<Loaded>, ServerOutcome> {
         let key = CatalogKey {
             server: row.id,
             version: row.version,

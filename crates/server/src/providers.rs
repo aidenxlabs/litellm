@@ -25,7 +25,7 @@ use litellm_infra_cloud_auth::aws::AwsAuthConfig;
 use litellm_infra_cloud_auth::ibm_iam::IBM_IAM_ENDPOINT;
 use litellm_infra_cloud_auth::token_http::TokenEgress;
 use litellm_infra_cloud_auth::workload_identity::federation_for;
-use litellm_infra_http::{Egress, TrustRoots};
+use litellm_infra_http::{HttpClients, TargetScope, TrustRoots, UrlPolicy};
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::spec_attestations::PgSpecAttestationRepo;
 use litellm_infra_providers_agents::AgentDeps;
@@ -121,7 +121,8 @@ pub(crate) struct NativeDeps {
     pub(crate) google: GoogleNativeDeps,
     pub(crate) anthropic: SkillsDeps,
     pub(crate) media: RivaDeps,
-    /// The WebSocket dialer of the realtime sessions joined to a compat adapter (Soniox).
+    /// The WebSocket dialer of the realtime sessions joined to a compat adapter (Soniox, Meta, and
+    /// the OpenAI-wire sessions of xai).
     pub(crate) sockets: Arc<dyn SocketDialer>,
 }
 
@@ -130,7 +131,34 @@ pub(crate) struct NativeDeps {
 pub(crate) struct Providers {
     pub(crate) registry: Arc<ProviderRegistry>,
     vertex: VertexAdapter,
-    token_egress: TokenEgress,
+    token_egress: TokenEgresses,
+}
+
+/// The token egress of each credential owner (ruling 147, design §8.14): a gateway-wide credential's
+/// token endpoint is a platform target (the gateway-wide policy, private networks the operator
+/// allowed included), an organization credential's is a tenant target (public addresses, direct,
+/// https only), whatever the endpoint the credential names.
+#[derive(Clone)]
+struct TokenEgresses {
+    platform: TokenEgress,
+    org: TokenEgress,
+}
+
+impl TokenEgresses {
+    fn new(http: &HttpClients, global_policy: &UrlPolicy) -> TokenEgresses {
+        TokenEgresses {
+            platform: TokenEgress::new(http.clone(), TargetScope::Platform(global_policy.clone())),
+            org: TokenEgress::new(http.clone(), TargetScope::Tenant),
+        }
+    }
+
+    /// The egress of `row`'s token endpoint, keyed by the credential's owner.
+    fn of(&self, row: &CredentialRow) -> &TokenEgress {
+        match row.owner_org {
+            None => &self.platform,
+            Some(_) => &self.org,
+        }
+    }
 }
 
 fn cohere_deps(deps: &CompatDeps) -> CohereDeps {
@@ -244,7 +272,10 @@ pub(crate) fn build(
         ragflow::joined(
             meta_realtime::joined(
                 soniox_realtime::joined(
-                    litellm_infra_providers_compat::all(deps, specs)?,
+                    litellm_infra_providers_openai::realtime::joined(
+                        litellm_infra_providers_compat::all(deps, specs)?,
+                        &sockets,
+                    ),
                     &sockets,
                 ),
                 &sockets,
@@ -257,11 +288,7 @@ pub(crate) fn build(
     Ok(Providers {
         registry: Arc::new(ProviderRegistry::new(ports)?.with_aliases(aliases.providers())?),
         vertex: VertexAdapter::new(google),
-        token_egress: TokenEgress::new(
-            deps.http.clone(),
-            deps.global_policy.clone(),
-            Egress::Direct,
-        ),
+        token_egress: TokenEgresses::new(&deps.http, &deps.global_policy),
     })
 }
 
@@ -579,7 +606,7 @@ impl TokenSource for OciSource {
 struct GdchSource {
     store: Arc<StoredCredentials>,
     identities: CloudIdentities,
-    egress: TokenEgress,
+    egress: TokenEgresses,
 }
 
 impl TokenSource for GdchSource {
@@ -608,7 +635,7 @@ impl TokenSource for GdchSource {
             };
             let token = self
                 .identities
-                .gdch(&self.egress, &json, &account.audience)
+                .gdch(self.egress.of(row), &json, &account.audience)
                 .map_err(token_failed)?
                 .token()
                 .await
@@ -627,7 +654,7 @@ impl TokenSource for GdchSource {
 struct ClientCredentialsSource {
     store: Arc<StoredCredentials>,
     identities: CloudIdentities,
-    egress: TokenEgress,
+    egress: TokenEgresses,
 }
 
 impl TokenSource for ClientCredentialsSource {
@@ -657,7 +684,7 @@ impl TokenSource for ClientCredentialsSource {
             let token = if d.provider == GIGACHAT_ID {
                 let ca_pem = d.params.provider.get(GIGACHAT_CA_PARAM).map(String::as_str);
                 let egress = match ca_pem {
-                    None => self.egress.clone(),
+                    None => self.egress.of(row).clone(),
                     Some(_) if d.owner_org.is_some() => {
                         tracing::error!(credential = %row.id, "an organization's gigachat deployment names its own trust roots");
                         return Err(TokenSourceError(
@@ -669,7 +696,10 @@ impl TokenSource for ClientCredentialsSource {
                             tracing::error!(credential = %row.id, %error, "a gigachat trust root bundle is unusable");
                             TokenSourceError("a trust root bundle is unusable")
                         })?;
-                        self.egress.clone().with_trust_roots(Arc::new(roots))
+                        self.egress
+                            .of(row)
+                            .clone()
+                            .with_trust_roots(Arc::new(roots))
                     }
                 };
                 self.identities
@@ -688,7 +718,7 @@ impl TokenSource for ClientCredentialsSource {
             } else {
                 self.identities
                     .client_credentials(
-                        &self.egress,
+                        self.egress.of(row),
                         &client.token_endpoint,
                         &client.client_id,
                         &secret,
@@ -713,7 +743,7 @@ impl TokenSource for ClientCredentialsSource {
 struct IbmIamSource {
     store: Arc<StoredCredentials>,
     identities: CloudIdentities,
-    egress: TokenEgress,
+    egress: TokenEgresses,
 }
 
 impl TokenSource for IbmIamSource {
@@ -747,7 +777,7 @@ impl TokenSource for IbmIamSource {
                 .map_err(failed)?;
             let token = self
                 .identities
-                .ibm_iam(&self.egress, &api_key)
+                .ibm_iam(self.egress.of(row), &api_key)
                 .token()
                 .await
                 .map_err(|error| {
@@ -771,7 +801,7 @@ impl TokenSource for IbmIamSource {
 struct WorkloadIdentitySource {
     store: Arc<StoredCredentials>,
     identities: CloudIdentities,
-    egress: TokenEgress,
+    egress: TokenEgresses,
 }
 
 impl TokenSource for WorkloadIdentitySource {
@@ -798,7 +828,7 @@ impl TokenSource for WorkloadIdentitySource {
             };
             let token = self
                 .identities
-                .workload_identity(&self.egress, target, &token_file)
+                .workload_identity(self.egress.of(row), target, &token_file)
                 .map_err(token_failed)?
                 .token()
                 .await
@@ -816,7 +846,7 @@ impl TokenSource for WorkloadIdentitySource {
 struct DatabricksSource {
     store: Arc<StoredCredentials>,
     identities: CloudIdentities,
-    egress: TokenEgress,
+    egress: TokenEgresses,
 }
 
 impl DatabricksSource {
@@ -840,7 +870,12 @@ impl DatabricksSource {
         };
         let auth = self
             .identities
-            .databricks_m2m(&self.egress, &principal.host, &principal.client_id, &secret)
+            .databricks_m2m(
+                self.egress.of(row),
+                &principal.host,
+                &principal.client_id,
+                &secret,
+            )
             .map_err(token_failed)?;
         if !auth.serves(target) {
             tracing::error!(credential = %row.id, "a databricks credential is bound to another workspace than the target");
@@ -1021,20 +1056,20 @@ impl PassthroughCredentials for ProductionCredentials {
                 .creds
                 .open(&row)
                 .await
-                .map_err(|_| CredentialRefusal::Unusable)?;
+                .map_err(|e| CredentialRefusal::unusable(&e))?;
             if let CredentialPayload::DatabricksOauth(principal) = payload {
                 let target = url::Url::parse(origin).map_err(|_| CredentialRefusal::Unusable)?;
                 return self
                     .databricks
                     .bearer(&row, principal, &target)
                     .await
-                    .map_err(|_| CredentialRefusal::Unusable);
+                    .map_err(|e| CredentialRefusal::unusable(&e));
             }
             let key = self
                 .creds
                 .api_key(&row, payload)
                 .await
-                .map_err(|_| CredentialRefusal::Unusable)?;
+                .map_err(|e| CredentialRefusal::unusable(&e))?;
             match row
                 .allowed_provider
                 .as_deref()

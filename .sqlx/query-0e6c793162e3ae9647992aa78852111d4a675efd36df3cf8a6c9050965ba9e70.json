@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_silences (id, matcher, starts_at, ends_at, created_by, reason,\n                                             owner_org, owner_team)\n                 VALUES ($1, $2,\n                         timestamptz 'epoch' + $3::bigint * interval '1 microsecond',\n                         timestamptz 'epoch' + $4::bigint * interval '1 microsecond', $5, $6, $7, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e6c793162e3ae9647992aa78852111d4a675efd36df3cf8a6c9050965ba9e70"
+}

@@ -243,6 +243,7 @@ fn policy_test_action_requires_org_admin_or_above() {
             key: litellm_domain::ids::ApiKeyId::new(Ulid::from_parts(1_793_491_200_000, 1)),
             owner_user: Some(user()),
             scopes: [KeyScope::AdminRead].into_iter().collect(),
+            jwt_subject: None,
         },
         grants: vec![RoleGrant {
             role: Role::OrgAdmin,

@@ -71,6 +71,8 @@ pub(crate) struct StubRealtimeProvider {
     pub(crate) helper_body: Mutex<Bytes>,
     /// The audio this provider declares it sends itself for a response before client audio.
     pub(crate) injected_audio_seconds: AtomicU64,
+    /// The failure every connect and helper call answers with after it was sent, when set.
+    pub(crate) failure: Mutex<Option<UpstreamError>>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +95,7 @@ impl Default for StubRealtimeProvider {
             helpers: Mutex::new(Vec::new()),
             helper_body: Mutex::new(Bytes::new()),
             injected_audio_seconds: AtomicU64::new(0),
+            failure: Mutex::new(None),
         }
     }
 }
@@ -108,6 +111,13 @@ impl StubRealtimeProvider {
             .on_connect
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    fn failure(&self) -> Option<UpstreamError> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn push(&self, e: ServerEvent) {
@@ -254,6 +264,9 @@ impl RealtimeProvider for StubRealtimeProvider {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(request);
+            if let Some(failure) = self.failure() {
+                return Err(failure);
+            }
             let body = self
                 .helper_body
                 .lock()
@@ -287,6 +300,9 @@ impl RealtimeProvider for StubRealtimeProvider {
                 .map(|hook| hook());
             if let Some(hook) = hook {
                 hook.await;
+            }
+            if let Some(failure) = self.failure() {
+                return Err(failure);
             }
             if self.refuse.load(Ordering::SeqCst) {
                 return Err(UpstreamError {

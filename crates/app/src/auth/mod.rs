@@ -38,7 +38,8 @@ use litellm_domain::admission::models::{
 };
 use litellm_domain::admission::scopes::{AllowedModels, EntityFacts, PrincipalFacts};
 use litellm_domain::authz::{
-    AuthMethod, Caller, KeyScope, Role, RoleGrant, RoleScope, Subject, membership_coverage,
+    AuthMethod, Caller, JwtSubject, KeyScope, Role, RoleGrant, RoleScope, Subject,
+    membership_coverage,
 };
 use litellm_domain::identity::login::normalize_login_name;
 use litellm_domain::ids::{
@@ -60,7 +61,7 @@ use litellm_ports::auth::{
 };
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::config::{Grantee, OrgConfig, ProjectRow, TeamRow};
-use litellm_ports::limits::{AuthFailureScope, RateLimiter};
+use litellm_ports::limits::{AuthFailureScope, IpBucket, RateLimiter};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
 use litellm_util::secret::SecretValue;
 use moka::future::Cache;
@@ -129,6 +130,16 @@ pub struct Principal {
 }
 
 impl Principal {
+    /// Records on `span` the JWT subject acting through the principal's key (§8.21.8), as the
+    /// `jwt_subject` and `jwt_provider` fields the request spans declare; nothing for any other
+    /// caller.
+    pub fn record_jwt_subject(&self, span: &tracing::Span) {
+        if let Some(jwt) = self.subject.caller.jwt_subject() {
+            span.record("jwt_subject", jwt.subject.as_str());
+            span.record("jwt_provider", tracing::field::display(jwt.provider));
+        }
+    }
+
     /// The agent attribution of the usage events of this principal's calls (§8.23.7): the agent
     /// its key acts as and the definition the call runs for; none when neither is set.
     pub fn agent_attribution(&self) -> Option<litellm_domain::usage::event::AgentAttribution> {
@@ -282,7 +293,12 @@ impl Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selected {
-    Key(ApiKeyId),
+    /// `jwt_subject`: the verified JWT subject a `jwt_key_mappings` row mapped to the key
+    /// (§8.21.8), who then acts through it; `None` for every other method.
+    Key {
+        key: ApiKeyId,
+        jwt_subject: Option<JwtSubject>,
+    },
     /// `team = None`: the single team the user's memberships name. `email`, when the method
     /// carried one, must equal the user's stored e-mail.
     User {
@@ -325,6 +341,9 @@ pub struct KeyAdmission {
     /// The cache controls a request through the key may set (`cache_control_check`); `None`: no
     /// list, every cache control is allowed. An empty set allows none.
     pub cache_controls: Option<BTreeSet<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's (`api_keys.enforced_params`); empty without a key.
+    pub enforced_params: Vec<String>,
 }
 
 /// `[auth]` of the bootstrap configuration (plan Task 23).
@@ -475,6 +494,38 @@ impl From<AuthRepoError> for AuthError {
     }
 }
 
+/// Why a well-formed key matched no record: a hash the negative cache holds, a hash no key has,
+/// or a stored hash that differs in the constant-time comparison.
+#[derive(Debug, Clone, Copy)]
+enum KeyMiss {
+    Negative,
+    Unknown,
+    Mismatch,
+}
+
+/// The failure counter of the source IP (D35) as a credential path outside [`Authenticator`]
+/// feeds it: a refused login session counts against its client IP in the same counter a refused
+/// key does (design §8.21.9).
+pub trait IpFailureCounter: Send + Sync {
+    fn count_ip_failure(
+        &self,
+        ip: IpAddr,
+        reason: &'static str,
+    ) -> futures_util::future::BoxFuture<'_, ()>;
+}
+
+impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> IpFailureCounter
+    for Authenticator<P, L, C, G>
+{
+    fn count_ip_failure(
+        &self,
+        ip: IpAddr,
+        reason: &'static str,
+    ) -> futures_util::future::BoxFuture<'_, ()> {
+        Box::pin(Authenticator::count_ip_failure(self, ip, reason))
+    }
+}
+
 /// Virtual-key and master-key authentication with its caches.
 pub struct Authenticator<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> {
     repo: P,
@@ -548,7 +599,8 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
         source_ip: IpAddr,
         required: KeyScope,
     ) -> Result<Arc<Principal>, AuthError> {
-        self.check_refused(AuthFailureScope::Ip(source_ip)).await?;
+        self.check_refused(AuthFailureScope::Ip(IpBucket::of(source_ip)))
+            .await?;
         let parsed = self.parse(creds.token(), source_ip).await?;
         let now = self.clock.now();
         if !self.snapshot.is_admissible(now, self.cfg.config_deadline) {
@@ -583,18 +635,26 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
         creds: &Credentials,
         source_ip: IpAddr,
     ) -> Result<AdminCaller, AuthError> {
-        self.check_refused(AuthFailureScope::Ip(source_ip)).await?;
+        self.check_refused(AuthFailureScope::Ip(IpBucket::of(source_ip)))
+            .await?;
         let token = creds.token();
         if self.is_master(token) {
             return self.break_glass(source_ip).await;
         }
         // Not the master key: the token must be a usable virtual key, and every way it is not
-        // counts as one failure of this source.
+        // counts as one failure of this source. A well-formed key is looked up by hash first:
+        // only a miss or a mismatch is refused by, and counts toward, the prefix throttle, so bad
+        // keys that share an administrator key's public prefix cannot lock that key out (ruling
+        // 147, security re-audit D-C3a). The IP throttle above stays first.
         let parsed = self.parse(token, source_ip).await?;
-        self.check_refused(AuthFailureScope::KeyPrefix(parsed.prefix))
-            .await?;
-        self.check_negative(&parsed, source_ip).await?;
-        let record = self.lookup(&parsed, source_ip).await?;
+        let record = match self.find(&parsed).await? {
+            Ok(record) => record,
+            Err(miss) => {
+                self.check_refused(AuthFailureScope::KeyPrefix(parsed.prefix))
+                    .await?;
+                return Err(self.count_miss(miss, &parsed, source_ip).await);
+            }
+        };
         self.check_usable(&record, self.clock.now(), &parsed, source_ip)
             .await?;
         Ok(key_caller(&record))
@@ -621,10 +681,12 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
                     tracing::info!(event = "auth_rejected", reason = "missing_scope", scope = ?required, method = ?selection.method);
                     return Err(AuthError::Forbidden);
                 }
-                Principal {
+                let mut principal = Principal {
                     via: selection.method,
                     ..assemble(&record, &snap)?
-                }
+                };
+                act_for_jwt_subject(&mut principal.subject, selection);
+                principal
             }
             Resolved::Keyless { org, team, owner } => {
                 if required != KeyScope::Inference && !selection.scopes.contains(&required) {
@@ -649,7 +711,11 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
         }
         let snap = self.snapshot.load();
         Ok(match self.resolve(selection, &snap, now).await? {
-            Resolved::Key(record) => key_caller(&record),
+            Resolved::Key(record) => {
+                let mut caller = key_caller(&record);
+                act_for_jwt_subject(&mut caller.actor.subject, selection);
+                caller
+            }
             Resolved::Keyless { org, team, owner } => AdminCaller {
                 actor: Actor {
                     subject: keyless_subject(
@@ -776,7 +842,7 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
         now: Timestamp,
     ) -> Result<Resolved, AuthError> {
         match &selection.entity {
-            Selected::Key(id) => {
+            Selected::Key { key: id, .. } => {
                 let record = self
                     .repo
                     .by_key_id(*id)
@@ -885,7 +951,8 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
 
     /// `Throttled` while the source IP is marked by the failure throttle.
     pub(crate) async fn check_ip_refused(&self, ip: IpAddr) -> Result<(), AuthError> {
-        self.check_refused(AuthFailureScope::Ip(ip)).await
+        self.check_refused(AuthFailureScope::Ip(IpBucket::of(ip)))
+            .await
     }
 
     /// Counts one failed authentication against the source IP.
@@ -919,30 +986,51 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
 
     async fn check_negative(&self, parsed: &ParsedKey, ip: IpAddr) -> Result<(), AuthError> {
         if self.negative.contains_key(&parsed.hash.0) {
-            self.fail(ip, Some(parsed.prefix), "unknown_key").await;
-            return Err(AuthError::Unauthenticated);
+            return Err(self.count_miss(KeyMiss::Negative, parsed, ip).await);
         }
         Ok(())
     }
 
-    /// The one database read: by hash, then the stored hash compared in constant time.
     async fn lookup(&self, parsed: &ParsedKey, ip: IpAddr) -> Result<PrincipalRecord, AuthError> {
+        match self.find(parsed).await? {
+            Ok(record) => Ok(record),
+            Err(miss) => Err(self.count_miss(miss, parsed, ip).await),
+        }
+    }
+
+    /// The one database read: by hash, then the stored hash compared in constant time. A hash
+    /// in the negative cache is a miss without a read. Nothing is counted here.
+    async fn find(
+        &self,
+        parsed: &ParsedKey,
+    ) -> Result<Result<PrincipalRecord, KeyMiss>, AuthError> {
+        if self.negative.contains_key(&parsed.hash.0) {
+            return Ok(Err(KeyMiss::Negative));
+        }
         let found = self.repo.by_hash(&parsed.hash).await.map_err(|e| {
             tracing::error!(error = %e, prefix = %parsed.prefix, "key lookup failed");
             AuthError::from(e)
         })?;
-        match found {
+        Ok(match found {
             Some(record) if hash_matches(&record.key.hash, &parsed.hash) => Ok(record),
-            Some(_) => {
-                self.fail(ip, Some(parsed.prefix), "hash_mismatch").await;
-                Err(AuthError::Unauthenticated)
-            }
-            None => {
+            Some(_) => Err(KeyMiss::Mismatch),
+            None => Err(KeyMiss::Unknown),
+        })
+    }
+
+    /// Counts a miss against the source IP and the key prefix; an unknown hash joins the
+    /// negative cache (D35).
+    async fn count_miss(&self, miss: KeyMiss, parsed: &ParsedKey, ip: IpAddr) -> AuthError {
+        let reason = match miss {
+            KeyMiss::Negative => "unknown_key",
+            KeyMiss::Unknown => {
                 self.negative.insert(parsed.hash.0, ()).await;
-                self.fail(ip, Some(parsed.prefix), "unknown_key").await;
-                Err(AuthError::Unauthenticated)
+                "unknown_key"
             }
-        }
+            KeyMiss::Mismatch => "hash_mismatch",
+        };
+        self.fail(ip, Some(parsed.prefix), reason).await;
+        AuthError::Unauthenticated
     }
 
     async fn check_usable(
@@ -976,14 +1064,14 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
             None => tracing::info!(event = "auth_failed", reason, ip = %ip),
         }
         let limit = self.cfg.fail_threshold.saturating_sub(1);
-        let scopes = std::iter::once(AuthFailureScope::Ip(ip))
+        let scopes = std::iter::once(AuthFailureScope::Ip(IpBucket::of(ip)))
             .chain(prefix.map(AuthFailureScope::KeyPrefix));
         for scope in scopes {
             let check = match self.limiter.hit_counter(&scope, limit).await {
                 Ok(check) => check,
                 Err(e) => {
                     tracing::warn!(error = %e, "authentication failure counter unavailable; counting in this instance");
-                    self.throttle.hit_local(scope, limit)
+                    self.throttle.hit_local(scope, limit, self.clock.now())
                 }
             };
             let refused_for = match check {
@@ -1037,6 +1125,7 @@ impl<P: PrincipalRepo, L: RateLimiter, C: Clock, G: IdGen> Authenticator<P, L, C
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::MasterKey,
             actor_id: MASTER_KEY_ACTOR.to_owned(),
+            jwt_subject: None,
         }
     }
 }
@@ -1147,8 +1236,24 @@ pub fn admin_subject(record: &PrincipalRecord) -> Subject {
             key: key.id,
             owner_user,
             scopes: key.scopes.clone(),
+            jwt_subject: None,
         },
         grants,
+    }
+}
+
+/// Makes the JWT subject a selection mapped to its key (§8.21.8) the one acting through that
+/// key's `subject`; any other selection leaves `subject` as it is.
+fn act_for_jwt_subject(subject: &mut Subject, selection: &Selection) {
+    if let (
+        Caller::Key { jwt_subject, .. },
+        Selected::Key {
+            jwt_subject: mapped,
+            ..
+        },
+    ) = (&mut subject.caller, &selection.entity)
+    {
+        jwt_subject.clone_from(mapped);
     }
 }
 
@@ -1323,6 +1428,7 @@ fn assemble(record: &PrincipalRecord, snap: &Snapshot) -> Result<Principal, Auth
                 .allowed_cache_controls
                 .as_ref()
                 .map(|names| names.iter().cloned().collect()),
+            enforced_params: key.enforced_params.clone(),
         },
         network: key_network(key),
         facts,

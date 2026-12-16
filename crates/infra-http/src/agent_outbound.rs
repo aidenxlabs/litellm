@@ -14,7 +14,7 @@ use litellm_ports::platform::{
     AgentOutbound, NetworkScope, OutboundCall, OutboundFailure, OutboundReply,
 };
 
-use crate::client::{ClientTimeouts, Egress, HttpClients, PoolKey, TlsProfile};
+use crate::client::{ClientTimeouts, HttpClients, PoolKey, TargetScope, TlsProfile};
 use crate::error::HttpError;
 use crate::policy::UrlPolicy;
 
@@ -34,15 +34,20 @@ impl HttpAgentOutbound {
         }
     }
 
-    fn policy(&self, network: NetworkScope) -> UrlPolicy {
+    fn scope(&self, network: NetworkScope) -> TargetScope {
         match network {
-            NetworkScope::PublicOnly => UrlPolicy::public_only(),
-            NetworkScope::PrivateAllowed => UrlPolicy::with_allowed(self.private_networks.clone()),
+            NetworkScope::PublicOnly => TargetScope::Tenant,
+            NetworkScope::PrivateAllowed => {
+                TargetScope::Platform(UrlPolicy::with_allowed(self.private_networks.clone()))
+            }
         }
     }
 
     async fn run(&self, call: &OutboundCall) -> Result<OutboundReply, OutboundFailure> {
-        let policy = self.policy(call.network);
+        let (policy, egress) = self
+            .clients
+            .egress_for(&self.scope(call.network), &call.url)
+            .map_err(failure)?;
         policy
             .check_url(&call.url)
             .map_err(|_| OutboundFailure::Refused)?;
@@ -62,7 +67,7 @@ impl HttpAgentOutbound {
                 },
                 policy,
                 timeouts,
-                Egress::Configured,
+                egress,
             )
             .map_err(failure)?;
         let mut builder = http::Request::builder()

@@ -13,12 +13,13 @@ use litellm_app::auth::Principal;
 use litellm_app::router::smart::shadow_stage::{ShadowStaging, ShadowTurn};
 use litellm_domain::billing::UsageOrigin;
 use litellm_domain::smart_routing::shadow::Staged;
+use litellm_test_suite::wait;
 use serde_json::json;
 
 use super::attached::call;
 use super::rig::chat as chat_body;
 use crate::app::admission::e2e::Setup;
-use crate::app::subcall::{parent_of, runner, stocked};
+use crate::app::subcall::{drained, parent_of, runner, stocked};
 use crate::support::bounded;
 
 #[derive(Default)]
@@ -122,7 +123,12 @@ async fn a_call_no_leg_targets_is_not_staged() {
 
         let (_, outcome) = call(&rig, chat_body("chat")).await;
         outcome.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "nothing staged for a call no leg targets",
+            Duration::from_millis(200),
+            || std::future::ready(staging.count() == 0),
+        )
+        .await;
 
         assert_eq!(staging.count(), 0);
         rig.close().await;
@@ -150,9 +156,79 @@ async fn a_sub_call_the_gateway_makes_is_never_staged() {
             )
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "nothing staged for a gateway sub-call",
+            Duration::from_millis(200),
+            || std::future::ready(staging.count() == 0),
+        )
+        .await;
 
         assert_eq!(staging.count(), 0, "a replay is never replayed");
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Design §8.24.7 (OD-10): the replay body travels only in the sealed stage. The usage event the
+/// outbox carries for the same call, and the event log it is delivered into, never hold the
+/// request body.
+#[tokio::test]
+async fn outbox_events_never_carry_the_request_body() {
+    bounded(async {
+        const MARKER: &str = "zq7-shadow-request-body-marker";
+        let rig = stocked("inf_shadow_outbox_has_no_body", Setup::default()).await;
+        let staging = Arc::new(Recording::default());
+        rig.shadow
+            .set(Arc::clone(&staging) as Arc<dyn ShadowStaging>);
+        let mut body = chat_body("chat");
+        body["messages"] = json!([{"role": "user", "content": format!("{MARKER} please answer")}]);
+
+        let (_, outcome) = call(&rig, body).await;
+        outcome.unwrap();
+
+        until("the call is staged", || staging.count() == 1).await;
+        drained(&rig).await;
+        for _ in 0..200 {
+            if rig.stack.outbox("usage").await >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            rig.stack.outbox("usage").await >= 1,
+            "the call's usage event is in the outbox"
+        );
+        {
+            let turns = staging.turns.lock().unwrap();
+            let Staged::Turn(turn) = &turns[0].staged else {
+                panic!("a turn was expected: {:?}", turns[0].staged);
+            };
+            assert!(
+                turn.chat.to_string().contains(MARKER),
+                "the stage holds the body: {}",
+                turn.chat
+            );
+        }
+        let pattern = format!("%{MARKER}%");
+        let in_outbox = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM event_outbox o WHERE o::text LIKE $1"#,
+            pattern
+        )
+        .fetch_one(rig.pg())
+        .await
+        .unwrap();
+        let in_log = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM event_log o WHERE o::text LIKE $1"#,
+            pattern
+        )
+        .fetch_one(rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(
+            (in_outbox, in_log),
+            (0, 0),
+            "an outbox or event log row carries the request body"
+        );
         rig.close().await;
     })
     .await;

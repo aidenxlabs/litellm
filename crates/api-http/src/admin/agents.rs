@@ -114,7 +114,9 @@ impl From<AgentError> for AdminError {
                 "discover_failed",
                 "no agent card could be fetched",
             ),
-            AgentError::TopKOutOfRange => AdminError::bad_request(&error.to_string()),
+            AgentError::TopKOutOfRange | AgentError::IdempotencyKeyInvalid => {
+                AdminError::bad_request(&error.to_string())
+            }
             AgentError::SearchNotConfigured
             | AgentError::SearchUnavailable
             | AgentError::Budget(_)
@@ -203,6 +205,15 @@ fn yes() -> bool {
     true
 }
 
+/// The kill switch of a body: its header, query and body values and its auth are secrets that a
+/// read masks, so the document is marked a secret as a whole (user ruling 155).
+fn kill_switch_schema() -> utoipa::openapi::schema::Object {
+    super::openapi::secret_document(
+        true,
+        "The kill switch; its header, query and body values are masked on read.",
+    )
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AgentBody {
@@ -221,11 +232,12 @@ pub(crate) struct AgentBody {
     #[schema(value_type = Option<String>)]
     credential_id: Option<Option<CredentialId>>,
     #[serde(default)]
+    #[schema(schema_with = super::openapi::secret_values)]
     static_headers: BTreeMap<String, String>,
     #[serde(default)]
     passthrough_headers: Vec<String>,
     #[serde(default)]
-    #[schema(value_type = Option<Object>)]
+    #[schema(schema_with = kill_switch_schema)]
     kill_switch: Option<Value>,
     #[serde(default = "yes")]
     enabled: bool,
@@ -668,13 +680,17 @@ async fn grant<Au: AdminAuthority, S: AgentFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let id: AgentId = path_id(&id)?;
     let (parts, body) = req.into_parts();
     let body: GrantBody = json_body(&parts.headers, body).await?;
     let grantee = grantee_of(&body)?;
-    let grant = st.service.grant(&caller.actor, id, grantee).await?;
+    let grant = st
+        .service
+        .grant(&caller.actor, id, grantee, idem.0.as_deref())
+        .await?;
     Ok(created(&shape(&GrantView {
         id: grant.to_string(),
         grantee: grantee_view(grantee),

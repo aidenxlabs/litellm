@@ -9,7 +9,7 @@ use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{CredentialId, EventId, OrgId, PluginId};
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::plugin::{PluginAdminRepo, PluginStoreError, PluginVisibility};
 pub use litellm_ports::plugin::{PluginDraft, PluginRow};
 use litellm_ports::tenancy::Actor;
@@ -26,8 +26,8 @@ const REDACTED: &str = "***";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Created {
     New(PluginRow),
-    /// The same request already ran: what it answered.
-    Replay(Value),
+    /// The same request already ran: the plugin it created, read again.
+    Replay(PluginRow),
 }
 
 /// The fields of a plugin a PATCH changes; the kind and the owner never change.
@@ -155,24 +155,18 @@ fn valid_kind(kind: &str) -> bool {
 }
 
 /// The management use cases of plugin instances.
-pub struct PluginsAdmin<R, I, G> {
+pub struct PluginsAdmin<R, G> {
     repo: R,
-    idempotency: I,
     ids: G,
 }
 
-impl<R, I, G> PluginsAdmin<R, I, G>
+impl<R, G> PluginsAdmin<R, G>
 where
     R: PluginAdminRepo,
-    I: IdempotencyLedger,
     G: IdGen,
 {
-    pub fn new(repo: R, idempotency: I, ids: G) -> Self {
-        Self {
-            repo,
-            idempotency,
-            ids,
-        }
+    pub fn new(repo: R, ids: G) -> Self {
+        Self { repo, ids }
     }
 
     async fn check(&self, draft: &PluginDraft) -> Result<(), AdminFailure> {
@@ -300,40 +294,17 @@ where
                 }),
             ),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a plugin create failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Fresh) => {}
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => return Ok(Created::Replay(body)),
-            Ok(IdemOutcome::Replay { body: None, .. }) => return Err(AdminFailure::Persistence),
-        }
         let id = PluginId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        match self.repo.create(&audit, id, &draft).await {
-            Ok(row) => {
-                if let Err(error) = self
-                    .idempotency
-                    .complete(&record, 201, &plugin_json(&row))
-                    .await
-                {
-                    tracing::error!(%error, "the idempotency record of a plugin create was not completed");
-                }
-                Ok(Created::New(row))
-            }
-            Err(error) => {
-                if let Err(release) = self.idempotency.abandon(&record).await {
-                    tracing::error!(error = %release, "an idempotency record could not be released");
-                }
-                Err(store_failure(error))
-            }
+        match self
+            .repo
+            .create(&audit, id, &draft, &record)
+            .await
+            .map_err(store_failure)?
+        {
+            Guarded::New(row) => Ok(Created::New(row)),
+            Guarded::Replay(row) => Ok(Created::Replay(row)),
+            Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
         }
     }
 
@@ -422,10 +393,9 @@ pub trait PluginFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
 }
 
-impl<R, I, G> PluginFlows for PluginsAdmin<R, I, G>
+impl<R, G> PluginFlows for PluginsAdmin<R, G>
 where
     R: PluginAdminRepo + 'static,
-    I: IdempotencyLedger + 'static,
     G: IdGen + 'static,
 {
     async fn list(

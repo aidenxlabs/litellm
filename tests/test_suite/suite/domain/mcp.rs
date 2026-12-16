@@ -359,6 +359,41 @@ fn url_shape_is_checked() {
 }
 
 #[test]
+fn url_with_key_query_refused() {
+    for (url, name) in [
+        ("https://mcp.example.test/mcp?api_key=abc", "api_key"),
+        (
+            "https://mcp.example.test/mcp?x=1&access_token=abc",
+            "access_token",
+        ),
+        ("https://mcp.example.test/mcp?key=abc", "key"),
+        (
+            "https://mcp.example.test/mcp?Client_Secret=abc",
+            "Client_Secret",
+        ),
+        ("https://mcp.example.test/mcp?sig=abc", "sig"),
+        ("https://mcp.example.test/mcp?x-api-key=abc", "x-api-key"),
+    ] {
+        for base in [global_http(), org_private()] {
+            let def = McpServerDef {
+                url: Some(Url::parse(url).unwrap()),
+                ..base
+            };
+            assert_eq!(
+                validate_server(&def, &ctx()),
+                Err(ServerInvalid::CredentialInUrlQuery(name.to_owned())),
+                "{url}"
+            );
+        }
+    }
+    let plain_query = McpServerDef {
+        url: Some(Url::parse("https://mcp.example.test/mcp?tenant=acme&region=eu").unwrap()),
+        ..global_http()
+    };
+    assert_eq!(validate_server(&plain_query, &ctx()), Ok(()));
+}
+
+#[test]
 fn org_private_url_literal_internal_is_rejected() {
     for internal in [
         "http://10.0.0.5/mcp",
@@ -1955,4 +1990,159 @@ fn a_jwt_signer_never_forwards_a_caller_credential_and_is_aggregatable() {
     let auth = jwt_signer("iss", "aud", 60);
     assert!(!auth.forwards_caller_credential());
     assert!(auth.aggregatable());
+}
+
+#[test]
+fn a_permission_layer_may_not_widen_the_tools_allowed_on_a_server() {
+    use litellm_domain::mcp::permission::narrows;
+
+    fn tools(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+    let github = McpServerId::new(Ulid::from_parts(1_793_491_200_000, 1));
+    let linear = McpServerId::new(Ulid::from_parts(1_793_491_200_000, 2));
+    let upper = McpPermissionSet {
+        tool_allow: Some(BTreeMap::from([(
+            github,
+            tools(&["get_issue", "list_issues"]),
+        )])),
+        ..McpPermissionSet::default()
+    };
+    let wider = McpPermissionSet {
+        tool_allow: Some(BTreeMap::from([(
+            github,
+            tools(&["get_issue", "delete_repo"]),
+        )])),
+        ..McpPermissionSet::default()
+    };
+    assert!(!narrows(&upper, &wider));
+    let narrower = McpPermissionSet {
+        tool_allow: Some(BTreeMap::from([
+            (github, tools(&["get_issue"])),
+            (linear, tools(&["create_issue"])),
+        ])),
+        ..McpPermissionSet::default()
+    };
+    assert!(
+        narrows(&upper, &narrower),
+        "a server the upper layer lists no tools for keeps its own list"
+    );
+}
+
+#[test]
+fn a_disabled_platform_allowlist_runs_the_organization_override_as_stored() {
+    use litellm_domain::mcp::exposure::ClientAllowlistOverride;
+
+    let platform = ClientAllowlist::default();
+    let cursor = AllowedClient {
+        alias: "Cursor".to_owned(),
+        value: "cursor".to_owned(),
+    };
+    let over = ClientAllowlistOverride {
+        enabled: Some(true),
+        allowed: Some(vec![cursor.clone()]),
+    };
+    assert_eq!(
+        platform.clamped_by(&over),
+        ClientAllowlist {
+            enabled: true,
+            allowed: vec![cursor],
+        }
+    );
+    assert_eq!(
+        platform.clamped_by(&ClientAllowlistOverride::default()),
+        ClientAllowlist::default()
+    );
+}
+
+#[test]
+fn a_tool_search_override_may_switch_the_default_off_but_never_on() {
+    use litellm_domain::mcp::exposure::{
+        PublicCatalogSettings, ToolSearchOverride, ToolSearchSettings,
+    };
+    use litellm_domain::mcp::semantic::SettingsInvalid;
+
+    let on = ToolSearchSettings { default_on: true };
+    let off = ToolSearchSettings { default_on: false };
+    let over = |default_on: Option<bool>| ToolSearchOverride { default_on };
+    assert_eq!(on.narrowed_by(&over(Some(false))), Ok(off));
+    assert_eq!(on.narrowed_by(&over(None)), Ok(on));
+    assert_eq!(off.narrowed_by(&over(None)), Ok(off));
+    assert_eq!(
+        off.narrowed_by(&over(Some(true))),
+        Err(SettingsInvalid::WidensGlobal("default_on"))
+    );
+    assert_eq!(on.clamped_by(&over(None)), on);
+    assert_eq!(on.clamped_by(&over(Some(false))), off);
+    assert_eq!(
+        off.clamped_by(&over(Some(true))),
+        off,
+        "a stored override never switches on what the platform switched off"
+    );
+    assert_eq!(
+        PublicCatalogSettings::default(),
+        PublicCatalogSettings { enabled: true }
+    );
+}
+
+#[test]
+fn pruning_leaves_a_schema_without_properties_or_required_unchanged() {
+    use litellm_domain::mcp::filter::prune_schema;
+
+    let allowed = vec!["query".to_owned()];
+    assert_eq!(prune_schema(&json!(true), &allowed), json!(true));
+    let bare = json!({"type": "object", "additionalProperties": false});
+    assert_eq!(prune_schema(&bare, &allowed), bare);
+    let full = json!({
+        "type": "object",
+        "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+        "required": ["query", "limit"]
+    });
+    assert_eq!(
+        prune_schema(&full, &allowed),
+        json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+        })
+    );
+}
+
+#[test]
+fn client_auth_method_wire_names_round_trip_and_a_key_method_is_never_registered() {
+    for (method, wire, registered) in [
+        (ClientAuthMethod::None, "none", Some("none")),
+        (
+            ClientAuthMethod::ClientSecretBasic,
+            "client_secret_basic",
+            Some("client_secret_basic"),
+        ),
+        (
+            ClientAuthMethod::ClientSecretPost,
+            "client_secret_post",
+            Some("client_secret_post"),
+        ),
+        (ClientAuthMethod::PrivateKeyJwt, "private_key_jwt", None),
+    ] {
+        assert_eq!(method.name(), wire);
+        assert_eq!(ClientAuthMethod::named(wire), Some(method));
+        assert_eq!(method.registered_name(), registered);
+        assert_eq!(
+            ClientAuthMethod::registered(wire),
+            registered.map(|_| method)
+        );
+    }
+}
+
+#[test]
+fn a_separator_and_an_encoded_name_read_back_as_written() {
+    assert_eq!(PrefixSep::DEFAULT.as_char(), '-');
+    assert_eq!(sep('.').as_char(), '.');
+    let name = encode(
+        &Prefix::new("github").unwrap(),
+        PrefixSep::DEFAULT,
+        "create_issue",
+    );
+    assert_eq!(name.as_str(), "github-create_issue");
+    assert_eq!(name.to_string(), "github-create_issue");
 }

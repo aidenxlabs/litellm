@@ -260,11 +260,16 @@ pub enum OpenApiSpecRepoError {
 }
 
 pub trait OpenApiSpecRepo: Send + Sync {
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request reads the first spec again and writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         spec: &StoredOpenApiSpec,
-    ) -> impl Future<Output = Result<StoredOpenApiSpec, OpenApiSpecRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<StoredOpenApiSpec>, OpenApiSpecRepoError>,
+    > + Send;
 
     fn get(
         &self,

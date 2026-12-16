@@ -573,15 +573,17 @@ impl BatchesService {
                     amount = amount
                         .checked_add(bound.amount)
                         .map_err(|_| invalid("the batch bound overflows"))?;
+                    // A unit sum that overflows is refused like an overflowing amount (ruling 206),
+                    // never dropped from the bound.
                     for (meter, quantity) in bound.units {
-                        let sum = units
-                            .get(&meter)
-                            .map_or(quantity.value(), |held: &Quantity| {
-                                held.value() + quantity.value()
-                            });
-                        if let Ok(total) = Quantity::new(sum) {
-                            units.insert(meter, total);
-                        }
+                        let sum = match units.get(&meter) {
+                            None => Some(quantity.value()),
+                            Some(held) => Quantity::value(held).checked_add(quantity.value()),
+                        };
+                        let total = sum
+                            .and_then(|sum| Quantity::new(sum).ok())
+                            .ok_or_else(|| invalid("the batch bound overflows"))?;
+                        units.insert(meter, total);
                     }
                     fallback.extend(tiers);
                 }
@@ -607,11 +609,12 @@ impl BatchesService {
         deployment: &DeploymentRow,
         file: &ResourceRow,
     ) -> GroupBound {
-        let lines = file
-            .bytes
-            .unwrap_or(0)
-            .div_ceil(self.cfg.min_line_bytes.max(1))
-            .clamp(1, MAX_BATCH_LINES);
+        // An input file without a byte count reserves the ceiling, never one line (ruling 206).
+        let lines = file.bytes.map_or(MAX_BATCH_LINES, |bytes| {
+            bytes
+                .div_ceil(self.cfg.min_line_bytes.max(1))
+                .clamp(1, MAX_BATCH_LINES)
+        });
         let caps = snapshot
             .catalog_for(deployment.owner_org)
             .and_then(|catalog| lookup(catalog, &deployment.provider, &deployment.upstream_model))

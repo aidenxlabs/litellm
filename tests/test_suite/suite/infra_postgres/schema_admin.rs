@@ -41,15 +41,17 @@ async fn insert_setting(
 async fn settings_key_is_namespace_org_team_with_nulls_not_distinct() {
     let db = TestDb::fresh("schema_admin_settings").unwrap();
     let pool = db.pool().await.unwrap();
-    insert_setting(&pool, "pricing", None, None).await.unwrap();
+    insert_setting(&pool, "observability", None, None)
+        .await
+        .unwrap();
     // Two global rows of one namespace collide (NULLS NOT DISTINCT).
     assert_eq!(
-        insert_setting(&pool, "pricing", None, None).await,
+        insert_setting(&pool, "observability", None, None).await,
         Err("23505".to_owned())
     );
     // An organization override coexists with the global row.
     let owner = org(&pool).await;
-    insert_setting(&pool, "pricing", Some(owner), None)
+    insert_setting(&pool, "observability", Some(owner), None)
         .await
         .unwrap();
     // A team owner without an organization is refused.
@@ -57,11 +59,14 @@ async fn settings_key_is_namespace_org_team_with_nulls_not_distinct() {
         insert_setting(&pool, "request-logging", None, Some(Uuid::from_u128(1))).await,
         Err("23514".to_owned())
     );
-    // An unknown namespace is refused.
-    assert_eq!(
-        insert_setting(&pool, "nonsense", None, None).await,
-        Err("23514".to_owned())
-    );
+    // An unknown namespace is refused, the removed `pricing` one included (ruling 194).
+    for unknown in ["nonsense", "pricing"] {
+        assert_eq!(
+            insert_setting(&pool, unknown, None, None).await,
+            Err("23514".to_owned()),
+            "{unknown}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -123,7 +128,7 @@ async fn playground_origin_is_accepted_for_api_keys() {
 
 /// Runs one statement and returns its SQLSTATE, `None` on success.
 async fn state_of(pool: &sqlx::PgPool, sql: &str) -> Option<String> {
-    match pool.execute(sql).await {
+    match pool.execute(sqlx::AssertSqlSafe(sql)).await {
         Ok(_) => None,
         Err(e) => Some(sqlstate(e).unwrap_or_default()),
     }

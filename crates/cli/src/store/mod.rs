@@ -1,8 +1,10 @@
 //! Profiles (`config.toml`, no secrets) and credentials (`credentials.toml`, mode 0600).
 //!
-//! No system keyring crate is in the dependency lock, so credentials live in the 0600 file
-//! store on every platform that has file modes; elsewhere the store is unsupported and the
-//! `LITELLM_API_KEY` variable is the way to authenticate.
+//! macOS and Windows keep credentials in the system keyring, with the 0600 file store behind it;
+//! Linux uses the 0600 file store. Where neither can be used the store is unsupported and an API
+//! key given through `--api-key-stdin` is the way to authenticate. The CLI reads no variable of
+//! its own from the environment (ruling 219): the config directory comes from `--config-dir`,
+//! else `$HOME/.config/litellm`.
 
 mod file;
 mod keyring;
@@ -17,8 +19,6 @@ use url::Url;
 pub use file::{FileStore, check_private_mode, write_private};
 pub use keyring::{BackendError, KeyringStore, SecretBackend, open as open_store};
 
-pub const CONFIG_DIR_VAR: &str = "LITELLM_CONFIG_DIR";
-pub const API_KEY_VAR: &str = "LITELLM_API_KEY";
 const HOME_VAR: &str = "HOME";
 const CONFIG_FILE: &str = "config.toml";
 pub const DEFAULT_PROFILE: &str = "default";
@@ -31,11 +31,13 @@ pub enum StoreError {
         "{path} has mode {mode:o}, which is wider than 0600 (0700 for a directory); fix it with chmod and retry"
     )]
     InsecurePermissions { path: PathBuf, mode: u32 },
-    #[error("cannot write under {path}; set LITELLM_CONFIG_DIR to a writable directory")]
+    #[error("cannot write under {path}; pass --config-dir with a writable directory")]
     Unwritable { path: PathBuf },
-    #[error("the credential store is not supported on this platform; use LITELLM_API_KEY")]
+    #[error(
+        "the file credential store and --api-key-file need file modes, which this platform lacks; give the API key with --api-key-stdin"
+    )]
     Unsupported,
-    #[error("neither LITELLM_CONFIG_DIR nor HOME is set")]
+    #[error("HOME is not set; pass --config-dir")]
     NoHome,
     #[error("{path} is not valid: {reason}")]
     Invalid { path: PathBuf, reason: String },
@@ -53,10 +55,10 @@ pub trait EnvSource {
     fn var(&self, key: &str) -> Option<String>;
 }
 
-/// The one place the client CLI reads its process environment (`LITELLM_API_KEY`,
-/// `LITELLM_CONFIG_DIR`, `HOME`, `CODEX_HOME`): P11 plan S2 and Task 14, design §8.27.1. The CLI
-/// runs on the user's machine; the gateway's own configuration never comes from the environment.
-/// Listed in the strict scan's `CRATE_ENV_READS`.
+/// The one place the client CLI reads its process environment. It reads only where the user's
+/// home and the agent tools keep their own files (`HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`)
+/// and whether the caller already set `OPENCODE_CONFIG_CONTENT`; no CLI setting or credential
+/// comes from it (design §8.27.1, ruling 219). Listed in the strict scan's `CRATE_ENV_READS`.
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
@@ -65,10 +67,10 @@ impl EnvSource for ProcessEnv {
     }
 }
 
-/// `LITELLM_CONFIG_DIR`, else `$HOME/.config/litellm`.
-pub fn config_dir(env: &dyn EnvSource) -> Result<PathBuf, StoreError> {
-    if let Some(dir) = env.var(CONFIG_DIR_VAR) {
-        return Ok(PathBuf::from(dir));
+/// The `--config-dir` directory, else `$HOME/.config/litellm`.
+pub fn config_dir(flag: Option<&Path>, env: &dyn EnvSource) -> Result<PathBuf, StoreError> {
+    if let Some(dir) = flag {
+        return Ok(dir.to_owned());
     }
     let home = env.var(HOME_VAR).ok_or(StoreError::NoHome)?;
     Ok(Path::new(&home).join(".config").join("litellm"))

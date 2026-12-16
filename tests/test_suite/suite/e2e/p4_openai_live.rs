@@ -6,73 +6,142 @@
 
 use litellm_test_suite::live;
 
-macro_rules! live_case {
-    ($name:ident, $test:literal, [$($var:literal),+], $arrives:literal) => {
-        #[tokio::test]
-        async fn $name() {
-            let Some(env) = live::require($test, &[$($var),+]).unwrap() else {
-                return;
-            };
-            assert!(
-                env.values().all(|value| !value.is_empty()),
-                "{}: a variable is set but empty",
-                $test
-            );
-            panic!(concat!($test, ": the live provider path is not wired yet (", $arrives, ")"));
-        }
+#[tokio::test]
+async fn files_and_vector_store_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::files_and_vector_store_roundtrip",
+        &["LITELLM_TEST_OPENAI_API_KEY"],
+    )
+    .unwrap() else {
+        return;
     };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::files_and_vector_store_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::files_and_vector_store_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
 }
 
-live_case!(
-    files_and_vector_store_roundtrip,
-    "e2e::p4_openai_live::files_and_vector_store_roundtrip",
-    ["LITELLM_TEST_OPENAI_API_KEY"],
-    "Task 27"
-);
+#[tokio::test]
+async fn assistants_run_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::assistants_run_roundtrip",
+        &[
+            "LITELLM_TEST_OPENAI_API_KEY",
+            "LITELLM_TEST_OPENAI_ASSISTANT_MODEL",
+        ],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::assistants_run_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::assistants_run_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
+}
 
-live_case!(
-    assistants_run_roundtrip,
-    "e2e::p4_openai_live::assistants_run_roundtrip",
-    [
-        "LITELLM_TEST_OPENAI_API_KEY",
-        "LITELLM_TEST_OPENAI_ASSISTANT_MODEL"
-    ],
-    "Task 27"
-);
+#[tokio::test]
+async fn assistants_run_usage_is_cumulative_across_requires_action() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::assistants_run_usage_is_cumulative_across_requires_action",
+        &[
+            "LITELLM_TEST_OPENAI_API_KEY",
+            "LITELLM_TEST_OPENAI_ASSISTANT_MODEL",
+        ],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::assistants_run_usage_is_cumulative_across_requires_action: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::assistants_run_usage_is_cumulative_across_requires_action: the live provider path is not wired yet (UD-44 usage settlement)"
+    );
+}
 
-live_case!(
-    assistants_run_usage_is_cumulative_across_requires_action,
-    "e2e::p4_openai_live::assistants_run_usage_is_cumulative_across_requires_action",
-    [
-        "LITELLM_TEST_OPENAI_API_KEY",
-        "LITELLM_TEST_OPENAI_ASSISTANT_MODEL"
-    ],
-    "UD-44 usage settlement"
-);
+#[tokio::test]
+async fn containers_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::containers_roundtrip",
+        &["LITELLM_TEST_OPENAI_API_KEY"],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::containers_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::containers_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
+}
 
-live_case!(
-    containers_roundtrip,
-    "e2e::p4_openai_live::containers_roundtrip",
-    ["LITELLM_TEST_OPENAI_API_KEY"],
-    "Task 27"
-);
+// [协调方按推荐裁定 2026-12-07：ruling 174] the multipart form of POST /v1/containers/{id}/files,
+// read under the container_files limits and forwarded as multipart to OpenAI.
+#[tokio::test]
+async fn container_file_multipart_upload_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::container_file_multipart_upload_roundtrip",
+        &["LITELLM_TEST_OPENAI_API_KEY"],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::container_file_multipart_upload_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::container_file_multipart_upload_roundtrip: the live provider path is not wired yet (ruling 174 live acceptance)"
+    );
+}
 
-live_case!(
-    evals_roundtrip,
-    "e2e::p4_openai_live::evals_roundtrip",
-    [
-        "LITELLM_TEST_OPENAI_API_KEY",
-        "LITELLM_TEST_OPENAI_EVAL_MODEL"
-    ],
-    "Task 27"
-);
+#[tokio::test]
+async fn evals_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::evals_roundtrip",
+        &[
+            "LITELLM_TEST_OPENAI_API_KEY",
+            "LITELLM_TEST_OPENAI_EVAL_MODEL",
+        ],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::evals_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::evals_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
+}
 
-live_case!(
-    azure_files_roundtrip,
-    "e2e::p4_openai_live::azure_files_roundtrip",
-    [
-        "LITELLM_TEST_AZURE_OPENAI_ENDPOINT",
-        "LITELLM_TEST_AZURE_OPENAI_API_KEY"
-    ],
-    "Task 27"
-);
+#[tokio::test]
+async fn azure_files_roundtrip() {
+    let Some(env) = live::require(
+        "e2e::p4_openai_live::azure_files_roundtrip",
+        &[
+            "LITELLM_TEST_AZURE_OPENAI_ENDPOINT",
+            "LITELLM_TEST_AZURE_OPENAI_API_KEY",
+        ],
+    )
+    .unwrap() else {
+        return;
+    };
+    assert!(
+        env.values().all(|value| !value.is_empty()),
+        "e2e::p4_openai_live::azure_files_roundtrip: a variable is set but empty"
+    );
+    panic!(
+        "e2e::p4_openai_live::azure_files_roundtrip: the live provider path is not wired yet (Task 27)"
+    );
+}

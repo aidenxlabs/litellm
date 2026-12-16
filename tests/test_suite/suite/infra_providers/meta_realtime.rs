@@ -19,7 +19,9 @@ use litellm_infra_providers_media::meta_realtime::{
     DEFAULT_URL, MUSE_MODEL, PROVIDER_ID, joined, normalize_language,
 };
 use litellm_ports::passthrough::{FaultKind, SocketMessage, UpstreamFault, UpstreamScope};
-use litellm_ports::provider::{ProviderId, ProviderPorts, ProviderRegistry, ResolvedCredentials};
+use litellm_ports::provider::{
+    ProviderId, ProviderPorts, ProviderRegistry, ResolvedCredentials, UpstreamError,
+};
 use litellm_ports::session::{
     ClientFrameBytes, RealtimeProvider, SessionOpen, SocketDialer, UpstreamEvent, UpstreamSession,
 };
@@ -65,6 +67,18 @@ fn unreachable_dialer() -> Arc<ScriptedDialer> {
         kind: FaultKind::Connect,
         sent: false,
     }))
+}
+
+/// The error that ends a session whose upstream answered something unreadable: a server failure
+/// after the request was sent, carrying nothing of the answer.
+fn unreadable_answer() -> UpstreamError {
+    UpstreamError {
+        class: UpstreamErrorClass::Server,
+        status: None,
+        provider_code: None,
+        retry_after: None,
+        sent: true,
+    }
 }
 
 /// A session on a scripted socket that delivers `incoming`.
@@ -593,7 +607,7 @@ async fn an_unreadable_muse_frame_ends_the_session_as_malformed() {
         let (mut session, _) = scripted_frames(vec![frame.clone()]).await;
         send(&mut session, &update(24_000, None, None)).await;
         let first = session.events.next().await.unwrap();
-        assert!(first.is_err(), "{frame:?}");
+        assert_eq!(first.err(), Some(unreadable_answer()), "{frame:?}");
     }
 }
 
@@ -601,7 +615,7 @@ async fn an_unreadable_muse_frame_ends_the_session_as_malformed() {
 async fn a_handshake_answer_before_the_client_configured_the_session_is_malformed() {
     let (mut session, _) = scripted(vec![json!({"sessionId": "sess-1"})]).await;
     let first = session.events.next().await.unwrap();
-    assert!(first.is_err());
+    assert_eq!(first.err(), Some(unreadable_answer()));
 }
 
 #[tokio::test]
@@ -610,5 +624,5 @@ async fn an_endpointing_transcript_outside_a_turn_is_malformed() {
         scripted(vec![json!({"type": "transcript", "transcript": "stray"})]).await;
     send(&mut session, &update(24_000, None, None)).await;
     let first = session.events.next().await.unwrap();
-    assert!(first.is_err());
+    assert_eq!(first.err(), Some(unreadable_answer()));
 }

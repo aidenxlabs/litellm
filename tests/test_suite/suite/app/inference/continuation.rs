@@ -28,6 +28,7 @@ use litellm_domain::router::policy::RoutingPolicy;
 use litellm_domain::router::policy::{ClientCredentials, ClientCredentialsMode, DeploymentParams};
 use litellm_test_suite::faults::{Fault, FaultProxy};
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 
@@ -974,7 +975,17 @@ async fn a_client_gone_before_the_continuation_opens_is_not_served() {
         let response = rig.call(streamed("left"), &[]).await.unwrap();
         *slot.lock().unwrap() = Some(body_of(response));
         settled_operations(&rig, 1).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        wait::holds_for(
+            "no continuation called or admitted for a client that left",
+            Duration::from_millis(500),
+            || {
+                std::future::ready(
+                    rig.stub.calls.load(Ordering::SeqCst) == 1
+                        && rig.plans.lock().unwrap().len() == 1,
+                )
+            },
+        )
+        .await;
         assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             rig.plans.lock().unwrap().len(),
@@ -1005,7 +1016,12 @@ async fn a_client_that_leaves_while_the_continuation_opens_stops_it() {
         drop(body.next().await);
         drop(body);
         settled_operations(&rig, 2).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "no third deployment tried for a client that left",
+            Duration::from_millis(300),
+            || std::future::ready(rig.stub.calls.load(Ordering::SeqCst) == 2),
+        )
+        .await;
         assert_eq!(
             rig.stub.calls.load(Ordering::SeqCst),
             2,

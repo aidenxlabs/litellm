@@ -14,7 +14,7 @@ use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
 use super::data::{MAJOR_AIRLINES_JSON, compile};
-use super::matcher::{FilterError, contains_whole_word};
+use super::matcher::{FilterError, compile_tenant, contains_whole_word, tenant_count};
 
 const OTHER_MEANING_DEFAULT_THRESHOLD: f64 = 0.65;
 const CATEGORY_RANKING_CONFIDENCE: f64 = 0.65;
@@ -258,10 +258,13 @@ fn compile_all(name: &str, patterns: &[&str]) -> Result<Vec<FancyRegex>, FilterE
         .collect()
 }
 
+/// A list the tenant wrote: each pattern linear-time ([`compile_tenant`]), at most
+/// [`super::matcher::MAX_TENANT_PATTERNS`] of them.
 fn compile_owned(name: &str, patterns: &[String]) -> Result<Vec<FancyRegex>, FilterError> {
+    tenant_count(name, patterns.len())?;
     patterns
         .iter()
-        .map(|pattern| Ok(compile(name, pattern)?))
+        .map(|pattern| compile_tenant(name, pattern))
         .collect()
 }
 
@@ -272,7 +275,7 @@ fn compile_marker(
 ) -> Result<Option<FancyRegex>, FilterError> {
     match marker {
         Some(marker) if marker.trim().is_empty() && !marker.is_empty() => Ok(None),
-        Some(marker) if !marker.is_empty() => Ok(Some(compile(name, marker)?)),
+        Some(marker) if !marker.is_empty() => Ok(Some(compile_tenant(name, marker)?)),
         _ => Ok(Some(compile(name, default)?)),
     }
 }

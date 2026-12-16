@@ -146,6 +146,7 @@ impl Env {
                     name: name.to_owned(),
                     profile: base(),
                 },
+                None,
             )
             .await
             .unwrap()
@@ -154,7 +155,7 @@ impl Env {
 
     async fn grant_to_a(&self, profile: SandboxProfileId) {
         self.svc
-            .grant(&self.platform, profile, Grantee::Org(self.org_a()))
+            .grant(&self.platform, profile, Grantee::Org(self.org_a()), None)
             .await
             .unwrap();
     }
@@ -174,6 +175,7 @@ impl Env {
                     name: name.to_owned(),
                     request,
                 },
+                None,
             )
             .await
             .map(|stored| stored.id)
@@ -236,9 +238,8 @@ async fn sandbox_profile_max_session_seconds_above_the_session_ttl_is_refused() 
             UlidGen,
             Duration::from_secs(7199),
         );
-        let refused = SandboxError::InvalidProfile(ProfileInvalid::SessionLongerThanTtl {
-            ttl_secs: 7199,
-        });
+        let refused =
+            SandboxError::InvalidProfile(ProfileInvalid::SessionLongerThanTtl { ttl_secs: 7199 });
         let request = |name: &str, profile: SandboxProfile| RegisterProfile {
             owner_org: None,
             name: name.to_owned(),
@@ -247,7 +248,7 @@ async fn sandbox_profile_max_session_seconds_above_the_session_ttl_is_refused() 
 
         assert_eq!(
             short
-                .register(&env.platform, request("long", base()))
+                .register(&env.platform, request("long", base()), None)
                 .await
                 .unwrap_err(),
             refused
@@ -261,13 +262,14 @@ async fn sandbox_profile_max_session_seconds_above_the_session_ttl_is_refused() 
                     name: "kept".to_owned(),
                     request: keep(),
                 },
+                None,
             )
             .await;
         assert_eq!(derived.unwrap_err(), refused);
         let mut fits = base();
         fits.max_session_seconds = 7199;
         let stored = short
-            .register(&env.platform, request("fits", fits))
+            .register(&env.platform, request("fits", fits), None)
             .await
             .unwrap();
         let updated = short
@@ -288,17 +290,24 @@ async fn org_admin_cannot_register_an_image() {
             name: "mine".to_owned(),
             profile: base(),
         };
-        let denied = env.svc.register(&env.admin_a, request.clone()).await;
+        let denied = env.svc.register(&env.admin_a, request.clone(), None).await;
         assert_eq!(denied.unwrap_err(), SandboxError::Forbidden);
         let global = RegisterProfile {
             owner_org: None,
             ..request.clone()
         };
         assert_eq!(
-            env.svc.register(&env.admin_a, global).await.unwrap_err(),
+            env.svc
+                .register(&env.admin_a, global, None)
+                .await
+                .unwrap_err(),
             SandboxError::Forbidden
         );
-        let registered = env.svc.register(&env.platform, request).await.unwrap();
+        let registered = env
+            .svc
+            .register(&env.platform, request, None)
+            .await
+            .unwrap();
         assert_eq!(registered.owner_org, Some(env.org_a()));
 
         let mut other_image = base();
@@ -328,6 +337,103 @@ async fn org_admin_cannot_register_an_image() {
     .await;
 }
 
+/// A retried profile register, grant and tool create under their `Idempotency-Key` answer what
+/// the first attempt wrote and write nothing; another request under a used key is refused
+/// (design §8.11, ruling 145 C2).
+#[tokio::test]
+async fn sandbox_creates_replay_under_the_same_key_and_refuse_another_body() {
+    bounded(async {
+        let env = env("sandbox_creates_idempotent").await;
+        let register = |name: &str| RegisterProfile {
+            owner_org: None,
+            name: name.to_owned(),
+            profile: base(),
+        };
+        let first = env
+            .svc
+            .register(&env.platform, register("shared"), Some("sp-1"))
+            .await
+            .unwrap();
+        let replay = env
+            .svc
+            .register(&env.platform, register("shared"), Some("sp-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first profile");
+        assert_eq!(
+            env.svc
+                .register(&env.platform, register("other"), Some("sp-1"))
+                .await
+                .unwrap_err(),
+            SandboxError::IdempotencyMismatch
+        );
+        assert_eq!(env.svc.list(&env.platform).await.unwrap().len(), 1);
+
+        let to_a = Grantee::Org(env.org_a());
+        let grant = env
+            .svc
+            .grant(&env.platform, first.id, to_a, Some("sg-1"))
+            .await
+            .unwrap();
+        let again = env
+            .svc
+            .grant(&env.platform, first.id, to_a, Some("sg-1"))
+            .await
+            .unwrap();
+        assert_eq!(again, grant, "the retry answers the first grant");
+        assert_eq!(
+            env.svc
+                .grant(
+                    &env.platform,
+                    first.id,
+                    Grantee::Org(env.org_b()),
+                    Some("sg-1")
+                )
+                .await
+                .unwrap_err(),
+            SandboxError::IdempotencyMismatch
+        );
+        assert_eq!(
+            env.svc.grants(&env.platform, first.id).await.unwrap().len(),
+            1
+        );
+
+        let tool = env
+            .svc
+            .create_tool(
+                &env.platform,
+                tool_request(None, "interp", first.id),
+                Some("st-1"),
+            )
+            .await
+            .unwrap();
+        let retried = env
+            .svc
+            .create_tool(
+                &env.platform,
+                tool_request(None, "interp", first.id),
+                Some("st-1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried, tool, "the retry answers the first tool");
+        assert_eq!(
+            env.svc
+                .create_tool(
+                    &env.platform,
+                    tool_request(None, "other", first.id),
+                    Some("st-1")
+                )
+                .await
+                .unwrap_err(),
+            SandboxError::IdempotencyMismatch
+        );
+        assert_eq!(env.svc.list_tools(&env.platform).await.unwrap().len(), 1);
+        env.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn global_profile_is_usable_by_an_org_only_with_a_grant() {
     bounded(async {
@@ -344,7 +450,7 @@ async fn global_profile_is_usable_by_an_org_only_with_a_grant() {
         );
         assert_eq!(
             env.svc
-                .grant(&env.admin_a, id, Grantee::Org(env.org_a()))
+                .grant(&env.admin_a, id, Grantee::Org(env.org_a()), None)
                 .await
                 .unwrap_err(),
             SandboxError::NotFound
@@ -352,7 +458,7 @@ async fn global_profile_is_usable_by_an_org_only_with_a_grant() {
 
         let grant = env
             .svc
-            .grant(&env.platform, id, Grantee::Org(env.org_a()))
+            .grant(&env.platform, id, Grantee::Org(env.org_a()), None)
             .await
             .unwrap();
         assert_eq!(env.svc.get(&env.admin_a, id).await.unwrap().id, id);
@@ -365,7 +471,7 @@ async fn global_profile_is_usable_by_an_org_only_with_a_grant() {
         let seen = env.svc.grants(&env.admin_a, id).await.unwrap();
         assert_eq!(seen.len(), 1);
         env.svc
-            .grant(&env.platform, id, Grantee::Org(env.org_b()))
+            .grant(&env.platform, id, Grantee::Org(env.org_b()), None)
             .await
             .unwrap();
         assert_eq!(env.svc.grants(&env.admin_a, id).await.unwrap().len(), 1);
@@ -460,7 +566,11 @@ async fn an_org_admin_who_is_also_a_team_admin_elsewhere_lists_the_profiles_it_c
             .into_iter()
             .map(|profile| profile.id)
             .collect();
-        assert_eq!(listed, BTreeSet::from([parent, mine]), "ruling 139: the union reach");
+        assert_eq!(
+            listed,
+            BTreeSet::from([parent, mine]),
+            "ruling 139: the union reach"
+        );
         for id in [parent, mine] {
             assert_eq!(env.svc.get(&mixed, id).await.unwrap().id, id);
         }
@@ -630,6 +740,7 @@ async fn price_change_publishes_a_new_override_revision_in_the_same_transaction(
                     name: "priced".to_owned(),
                     profile: base(),
                 },
+                None,
             )
             .await;
         assert_eq!(rejected.unwrap_err(), SandboxError::Duplicate);
@@ -699,6 +810,7 @@ async fn an_explicit_zero_price_is_published_at_zero_so_usage_is_metered() {
                     name: "free".to_owned(),
                     profile: free,
                 },
+                None,
             )
             .await
             .unwrap()
@@ -776,7 +888,7 @@ async fn sandbox_tool_backend_credentials_are_never_returned_by_the_api() {
             .as_object()
             .unwrap()
             .clone();
-        let refused = env.svc.create_tool(&env.platform, hostile).await;
+        let refused = env.svc.create_tool(&env.platform, hostile, None).await;
         assert!(matches!(
             refused.unwrap_err(),
             SandboxError::InvalidToolConfig(_)
@@ -788,7 +900,11 @@ async fn sandbox_tool_backend_credentials_are_never_returned_by_the_api() {
             .as_object()
             .unwrap()
             .clone();
-        let tool = env.svc.create_tool(&env.platform, good).await.unwrap();
+        let tool = env
+            .svc
+            .create_tool(&env.platform, good, None)
+            .await
+            .unwrap();
         let shown = env.svc.get_tool(&env.platform, tool.id).await.unwrap();
         assert_eq!(
             Value::Object(shown.config.clone()),
@@ -832,21 +948,25 @@ async fn tools_follow_the_profile_they_run_on() {
         wrong_backend.backend = Backend::E2b;
         assert_eq!(
             env.svc
-                .create_tool(&env.platform, wrong_backend)
+                .create_tool(&env.platform, wrong_backend, None)
                 .await
                 .unwrap_err(),
             SandboxError::ToolBackendMismatch
         );
         assert_eq!(
             env.svc
-                .create_tool(&env.admin_a, tool_request(None, "t", profile))
+                .create_tool(&env.admin_a, tool_request(None, "t", profile), None)
                 .await
                 .unwrap_err(),
             SandboxError::Forbidden
         );
         assert_eq!(
             env.svc
-                .create_tool(&env.admin_a, tool_request(Some(env.org_a()), "t", profile))
+                .create_tool(
+                    &env.admin_a,
+                    tool_request(Some(env.org_a()), "t", profile),
+                    None
+                )
                 .await
                 .unwrap_err(),
             SandboxError::NotFound
@@ -854,7 +974,11 @@ async fn tools_follow_the_profile_they_run_on() {
         env.grant_to_a(profile).await;
         let private = env
             .svc
-            .create_tool(&env.admin_a, tool_request(Some(env.org_a()), "t", profile))
+            .create_tool(
+                &env.admin_a,
+                tool_request(Some(env.org_a()), "t", profile),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -866,7 +990,11 @@ async fn tools_follow_the_profile_they_run_on() {
         );
         assert_eq!(
             env.svc
-                .create_tool(&env.admin_a, tool_request(Some(env.org_a()), "t", profile))
+                .create_tool(
+                    &env.admin_a,
+                    tool_request(Some(env.org_a()), "t", profile),
+                    None
+                )
                 .await
                 .unwrap_err(),
             SandboxError::Duplicate
@@ -874,7 +1002,7 @@ async fn tools_follow_the_profile_they_run_on() {
 
         let global_tool = env
             .svc
-            .create_tool(&env.platform, tool_request(None, "global", profile))
+            .create_tool(&env.platform, tool_request(None, "global", profile), None)
             .await
             .unwrap();
         let seen_by_a: BTreeSet<_> = env

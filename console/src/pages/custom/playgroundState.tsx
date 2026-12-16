@@ -84,8 +84,9 @@ export function usePlayground() {
     if (team === undefined) throw new Error('the caller has no team to mint a playground key for');
     holder.current ??= new KeyHolder(team);
     const keys = holder.current;
-    const base = (await getUiConfig()).data.data_plane_base_url;
-    const first = await keys.current();
+    // Every step reads the signal: a page left while it loads sends no further session request.
+    const base = (await getUiConfig(signal)).data.data_plane_base_url;
+    const first = await keys.current(signal);
     const listed = await listModels(base, first, signal);
     const send = async (
       method: string,

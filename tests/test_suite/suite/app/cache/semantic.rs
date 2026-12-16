@@ -12,7 +12,9 @@ use litellm_app::auth::Principal;
 use litellm_app::cache::semantic::{
     Embed, NoSemantic, SemanticCache, SemanticConfig, SemanticLayer, SemanticLookup, split_query,
 };
-use litellm_app::cache::{CacheControls, CacheDecision, CacheRequest, KeyedControls, MissReason};
+use litellm_app::cache::{
+    Bypass, CacheControls, CacheDecision, CacheRequest, KeyedControls, MissReason,
+};
 use litellm_app::router::smart::Embedder;
 use litellm_app::secrets::TeamSealer;
 use litellm_app::subcall::{EmbedReply, SubCallError, SubCallParent};
@@ -724,4 +726,130 @@ fn only_a_text_final_user_turn_has_a_semantic_form() {
             .context["prompt"],
         Value::Null
     );
+}
+
+#[tokio::test]
+async fn requests_the_layer_must_skip_are_misses_before_any_embedding() {
+    bounded(async {
+        let rig = Rig::open("semantic_skips").await;
+        let mut world = rig.world();
+        let (group, _) = caching_group(&mut world, "gpt");
+        let (embedding, _) = caching_group(&mut world, "embed");
+        set_semantic(&mut world, group, embedding, 900);
+        let p = world.principal();
+        world.allowed = AllowedModels::Only([group].into());
+        let without_embedding = world.principal();
+        let store = Arc::new(MemStore::default());
+        let cache = layer(&rig, &world, &store, Arc::new(super::NoLimits)).await;
+        let embedder = embedder();
+        let body = chat("how do I reset my password");
+        let controls = CacheControls::default();
+
+        let bypassed = CacheRequest {
+            bypass: Bypass {
+                credentials: true,
+                ..Bypass::default()
+            },
+            ..request(group, &body)
+        };
+        let found = lookup(&cache, &embedder, &p, bypassed, &controls).await;
+        assert_eq!(miss(&found.decision), Some(MissReason::Bypass));
+        assert!(found.embedded.is_none());
+        let unread = CacheControls {
+            no_cache: true,
+            ..CacheControls::default()
+        };
+        let found = lookup(&cache, &embedder, &p, request(group, &body), &unread).await;
+        assert_eq!(miss(&found.decision), Some(MissReason::NoCache));
+        let found = lookup(
+            &cache,
+            &embedder,
+            &without_embedding,
+            request(group, &body),
+            &controls,
+        )
+        .await;
+        assert_eq!(
+            miss(&found.decision),
+            Some(MissReason::NotEnabled),
+            "a caller who may not use the embedding group skips the layer"
+        );
+        let image = json!({"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]});
+        let long = chat(&"why ".repeat(1100));
+        for skipped in [&image, &long] {
+            let found = lookup(&cache, &embedder, &p, request(group, skipped), &controls).await;
+            assert_eq!(miss(&found.decision), Some(MissReason::NotEnabled));
+            assert!(found.embedded.is_none());
+        }
+        assert_eq!(
+            embedder.calls.load(Ordering::SeqCst),
+            0,
+            "no skipped request was embedded"
+        );
+        assert_eq!(store.count(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn writes_the_layer_must_not_make_store_nothing_and_the_embedding_never_shows_its_vector() {
+    bounded(async {
+        let rig = Rig::open("semantic_unwritten").await;
+        let mut world = rig.world();
+        let (group, deployment) = caching_group(&mut world, "gpt");
+        let (plain, _) = caching_group(&mut world, "plain");
+        let (embedding, _) = caching_group(&mut world, "embed");
+        set_semantic(&mut world, group, embedding, 900);
+        let p = world.principal();
+        let store = Arc::new(MemStore::default());
+        let cache = layer(&rig, &world, &store, Arc::new(super::NoLimits)).await;
+        let embedder = Scripted::with(&[("how do I reset my password", vec![0.25, 0.5, 0.75])]);
+        let body = chat("how do I reset my password");
+        let controls = CacheControls::default();
+        let found = lookup(&cache, &embedder, &p, request(group, &body), &controls).await;
+        assert_eq!(miss(&found.decision), Some(MissReason::NotFound));
+        let query = found.embedded.expect("the question was embedded");
+        let shown = format!("{query:?}");
+        assert!(shown.contains("dimensions: 3"), "{shown}");
+        assert!(!shown.contains("0.75"), "the vector is not shown: {shown}");
+
+        let stored = answer(group, group, deployment, &[group]);
+        let unstored = CacheControls {
+            no_store: true,
+            ..CacheControls::default()
+        };
+        cache
+            .store(&p, request(group, &body), &unstored, &query, &stored)
+            .await;
+        cache
+            .store(&p, request(plain, &body), &controls, &query, &stored)
+            .await;
+        NoSemantic
+            .store(&p, request(group, &body), &controls, &query, &stored)
+            .await;
+        assert_eq!(store.count(), 0, "none of these writes stored an entry");
+        cache
+            .store(&p, request(group, &body), &controls, &query, &stored)
+            .await;
+        assert_eq!(store.count(), 1, "the write the layer may make is stored");
+    })
+    .await;
+}
+
+#[test]
+fn a_responses_input_list_is_split_at_its_last_user_turn_and_a_non_text_content_has_no_form() {
+    let listed = json!({"model": "m", "input": [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": [{"type": "input_text", "text": "second"}]}
+    ]});
+    let split = split_query(Protocol::Responses, &listed).unwrap();
+    assert_eq!(split.query, "second");
+    assert_eq!(split.context["input"][2]["content"], Value::Null);
+    assert_eq!(split.context["input"][0]["content"], "first");
+    for content in [json!(42), json!({"text": "q"}), json!(null)] {
+        let body = json!({"messages": [{"role": "user", "content": content}]});
+        assert_eq!(split_query(Protocol::Chat, &body), None, "{body}");
+    }
 }

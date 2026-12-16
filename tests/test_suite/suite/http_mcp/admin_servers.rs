@@ -30,7 +30,9 @@ use litellm_app::mcp::server_ops::{
     ProbeFailure, ProbeLimits, ProbeTarget, ServerOps, ServerOpsConfig, ServerOpsFlows,
     ServerProbe,
 };
-use litellm_app::mcp::servers::{ServerAdminError, ServerService, SigningKeyService};
+use litellm_app::mcp::servers::{
+    ServerAdminError, ServerService, SigningKeyService, SubmissionField,
+};
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::credential::CredentialKind;
@@ -210,9 +212,20 @@ impl UpstreamCredentialStore for RecordedTokens {
         Ok(false)
     }
 
+    async fn delete_if_unchanged(
+        &self,
+        _: &StoredUserCredential,
+        _: &AuditEntry,
+    ) -> Result<bool, UserCredentialError> {
+        Ok(false)
+    }
+
     async fn list_for_server(
         &self,
         _: McpServerId,
+        _: Option<UserId>,
+        _: Option<(UserId, UserCredentialKind)>,
+        _: u32,
     ) -> Result<Vec<UserCredentialMeta>, UserCredentialError> {
         Ok(Vec::new())
     }
@@ -244,7 +257,8 @@ fn key_ring_of(kek: KekId) -> KeyRing {
 }
 
 /// A document fetcher that records the scope it was asked under and refuses internal addresses
-/// the way the real one does.
+/// the way the real one does. The host `unreachable.example` fails like a connection that is
+/// refused or cut.
 #[derive(Clone)]
 struct FakeFetcher {
     scopes: Arc<Mutex<Vec<FetchScope>>>,
@@ -262,6 +276,9 @@ impl DocumentFetcher for FakeFetcher {
             lock(&self.scopes).push(scope);
             if url.host_str() == Some("169.254.169.254") {
                 return Err(FetchError::Refused);
+            }
+            if url.host_str() == Some("unreachable.example") {
+                return Err(FetchError::Failed);
             }
             Ok(FetchedDocument {
                 content_type: None,
@@ -320,6 +337,11 @@ components:
 "##;
 
 async fn world(case: &str) -> World {
+    world_requiring(case, Vec::new()).await
+}
+
+/// The world with submissions that must state `required`.
+async fn world_requiring(case: &str, required: Vec<SubmissionField>) -> World {
     let db = TestDb::fresh(case).unwrap();
     let pool = db.pool().await.unwrap();
     let pools = PgPools::connect(&PoolsConfig {
@@ -437,7 +459,10 @@ async fn world(case: &str) -> World {
     ));
     let app = litellm_api_http::admin::mcp_servers::router(
         auth.clone(),
-        Arc::new(ServerService::new(PgMcpServerRepo::new(&pools), UlidGen)),
+        Arc::new(
+            ServerService::new(PgMcpServerRepo::new(&pools), UlidGen)
+                .with_required_fields(required),
+        ),
         edge.clone(),
     )
     .merge(litellm_api_http::admin::mcp_servers::signing_keys_router(
@@ -589,35 +614,40 @@ type DraftRelay = litellm_app::mcp::draft_oauth::DraftOAuth<
 /// user a member of `org`.
 fn draft_relay(ops: Arc<Ops>, org: OrgId, pools: &PgPools) -> Arc<DraftRelay> {
     let base = url::Url::parse("https://gw.example.com").unwrap();
-    Arc::new(litellm_app::mcp::draft_oauth::DraftOAuth::new(
-        litellm_app::mcp::draft_oauth::OpsDrafts(ops),
-        crate::app::mcp::draft_oauth::Upstream::default(),
-        crate::app::oauth::support::MemFlows::default(),
-        crate::app::mcp::draft_oauth::Lock::default(),
-        crate::app::mcp::draft_oauth::Users { org },
-        crate::app::mcp::draft_oauth::Actors,
-        crate::app::oauth::support::shared_keys(),
-        Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
-        Arc::new(crate::app::oauth::support::TestClock::new()),
-        Arc::new(
-            litellm_app::oauth::OAuthConfig::new(
-                base.clone(),
-                litellm_domain::oauth::redirect::RedirectPolicy {
-                    gateway_origin: base,
-                    trusted_https: Vec::new(),
-                    native_callbacks: Vec::new(),
-                },
-            )
-            .with_console_served(true),
-        ),
-        litellm_app::mcp::draft_oauth::DraftOAuthConfig {
-            ephemeral_ttl: Duration::from_secs(600),
-            state_ttl: Duration::from_secs(600),
-            lock_ttl: Duration::from_secs(5),
-            lock_poll: Duration::from_millis(10),
-        },
-        Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(pools)),
-    ))
+    Arc::new(
+        litellm_app::mcp::draft_oauth::DraftOAuth::new(
+            litellm_app::mcp::draft_oauth::OpsDrafts(ops),
+            crate::app::mcp::draft_oauth::Upstream::default(),
+            crate::app::oauth::support::MemFlows::default(),
+            crate::app::mcp::draft_oauth::Lock::default(),
+            crate::app::mcp::draft_oauth::Users { org },
+            crate::app::mcp::draft_oauth::Actors,
+            crate::app::oauth::support::shared_keys(),
+            Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
+            Arc::new(crate::app::oauth::support::TestClock::new()),
+            Arc::new(
+                litellm_app::oauth::OAuthConfig::new(
+                    base.clone(),
+                    litellm_domain::oauth::redirect::RedirectPolicy {
+                        gateway_origin: base,
+                        trusted_https: Vec::new(),
+                        native_callbacks: Vec::new(),
+                    },
+                )
+                .with_console_served(true),
+            ),
+            litellm_app::mcp::draft_oauth::DraftOAuthConfig {
+                ephemeral_ttl: Duration::from_secs(600),
+                state_ttl: Duration::from_secs(600),
+                lock_ttl: Duration::from_secs(5),
+                lock_poll: Duration::from_millis(10),
+            },
+            Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(pools)),
+        )
+        .with_pending_records(Arc::new(
+            litellm_infra_postgres::idempotency::PgIdempotencyRepo::new(pools),
+        )),
+    )
 }
 
 fn server(name: &str, org: Option<OrgId>, url: &str) -> Value {
@@ -1593,11 +1623,12 @@ async fn a_saved_servers_client_needs_write_on_the_owner_and_is_stored_once_with
             .err(),
         Some(ServerAdminError::Forbidden | ServerAdminError::NotFound)
     ));
-    assert!(
+    assert_eq!(
         w.ops
             .register_oauth_client(&member, id, confidential_client(CLIENT_SECRET, None))
             .await
-            .is_err()
+            .err(),
+        Some(ServerAdminError::NotFound)
     );
     let nothing = sqlx::query_scalar!(
         r#"SELECT (SELECT count(*) FROM credentials) + (SELECT count(*) FROM mcp_oauth_clients) AS "n!""#
@@ -1705,6 +1736,7 @@ async fn a_client_credential_is_refused_when_the_key_that_sealed_it_is_no_longer
             id: litellm_domain::ids::EventId::new(Ulid::new()),
             actor_kind: litellm_ports::tenancy::AuditActorKind::System,
             actor_id: "suite".to_owned(),
+            jwt_subject: None,
         },
         server_id,
         &parse_def(&body),
@@ -1722,6 +1754,7 @@ async fn a_client_credential_is_refused_when_the_key_that_sealed_it_is_no_longer
                     id: litellm_domain::ids::EventId::new(Ulid::new()),
                     actor_kind: litellm_ports::tenancy::AuditActorKind::System,
                     actor_id: "suite".to_owned(),
+                    jwt_subject: None,
                 },
             }),
             auth_method: litellm_domain::mcp::auth::ClientAuthMethod::ClientSecretBasic,
@@ -1729,9 +1762,16 @@ async fn a_client_credential_is_refused_when_the_key_that_sealed_it_is_no_longer
         None,
     )
     .await;
-    assert!(
-        created.is_err(),
+    assert_eq!(
+        created.err(),
+        Some(litellm_ports::mcp::ServerRepoError::StaleKek),
         "a record sealed under a retired key is refused"
+    );
+    // Ruling 233: the stale key is its own error, answered like the other writes that met a
+    // rotation (503 `kek_rotating`), not as a store failure.
+    assert_eq!(
+        ServerAdminError::from(litellm_ports::mcp::ServerRepoError::StaleKek),
+        ServerAdminError::KekRotating
     );
     let written = sqlx::query_scalar!(
         r#"SELECT (SELECT count(*) FROM credentials) + (SELECT count(*) FROM mcp_oauth_clients)
@@ -2047,6 +2087,9 @@ impl SandboxRunner for DownRunner {
     async fn list_instances(&self, _: Option<OrgId>) -> Result<Vec<InstanceInfo>, RunnerError> {
         Err(RunnerError::Unavailable)
     }
+    async fn health(&self) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable)
+    }
     async fn bridge_client(
         &self,
         _: &litellm_domain::ids::InstanceId,
@@ -2274,6 +2317,8 @@ async fn pin_requires_credential_for_per_user_servers_409() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{reply}");
+    assert_eq!(reply["error"]["code"], "upstream_check_failed");
+    assert_eq!(reply["error"]["details"]["error_class"], "auth_required");
     // Live tools of a saved server come from the same probe.
     *lock(&w.probe.answer) = Ok(vec![echo_tool()]);
     let (_, live) = w
@@ -2447,9 +2492,14 @@ async fn openapi_spec_create_refresh_preview_and_rbac() {
         .call("GET", "/admin/v1/mcp-openapi-specs", &admin, None)
         .await;
     assert_eq!(status, StatusCode::OK, "{mine}");
-    assert_eq!(spec_ids(&mine), [id.clone()]);
+    assert_eq!(spec_ids(&mine), std::slice::from_ref(&id));
     let (status, theirs) = w
-        .call("GET", "/admin/v1/mcp-openapi-specs", &w.org_admin(w.org_b), None)
+        .call(
+            "GET",
+            "/admin/v1/mcp-openapi-specs",
+            &w.org_admin(w.org_b),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{theirs}");
     assert!(spec_ids(&theirs).is_empty(), "{theirs}");
@@ -2482,7 +2532,7 @@ async fn openapi_spec_create_refresh_preview_and_rbac() {
         StatusCode::FORBIDDEN,
         "an org admin cannot write a global spec"
     );
-    let (status, _) = w
+    let (status, global_spec) = w
         .call(
             "POST",
             "/admin/v1/mcp-openapi-specs",
@@ -2491,6 +2541,20 @@ async fn openapi_spec_create_refresh_preview_and_rbac() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
+    // A spec given by content has no address to refresh from.
+    let global_id = global_spec["id"].as_str().unwrap();
+    let (status, sourceless) = w
+        .call_as(
+            "POST",
+            &format!("/admin/v1/mcp-openapi-specs/{global_id}/refresh"),
+            "platform",
+            w.admin,
+            &[("if-match", "1".to_owned())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{sourceless}");
+    assert_eq!(sourceless["error"]["code"], "no_source");
     // An address the fetcher refuses, and a document that is no OpenAPI, are 422.
     let (status, refused) = w
         .call(
@@ -2506,7 +2570,7 @@ async fn openapi_spec_create_refresh_preview_and_rbac() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert_eq!(refused["error"]["code"], "destination_refused");
-    let (status, _) = w
+    let (status, junk) = w
         .call(
             "POST",
             "/admin/v1/mcp-openapi-specs",
@@ -2515,9 +2579,116 @@ async fn openapi_spec_create_refresh_preview_and_rbac() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(junk["error"]["code"], "invalid_openapi_spec");
+    // An address that cannot be fetched is the upstream's failure, 502.
+    let (status, unfetched) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-openapi-specs",
+            &admin,
+            Some(json!({
+                "owner_org": org.to_string(),
+                "name": "unreachable",
+                "url": "https://unreachable.example/openapi.yaml",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{unfetched}");
+    assert_eq!(unfetched["error"]["code"], "fetch_failed");
     let actions = w.audit_actions().await;
     assert!(actions.iter().any(|a| a == "mcp_openapi_spec.create"));
     assert!(actions.iter().any(|a| a == "mcp_openapi_spec.refresh"));
+    w.close().await;
+}
+
+/// A retried spec create under its `Idempotency-Key` answers the first spec (201, not the name
+/// conflict) and writes nothing; another body under the key is 422 (design §8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn openapi_spec_create_replays_under_the_same_key_and_refuses_another_body() {
+    let w = world("http_mcp_ops_specs_idempotent").await;
+    let org = w.org_a;
+    let admin = w.org_admin(org);
+    let key = [("idempotency-key", "spec-1".to_owned())];
+    let body = |name: &str| {
+        json!({
+            "owner_org": org.to_string(),
+            "name": name,
+            "url": "https://api.example.org/openapi.yaml",
+        })
+    };
+    let post = |name: &'static str| {
+        w.call_as(
+            "POST",
+            "/admin/v1/mcp-openapi-specs",
+            &admin,
+            w.admin,
+            &key,
+            Some(body(name)),
+        )
+    };
+    let (status, first) = post("pets").await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = post("pets").await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay, first, "the retry answers the first spec");
+    let (status, reply) = post("other").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "idempotency_mismatch");
+    let (status, listed) = w
+        .call("GET", "/admin/v1/mcp-openapi-specs", &admin, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["items"].as_array().unwrap().len(),
+        1,
+        "the replay wrote nothing"
+    );
+    w.close().await;
+}
+
+/// Design A.3.14 `require_key_mcp_access_defined` / `require_end_user_mcp_access_defined`: a
+/// server created without a `visibility` is `granted`, so no key or end user reaches it until a
+/// grant covers them (grant coverage itself: `app::mcp::authz`); `all_keys` only when stated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_created_without_a_visibility_reads_back_as_granted() {
+    let w = world("http_mcp_default_visibility").await;
+    let (status, created) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-servers",
+            "platform",
+            Some(server("unstated", None, "https://mcp.example.com/mcp")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (status, row) = w
+        .call(
+            "GET",
+            &format!("/admin/v1/mcp-servers/{id}"),
+            "platform",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(row["visibility"], "granted", "{row}");
+
+    let mut stated = server("everyone", None, "https://mcp.example.com/mcp");
+    stated["visibility"] = json!("all_keys");
+    let (status, created) = w
+        .call("POST", "/admin/v1/mcp-servers", "platform", Some(stated))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (_, row) = w
+        .call(
+            "GET",
+            &format!("/admin/v1/mcp-servers/{id}"),
+            "platform",
+            None,
+        )
+        .await;
+    assert_eq!(row["visibility"], "all_keys", "{row}");
     w.close().await;
 }
 
@@ -3053,8 +3224,110 @@ async fn legacy_server_capabilities_are_served_by_the_new_resources() {
     w.close().await;
 }
 
+#[tokio::test]
+async fn a_submission_missing_a_configured_required_field_is_refused_with_422_naming_it() {
+    let w = world_requiring(
+        "http_mcp_required_fields",
+        vec![SubmissionField::Alias, SubmissionField::Auth],
+    )
+    .await;
+    let member = format!("member-team:{}", w.team_a);
+    let url = "https://mcp.example.org/mcp";
+    let (status, refused) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-server-submissions",
+            &member,
+            Some(server("required_missing", Some(w.org_a), url)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "missing_required_fields",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"]["fields"],
+        json!(["alias", "auth"]),
+        "an auth of `none` counts as absent: {refused}"
+    );
+    let mut blank_alias = server("required_blank", Some(w.org_a), url);
+    blank_alias["alias"] = json!("  ");
+    let (status, refused) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-server-submissions",
+            &member,
+            Some(blank_alias),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["fields"],
+        json!(["alias", "auth"])
+    );
+    let servers: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM mcp_servers"#)
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    assert_eq!(servers, 0, "a refused submission writes nothing");
+    // A platform administrator's create is not a submission and is not held to the list.
+    let (status, created) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-servers",
+            "platform",
+            Some(server("admin_created", None, "https://mcp.example.com/mcp")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    w.close().await;
+}
+
+#[test]
+fn submission_required_field_names_are_a_closed_snake_case_set() {
+    let parsed: Vec<SubmissionField> = serde_json::from_value(json!([
+        "alias",
+        "short_prefix",
+        "url",
+        "auth",
+        "static_headers",
+        "forward_headers",
+        "credential_id",
+        "variables_credential_id",
+        "oauth_client"
+    ]))
+    .unwrap();
+    let names: Vec<&str> = parsed.iter().map(|field| field.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "alias",
+            "short_prefix",
+            "url",
+            "auth",
+            "static_headers",
+            "forward_headers",
+            "credential_id",
+            "variables_credential_id",
+            "oauth_client"
+        ]
+    );
+    for unknown in ["name", "description", "mcp_info", "Alias"] {
+        let refused = serde_json::from_value::<SubmissionField>(json!(unknown)).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with(&format!("unknown variant `{unknown}`")),
+            "`{unknown}` is not a submission field the platform may require: {refused}"
+        );
+    }
+}
+
 mod draft_oauth {
-    use litellm_app::mcp::draft_oauth::{DraftCallbacks, DraftOAuth, DraftOAuthConfig, OpsDrafts};
+    use litellm_app::mcp::draft_oauth::{
+        DraftCallbacks, DraftOAuth, DraftOAuthConfig, OpsDrafts, RelayFault,
+    };
     use litellm_app::oauth::OAuthConfig;
     use litellm_app::oauth::authorize::UpstreamResult;
     use litellm_domain::oauth::redirect::RedirectPolicy;
@@ -3076,35 +3349,40 @@ mod draft_oauth {
     fn with_relay(w: &mut World) -> (Arc<Relay>, Upstream) {
         let upstream = Upstream::default();
         let base = Url::parse("https://gw.example.com").unwrap();
-        let relay = Arc::new(DraftOAuth::new(
-            OpsDrafts(w.ops.clone()),
-            upstream.clone(),
-            MemFlows::default(),
-            Lock::default(),
-            Users { org: w.org_a },
-            Actors,
-            shared_keys(),
-            Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
-            Arc::new(TestClock::new()),
-            Arc::new(
-                OAuthConfig::new(
-                    base.clone(),
-                    RedirectPolicy {
-                        gateway_origin: base,
-                        trusted_https: Vec::new(),
-                        native_callbacks: Vec::new(),
-                    },
-                )
-                .with_console_served(true),
-            ),
-            DraftOAuthConfig {
-                ephemeral_ttl: Duration::from_secs(600),
-                state_ttl: Duration::from_secs(600),
-                lock_ttl: Duration::from_secs(5),
-                lock_poll: Duration::from_millis(10),
-            },
-            Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&w.pools)),
-        ));
+        let relay = Arc::new(
+            DraftOAuth::new(
+                OpsDrafts(w.ops.clone()),
+                upstream.clone(),
+                MemFlows::default(),
+                Lock::default(),
+                Users { org: w.org_a },
+                Actors,
+                shared_keys(),
+                Arc::new(litellm_api_http::admin::mcp_servers::draft_definition),
+                Arc::new(TestClock::new()),
+                Arc::new(
+                    OAuthConfig::new(
+                        base.clone(),
+                        RedirectPolicy {
+                            gateway_origin: base,
+                            trusted_https: Vec::new(),
+                            native_callbacks: Vec::new(),
+                        },
+                    )
+                    .with_console_served(true),
+                ),
+                DraftOAuthConfig {
+                    ephemeral_ttl: Duration::from_secs(600),
+                    state_ttl: Duration::from_secs(600),
+                    lock_ttl: Duration::from_secs(5),
+                    lock_poll: Duration::from_millis(10),
+                },
+                Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&w.pools)),
+            )
+            .with_pending_records(Arc::new(
+                litellm_infra_postgres::idempotency::PgIdempotencyRepo::new(&w.pools),
+            )),
+        );
         let proxies = TrustedProxies {
             cidrs: Vec::new(),
             xff_hops: 1,
@@ -3193,6 +3471,122 @@ mod draft_oauth {
         )
     }
 
+    /// Ruling 150: a saved server's registration under an `Idempotency-Key` runs under a pending
+    /// record. The finished key replays the stored client without asking the upstream again,
+    /// another body under it is 422, a registration whose upstream outcome is unknown keeps the
+    /// key pending (409 `idempotency_in_progress`), and one the upstream refused releases it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_server_registration_replays_its_finished_key_and_holds_a_pending_one() {
+        let mut w = world("http_mcp_ops_saved_client_idempotent").await;
+        let (_relay, upstream) = with_relay(&mut w);
+        let org = w.org_a;
+        let admin = w.org_admin(org);
+        let mut ids = Vec::new();
+        for name in ["idem_first", "idem_unknown", "idem_refused"] {
+            let mut body = relayed(org);
+            body["name"] = json!(name);
+            let (status, reply) = w
+                .call("POST", "/admin/v1/mcp-servers", &admin, Some(body))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{reply}");
+            ids.push(reply["id"].as_str().unwrap().to_owned());
+        }
+        let path = |id: &str| format!("/admin/v1/mcp-servers/{id}/oauth-client/register");
+        let keyed = |key: &str| [("idempotency-key", key.to_owned())];
+        let register = |id: String, key: &'static str, body: Value| {
+            let w = &w;
+            let admin = admin.clone();
+            async move {
+                w.call_as("POST", &path(&id), &admin, w.admin, &keyed(key), Some(body))
+                    .await
+            }
+        };
+
+        let (status, first) = register(ids[0].clone(), "dcr-1", json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let (status, replay) = register(ids[0].clone(), "dcr-1", json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{replay}");
+        assert_eq!(replay, first, "the retry answers the stored client");
+        assert_eq!(
+            lock(&upstream.0.registrations).len(),
+            1,
+            "the replay never reaches the upstream"
+        );
+        let (status, mismatch) =
+            register(ids[0].clone(), "dcr-1", json!({"client_name": "other"})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{mismatch}");
+        assert_eq!(mismatch["error"]["code"], "idempotency_mismatch");
+
+        // The upstream cannot be reached: it may hold a client, so the key stays pending.
+        *lock(&upstream.0.register_fault) =
+            Some(litellm_ports::mcp_server_ops::RelayFault::Unavailable);
+        let (status, _) = register(ids[1].clone(), "dcr-2", json!({})).await;
+        assert_ne!(status, StatusCode::CREATED);
+        let (status, pending) = register(ids[1].clone(), "dcr-2", json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{pending}");
+        assert_eq!(pending["error"]["code"], "idempotency_in_progress");
+        assert_eq!(
+            lock(&upstream.0.registrations).len(),
+            2,
+            "a pending key never asks the upstream again"
+        );
+
+        // The upstream refused: nothing is registered, the key is released and can be retried.
+        *lock(&upstream.0.register_fault) =
+            Some(litellm_ports::mcp_server_ops::RelayFault::Refused(403));
+        let (status, _) = register(ids[2].clone(), "dcr-3", json!({})).await;
+        assert_ne!(status, StatusCode::CREATED);
+        *lock(&upstream.0.register_fault) = None;
+        let (status, retried) = register(ids[2].clone(), "dcr-3", json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        w.close().await;
+    }
+
+    /// Ruling 150 on the draft route: the same key and body answer the stored client once the
+    /// registration finished, another body under it is 422.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_registration_replays_its_finished_key_and_refuses_another_body() {
+        let mut w = world("http_mcp_ops_draft_client_idempotent").await;
+        let (_relay, upstream) = with_relay(&mut w);
+        let org = w.org_a;
+        let admin = w.org_admin(org);
+        let (status, reply) = w
+            .call(
+                "POST",
+                "/admin/v1/mcp-server-drafts",
+                &admin,
+                Some(relayed(org)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        let id = reply["id"].as_str().unwrap().to_owned();
+        let register = format!("/admin/v1/mcp-server-drafts/{id}/oauth/register");
+        let keyed = [("idempotency-key", "draft-dcr-1".to_owned())];
+        let (status, first) = w
+            .call_as("POST", &register, &admin, w.admin, &keyed, Some(json!({})))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let (status, replay) = w
+            .call_as("POST", &register, &admin, w.admin, &keyed, Some(json!({})))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{replay}");
+        assert_eq!(replay, first);
+        assert_eq!(lock(&upstream.0.registrations).len(), 1);
+        let (status, mismatch) = w
+            .call_as(
+                "POST",
+                &register,
+                &admin,
+                w.admin,
+                &keyed,
+                Some(json!({"application_type": "web"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{mismatch}");
+        assert_eq!(mismatch["error"]["code"], "idempotency_mismatch");
+        w.close().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_saved_server_registration_route_answers_201_404_409_403_and_401() {
         let mut w = world("http_mcp_ops_saved_client_route").await;
@@ -3273,6 +3667,107 @@ mod draft_oauth {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn each_upstream_registration_fault_answers_its_own_code_and_stores_no_client() {
+        let mut w = world("http_mcp_ops_registration_faults").await;
+        let (_relay, upstream) = with_relay(&mut w);
+        let org = w.org_a;
+        let admin = w.org_admin(org);
+        let (status, reply) = w
+            .call("POST", "/admin/v1/mcp-servers", &admin, Some(relayed(org)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        let id = reply["id"].as_str().unwrap();
+        let register = format!("/admin/v1/mcp-servers/{id}/oauth-client/register");
+        let cases = [
+            (
+                RelayFault::Rejected {
+                    code: "invalid_redirect_uri".to_owned(),
+                    description: Some("the upstream's own words".to_owned()),
+                },
+                StatusCode::BAD_REQUEST,
+                "upstream_registration_rejected",
+                json!({"oauth_error": "invalid_redirect_uri"}),
+            ),
+            (
+                RelayFault::Refused(403),
+                StatusCode::FORBIDDEN,
+                "upstream_registration_refused",
+                Value::Null,
+            ),
+            (
+                RelayFault::UpstreamFault("server_error".to_owned()),
+                StatusCode::BAD_GATEWAY,
+                "upstream_oauth_failed",
+                Value::Null,
+            ),
+            (
+                RelayFault::Unsupported("S256 PKCE support"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "oauth_unsupported",
+                json!({"missing": "S256 PKCE support"}),
+            ),
+            (
+                RelayFault::NoRegistration,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "oauth_unsupported",
+                json!({"missing": "registration endpoint"}),
+            ),
+            (
+                RelayFault::NotOAuth,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_oauth_server",
+                Value::Null,
+            ),
+        ];
+        for (fault, status, code, details) in cases {
+            *lock(&upstream.0.register_fault) = Some(fault);
+            let (got, refused) = w.call("POST", &register, &admin, Some(json!({}))).await;
+            assert_eq!(got, status, "{refused}");
+            assert_eq!(refused["error"]["code"], code, "{refused}");
+            assert_eq!(refused["error"]["details"], details, "{refused}");
+            assert!(
+                !refused.to_string().contains("the upstream's own words"),
+                "{refused}"
+            );
+        }
+        let clients = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM mcp_oauth_clients WHERE server_id = $1"#,
+            litellm_infra_postgres::ids::to_uuid(id.parse::<McpServerId>().unwrap().ulid())
+        )
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+        assert_eq!(clients, 0, "no refused registration stored a client");
+
+        // A draft without a client, at an authorization server that registers none, has no
+        // client to authorize with.
+        *lock(&upstream.0.register_fault) = Some(RelayFault::NoRegistration);
+        let (status, draft) = w
+            .call(
+                "POST",
+                "/admin/v1/mcp-server-drafts",
+                &admin,
+                Some(relayed(org)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{draft}");
+        let draft_id = draft["id"].as_str().unwrap();
+        let authorize = format!("/admin/v1/mcp-server-drafts/{draft_id}/oauth/authorize");
+        let (status, refused) = w
+            .call(
+                "POST",
+                &authorize,
+                &admin,
+                Some(json!({"return_to": "/ui/servers"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["error"]["code"], "no_oauth_client");
+        assert!(lock(&upstream.0.authorizations).is_empty());
+        w.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_drafts_oauth_relay_serves_its_creator_and_creates_nothing_until_the_draft_is_saved()
     {
         let mut w = world("http_mcp_ops_draft_oauth").await;
@@ -3341,7 +3836,12 @@ mod draft_oauth {
             state: &state,
             issuer: Some("https://idp.example/"),
         };
-        assert!(relay.callback(w.other, code()).await.is_err());
+        assert_eq!(
+            relay.callback(w.other, code()).await,
+            Err(litellm_app::oauth::OAuthError::access_denied(
+                "the authorization flow has ended"
+            ))
+        );
         let state_after_theft = relay.callback(w.admin, code()).await.unwrap();
         assert!(
             state_after_theft.is_none(),
@@ -3600,7 +4100,7 @@ impl CredentialRows for SharedRows {
 
 fn signer_pem() -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+    rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
@@ -3612,6 +4112,7 @@ fn suite_audit() -> AuditEntry {
         id: litellm_domain::ids::EventId::new(Ulid::new()),
         actor_kind: litellm_ports::tenancy::AuditActorKind::System,
         actor_id: "suite".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -3808,6 +4309,47 @@ async fn a_next_key_is_published_without_signing_and_promoting_it_retires_the_ol
     assert!(
         actions.contains(&"mcp_server.signing_key_promote".to_owned()),
         "{actions:?}"
+    );
+    w.close().await;
+}
+
+/// A retried next-key add under its `Idempotency-Key` answers the key list again (201, not
+/// `signing_key_taken`) and adds nothing; another credential under the key is 422 (§8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_key_add_replays_under_the_same_key_and_refuses_another_body() {
+    let w = world("http_mcp_signing_idempotent").await;
+    let old = w.rsa_key(None, Some("key-old")).await;
+    let id = w.jwt_signer_server(None, "signer", Some(old)).await;
+    let path = format!("/admin/v1/mcp-servers/{id}/signing-keys");
+    let key = [("idempotency-key", "next-1".to_owned())];
+    let new = w.rsa_key(None, Some("key-new")).await;
+    let other = w.rsa_key(None, Some("key-other")).await;
+    let add = |credential: String| {
+        w.call_as(
+            "POST",
+            &path,
+            "platform",
+            w.admin,
+            &key,
+            Some(json!({"credential_id": credential})),
+        )
+    };
+    let (status, first) = add(new.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, replay) = add(new.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay, first, "the retry answers the same keys");
+    let (status, reply) = add(other.to_string()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "idempotency_mismatch");
+    assert_eq!(
+        w.audit_actions()
+            .await
+            .iter()
+            .filter(|action| *action == "mcp_server.signing_key_add")
+            .count(),
+        1,
+        "the replay wrote nothing"
     );
     w.close().await;
 }

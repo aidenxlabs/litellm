@@ -32,7 +32,11 @@ async fn read_connect(stream: &mut TcpStream) -> Option<(String, u16)> {
     let (read_half, _) = stream.split();
     let mut reader = BufReader::new(read_half).take(MAX_REQUEST_LINE);
     let mut line = String::new();
-    reader.read_line(&mut line).await.ok()?;
+    reader
+        .read_line(&mut line)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "egress proxy request line unreadable"))
+        .ok()?;
     let mut parts = line.split_whitespace();
     let (method, authority, version) = (parts.next()?, parts.next()?, parts.next()?);
     if method != "CONNECT" || !version.starts_with("HTTP/1.") || parts.next().is_some() {
@@ -42,7 +46,11 @@ async fn read_connect(stream: &mut TcpStream) -> Option<(String, u16)> {
     for _ in 0..MAX_HEADER_LINES {
         reader.set_limit(MAX_REQUEST_LINE);
         let mut header = String::new();
-        reader.read_line(&mut header).await.ok()?;
+        reader
+            .read_line(&mut header)
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "egress proxy header line unreadable"))
+            .ok()?;
         if header == "\r\n" || header == "\n" {
             return Some(target);
         }
@@ -54,7 +62,10 @@ async fn read_connect(stream: &mut TcpStream) -> Option<(String, u16)> {
 }
 
 async fn connect_checked(host: &str, port: u16) -> Option<TcpStream> {
-    let addrs = tokio::net::lookup_host((host, port)).await.ok()?;
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .inspect_err(|error| tracing::debug!(%error, host, "egress proxy target did not resolve"))
+        .ok()?;
     for addr in addrs {
         if ip_always_denied(addr.ip()) {
             continue;

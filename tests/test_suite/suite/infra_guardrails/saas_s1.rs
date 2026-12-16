@@ -11,7 +11,7 @@ use futures_util::future::BoxFuture;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::DriverFailure;
 use litellm_domain::guardrails::input::{
-    Direction, GuardrailInput, Message, RequestFacts, Role, TextPath, TextRef,
+    Direction, GuardrailInput, McpCall, McpPayload, Message, RequestFacts, Role, TextPath, TextRef,
 };
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_domain::ids::{GuardrailId, ModelGroupId};
@@ -19,10 +19,12 @@ use litellm_infra_guardrails_saas::aporia::AporiaDriver;
 use litellm_infra_guardrails_saas::dynamoai::DynamoAiDriver;
 use litellm_infra_guardrails_saas::grayswan::GraySwanDriver;
 use litellm_infra_guardrails_saas::lakera_v2::LakeraV2Driver;
+use litellm_ports::egress::Egress;
 use litellm_ports::guardrail::{
     GuardrailCx, GuardrailDriver, ModelCallError, ModelCallReply, ModelCallRequest, ModelCaller,
     PiiVault, ResolvedGuardrail, UnitMeter,
 };
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor, Received};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
@@ -32,7 +34,7 @@ use super::cloud_a::loopback;
 
 const KEY: &str = "test-only-vendor-key";
 
-struct NoModels;
+pub(super) struct NoModels;
 
 impl ModelCaller for NoModels {
     fn call<'a>(
@@ -84,16 +86,16 @@ pub(super) fn keyed(config: Value) -> ResolvedGuardrail {
     instance(config, Some(("api_key", KEY)))
 }
 
-pub(super) async fn run_in(
-    driver: &dyn GuardrailDriver,
-    vendor: &FakeGuardrailVendor,
-    cfg: &ResolvedGuardrail,
-    vault: &PiiVault,
-    (direction, mode): (Direction, Mode),
-    texts: &[&str],
-    structured: Option<Vec<Message>>,
-) -> Result<Verdict, DriverFailure> {
-    let input = GuardrailInput {
+/// What `validate` answers when it refuses the configuration field at `path`.
+pub(super) fn refused_at(path: &str) -> Result<(), ConfigError> {
+    Err(ConfigError::InvalidField {
+        path: path.to_owned(),
+    })
+}
+
+/// The input of `texts` in `direction`, the text at index `i` at `/messages/<i>/content`.
+pub(super) fn input_of(direction: Direction, texts: &[&str]) -> GuardrailInput {
+    GuardrailInput {
         direction,
         texts: texts
             .iter()
@@ -107,24 +109,71 @@ pub(super) async fn run_in(
         unscannable: Vec::new(),
         tools: Vec::new(),
         tool_calls: Vec::new(),
-        structured_messages: structured,
+        structured_messages: None,
         mcp: None,
         model: ModelGroupId::new(Ulid::from_parts(1, 1)),
         stream_holdback_chars: None,
-    };
-    let egress = loopback(vendor);
+    }
+}
+
+/// Runs `driver` through `egress` on an input the test built whole, with the request facts and
+/// the vault of the request the check belongs to.
+pub(super) async fn run_on(
+    egress: &dyn Egress,
+    driver: &dyn GuardrailDriver,
+    cfg: &ResolvedGuardrail,
+    (mode, input): (Mode, &GuardrailInput),
+    (request, vault): (&RequestFacts, &PiiVault),
+) -> Result<Verdict, DriverFailure> {
     let cx = GuardrailCx {
         cfg,
         mode,
-        input: &input,
-        egress: egress.as_ref(),
+        input,
+        egress,
         models: &NoModels,
-        request: &RequestFacts::default(),
+        request,
         now: jiff::Timestamp::now(),
         units: &UnitMeter::default(),
         vault,
     };
     driver.check(&cx).await
+}
+
+/// [`run_on`] against the local fake vendor.
+pub(super) async fn run_input(
+    driver: &dyn GuardrailDriver,
+    vendor: &FakeGuardrailVendor,
+    cfg: &ResolvedGuardrail,
+    mode: Mode,
+    input: &GuardrailInput,
+    facts: (&RequestFacts, &PiiVault),
+) -> Result<Verdict, DriverFailure> {
+    let egress = loopback(vendor);
+    run_on(egress.as_ref(), driver, cfg, (mode, input), facts).await
+}
+
+pub(super) async fn run_in(
+    driver: &dyn GuardrailDriver,
+    vendor: &FakeGuardrailVendor,
+    cfg: &ResolvedGuardrail,
+    vault: &PiiVault,
+    (direction, mode): (Direction, Mode),
+    texts: &[&str],
+    structured: Option<Vec<Message>>,
+) -> Result<Verdict, DriverFailure> {
+    let input = GuardrailInput {
+        structured_messages: structured,
+        ..input_of(direction, texts)
+    };
+    run_input(
+        driver,
+        vendor,
+        cfg,
+        mode,
+        &input,
+        (&RequestFacts::default(), vault),
+    )
+    .await
 }
 
 pub(super) async fn run_with(
@@ -164,6 +213,54 @@ pub(super) async fn run(
         None,
     )
     .await
+}
+
+/// Runs `driver` on an MCP tool call in `mode`: its arguments before or during the call, its
+/// result after it, with `texts` the (path, text) strings the framework found in the payload.
+pub(super) async fn run_mcp(
+    driver: &dyn GuardrailDriver,
+    vendor: &FakeGuardrailVendor,
+    cfg: &ResolvedGuardrail,
+    mode: Mode,
+    call: McpCall,
+    texts: &[(&str, &str)],
+) -> Result<Verdict, DriverFailure> {
+    let direction = match &call.payload {
+        McpPayload::Arguments(_) => Direction::Request,
+        McpPayload::Result(_) => Direction::Response,
+    };
+    let input = GuardrailInput {
+        direction,
+        texts: texts
+            .iter()
+            .map(|(path, text)| TextRef {
+                path: TextPath::new(*path),
+                text: (*text).to_owned(),
+            })
+            .collect(),
+        images: Vec::new(),
+        unscannable: Vec::new(),
+        tools: Vec::new(),
+        tool_calls: Vec::new(),
+        structured_messages: None,
+        mcp: Some(call),
+        model: ModelGroupId::new(Ulid::from_parts(1, 1)),
+        stream_holdback_chars: None,
+    };
+    let egress = loopback(vendor);
+    let vault = PiiVault::default();
+    let cx = GuardrailCx {
+        cfg,
+        mode,
+        input: &input,
+        egress: egress.as_ref(),
+        models: &NoModels,
+        request: &RequestFacts::default(),
+        now: jiff::Timestamp::now(),
+        units: &UnitMeter::default(),
+        vault: &vault,
+    };
+    driver.check(&cx).await
 }
 
 /// The path a request to `rest` has on the fake vendor, whose base carries a path of its own.
@@ -749,8 +846,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );
@@ -769,8 +867,9 @@ async fn no_driver_of_the_batch_can_be_told_to_use_the_identity_of_the_host() {
         "api_key",
     ] {
         for (driver, cfg) in all(&vendor, &json!({ key: "x" })) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at(key),
                 "{} accepted {key}",
                 driver.name()
             );

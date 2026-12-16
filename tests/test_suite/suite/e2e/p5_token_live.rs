@@ -14,7 +14,7 @@ use litellm_infra_cloud_auth::CloudIdentities;
 use litellm_infra_cloud_auth::token_http::TokenEgress;
 use litellm_infra_cloud_auth::workload_identity::federation_for;
 use litellm_infra_http::{
-    Egress, HttpClients, HttpConfig, PoolKey, TlsProfile, TrustRoots, UrlPolicy,
+    HttpClients, HttpConfig, PoolKey, TargetScope, TlsProfile, TrustRoots, UrlPolicy,
 };
 use litellm_infra_providers_anthropic::PROVIDER_ID as ANTHROPIC_ID;
 use litellm_infra_providers_openai::OPENAI_ID;
@@ -50,7 +50,7 @@ fn clients() -> HttpClients {
 
 /// The token egress of a gateway that reaches the public internet directly.
 pub(crate) fn public_egress() -> TokenEgress {
-    TokenEgress::new(clients(), UrlPolicy::public_only(), Egress::Direct)
+    TokenEgress::new(clients(), TargetScope::Platform(UrlPolicy::public_only()))
 }
 
 /// A JSON POST to `url` with `headers`.

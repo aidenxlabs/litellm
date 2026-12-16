@@ -200,3 +200,42 @@ pub fn lifecycle_due(state: &ApiKeyState, facts: &KeyTimes, now: Timestamp) -> O
 pub fn rotation_due(state: &ApiKeyState, facts: &KeyTimes, now: Timestamp) -> bool {
     matches!(state, ApiKeyState::Active) && facts.next_rotation_at.is_some_and(|at| at <= now)
 }
+
+/// The longest key name a configured name pattern admits, in characters (the legacy
+/// `_KEY_ALIAS_MAX_LENGTH`).
+pub const KEY_NAME_MAX_CHARS: usize = 255;
+/// The compiled size a configured name pattern may take.
+const KEY_NAME_PATTERN_SIZE_LIMIT: usize = 1 << 20;
+
+/// The platform's key name format (`[keys] name_pattern`, legacy
+/// `litellm_settings.key_alias_pattern`): a name a write sets must be at most
+/// [`KEY_NAME_MAX_CHARS`] characters and match the whole pattern.
+#[derive(Debug, Clone)]
+pub struct KeyNamePattern {
+    source: String,
+    regex: regex::Regex,
+}
+
+impl KeyNamePattern {
+    /// The pattern `source` anchored at both ends; a pattern that does not compile within the
+    /// size limit (or uses syntax the engine lacks, such as look-around) is an error.
+    pub fn compile(source: &str) -> Result<KeyNamePattern, regex::Error> {
+        let regex = regex::RegexBuilder::new(&format!(r"\A(?:{source})\z"))
+            .size_limit(KEY_NAME_PATTERN_SIZE_LIMIT)
+            .build()?;
+        Ok(KeyNamePattern {
+            source: source.to_owned(),
+            regex,
+        })
+    }
+
+    /// The pattern as configured.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether `name` is short enough and matches the whole pattern.
+    pub fn admits(&self, name: &str) -> bool {
+        name.chars().count() <= KEY_NAME_MAX_CHARS && self.regex.is_match(name)
+    }
+}

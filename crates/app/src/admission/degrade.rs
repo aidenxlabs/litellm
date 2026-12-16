@@ -3,15 +3,17 @@
 //! A scope configured `fail_open` keeps being limited by counters in this process: each instance
 //! allows `ceil(limit / live instances)` through the domain rules (`rotate`/`check`, the daily
 //! and priority-share checks), an approximation of the shared limit. Concurrency permits never
-//! degrade: they stay fail-closed and only gate admission, so this limiter never grants one and
-//! rejects every scope that asks for one (`LimitKind::Concurrency`; the caller answers 503
-//! `concurrency_unavailable`). The limiter itself never logs: the admission service raises the
-//! `ratelimit_degraded` alert when it falls back to it, paced by [`DegradedAlarm`].
+//! degrade: they stay fail-closed, and the admission service refuses a request that asks for one
+//! (503 `concurrency_unavailable`) before it reaches this limiter, which never grants one
+//! (`permit: false`). Time is the admission service's injected clock, passed to every
+//! [`LocalLimiter::admit`]. The limiter itself never logs: the admission service raises the
+//! `ratelimit_degraded` alert when it falls back to it, paced by [`AlertPacer`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use litellm_domain::admission::priority::{class_limit, saturation};
@@ -45,8 +47,7 @@ struct Now {
 }
 
 impl Now {
-    fn current() -> Now {
-        let at = jiff::Timestamp::now();
+    fn at(at: Timestamp) -> Now {
         let ms = u64::try_from(at.as_millisecond()).unwrap_or(0);
         Now {
             ms,
@@ -127,13 +128,6 @@ impl Counters {
     ) -> Result<Plan, Rejection> {
         let share = |limit: u64| limit.div_ceil(instances);
         let limits = &s.limits;
-        if let (true, Some(max)) = (s.take_permit, limits.max_concurrency) {
-            return Err(Rejection {
-                kind: LimitKind::Concurrency,
-                retry_after: None,
-                limit_is_zero: max == 0,
-            });
-        }
         let (rpm_key, rpm_state, rpm) = self.window(&s.scope, Counter::Rpm, now);
         let (tpm_key, tpm_state, tpm) = self.window(&s.scope, Counter::Tpm, now);
         if limits.enforce.applies(upstream_pressure) {
@@ -290,10 +284,10 @@ impl LocalLimiter {
         self.counters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admits every scope of `r` or none; a rejection has written nothing (`compensated`). A scope that
-    /// asks for a concurrency permit is rejected (`Concurrency`): permits are always fail-closed.
-    pub fn admit(&self, r: &AdmitRequest) -> AdmitOutcome {
-        let now = Now::current();
+    /// Admits every scope of `r` at `now` or none; a rejection has written nothing
+    /// (`compensated`). No permit is granted: the caller refuses a request that needs one first.
+    pub fn admit(&self, r: &AdmitRequest, now: Timestamp) -> AdmitOutcome {
+        let now = Now::at(now);
         let instances = u64::from((*self.live_instances.borrow()).max(1));
         let mut counters = self.lock();
         counters.sweep(now);
@@ -322,19 +316,21 @@ impl LocalLimiter {
     }
 }
 
-/// The shortest time between two `ratelimit_degraded` alerts of one admission service (D34); the
-/// outbox further keeps one `ops` event per instance and UTC hour.
-const DEGRADED_ALERT_EVERY_MS: u64 = 60_000;
+/// The shortest time between two alerts of one admission service paced by one [`AlertPacer`]
+/// (`ratelimit_degraded`, D34; `rate_limit_compensation_failed` per step, ruling 216); the
+/// outbox further keeps one `ops` event per subject and UTC hour.
+const ALERT_EVERY_MS: u64 = 60_000;
 
-/// Paces the `ratelimit_degraded` alert: the first degraded admission raises it, then at most one
-/// per [`DEGRADED_ALERT_EVERY_MS`].
+/// Paces one admission alert: the first occurrence raises it, then at most one per
+/// [`ALERT_EVERY_MS`].
 #[derive(Debug, Default)]
-pub(crate) struct DegradedAlarm {
+pub(crate) struct AlertPacer {
     next_ms: AtomicU64,
 }
 
-impl DegradedAlarm {
-    /// Whether an alert is due at `now_ms` (business-clock milliseconds); claims it when it is.
+impl AlertPacer {
+    /// Whether an alert is due at `now_ms` (milliseconds of the caller's clock); claims it when it
+    /// is.
     pub(crate) fn due(&self, now_ms: u64) -> bool {
         let next = self.next_ms.load(Ordering::Acquire);
         now_ms >= next
@@ -342,7 +338,7 @@ impl DegradedAlarm {
                 .next_ms
                 .compare_exchange(
                     next,
-                    now_ms.saturating_add(DEGRADED_ALERT_EVERY_MS),
+                    now_ms.saturating_add(ALERT_EVERY_MS),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )

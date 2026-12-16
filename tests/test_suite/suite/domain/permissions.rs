@@ -51,6 +51,7 @@ fn privileged_actions() -> Vec<Action> {
         Action::RunHealthCheck,
         Action::UpdateOrgProfile,
         Action::IngestExternalLogs,
+        Action::RaiseBodyLimit,
     ]
 }
 

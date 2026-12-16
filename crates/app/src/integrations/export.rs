@@ -8,6 +8,7 @@
 //! destination its own rows, any narrower scope is not exported.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,18 +19,20 @@ use litellm_domain::integrations::binding::endpoint_of;
 use litellm_domain::integrations::export::{
     Cadence, DEFAULT_BACKFILL_DAYS, DayWindow, MAX_BACKFILL_DAYS, plan, with_open_day,
 };
-use litellm_domain::integrations::{DeliveryMode, IntegrationScope};
+use litellm_domain::integrations::{DeliveryError, DeliveryMode, IntegrationScope};
+use litellm_ports::alerting::OpsAlertWriter;
 use litellm_ports::clock::Clock;
-use litellm_ports::egress::{DriverRegistry, EgressProvider};
+use litellm_ports::egress::{DriverRegistry, Egress, EgressError, EgressProvider};
 use litellm_ports::integration::{
-    DeliveryCx, DeliveryEntitlement, ExportOutcome, ExportRequestStore, ExportRequested,
-    ExportRowSource, ExportRunStore, ExportStoreError, ExportWindow, IntegrationRecord,
-    IntegrationRepo, ResolvedConfig,
+    CursorError, CursorRepo, CursorState, DeliveryCx, DeliveryEntitlement, ExportDriver,
+    ExportOutcome, ExportRequestStore, ExportRequested, ExportRowSource, ExportRunStore,
+    ExportStoreError, ExportWindow, IntegrationRecord, IntegrationRepo, ResolvedConfig,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use serde_json::Value;
 
 use super::admin::{ExportRunError, ExportRunner};
+use super::delivery::{misconfigured_error, raise_misconfigured, secret_failure};
 use super::entitlement::{permits, scope_key};
 use super::secret_opener::IntegrationSecrets;
 use crate::jobs::{Job, Schedule};
@@ -42,13 +45,16 @@ pub const EXPORT_JOB: JobName = JobName("finops_export");
 /// those looks export.
 pub const EXPORT_CHECK_EVERY: Duration = Duration::from_secs(300);
 
-/// The collaborators that are not repositories.
+/// The collaborators that are not export repositories. `cursors` and `ops` are where a
+/// destination that cannot be exported is paused and alerted, as the delivery worker does.
 pub struct ExportServices {
     pub drivers: Arc<dyn DriverRegistry>,
     pub egress: Arc<dyn EgressProvider>,
     pub secrets: Arc<dyn IntegrationSecrets>,
     pub entitlement: Arc<dyn DeliveryEntitlement>,
     pub clock: Arc<dyn Clock>,
+    pub cursors: Arc<dyn CursorRepo>,
+    pub ops: Arc<dyn OpsAlertWriter>,
 }
 
 pub struct ExportJob {
@@ -62,6 +68,15 @@ pub struct ExportJob {
 struct Settings {
     cadence: Cadence,
     backfill_days: u32,
+}
+
+/// What a destination needs before any window is exported.
+struct Prepared {
+    driver: Arc<dyn ExportDriver>,
+    settings: Settings,
+    orgs: BTreeSet<OrgId>,
+    cfg: ResolvedConfig,
+    egress: Arc<dyn Egress>,
 }
 
 /// What a destination's configuration says about its schedule: `cadence` (`hourly` or `daily`,
@@ -82,6 +97,29 @@ fn settings(rec: &IntegrationRecord) -> Option<Settings> {
         cadence,
         backfill_days,
     })
+}
+
+/// Why a window was not exported: the rollups could not be read, or the destination refused.
+enum WindowFailure {
+    Rows(String),
+    Destination(DeliveryError),
+}
+
+impl fmt::Display for WindowFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WindowFailure::Rows(reason) => write!(f, "rollups unreadable: {reason}"),
+            WindowFailure::Destination(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+fn permanent(reason: &'static str) -> DeliveryError {
+    DeliveryError::PermanentBatch { reason }
+}
+
+fn cursor_failed(error: &CursorError) -> JobError {
+    JobError::Job(format!("finops_export: {error}"))
 }
 
 fn failed(error: ExportStoreError) -> JobError {
@@ -139,49 +177,20 @@ impl ExportJob {
         ) {
             return Ok(());
         }
-        let Some(driver) = self.svc.drivers.export(rec.kind) else {
-            tracing::warn!(event = "export_no_driver", integration = %rec.id, kind = rec.kind.id());
+        if self.paused(rec).await? {
             return Ok(());
-        };
-        let Some(settings) = settings(rec) else {
-            tracing::warn!(event = "export_bad_schedule", integration = %rec.id);
-            return Ok(());
-        };
-        let Some(orgs) = self.audience(rec).await? else {
-            tracing::warn!(event = "export_scope_unsupported", integration = %rec.id);
-            return Ok(());
-        };
-        let Some(endpoint) = endpoint_of(&rec.config) else {
-            tracing::warn!(event = "export_no_endpoint", integration = %rec.id);
-            return Ok(());
-        };
-        let secrets = match self.svc.secrets.open(rec).await {
-            Ok(secrets) => secrets,
-            Err(error) => {
-                tracing::warn!(event = "export_secrets_unavailable", integration = %rec.id, %error);
-                return Ok(());
-            }
-        };
-        let egress = match self
-            .svc
-            .egress
-            .egress_for(&rec.scope, &endpoint, rec.credential_id)
-        {
-            Ok(egress) => egress,
-            Err(error) => {
-                tracing::warn!(event = "export_egress_refused", integration = %rec.id, ?error);
-                return Ok(());
-            }
-        };
-        let cfg = ResolvedConfig {
-            id: rec.id,
-            kind: rec.kind,
-            scope: rec.scope,
-            config: rec.config.clone(),
-            secrets,
+        }
+        let ready = match self.prepare(rec).await? {
+            Ok(ready) => ready,
+            Err(error) => return self.refuse(rec, error).await,
         };
         let last = self.runs.last_done(rec.id).await.map_err(failed)?;
-        let mut windows = plan(now, last, settings.cadence, settings.backfill_days);
+        let mut windows = plan(
+            now,
+            last,
+            ready.settings.cadence,
+            ready.settings.backfill_days,
+        );
         if forced {
             windows = with_open_day(now, windows);
         }
@@ -196,9 +205,7 @@ impl ExportJob {
             if !taken {
                 return Ok(());
             }
-            let outcome = self
-                .export_window(&cfg, egress.as_ref(), &driver, window, &orgs)
-                .await;
+            let outcome = self.export_window(&ready, window).await;
             let ended = match &outcome {
                 Ok(rows) => ExportOutcome::Done { rows: *rows },
                 Err(reason) => {
@@ -210,32 +217,120 @@ impl ExportJob {
                 .finish(lease, rec.id, window, ended, self.svc.clock.now())
                 .await
                 .map_err(failed)?;
-            if outcome.is_err() {
-                return Ok(());
+            if let Err(failure) = outcome {
+                return match failure {
+                    WindowFailure::Destination(error) => self.refuse(rec, error).await,
+                    WindowFailure::Rows(_) => Ok(()),
+                };
             }
+        }
+        Ok(())
+    }
+
+    /// Whether the destination is paused as `misconfigured`: it is not exported until an admin
+    /// update resumes it, as the delivery worker leaves a paused destination alone. A destination
+    /// without a cursor is not exported either.
+    async fn paused(&self, rec: &IntegrationRecord) -> Result<bool, JobError> {
+        match self.svc.cursors.state(rec.id).await {
+            Ok(state) => Ok(state == CursorState::Misconfigured),
+            Err(CursorError::NotFound) => {
+                tracing::warn!(event = "export_cursor_missing", integration = %rec.id);
+                Ok(true)
+            }
+            Err(error) => Err(cursor_failed(&error)),
+        }
+    }
+
+    /// The driver, schedule, audience, endpoint, secrets and egress of a destination, or the
+    /// [`DeliveryError`] the delivery worker would stop on for the same fault (§8.19.3).
+    async fn prepare(
+        &self,
+        rec: &IntegrationRecord,
+    ) -> Result<Result<Prepared, DeliveryError>, JobError> {
+        let Some(driver) = self.svc.drivers.export(rec.kind) else {
+            return Ok(Err(permanent("no_driver")));
+        };
+        let Some(settings) = settings(rec) else {
+            return Ok(Err(permanent("bad_schedule")));
+        };
+        let Some(orgs) = self.audience(rec).await? else {
+            return Ok(Err(permanent("scope_unsupported")));
+        };
+        let Some(endpoint) = endpoint_of(&rec.config) else {
+            return Ok(Err(permanent("endpoint_missing")));
+        };
+        let secrets = match self.svc.secrets.open(rec).await {
+            Ok(secrets) => secrets,
+            Err(error) => return Ok(Err(secret_failure(error))),
+        };
+        let egress = match self
+            .svc
+            .egress
+            .egress_for(&rec.scope, &endpoint, rec.credential_id)
+        {
+            Ok(egress) => egress,
+            Err(error) => return Ok(Err(EgressError::delivery_error(error))),
+        };
+        let cfg = ResolvedConfig {
+            id: rec.id,
+            kind: rec.kind,
+            scope: rec.scope,
+            config: rec.config.clone(),
+            secrets,
+        };
+        Ok(Ok(Prepared {
+            driver,
+            settings,
+            orgs,
+            cfg,
+            egress,
+        }))
+    }
+
+    /// A destination that cannot be exported. A permanent fault pauses it as `misconfigured`
+    /// through its cursor, the state the delivery worker's pause leaves, and raises
+    /// `integration_misconfigured` once per pause ([协调方按推荐裁定 2026-12-08：ruling 214] G6);
+    /// a passing fault waits for the next pass.
+    async fn refuse(&self, rec: &IntegrationRecord, error: DeliveryError) -> Result<(), JobError> {
+        let DeliveryError::PermanentBatch { reason } = error else {
+            tracing::warn!(event = "export_deferred", integration = %rec.id, %error);
+            return Ok(());
+        };
+        tracing::warn!(
+            event = "export_misconfigured",
+            integration = %rec.id,
+            kind = rec.kind.id(),
+            reason
+        );
+        let paused = self
+            .svc
+            .cursors
+            .pause(rec.id, &misconfigured_error(reason))
+            .await
+            .map_err(|error| cursor_failed(&error))?;
+        if paused {
+            raise_misconfigured(self.svc.ops.as_ref(), rec, reason).await;
         }
         Ok(())
     }
 
     async fn export_window(
         &self,
-        cfg: &ResolvedConfig,
-        egress: &dyn litellm_ports::egress::Egress,
-        driver: &Arc<dyn litellm_ports::integration::ExportDriver>,
+        ready: &Prepared,
         window: DayWindow,
-        orgs: &BTreeSet<OrgId>,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, WindowFailure> {
         let rows = self
             .rows
-            .org_rows(window, Some(orgs))
+            .org_rows(window, Some(&ready.orgs))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| WindowFailure::Rows(error.to_string()))?;
         let cx = DeliveryCx {
-            cfg,
-            egress,
+            cfg: &ready.cfg,
+            egress: ready.egress.as_ref(),
             now: self.svc.clock.now(),
         };
-        let receipt = driver
+        let receipt = ready
+            .driver
             .export(
                 &cx,
                 ExportWindow {
@@ -245,7 +340,7 @@ impl ExportJob {
                 &rows,
             )
             .await
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(WindowFailure::Destination)?;
         Ok(receipt.rows)
     }
 }
@@ -311,7 +406,7 @@ impl QueuedExportRunner {
             .integrations
             .by_id(id)
             .await
-            .map_err(|_| ExportRunError::Unavailable)?
+            .map_err(|e| ExportRunError::from_cause(&e))?
             .ok_or(ExportRunError::NotScheduled)?;
         if record.kind.delivery() != DeliveryMode::Scheduled {
             return Err(ExportRunError::NotScheduled);
@@ -320,7 +415,7 @@ impl QueuedExportRunner {
             .requests
             .request(id, self.clock.now())
             .await
-            .map_err(|_| ExportRunError::Unavailable)?
+            .map_err(|e| ExportRunError::from_cause(&e))?
         {
             ExportRequested::Queued => Ok(()),
             ExportRequested::Running => Err(ExportRunError::Running),

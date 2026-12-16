@@ -68,7 +68,7 @@ variable "image" {
 
 variable "config_writer_image" {
   type        = string
-  description = "A small image with a POSIX shell, pinned by digest. It writes the bootstrap file into a shared volume, because the server image has no shell."
+  description = "A small image with a POSIX shell, pinned by digest. It writes the bootstrap file into a shared volume before the server container, which starts litellm-server directly on a read-only root file system, reads it."
   validation {
     condition     = can(regex("@sha256:[0-9a-f]{64}$", var.config_writer_image))
     error_message = "The config writer image must be pinned by digest."
@@ -93,8 +93,8 @@ variable "task_cpu" {
 
 variable "task_memory" {
   type        = number
-  description = "Fargate memory in MiB per task."
-  default     = 2048
+  description = "Fargate memory in MiB per task. At least the gateway baseline (1024 MiB) plus rag.pdf_max_concurrent x rag.pdf_worker_memory_mib (defaults 2 x 1024 MiB), because the PDF workers run in the server container."
+  default     = 3072
 }
 
 variable "split_roles" {

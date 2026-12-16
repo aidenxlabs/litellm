@@ -124,14 +124,14 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolProbe<R, G> {
         let Some(base_url) = api_base(&tool).or_else(|| port.default_base_url()) else {
             return failed(ProbeCheck::BaseUrl);
         };
-        let row = deployment_of(&tool, base_url.clone());
+        let row = deployment_of(&tool, base_url.clone(), &*port);
         if row.endpoint.validate(tool.owner_org.is_none()).is_err() {
             return failed(ProbeCheck::BaseUrl);
         }
         let Ok(version) = price_version(&self.snapshot) else {
             return failed(ProbeCheck::Price);
         };
-        if priced(&*self.prices, &tool, &version, 1, self.clock.now()).is_err() {
+        if priced(&*self.prices, &tool, &*port, &version, 1, self.clock.now()).is_err() {
             return failed(ProbeCheck::Price);
         }
         if self.credentials.resolve(&row, None).await.is_err() {

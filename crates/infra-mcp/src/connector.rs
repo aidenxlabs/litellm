@@ -7,7 +7,7 @@ use litellm_domain::ids::OrgId;
 use litellm_domain::mcp::pin::ToolDef;
 use litellm_domain::mcp::server::{McpServerDef, ProtocolPin, UpstreamTransport};
 use litellm_domain::mcp::session::UpstreamRef;
-use litellm_infra_http::{Egress, HttpClients, UrlPolicy};
+use litellm_infra_http::{HttpClients, TargetScope, UrlPolicy};
 use litellm_ports::mcp::{
     CallContext, ConnectError, CredentialSource, ItemPage, ResolvedCredential, ServerRequestCaps,
     ServerRequestHandler, ToolPage, ToolResume, UpstreamClient, UpstreamConnector, UpstreamError,
@@ -46,7 +46,6 @@ const FINGERPRINT_DOMAIN: &[u8] = b"litellm-mcp-upstream-credential-v1\0";
 #[derive(Debug, Clone)]
 pub struct ConnectorConfig {
     pub global_policy: UrlPolicy,
-    pub org_policy: UrlPolicy,
     pub limits: BackendLimits,
     pub max_pooled: u64,
     pub idle_ttl: Duration,
@@ -149,17 +148,14 @@ impl McpUpstreamConnector {
             .url
             .as_ref()
             .ok_or_else(|| ConnectError::Protocol("server has no url".to_owned()))?;
-        let policy = match server.owner_org {
-            None => self.cfg.global_policy.clone(),
-            Some(_) => self.cfg.org_policy.clone(),
+        let target = match server.owner_org {
+            None => TargetScope::Platform(self.cfg.global_policy.clone()),
+            Some(_) => TargetScope::Tenant,
         };
-        let egress = match server.owner_org {
-            None => Egress::Configured,
-            Some(_) => self
-                .clients
-                .org_egress(url)
-                .map_err(|_| ConnectError::Blocked)?,
-        };
+        let (policy, egress) = self
+            .clients
+            .egress_for(&target, url)
+            .map_err(|_| ConnectError::Blocked)?;
         let pool_key = (!cred.headers.is_empty()).then(|| hex_of(&credential_fp));
         let handler = GatewayClientHandler {
             info: client_info(

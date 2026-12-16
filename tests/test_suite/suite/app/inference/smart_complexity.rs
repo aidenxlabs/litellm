@@ -4,14 +4,19 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use litellm_app::error::AppError;
 use litellm_app::router::smart::complexity::ComplexityStrategy;
-use litellm_app::router::smart::hook::{SmartRuntime, SmartStrategy};
+use litellm_app::router::smart::hook::{SmartRequest, SmartRouting, SmartRuntime, SmartStrategy};
 use litellm_domain::admission::models::ModelGroupKind;
+use litellm_domain::ids::RequestId;
 use litellm_domain::smart_routing::profile::RouterKind;
+use litellm_ports::provider::Protocol;
 use litellm_test_suite::tenant::GroupPolicy;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use ulid::Ulid;
 
 use super::rig::{Rig, STUB, closed_base};
 use super::success::PRICED_MODEL;
@@ -151,7 +156,10 @@ async fn a_model_classifier_profile_on_a_strategy_without_classifier_calls_is_un
 
         let outcome = rig.call(hello(), &[]).await;
 
-        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(AppError::ModelUnavailable { .. })),
+            "a profile no classifier call can serve is model_unavailable: {outcome:?}"
+        );
         rig.close().await;
     })
     .await;
@@ -488,6 +496,69 @@ async fn a_tier_too_small_for_the_caller_cap_is_skipped_and_the_big_one_serves_i
             uncapped.headers.model_group, "small",
             "no cap: the pool's first tier"
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Step 0 with the local heuristic classifier reads only the published snapshot: with the
+/// gateway's PostgreSQL pools closed, the smart routing the pipeline calls still names the
+/// router's candidates and routes every request, so it adds no PostgreSQL round trip.
+#[tokio::test]
+async fn smart_routing_adds_no_pg_round_trip_for_local_heuristics() {
+    bounded(async {
+        let rig = open(
+            "inf_complexity_no_pg",
+            json!({"tiers": {
+                "SIMPLE": "cheap", "MEDIUM": "cheap", "COMPLEX": "strong", "REASONING": "strong"
+            }}),
+            &[("cheap", true), ("strong", true)],
+        )
+        .await;
+        let snapshot = rig.stack.running.handle.load();
+        let principal = rig.principal().await;
+        let named = |name: &str| {
+            snapshot
+                .global
+                .model_groups
+                .iter()
+                .find(|row| row.name == name)
+                .cloned()
+                .unwrap()
+        };
+        let router = named("auto");
+        let cheap = named("cheap").id;
+        let body = hello();
+        let cancel = CancellationToken::new();
+        rig.pools().close().await.unwrap();
+
+        for _ in 0..50 {
+            let candidates = rig
+                .smart
+                .candidates(&snapshot, &principal, &router)
+                .unwrap();
+            assert!(candidates.contains(&cheap), "{candidates:?}");
+            let outcome = rig
+                .smart
+                .route(SmartRequest {
+                    snapshot: &snapshot,
+                    principal: &principal,
+                    router: &router,
+                    protocol: Protocol::Chat,
+                    caller_max_tokens: None,
+                    body: &body,
+                    tags: &[],
+                    session_id: None,
+                    headers: &[],
+                    request_id: RequestId::from_ulid(Ulid::new()),
+                    cancel: &cancel,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    dry_run: false,
+                })
+                .await
+                .unwrap();
+            assert_eq!(outcome.target.group, cheap);
+        }
         rig.close().await;
     })
     .await;

@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use litellm_infra_cache_memory::MemoryCache;
 use litellm_ports::cache::CacheStore;
+use litellm_test_suite::wait;
 
 use super::{entry, key, remaining_ttl_contract, store_contract, team};
 
@@ -21,7 +22,13 @@ async fn ttl_and_capacity_eviction() {
     let k = key(team(), 1);
     cache.put(&k, entry(b"short", 1)).await.unwrap();
     assert!(cache.get(&k).await.unwrap().is_some());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (cache_ref, k_ref) = (&cache, &k);
+    wait::until(
+        "the 1 s entry to expire",
+        Duration::from_secs(5),
+        move || async move { cache_ref.get(k_ref).await == Ok(None) },
+    )
+    .await;
     assert_eq!(cache.get(&k).await, Ok(None));
 
     let cache = MemoryCache::new(4096);
@@ -58,6 +65,19 @@ async fn replacing_an_entry_takes_the_new_ttl() {
     let k = key(team(), 1);
     cache.put(&k, entry(b"a", 1)).await.unwrap();
     cache.put(&k, entry(b"b", 5)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (cache_ref, k_ref) = (&cache, &k);
+    wait::holds_for(
+        "the replaced entry to outlive the first ttl",
+        Duration::from_millis(1100),
+        move || async move {
+            cache_ref
+                .get(k_ref)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|e| e.payload == b"b"[..])
+        },
+    )
+    .await;
     assert_eq!(cache.get(&k).await.unwrap().unwrap().payload, &b"b"[..]);
 }

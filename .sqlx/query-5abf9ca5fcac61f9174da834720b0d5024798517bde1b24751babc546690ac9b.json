@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision, published_revision, initial_equivalent, retired, history, session_hash\n             FROM autorouter_baseline_comparisons WHERE scope = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "published_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "published_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "initial_equivalent",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "initial_equivalent"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "retired",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "retired"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "history",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "history"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "session_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_comparisons",
+            "name": "session_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5abf9ca5fcac61f9174da834720b0d5024798517bde1b24751babc546690ac9b"
+}

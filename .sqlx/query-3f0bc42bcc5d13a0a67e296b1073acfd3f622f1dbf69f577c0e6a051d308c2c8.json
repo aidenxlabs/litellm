@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(string_agg(config::text, ' '), '') AS \"all!\" FROM alert_channels",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3f0bc42bcc5d13a0a67e296b1073acfd3f622f1dbf69f577c0e6a051d308c2c8"
+}

@@ -33,10 +33,11 @@ pub enum CredentialKind {
     IdentitySecret,
     SamlSpKeypair,
     OauthPrivateKey,
+    WebhookUrl,
 }
 
 impl CredentialKind {
-    pub const ALL: [CredentialKind; 17] = [
+    pub const ALL: [CredentialKind; 18] = [
         Self::ApiKey,
         Self::Aws,
         Self::GcpServiceAccount,
@@ -54,6 +55,7 @@ impl CredentialKind {
         Self::IdentitySecret,
         Self::SamlSpKeypair,
         Self::OauthPrivateKey,
+        Self::WebhookUrl,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -75,6 +77,7 @@ impl CredentialKind {
             Self::IdentitySecret => "identity_secret",
             Self::SamlSpKeypair => "saml_sp_keypair",
             Self::OauthPrivateKey => "oauth_private_key",
+            Self::WebhookUrl => "webhook_url",
         }
     }
 }
@@ -307,6 +310,15 @@ pub struct OauthPrivateKeyPayload {
     pub key_id: Option<String>,
 }
 
+/// An incoming webhook URL whose path is the credential (Slack, MS Teams; ruling 147, security
+/// re-audit C1-1). https only, no userinfo or fragment; a query is kept (a Teams workflow URL
+/// signs with `sig=`). The credential's allowed origins must hold the URL's origin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookUrlPayload {
+    pub url: SecretField,
+}
+
 /// Decrypted credential content; one variant per [`CredentialKind`]. Deserialize-only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialPayload {
@@ -327,6 +339,7 @@ pub enum CredentialPayload {
     IdentitySecret(IdentitySecretPayload),
     SamlSpKeypair(SamlSpKeypairPayload),
     OauthPrivateKey(OauthPrivateKeyPayload),
+    WebhookUrl(WebhookUrlPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -368,6 +381,10 @@ pub enum CredentialError {
     OriginsRequired,
     #[error("allowed origins must be https origins or host suffixes")]
     InvalidOrigin,
+    #[error("the webhook url must be https without userinfo or fragment")]
+    InvalidWebhookUrl,
+    #[error("the webhook url's origin is not one of the credential's allowed origins")]
+    WebhookUrlOriginNotAllowed,
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(json: &[u8]) -> Result<T, CredentialError> {
@@ -405,7 +422,10 @@ pub fn validate_allowed_origins(
     kind: CredentialKind,
     origins: &[String],
 ) -> Result<(), CredentialError> {
-    let integration = kind == CredentialKind::IntegrationSecret;
+    let integration = matches!(
+        kind,
+        CredentialKind::IntegrationSecret | CredentialKind::WebhookUrl
+    );
     if integration && origins.is_empty() {
         return Err(CredentialError::OriginsRequired);
     }
@@ -423,6 +443,14 @@ pub fn validate_allowed_origins(
 fn declares_ca_cert_path(service_account_json: &str) -> bool {
     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(service_account_json)
         .is_ok_and(|file| file.get("ca_cert_path").is_some_and(|path| !path.is_null()))
+}
+
+/// The `token_uri` a GDC service account file names, when it names a parseable one.
+fn gdch_token_uri(service_account_json: &str) -> Option<Url> {
+    let file =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(service_account_json)
+            .ok()?;
+    Url::parse(file.get("token_uri")?.as_str()?).ok()
 }
 
 /// Parses `json` as the payload of `kind` and checks its structure (https URLs, AWS key pair,
@@ -502,6 +530,13 @@ pub fn parse_payload(
             CredentialPayload::SamlSpKeypair(p)
         }
         CredentialKind::OauthPrivateKey => CredentialPayload::OauthPrivateKey(from_json(json)?),
+        CredentialKind::WebhookUrl => {
+            let p: WebhookUrlPayload = from_json(json)?;
+            if let SecretField::Inline(url) = &p.url {
+                webhook_url(url.expose())?;
+            }
+            CredentialPayload::WebhookUrl(p)
+        }
     };
     Ok(payload)
 }
@@ -528,6 +563,7 @@ impl CredentialPayload {
             Self::IdentitySecret(p) => vec![&p.secret],
             Self::SamlSpKeypair(p) => vec![&p.private_key_pem],
             Self::OauthPrivateKey(p) => vec![&p.private_key_pem],
+            Self::WebhookUrl(p) => vec![&p.url],
         }
     }
 
@@ -584,6 +620,13 @@ pub fn validate_scope(
             if matches!(p, CredentialPayload::WorkloadIdentity(_)) {
                 return Err(CredentialError::WorkloadIdentityNotAllowed);
             }
+            if let CredentialPayload::WebhookUrl(WebhookUrlPayload {
+                url: SecretField::Inline(url),
+            }) = p
+                && webhook_url(url.expose()).is_ok_and(|url| is_internal_host_literal(&url))
+            {
+                return Err(CredentialError::InternalAddress { field: "url" });
+            }
             for (field, url) in p.urls() {
                 // Every payload URL is https, so it has a host. Names other than `localhost` are
                 // not resolved here; connect-time policy enforces them.
@@ -591,8 +634,51 @@ pub fn validate_scope(
                     return Err(CredentialError::InternalAddress { field });
                 }
             }
+            // The GDC token endpoint lives inside the sealed service account file (ruling 147).
+            if let CredentialPayload::GdchServiceAccount(gdch) = p
+                && let SecretField::Inline(file) = &gdch.service_account_json
+                && gdch_token_uri(file.expose()).is_some_and(|uri| is_internal_host_literal(&uri))
+            {
+                return Err(CredentialError::InternalAddress { field: "token_uri" });
+            }
             Ok(())
         }
+    }
+}
+
+/// The URL of a `webhook_url` credential, parsed and checked: https, a host, no userinfo, no
+/// fragment.
+pub fn webhook_url(text: &str) -> Result<Url, CredentialError> {
+    let url = Url::parse(text).map_err(|_| CredentialError::InvalidWebhookUrl)?;
+    let plain = url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none();
+    if plain {
+        Ok(url)
+    } else {
+        Err(CredentialError::InvalidWebhookUrl)
+    }
+}
+
+/// An inline `webhook_url` must point at one of its credential's allowed origins: the origin is
+/// what the egress binds the secret to, so a URL outside them would never be sent.
+pub fn check_webhook_origin(
+    p: &CredentialPayload,
+    origins: &[String],
+) -> Result<(), CredentialError> {
+    let CredentialPayload::WebhookUrl(WebhookUrlPayload {
+        url: SecretField::Inline(url),
+    }) = p
+    else {
+        return Ok(());
+    };
+    let url = webhook_url(url.expose())?;
+    if crate::integrations::binding::origin_allowed(origins, &url) {
+        Ok(())
+    } else {
+        Err(CredentialError::WebhookUrlOriginNotAllowed)
     }
 }
 

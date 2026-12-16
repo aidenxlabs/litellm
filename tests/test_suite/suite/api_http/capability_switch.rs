@@ -67,6 +67,34 @@ fn every_path_form_of_a_family_maps_to_it_and_other_paths_to_none() {
         ("/azure/v1/batches", Some(Batches)),
         ("/harness/v1/chat/completions", Some(Chat)),
         ("/harness/v1/models", None),
+        ("/mcp", Some(Mcp)),
+        ("/mcp/", Some(Mcp)),
+        ("/mcp/github/mcp", Some(Mcp)),
+        ("/mcp/sse/messages", Some(Mcp)),
+        ("/github/mcp", Some(Mcp)),
+        ("/toolset/research/mcp", Some(Mcp)),
+        ("/mcp-rest/tools/call", Some(Mcp)),
+        ("/v1/mcp/oauth/authorize", None),
+        ("/decisions", Some(Decisions)),
+        ("/v1/systemone", Some(Decisions)),
+        ("/extraction", Some(Decisions)),
+        ("/v1/memory/notes/today", Some(Memory)),
+        ("/v1/traces/t_1/spans/s_1", Some(Traces)),
+        ("/v1/logs", Some(Traces)),
+        ("/v1/workflows/runs/r_1/events", Some(Workflows)),
+        ("/v1/harness/sessions/h_1/turns", Some(Harness)),
+        ("/v1/sessions/s_1/summary", Some(Sessions)),
+        ("/claude_code_gateway/v1/messages", Some(ClaudeCodeGateway)),
+        ("/compliance/gdpr", Some(Compliance)),
+        ("/api/plugins/auth-token", Some(UiPlugins)),
+        ("/plugin-proxy/p_1/assets/app.js", Some(UiPlugins)),
+        ("/api/event_logging/batch", None),
+        ("/public/model_hub", Some(PublicCatalog)),
+        ("/claude-code/marketplace.json", Some(PublicCatalog)),
+        ("/public/mcp_hub", None),
+        ("/registry.json", None),
+        ("/rag/query", Some(Rag)),
+        ("/v1/rag/ingest", Some(Rag)),
         (
             "/vertex_ai/v1/projects/p/locations/l/publishers/google/models/m:predict",
             None,
@@ -92,11 +120,13 @@ fn configuration_names_are_the_closed_set_and_round_trip() {
     let all: BTreeSet<EndpointFamily> = serde_json::from_str(
         r#"["chat","completions","messages","embeddings","responses","realtime","files","batches",
             "fine_tuning","images","audio","videos","moderations","rerank","ocr","assistants","search",
-            "vector_stores","containers","evals","skills","gemini","a2a","passthrough"]"#,
+            "vector_stores","containers","evals","skills","gemini","a2a","passthrough","mcp",
+            "decisions","memory","traces","workflows","harness","sessions","claude_code_gateway",
+            "compliance","ui_plugins","public_catalog","rag"]"#,
     )
     .unwrap();
     assert_eq!(all, BTreeSet::from(EndpointFamily::ALL));
-    assert_eq!(all.len(), 24);
+    assert_eq!(all.len(), 36);
     for family in &all {
         let quoted = format!("\"{}\"", family.name());
         assert_eq!(
@@ -104,7 +134,11 @@ fn configuration_names_are_the_closed_set_and_round_trip() {
             *family
         );
     }
-    assert!(serde_json::from_str::<EndpointFamily>("\"chats\"").is_err());
+    let refused = serde_json::from_str::<EndpointFamily>("\"chats\"").unwrap_err();
+    assert!(
+        refused.to_string().starts_with("unknown variant `chats`"),
+        "{refused}"
+    );
 }
 
 async fn call(app: &Router, path: &str) -> (StatusCode, String) {
@@ -149,6 +183,7 @@ async fn a_switched_off_family_is_refused_before_its_handler_and_the_rest_is_ser
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(parsed["error"]["code"], "capability_disabled");
+    assert_eq!(parsed["error"]["type"], "service_unavailable");
     assert_eq!(reached.load(Ordering::SeqCst), 0, "the handler ran");
     let (status, body) = call(&app, "/v1/chat/completions").await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "served"));
@@ -189,9 +224,9 @@ fn concrete(path: &str) -> String {
         .join("/")
 }
 
-/// Tags of the table whose routes are not endpoint families. Each is a surface the design's list
-/// of switchable capabilities (design line 7292) does not name; a route that is in neither this
-/// list nor a family fails `every_route_of_the_served_table_belongs_to_a_family_or_is_listed`.
+/// Tags of the table whose routes are not endpoint families: identity, health, and the surfaces
+/// that have a switch of their own. A route that is in neither this list nor a family fails
+/// `every_route_of_the_served_table_belongs_to_a_family_or_is_listed`.
 const NOT_FAMILIES: &[(&str, &str)] = &[
     (
         "oauth",
@@ -206,47 +241,23 @@ const NOT_FAMILIES: &[(&str, &str)] = &[
         "operations",
         "health and metrics: an orchestrator needs them to judge the instance",
     ),
-    ("mcp", "no switch ruled (register open item)"),
-    ("mcp-rest", "no switch ruled (register open item)"),
     ("mcp-registry", "own switch: mcp.public_registry.enabled"),
-    ("decisions", "no switch ruled (register open item)"),
-    ("memory", "no switch ruled (register open item)"),
-    ("traces", "no switch ruled (register open item)"),
-    ("workflows", "no switch ruled (register open item)"),
-    ("harness", "no switch ruled (register open item)"),
     ("guardrails", "own switch: [guardrails] enabled"),
-    ("sessions", "no switch ruled (register open item)"),
-    (
-        "claude-code-gateway",
-        "no switch ruled (register open item)",
-    ),
-    ("compliance", "no switch ruled (register open item)"),
     (
         "provider-passthrough",
         "the passthrough family, refused by `passthrough::intercept` through `is_off`: the \
          provider prefix is not a family segment",
     ),
-    (
-        "ui-plugins",
-        "browser plugin surface of the console: no switch ruled (register open item)",
-    ),
-    (
-        "console",
-        "public metadata the console and the model hub read: no switch ruled (register open item)",
-    ),
 ];
 
-/// The routes of the `inference` and `media` tags that are not endpoint families: the model list,
-/// the utility routes, the client event log and the RAG routes (no switch ruled, register open
-/// item).
+/// The routes of the `inference` tag that are not endpoint families: the model list, the utility
+/// routes and the client event log.
 const NOT_FAMILY_PATHS: &[&str] = &[
     "/v1/models",
     "/utils/",
     "/v1/utils/",
     "/api/event_logging/",
     "/harness/v1/models",
-    "/rag/",
-    "/v1/rag/",
 ];
 
 #[test]
@@ -266,7 +277,7 @@ fn every_route_of_the_served_table_belongs_to_a_family_or_is_listed() {
                 families.insert(family);
             }
             None if NOT_FAMILIES.iter().any(|(listed, _)| listed == tag) => {}
-            None if matches!(tag.as_str(), "inference" | "media")
+            None if tag == "inference"
                 && NOT_FAMILY_PATHS
                     .iter()
                     .any(|prefix| path.starts_with(prefix)) => {}
@@ -368,4 +379,56 @@ async fn switching_gemini_native_off_refuses_the_v1beta_and_unprefixed_model_rou
 #[tokio::test]
 async fn switching_a2a_off_refuses_the_agent_card_the_message_routes_and_the_agent_list() {
     refuses_exactly(EndpointFamily::A2a, |_, tag| tag == "agents").await;
+}
+
+/// Every platform capability switch of ruling 246 (audit G3-04): switched off alone, it refuses
+/// exactly the routes of its tags (for RAG, the `/rag` routes of the `media` tag) before their
+/// handler, and with nothing switched off every one of those routes is served.
+#[tokio::test]
+async fn each_platform_capability_switched_off_refuses_exactly_its_routes_and_serves_them_when_on()
+{
+    let cases: [(EndpointFamily, &[&str]); 12] = [
+        (EndpointFamily::Mcp, &["mcp", "mcp-rest"]),
+        (EndpointFamily::Decisions, &["decisions"]),
+        (EndpointFamily::Memory, &["memory"]),
+        (EndpointFamily::Traces, &["traces"]),
+        (EndpointFamily::Workflows, &["workflows"]),
+        (EndpointFamily::Harness, &["harness"]),
+        (EndpointFamily::Sessions, &["sessions"]),
+        (EndpointFamily::ClaudeCodeGateway, &["claude-code-gateway"]),
+        (EndpointFamily::Compliance, &["compliance"]),
+        (EndpointFamily::UiPlugins, &["ui-plugins"]),
+        (EndpointFamily::PublicCatalog, &["console"]),
+        (EndpointFamily::Rag, &[]),
+    ];
+    for (family, tags) in cases {
+        refuses_exactly(family, |path, tag| {
+            if family == EndpointFamily::Rag {
+                return path.starts_with("/rag/") || path.starts_with("/v1/rag/");
+            }
+            tags.contains(&tag)
+        })
+        .await;
+    }
+    let reached = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/{*rest}",
+            any({
+                let reached = Arc::clone(&reached);
+                move || served(reached)
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(BTreeSet::new()),
+            gate,
+        ));
+    for (path, _) in served_table() {
+        let (status, body) = call(&app, &concrete(&path)).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, "served"),
+            "{path} was refused with every switch on"
+        );
+    }
 }

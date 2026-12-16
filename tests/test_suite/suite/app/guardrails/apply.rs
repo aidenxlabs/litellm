@@ -449,6 +449,76 @@ async fn counts_against_rpm_and_bills_priced_drivers() {
     .await;
 }
 
+/// The apply endpoint checks texts outside any model call (§8.20.7): a priced check is admitted,
+/// run and settled as an operation of the guardrail alone, so no provider is called and no
+/// operation of a model group is opened.
+#[tokio::test]
+async fn does_not_touch_the_router() {
+    bounded(async {
+        let f = fixture("apply_no_router", setup(None), &["pre_call"], true).await;
+        let allowed = apply(&f, request(&["hello"], InputType::Request))
+            .await
+            .unwrap();
+        assert_eq!(allowed.verdict, ApplyVerdict::Allow);
+        let modified = apply(&f, request(&["please modify"], InputType::Request))
+            .await
+            .unwrap();
+        assert_eq!(modified.verdict, ApplyVerdict::Modify);
+        assert_eq!(
+            f.seen.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            2,
+            "both checks reached the guardrail driver"
+        );
+        let upstream_calls = [
+            f.rig.stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+            f.rig
+                .stub_anthropic
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            f.rig
+                .stub_openai
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            f.rig
+                .stub_messages
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            f.rig
+                .stub_embed
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            f.rig
+                .stub_responses
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+        ];
+        assert_eq!(upstream_calls, [0; 6], "no provider is called for an apply");
+        let guardrail_ops = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM billing_operations
+                WHERE resource_kind = 'guardrail' AND resource_id = $1"#,
+            to_uuid(f.id.ulid())
+        )
+        .fetch_one(f.rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(
+            guardrail_ops, 2,
+            "each priced apply is one operation of the guardrail"
+        );
+        let all_ops = sqlx::query_scalar!("SELECT id FROM billing_operations ORDER BY id")
+            .fetch_all(f.rig.pg())
+            .await
+            .unwrap();
+        assert_eq!(
+            all_ops.len(),
+            2,
+            "no operation of a model group (or any other resource) is opened"
+        );
+        f.rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn unpriced_driver_bills_nothing() {
     bounded(async {

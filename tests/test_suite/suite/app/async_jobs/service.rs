@@ -3,13 +3,19 @@
 use std::sync::atomic::Ordering;
 
 use litellm_app::error::AppError;
+use litellm_app::jobs::async_jobs::job_deployment_in_tenant;
+use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::ids::DeploymentId;
 use litellm_domain::jobs::{JobKind, JobTerminal};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::state::async_job::AsyncJobState;
+use litellm_infra_postgres::revision::bump;
+use litellm_ports::config::ConfigScope;
+use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
 use ulid::Ulid;
 
 use super::{LEAK, PROVIDER_REF, Poll, StubStatus, leaky, locked, world};
+use crate::app::inference::rig::{STUB_RESPONSES, public_base};
 use crate::support::{bounded, capture_logs};
 
 fn is_not_found(error: &AppError) -> bool {
@@ -48,7 +54,7 @@ async fn create_hands_off_after_the_commit_and_seals_the_provider_reference() {
 }
 
 #[tokio::test]
-async fn submit_timeout_is_unknown_and_never_retried() {
+async fn submit_timeout_settles_on_the_admitted_input_and_is_never_retried() {
     bounded(async {
         let w = world("jobs_submit_timeout").await;
         let owner = w.owner().await;
@@ -70,7 +76,10 @@ async fn submit_timeout_is_unknown_and_never_retried() {
             .fetch_one(&w.rig.stack.fx.h.pool)
             .await
             .unwrap();
-        assert_eq!(state, "uncertain");
+        assert_eq!(
+            state, "settled",
+            "a timeout before any answer settles on the admitted input (user ruling 245)"
+        );
         let jobs = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM async_jobs"#)
             .fetch_one(&w.rig.stack.fx.h.pool)
             .await
@@ -137,6 +146,73 @@ async fn a_deployment_outside_the_group_is_refused_before_anything_is_reserved()
             .await
             .unwrap();
         assert_eq!(operations, 0);
+        w.close().await;
+    })
+    .await;
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 151] A job binds only to a global deployment or one of the
+/// job team's organization; a deployment of another organization, or one the snapshot does not
+/// hold, is refused as not found.
+#[tokio::test]
+async fn a_job_deployment_of_another_organization_is_refused_as_not_found() {
+    bounded(async {
+        let mut w = world("jobs_deployment_tenant").await;
+        let own = w.rig.stack.fx.org;
+        let other = w.rig.stack.fx.h.org("jobs-other-org").await;
+        let pool = w.rig.stack.fx.h.pool.clone();
+        let mut deployments = Vec::new();
+        for (org, name) in [(own, "jobs-own-group"), (other, "jobs-other-group")] {
+            let group = ModelFixture::group(
+                &pool,
+                Some(org),
+                name,
+                ModelGroupKind::Exact,
+                &GroupPolicy::default(),
+            )
+            .await
+            .unwrap();
+            deployments.push(
+                // An organization's deployment never names an internal address (E-T9-1 ⑦): one
+                // that does is isolated from the snapshot.
+                w.rig
+                    .deployment(group, STUB_RESPONSES, public_base(), "gpt-4o")
+                    .await,
+            );
+        }
+        let mut tx = pool.begin().await.unwrap();
+        for org in [own, other] {
+            bump(&mut tx, &ConfigScope::Org(org)).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        w.rig.publish().await;
+        let (own_deployment, other_deployment) = (deployments[0], deployments[1]);
+        let snapshot = w.rig.svc.snapshot.load();
+        for (org, deployment) in [
+            (own, w.deployment),
+            (other, w.deployment),
+            (own, own_deployment),
+        ] {
+            assert!(
+                job_deployment_in_tenant(&snapshot, org, deployment).is_ok(),
+                "{deployment} is global or of {org} (own {own}, other {other}, rig {}; in snapshot: {:?})",
+                w.deployment,
+                snapshot.deployment(org, deployment).map(|(row, group)| (row.owner_org, group.to_owned()))
+            );
+        }
+        for (org, deployment) in [
+            (own, other_deployment),
+            (other, own_deployment),
+            (own, DeploymentId::new(Ulid::new())),
+        ] {
+            assert!(
+                matches!(
+                    job_deployment_in_tenant(&snapshot, org, deployment),
+                    Err(AppError::ModelNotFound)
+                ),
+                "{deployment} is refused for {org}"
+            );
+        }
         w.close().await;
     })
     .await;
@@ -454,6 +530,119 @@ async fn a_job_on_a_covered_deployment_is_admitted_metered_only() {
         .await
         .unwrap();
         assert_eq!(policies, ["metered_only"]);
+        w.close().await;
+    })
+    .await;
+}
+
+/// The rate-limit refusal an organization at its pending async job cap gets (ruling 212).
+fn is_pending_cap_refusal(error: &AppError) -> bool {
+    use litellm_app::admission::AdmissionFailure;
+    use litellm_domain::limits::ScopeKind;
+    let AppError::Admission(failure) = error else {
+        return false;
+    };
+    let AdmissionFailure::RateLimited(r) = failure else {
+        return false;
+    };
+    failure.code() == "rate_limited"
+        && r.scope.kind == ScopeKind::AsyncPendingJobs
+        && r.retry_after.is_none()
+}
+
+#[tokio::test]
+async fn a_job_past_the_organizations_pending_cap_is_refused_before_the_provider_is_asked() {
+    bounded(async {
+        let w = world("jobs_pending_cap").await;
+        let owner = w.owner().await;
+        let jobs = w.capped(1);
+        let first = w.create_on(&jobs, &owner, w.admission("5")).await.unwrap();
+        assert_eq!(w.op_state(first.operation).await, "async_pending");
+        let error = w
+            .create_on(&jobs, &owner, w.admission("5"))
+            .await
+            .unwrap_err();
+        assert!(is_pending_cap_refusal(&error), "{error:?}");
+        assert_eq!(
+            w.stub.submits.load(Ordering::SeqCst),
+            1,
+            "the refused job never reaches the provider"
+        );
+        let jobs_rows = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM async_jobs"#)
+            .fetch_one(&w.rig.stack.fx.h.pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs_rows, 1, "the refused job is not recorded");
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_job_that_ends_frees_its_organizations_pending_slot() {
+    bounded(async {
+        let w = world("jobs_pending_cap_freed").await;
+        let owner = w.owner().await;
+        let jobs = w.capped(1);
+        let first = w.create_on(&jobs, &owner, w.admission("5")).await.unwrap();
+        w.stub.script([Poll::Terminal(JobTerminal::Completed)]);
+        w.due(&first.job).await;
+        w.pass().await;
+        assert_eq!(w.op_state(first.operation).await, "settled");
+        let second = w.create_on(&jobs, &owner, w.admission("5")).await.unwrap();
+        assert_eq!(w.op_state(second.operation).await, "async_pending");
+        assert_eq!(w.stub.submits.load(Ordering::SeqCst), 2);
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_creation_in_flight_holds_its_pending_slot_against_a_concurrent_one() {
+    bounded(async {
+        let w = world("jobs_pending_cap_in_flight").await;
+        let owner = w.owner().await;
+        let jobs = w.capped(1);
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        *locked(&w.stub.hold_submit) = Some(std::sync::Arc::clone(&release));
+        let in_flight = w.create_on(&jobs, &owner, w.admission("5"));
+        let concurrent = async {
+            while w.stub.submits.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            let refused = w.create_on(&jobs, &owner, w.admission("5")).await;
+            release.notify_one();
+            refused
+        };
+        let (first, second) = tokio::join!(in_flight, concurrent);
+        let first = first.unwrap();
+        assert_eq!(w.op_state(first.operation).await, "async_pending");
+        let error = second.unwrap_err();
+        assert!(is_pending_cap_refusal(&error), "{error:?}");
+        assert_eq!(w.stub.submits.load(Ordering::SeqCst), 1);
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_job_whose_submission_fails_frees_its_pending_slot() {
+    bounded(async {
+        let w = world("jobs_pending_cap_submit_refused").await;
+        let owner = w.owner().await;
+        let jobs = w.capped(1);
+        locked(&w.stub.no_charge).insert(400);
+        let mut refused = leaky(Some(400), true);
+        refused.class = litellm_domain::router::UpstreamErrorClass::BadRequest;
+        *locked(&w.stub.submit) = Err(refused);
+        let error = w
+            .create_on(&jobs, &owner, w.admission("5"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Upstream(_)), "{error:?}");
+        *locked(&w.stub.submit) = Ok(PROVIDER_REF.to_owned());
+        let row = w.create_on(&jobs, &owner, w.admission("5")).await.unwrap();
+        assert_eq!(w.op_state(row.operation).await, "async_pending");
         w.close().await;
     })
     .await;

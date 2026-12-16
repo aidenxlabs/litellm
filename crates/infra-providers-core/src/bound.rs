@@ -19,7 +19,7 @@ use litellm_ports::provider::{
     Capabilities, CostBoundProvider, DeploymentView, FrozenBody, FrozenRequest, PriceLookup,
     Provider, ProviderId,
 };
-use litellm_protocol::{rerank, responses};
+use litellm_protocol::{embeddings, rerank, responses};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -28,9 +28,9 @@ use crate::native_services::SERVICE_IMPLS;
 use crate::params::ParamTarget;
 use crate::services::{json_bytes, ocr_annotated};
 use crate::spec::{
-    CatalogCap, CostBoundSpec, DefaultOutputCap, FileInput, ImageInput, InputSource, ServerTools,
-    ServiceSpec, ServiceUnits, SpecProtocol, SpecService, ToolSchemaOverhead, ValidatedSpec,
-    model_of,
+    CatalogCap, CostBoundSpec, DefaultOutputCap, EmbeddingsInputSpec, FileInput, ImageInput,
+    InputSource, ServerTools, ServiceSpec, ServiceUnits, SpecProtocol, SpecService,
+    ToolSchemaOverhead, ValidatedSpec, model_of,
 };
 
 const fn fail(unit: &'static str, reason: &'static str) -> Unboundable {
@@ -38,6 +38,24 @@ const fn fail(unit: &'static str, reason: &'static str) -> Unboundable {
 }
 
 const OVERFLOW: Unboundable = fail("input_uncached", "overflow");
+
+/// [协调方按推荐裁定 2026-12-07：ruling 195] The input bound of embeddings the gateway counts: the
+/// catalog context window for each input (a text or a token array), since the upstream reports no
+/// count and the call settles on the gateway's own count of the input.
+fn gateway_counted_input(
+    body: &embeddings::Request,
+    caps: &CatalogCapabilities,
+) -> Result<u64, Unboundable> {
+    let inputs = match &body.input {
+        embeddings::Input::Text(_) | embeddings::Input::Tokens(_) => 1,
+        embeddings::Input::Texts(texts) => texts.len().max(1),
+        embeddings::Input::TokenArrays(arrays) => arrays.len().max(1),
+    };
+    caps.max_input_tokens
+        .ok_or(fail("input_uncached", "missing_input"))?
+        .checked_mul(u64::try_from(inputs).map_err(|_| OVERFLOW)?)
+        .ok_or(OVERFLOW)
+}
 const REASONING: Unboundable = fail("output_reasoning", "reasoning_not_in_cap");
 const SERVER_TOOL: Unboundable = fail("server_tool_calls", "unbounded");
 const FILE: Unboundable = fail("file_in", "unbounded");
@@ -248,7 +266,24 @@ impl SpecCostBound {
             | SpecService::Extraction => {
                 self.text_service_usage(service, declared, body, req, &entry)?
             }
-            _ => media_service_usage(service, declared.units, body, prices, output_seconds)?,
+            _ => {
+                let billed_characters = match body {
+                    MediaBody::Speech(request) => declared
+                        .native
+                        .as_deref()
+                        .and_then(|id| SERVICE_IMPLS.get(id))
+                        .and_then(|native| native.billed_characters(request)),
+                    _ => None,
+                };
+                media_service_usage(
+                    service,
+                    declared.units,
+                    body,
+                    prices,
+                    output_seconds,
+                    billed_characters,
+                )?
+            }
         };
         price_upper_bound(prices, &entry.lowered.adjustments, &usage, &ctx)
     }
@@ -354,6 +389,44 @@ pub fn rerank_billed_documents(
     })
 }
 
+/// The inputs an embeddings request carries, at least one: a string or a token array is one.
+pub fn embedding_input_count(input: &embeddings::Input) -> u64 {
+    let count = match input {
+        embeddings::Input::Text(_) | embeddings::Input::Tokens(_) => 1,
+        embeddings::Input::Texts(texts) => texts.len(),
+        embeddings::Input::TokenArrays(arrays) => arrays.len(),
+    };
+    u64::try_from(count).unwrap_or(u64::MAX).max(1)
+}
+
+/// An embeddings call is bounded by the catalog context window of every input it carries at the
+/// input price; it produces no output tokens. The caller has required the input token price
+/// (ruling 118).
+pub fn embeddings_bound(
+    entry: &CatalogEntry,
+    body: &embeddings::Request,
+    ctx: &PricingContext,
+) -> Result<UpperBound, Unboundable> {
+    let window = entry
+        .capabilities
+        .max_input_tokens
+        .ok_or(fail("input_uncached", "missing_input"))?;
+    let input = window
+        .checked_mul(embedding_input_count(&body.input))
+        .ok_or(OVERFLOW)?;
+    let prices = &entry.lowered.prices;
+    let adjustments = &entry.lowered.adjustments;
+    let inputs = BoundInputs {
+        input_tokens: Some(input),
+        output_cap: Some(0),
+        n: 1,
+        streaming: false,
+        ..BoundInputs::default()
+    };
+    let usage = token_bound_usage(prices, adjustments, &inputs, &Usage::estimated(), ctx)?;
+    price_upper_bound(prices, adjustments, &usage, ctx)
+}
+
 fn image_tokens(count: usize) -> u64 {
     u64::try_from(count)
         .unwrap_or(u64::MAX)
@@ -457,14 +530,20 @@ fn media_inputs(body: &MediaBody) -> BoundInputs {
     inputs
 }
 
+/// `billed_characters` replaces the characters of a speech input when the implementation bills
+/// more than them (`ServiceImpl::billed_characters`).
 fn media_service_usage(
     service: SpecService,
     units: ServiceUnits,
     body: &MediaBody,
     prices: &Prices,
     output_seconds: bool,
+    billed_characters: Option<u64>,
 ) -> Result<Usage, Unboundable> {
-    let inputs = media_inputs(body);
+    let mut inputs = media_inputs(body);
+    if billed_characters.is_some() {
+        inputs.tts_chars = billed_characters;
+    }
     let mut usage = Usage {
         requests: 1,
         ..Usage::estimated()
@@ -475,20 +554,24 @@ fn media_service_usage(
     Ok(usage)
 }
 
-/// The upstream-only switches hooks write: `thinking.type` other than `disabled` (DeepSeek) and
-/// `reasoning.enabled = true` (Together).
+/// The upstream-only switches hooks or spec extras write: `thinking.type` other than `disabled`
+/// (DeepSeek), `reasoning.enabled = true` (Together) and `extended_thinking.enabled = true`
+/// (Heroku, https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions, read
+/// 2026-12-12: `{"enabled": true, "budget_tokens": 1024, "include_reasoning": true}`).
 fn upstream_reasoning_on(extra: &litellm_protocol::Extra) -> bool {
     let thinking = extra
         .get("thinking")
         .and_then(|t| t.get("type"))
         .and_then(serde_json::Value::as_str)
         .is_some_and(|kind| kind != "disabled");
-    let reasoning = extra
-        .get("reasoning")
-        .and_then(|r| r.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true);
-    thinking || reasoning
+    let enabled = |switch: &str| {
+        extra
+            .get(switch)
+            .and_then(|r| r.get("enabled"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    };
+    thinking || enabled("reasoning") || enabled("extended_thinking")
 }
 
 /// What a request exposes to the bound, as far as a quirk hook can change it (E-T11b-1 ②).
@@ -508,7 +591,7 @@ impl Exposure {
     pub(crate) fn of(body: &FrozenBody, thinking_always_on: bool) -> Exposure {
         let choices = match body {
             FrozenBody::Chat(r) => r.n.unwrap_or(1),
-            FrozenBody::Completions(r) => r.n.unwrap_or(1).max(r.best_of.unwrap_or(1)),
+            FrozenBody::Completions(r) => r.generated_choices(),
             FrozenBody::Messages(_)
             | FrozenBody::Responses(_)
             | FrozenBody::Embeddings(_)
@@ -591,6 +674,23 @@ fn stored_content(body: &FrozenBody) -> bool {
         | FrozenBody::Interactions(_)
         | FrozenBody::Media(_)
         | FrozenBody::AssistantsRun(_) => false,
+    }
+}
+
+/// The completions the upstream generates and bills: a text completion generates `best_of`
+/// candidates server-side for each of its prompts (matrix [O3]), so its body says how many. Every
+/// other protocol generates the `n` the request froze.
+fn generated_choices(req: &FrozenRequest) -> u32 {
+    match &req.body {
+        FrozenBody::Completions(body) => body.generated_choices(),
+        FrozenBody::Chat(_)
+        | FrozenBody::Messages(_)
+        | FrozenBody::Responses(_)
+        | FrozenBody::Embeddings(_)
+        | FrozenBody::GenerateContent(_)
+        | FrozenBody::Interactions(_)
+        | FrozenBody::Media(_)
+        | FrozenBody::AssistantsRun(_) => req.n,
     }
 }
 
@@ -698,7 +798,7 @@ fn item_content(item: &responses::Item) -> Option<&RawValue> {
     match item {
         responses::Item::Message(m) => m.content.as_deref(),
         responses::Item::FunctionCallOutput(o) => Some(&o.output),
-        responses::Item::Other(raw) => Some(raw),
+        responses::Item::Other(other) => Some(&other.raw),
         responses::Item::FunctionCall(_) | responses::Item::Reasoning(_) => None,
     }
 }
@@ -737,8 +837,8 @@ impl Provider for SpecCostBound {
 }
 
 impl CostBoundProvider for SpecCostBound {
-    /// §7.4.5: input by `cost_bound.input`, output `cap × n` (reasoning shares the cap), priced
-    /// at the non-off-peak rates of `price`.
+    /// §7.4.5: input by `cost_bound.input`, output `cap × n` with `n` the generated choices
+    /// (reasoning shares the cap), priced at the non-off-peak rates of `price`.
     fn bound(
         &self,
         d: &DeploymentView<'_>,
@@ -781,10 +881,18 @@ impl CostBoundProvider for SpecCostBound {
             return Err(STORED);
         }
         let input = self.input(cb, req, caps)?;
+        let input = match &req.body {
+            FrozenBody::Embeddings(body)
+                if self.spec.spec().usage.embeddings_input == EmbeddingsInputSpec::Gateway =>
+            {
+                gateway_counted_input(body, caps)?
+            }
+            _ => input,
+        };
         let inputs = BoundInputs {
             input_tokens: Some(input),
             output_cap: Some(output),
-            n: req.n,
+            n: generated_choices(req),
             streaming: req.streaming,
             ..BoundInputs::default()
         };

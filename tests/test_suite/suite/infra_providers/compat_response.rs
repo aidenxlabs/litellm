@@ -74,6 +74,14 @@ fn specs() -> &'static SpecSet {
 }
 
 fn adapter(id: &str) -> CompatAdapter {
+    adapter_capped(
+        id,
+        litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
+    )
+}
+
+/// The adapter of `id` reading at most `max_response_bytes` of a non-streaming answer.
+fn adapter_capped(id: &str, max_response_bytes: usize) -> CompatAdapter {
     let net: IpNet = "127.0.0.0/8".parse().unwrap();
     let deps = CompatDeps {
         http: HttpClients::new(HttpConfig::default()).unwrap(),
@@ -83,6 +91,7 @@ fn adapter(id: &str) -> CompatAdapter {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes,
     };
     CompatAdapter::new(deps, Arc::clone(specs().get(id).unwrap())).unwrap()
 }
@@ -240,12 +249,25 @@ async fn chat_with(
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
     let creds = credentials(adapter);
     let span = tracing::Span::none();
     adapter.chat(call(req, &view, &creds, &span)).await
+}
+
+/// The refusal of an answer that is not the protocol's shape: a server failure after the request
+/// was sent, with nothing of the upstream's answer carried along.
+fn malformed_answer() -> UpstreamError {
+    UpstreamError {
+        class: UpstreamErrorClass::Server,
+        status: None,
+        provider_code: None,
+        retry_after: None,
+        sent: true,
+    }
 }
 
 async fn complete(provider: &str, server: &DocServer, req: chat::Request) -> (Value, Usage) {
@@ -385,6 +407,25 @@ async fn xai_finish_reasons_that_are_not_empty_or_have_no_tool_calls_are_kept() 
     .await;
     let (body, _) = complete("xai", &server, chat_request("grok-4", json!({}))).await;
     assert_eq!(body["choices"][0]["finish_reason"], json!("length"));
+}
+
+#[tokio::test]
+async fn a_non_streaming_answer_above_the_configured_response_cap_fails_the_attempt() {
+    let padded = json!({"role": "assistant", "content": "x".repeat(4096)});
+    let server = DocServer::json(
+        200,
+        &completion(padded, json!("stop"), plain_usage(), json!({})),
+    )
+    .await;
+    let capped = adapter_capped("xai", 1024);
+    let refused = chat_with(&capped, "xai", &server, chat_request("grok-4", json!({}))).await;
+    assert!(
+        refused.is_err(),
+        "a body above the cap is never read whole nor truncated into an answer"
+    );
+    let roomy = adapter_capped("xai", 64 * 1024);
+    let served = chat_with(&roomy, "xai", &server, chat_request("grok-4", json!({}))).await;
+    assert!(matches!(served, Ok(Outcome::Complete(..))));
 }
 
 #[test]
@@ -898,7 +939,7 @@ fn classify(id: &str, status: u16, body: &Value) -> Option<UpstreamErrorClass> {
     )
 }
 
-const PART_D_QUIRKS: [&str; 17] = [
+const PART_D_QUIRKS: [&str; 19] = [
     "bigmodel",
     "chatgpt",
     "deepinfra",
@@ -907,6 +948,7 @@ const PART_D_QUIRKS: [&str; 17] = [
     "github_copilot",
     "heroku",
     "hosted_vllm",
+    "huggingface",
     "modelscope",
     "moonshot",
     "ovhcloud",
@@ -915,6 +957,7 @@ const PART_D_QUIRKS: [&str; 17] = [
     "snowflake",
     "tencent",
     "text-completion-codestral",
+    "volcengine",
     "zai",
 ];
 
@@ -1008,6 +1051,7 @@ fn builtin_specs_pin_every_provider_spec() {
         "groq",
         "heroku",
         "hosted_vllm",
+        "huggingface",
         "mistral",
         "modelscope",
         "moonshot",
@@ -1019,6 +1063,7 @@ fn builtin_specs_pin_every_provider_spec() {
         "tencent",
         "text-completion-codestral",
         "together_ai",
+        "volcengine",
         "xai",
         "zai",
     ];
@@ -1123,6 +1168,7 @@ async fn xai_responses_bill_reasoning_beside_the_output() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -1255,6 +1301,7 @@ fn probe_adapter(extras: &str) -> CompatAdapter {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     };
     CompatAdapter::new(deps, Arc::new(spec)).unwrap()
 }
@@ -1296,16 +1343,18 @@ async fn usage_extras_of_the_hook_replace_the_meters_they_name() {
 async fn usage_extras_the_spec_does_not_list_fail_closed() {
     let adapter = probe_adapter("[\"output_reasoning\"]");
     let server = DocServer::json(200, &probe_body(json!({"cache_read": 3}))).await;
-    assert!(
+    assert_eq!(
         chat_with(&adapter, "probe", &server, chat_request("m", json!({})))
             .await
-            .is_err()
+            .err(),
+        Some(malformed_answer())
     );
     let server = DocServer::json(200, &probe_body(json!({"image_in": 3}))).await;
-    assert!(
+    assert_eq!(
         chat_with(&adapter, "probe", &server, chat_request("m", json!({})))
             .await
-            .is_err()
+            .err(),
+        Some(malformed_answer())
     );
 }
 
@@ -1453,14 +1502,15 @@ async fn mistral_content_part_types_outside_the_allow_list_are_refused() {
             &completion(message, json!("stop"), plain_usage(), json!({})),
         )
         .await;
-        assert!(
+        assert_eq!(
             chat_outcome(
                 "mistral",
                 &server,
                 chat_request("magistral-medium-latest", json!({}))
             )
             .await
-            .is_err(),
+            .err(),
+            Some(malformed_answer()),
             "{part}"
         );
     }
@@ -1473,14 +1523,15 @@ async fn other_providers_do_not_read_content_parts() {
         &completion(magistral_message(), json!("stop"), plain_usage(), json!({})),
     )
     .await;
-    assert!(
+    assert_eq!(
         chat_outcome(
             "groq",
             &server,
             chat_request("openai/gpt-oss-20b", json!({}))
         )
         .await
-        .is_err()
+        .err(),
+        Some(malformed_answer())
     );
 }
 
@@ -1599,6 +1650,29 @@ async fn tier_is_read_from_the_response_top_level_not_usage() {
     }
 }
 
+/// A request for `priority` that the upstream served at its default tier settles at Standard: the
+/// tier billed is the one the response reports, not the one the request asked for (the bound
+/// still reserved at the priority rate, `bound_prices_the_highest_tier_the_request_may_resolve_to`).
+/// Cerebras declares `service_tier`, so the request carries it upstream.
+#[tokio::test]
+async fn request_priority_with_response_default_bills_standard() {
+    let server = DocServer::json(
+        200,
+        &tier_of_completion(json!({"service_tier": "default"}), plain_usage()),
+    )
+    .await;
+    let (_, usage) = complete(
+        "cerebras",
+        &server,
+        chat_request("m", json!({"service_tier": "priority"})),
+    )
+    .await;
+    assert_eq!(server.requests()[0]["service_tier"], json!("priority"));
+    assert_eq!(usage.service_tier, ServiceTier::Standard);
+    assert_eq!(usage.usage_source, UsageSource::Upstream);
+    assert_eq!((usage.input_uncached, usage.output_text), (10, 20));
+}
+
 #[tokio::test]
 async fn stream_takes_the_first_non_null_chunk_tier() {
     let frames = [
@@ -1649,6 +1723,7 @@ async fn responses_usage(
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -1759,6 +1834,7 @@ async fn embeddings_usage(provider: &str, server: &DocServer) -> Result<Usage, U
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

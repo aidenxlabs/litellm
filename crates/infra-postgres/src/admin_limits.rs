@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use litellm_domain::admin::VisibleScope;
 use litellm_domain::ids::{ApiKeyId, EndUserId, LimitTemplateId, OrgId, TeamId};
 use litellm_domain::limits::LimitPolicy;
+use litellm_ports::idempotency::IdempotencyKey;
 use litellm_ports::tenancy::{
     AuditEntry, ConflictKind, LimitTarget, LimitTemplateRepo, TemplateReferrers, TemplateRow,
     TenancyError,
@@ -23,7 +24,8 @@ use crate::end_users::notify_end_user;
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::tenancy::{
-    Audited, blocked_by, bump_org, commit, org_id, persistence, record, write_error,
+    Audited, blocked_by, bump_org, commit, create_slot, finish_slot, org_id, persistence, record,
+    write_error,
 };
 
 /// Templates through the admin pool.
@@ -155,9 +157,13 @@ impl LimitTemplateRepo for PgLimitTemplateRepo {
         owner_org: Option<OrgId>,
         name: &str,
         policy: &LimitPolicy,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<LimitTemplateId, TenancyError> {
         let body = serde_json::to_value(policy).map_err(persistence)?;
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         sqlx::query!(
             "INSERT INTO limit_policy_templates (id, owner_org, name, policy) VALUES ($1, $2, $3, $4)",
             to_uuid(id.ulid()),
@@ -180,7 +186,9 @@ impl LimitTemplateRepo for PgLimitTemplateRepo {
             },
         )
         .await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn get_template(&self, id: LimitTemplateId) -> Result<TemplateRow, TenancyError> {

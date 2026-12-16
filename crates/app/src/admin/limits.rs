@@ -4,8 +4,8 @@
 //! organization, an organization's own only from inside it (the repository checks the entity's
 //! organization against the template's owner under the row lock).
 
-use litellm_domain::admin::visible_scope;
-use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
+use litellm_domain::admin::{VisibleScope, visible_scope};
+use litellm_domain::authz::{Action, AdminResource, Caller, Decision, Target, authorize};
 use litellm_domain::ids::{LimitTemplateId, OrgId};
 use litellm_domain::limits::LimitPolicy;
 use litellm_ports::clock::IdGen;
@@ -14,7 +14,9 @@ use litellm_ports::tenancy::{
     TenancyError, TenancyRepo,
 };
 
-use super::tenancy::{Tenancy, hide_missing, permit, require_name, validate_policy};
+use super::idempotent::create_key;
+use super::keys::{KeyWriteBounds, check_key_write_ceilings};
+use super::tenancy::{Tenancy, hide_missing, key_refused, permit, require_name, validate_policy};
 
 /// The longest template name the table takes.
 const NAME_MAX: usize = 128;
@@ -65,6 +67,7 @@ where
         owner_org: Option<OrgId>,
         name: String,
         policy: LimitPolicy,
+        idem_key: Option<&str>,
     ) -> Result<LimitTemplateId, TenancyError> {
         Self::check_fields(Some(&name), Some(&policy))?;
         match owner_org {
@@ -75,11 +78,24 @@ where
             }
             None => Self::permit_write(actor, None)?,
         }
+        let idem = create_key(
+            actor,
+            "limit-policy-templates-create",
+            idem_key,
+            &serde_json::json!({"owner_org_id": owner_org, "name": name, "policy": policy}),
+        )
+        .map_err(key_refused)?;
         let id = LimitTemplateId::new(self.tenancy.next_ulid());
         self.templates
-            .create_template(&self.tenancy.audit(actor), id, owner_org, &name, &policy)
-            .await?;
-        Ok(id)
+            .create_template(
+                &self.tenancy.audit(actor),
+                id,
+                owner_org,
+                &name,
+                &policy,
+                idem.as_ref(),
+            )
+            .await
     }
 
     /// A template the caller may read: global ones to any reader of limits, an organization's own
@@ -153,6 +169,11 @@ where
         Ok(row)
     }
 
+    /// A new policy reaches every referrer at once. A key (`Caller::Key`) changing the policy of a
+    /// template that a live key lineage refers to, its own included, is held to the limit part of
+    /// the mint ceiling (ruling 257, design §8.11.3): the new policy must lie within the calling
+    /// key's lineage limit as it stands, by the one check `keys::check_key_write_ceilings`.
+    /// Sessions, the master key and external callers are bounded by their roles alone.
     pub async fn update_template(
         &self,
         actor: &Actor,
@@ -163,6 +184,21 @@ where
     ) -> Result<u64, TenancyError> {
         Self::check_fields(name.as_deref(), policy.as_ref())?;
         self.row_for_write(actor, id).await?;
+        if let (Caller::Key { .. }, Some(policy)) = (&actor.subject.caller, policy.as_ref()) {
+            let referrers = self
+                .templates
+                .template_referrers(&VisibleScope::Platform, id, 1)
+                .await?;
+            if !referrers.keys.is_empty() {
+                check_key_write_ceilings(
+                    &self.tenancy.repo,
+                    None,
+                    &actor.subject.caller,
+                    KeyWriteBounds::limit(Some(policy)),
+                )
+                .await?;
+            }
+        }
         self.templates
             .update_template(
                 &self.tenancy.audit(actor),
@@ -188,7 +224,10 @@ where
 
     /// Sets what an entity's limits come from: its own policy, a template, or nothing. The entity
     /// takes either an inline policy or a template, never both. Needs `limits:write` at the
-    /// entity.
+    /// entity. A key setting a key's template or clearing it is held to the limit part of the
+    /// mint ceiling (ruling 257), as an inline policy is in `Tenancy::set_limit_policy`
+    /// (`keys::check_key_write_ceilings`): the template's policy, or no limit at all, must lie within
+    /// the calling key's.
     pub async fn assign_limit_source(
         &self,
         actor: &Actor,
@@ -203,9 +242,20 @@ where
                     .await
             }
             Some(LimitSource::Template(template)) => {
-                self.tenancy
+                let at = self
+                    .tenancy
                     .authorized_target(actor, AdminResource::Limits, target)
                     .await?;
+                if let LimitTarget::Key(_) = target {
+                    let policy = self.templates.get_template(template).await?.policy;
+                    check_key_write_ceilings(
+                        &self.tenancy.repo,
+                        at.team.map(|team| (team, at.project)),
+                        &actor.subject.caller,
+                        KeyWriteBounds::limit(Some(&policy)),
+                    )
+                    .await?;
+                }
                 self.templates
                     .assign_template(
                         &self.tenancy.audit(actor),
@@ -219,6 +269,15 @@ where
                 self.tenancy
                     .authorized_target(actor, AdminResource::Limits, target)
                     .await?;
+                if let LimitTarget::Key(_) = target {
+                    check_key_write_ceilings(
+                        &self.tenancy.repo,
+                        None,
+                        &actor.subject.caller,
+                        KeyWriteBounds::limit(None),
+                    )
+                    .await?;
+                }
                 self.templates
                     .assign_template(&self.tenancy.audit(actor), target, None, expected_version)
                     .await
@@ -232,7 +291,7 @@ flows! {
     LimitTemplateFlows for LimitTemplateAdmin<R, G, T>,
     impl [R: TenancyRepo + 'static, G: IdGen + 'static, T: LimitTemplateRepo + 'static]
     where [] {
-        fn create_template(&self, actor: &Actor, owner_org: Option<OrgId>, name: String, policy: LimitPolicy) -> Result<LimitTemplateId, TenancyError>;
+        fn create_template(&self, actor: &Actor, owner_org: Option<OrgId>, name: String, policy: LimitPolicy, idem_key: Option<&str>) -> Result<LimitTemplateId, TenancyError>;
         fn get_template(&self, actor: &Actor, id: LimitTemplateId) -> Result<TemplateRow, TenancyError>;
         fn list_templates(&self, actor: &Actor, after: Option<LimitTemplateId>, limit: u32) -> Result<Vec<TemplateRow>, TenancyError>;
         fn update_template(&self, actor: &Actor, id: LimitTemplateId, expected_version: u64, name: Option<String>, policy: Option<LimitPolicy>) -> Result<u64, TenancyError>;

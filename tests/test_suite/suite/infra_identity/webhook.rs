@@ -26,6 +26,8 @@ use litellm_util::secret::SecretValue;
 use serde_json::json;
 use ulid::Ulid;
 
+use crate::support::capture_logs;
+
 pub(crate) const SECRET: &str = "webhook-signing-secret-for-tests";
 
 /// A fixed signing secret, standing in for the credential service.
@@ -155,6 +157,22 @@ async fn request_and_response_are_signed() {
             "{tampered:?}"
         );
     }
+
+    // A reply without a signature is refused for the missing signature, not as a bad one.
+    let unsigned = WebhookPeer::start(SECRET, move |_| Reply::Unsigned(body.clone()))
+        .await
+        .unwrap();
+    let (logs, guard) = capture_logs();
+    let refused = decide(&unsigned, &client(loopback_policy(), SECRET), 2000).await;
+    drop(guard);
+    assert_eq!(refused, Err(IdpError::Token));
+    let text = logs.text();
+    assert!(
+        text.lines().any(
+            |line| line.contains("webhook reply refused") && line.contains("signature_missing")
+        ),
+        "{text}"
+    );
 }
 
 #[tokio::test]

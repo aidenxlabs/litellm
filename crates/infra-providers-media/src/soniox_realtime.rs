@@ -191,9 +191,10 @@ impl RealtimeProvider for SonioxRealtime {
                 url: session_url(d.base_url)?,
                 headers,
                 credential_query,
-                scope: match d.row.owner_org {
-                    Some(_) => UpstreamScope::Org,
-                    None => UpstreamScope::Global,
+                scope: if d.tenant_target() {
+                    UpstreamScope::Org
+                } else {
+                    UpstreamScope::Global
                 },
                 max_message_bytes: MAX_MESSAGE_BYTES,
             };

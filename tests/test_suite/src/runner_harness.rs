@@ -268,7 +268,7 @@ impl RunnerRig {
             "kty": "OKP", "crv": "Ed25519", "kid": "gw1", "use": "sig", "alg": "EdDSA",
             "x": URL_SAFE_NO_PAD.encode(ed.verifying_key().to_bytes()),
         }] });
-        let rsa_key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+        let rsa_key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)
             .map_err(|e| SupportError::Fixture(e.to_string()))?;
         let envelope_public_pem = rsa_key
             .to_public_key()
@@ -456,7 +456,7 @@ impl RunnerRig {
 
 fn rand_bytes() -> [u8; 32] {
     let mut bytes = [0u8; 32];
-    rsa::rand_core::RngCore::fill_bytes(&mut rsa::rand_core::OsRng, &mut bytes);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
     bytes
 }
 

@@ -14,7 +14,7 @@ use litellm_domain::ids::{CredentialId, EventId, OrgId, PassthroughEndpointId};
 pub use litellm_domain::passthrough::route::HttpMethod;
 use litellm_domain::passthrough::route::{PassthroughRoute, RouteError, warnings, with_registry};
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 pub use litellm_ports::passthrough::{EndpointAuth, EndpointDraft, EndpointRow};
 use litellm_ports::passthrough::{EndpointVisibility, PassthroughAdminRepo, PassthroughStoreError};
 use litellm_ports::tenancy::Actor;
@@ -37,8 +37,8 @@ pub type TargetCheck = Arc<dyn Fn(&Url) -> bool + Send + Sync>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Created {
     New(Box<EndpointRow>),
-    /// The same request already ran: what it answered.
-    Replay(Value),
+    /// The same request already ran: the endpoint it created, read again.
+    Replay(Box<EndpointRow>),
 }
 
 /// The fields of an endpoint a PATCH changes; `None` leaves a field alone, the inner `None` of a
@@ -187,40 +187,75 @@ fn allowed(actor: &Actor, action: Action, org: Option<OrgId>) -> bool {
     )
 }
 
+/// The bounds of an endpoint's `body_limit_bytes` (design §8.18.2 l.3922, [协调方按推荐裁定
+/// 2026-12-07：ruling 147] C4-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointBodyLimits {
+    /// The passthrough route's limit of the upload table (`BodyLimits::resolve(Passthrough)`):
+    /// only a platform administrator sets an endpoint's limit above it.
+    pub route_default: u64,
+    /// `passthrough.max_body_limit_bytes`: no endpoint, whoever writes it, goes above it.
+    pub ceiling: u64,
+}
+
 /// The management use cases of the registry.
-pub struct PassthroughAdmin<R, I, G> {
+pub struct PassthroughAdmin<R, G> {
     repo: R,
-    idempotency: I,
     ids: G,
     builtin: Vec<PassthroughRoute>,
     org_target: TargetCheck,
     global_target: TargetCheck,
+    body_limits: EndpointBodyLimits,
 }
 
-impl<R, I, G> PassthroughAdmin<R, I, G>
+impl<R, G> PassthroughAdmin<R, G>
 where
     R: PassthroughAdminRepo,
-    I: IdempotencyLedger,
     G: IdGen,
 {
     /// `builtin` is the route table the gateway serves itself; `org_target` and `global_target`
-    /// decide whether the target of an organization's or a gateway-wide endpoint may be reached.
+    /// decide whether the target of an organization's or a gateway-wide endpoint may be reached;
+    /// `body_limits` bounds an endpoint's own body limit.
     pub fn new(
         repo: R,
-        idempotency: I,
         ids: G,
         builtin: Vec<PassthroughRoute>,
         org_target: TargetCheck,
         global_target: TargetCheck,
+        body_limits: EndpointBodyLimits,
     ) -> Self {
         Self {
             repo,
-            idempotency,
             ids,
             builtin,
             org_target,
             global_target,
+            body_limits,
         }
+    }
+
+    /// A body limit above the route default needs a platform administrator; one above the
+    /// ceiling, or zero, is refused for everyone. Refused, never lowered to fit.
+    fn check_body_limit(&self, actor: &Actor, bytes: Option<u64>) -> Result<(), AdminFailure> {
+        let Some(bytes) = bytes else {
+            return Ok(());
+        };
+        if bytes == 0 {
+            return Err(field("body_limit_bytes", "must be at least 1"));
+        }
+        if bytes > self.body_limits.ceiling {
+            return Err(field(
+                "body_limit_bytes",
+                &format!(
+                    "must be at most {} (passthrough.max_body_limit_bytes)",
+                    self.body_limits.ceiling
+                ),
+            ));
+        }
+        if bytes > self.body_limits.route_default && !allowed(actor, Action::RaiseBodyLimit, None) {
+            return Err(AdminFailure::Forbidden);
+        }
+        Ok(())
     }
 
     /// Everything an endpoint must satisfy, whoever writes it, plus the rules of its owner scope.
@@ -346,6 +381,7 @@ where
         if !allowed(actor, Action::Write(AdminResource::Passthrough), draft.org) {
             return Err(AdminFailure::Forbidden);
         }
+        self.check_body_limit(actor, draft.body_limit_bytes)?;
         self.check(&draft).await?;
         let record = IdempotencyKey {
             principal_id: principal_id(actor),
@@ -370,40 +406,17 @@ where
                 }),
             ),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of an endpoint create failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Fresh) => {}
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => return Ok(Created::Replay(body)),
-            Ok(IdemOutcome::Replay { body: None, .. }) => return Err(AdminFailure::Persistence),
-        }
         let id = PassthroughEndpointId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        match self.repo.create(&audit, id, &draft).await {
-            Ok(row) => {
-                if let Err(error) = self
-                    .idempotency
-                    .complete(&record, 201, &endpoint_json(&row))
-                    .await
-                {
-                    tracing::error!(%error, "the idempotency record of an endpoint create was not completed");
-                }
-                Ok(Created::New(Box::new(row)))
-            }
-            Err(error) => {
-                if let Err(release) = self.idempotency.abandon(&record).await {
-                    tracing::error!(error = %release, "an idempotency record could not be released");
-                }
-                Err(store_failure(error))
-            }
+        match self
+            .repo
+            .create(&audit, id, &draft, &record)
+            .await
+            .map_err(store_failure)?
+        {
+            Guarded::New(row) => Ok(Created::New(Box::new(row))),
+            Guarded::Replay(row) => Ok(Created::Replay(Box::new(row))),
+            Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
         }
     }
 
@@ -419,6 +432,11 @@ where
         if current.version != expected_version {
             return Err(AdminFailure::VersionConflict);
         }
+        let raised = match patch.body_limit_bytes {
+            Some(limit) if limit != current.draft.body_limit_bytes => limit,
+            _ => None,
+        };
+        self.check_body_limit(actor, raised)?;
         let draft = patch.apply(current.draft);
         self.check(&draft).await?;
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
@@ -483,10 +501,9 @@ pub trait PassthroughFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
 }
 
-impl<R, I, G> PassthroughFlows for PassthroughAdmin<R, I, G>
+impl<R, G> PassthroughFlows for PassthroughAdmin<R, G>
 where
     R: PassthroughAdminRepo + 'static,
-    I: IdempotencyLedger + 'static,
     G: IdGen + 'static,
 {
     async fn list(

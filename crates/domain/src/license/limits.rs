@@ -1,7 +1,5 @@
 //! Numeric license limits and their enforcement points (§8.17.9); `None` means unlimited.
 
-use std::collections::BTreeMap;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Limits {
     pub max_users: Option<u64>,
@@ -60,7 +58,6 @@ pub enum LimitPoint {
     CreateOrg,
     CreateTeamAdmin,
     CreateTeamScim,
-    AutoRouterCreate { capability: String },
 }
 
 impl LimitPoint {
@@ -74,8 +71,7 @@ impl LimitPoint {
             | Self::JwtUpsert
             | Self::NewControlledLink
             | Self::InviteUser
-            | Self::CreateTeamScim
-            | Self::AutoRouterCreate { .. } => true,
+            | Self::CreateTeamScim => true,
             Self::AdminCreateUser
             | Self::PlatformOidcJit
             | Self::CreateOrg
@@ -97,9 +93,6 @@ pub fn counters_for(point: &LimitPoint) -> Vec<LimitCounter> {
         }
         LimitPoint::CreateOrg => vec![LimitCounter::Orgs],
         LimitPoint::CreateTeamAdmin | LimitPoint::CreateTeamScim => vec![LimitCounter::Teams],
-        LimitPoint::AutoRouterCreate { capability } => {
-            vec![LimitCounter::AutoRouter(capability.clone())]
-        }
     }
 }
 
@@ -110,34 +103,50 @@ pub enum LimitOutcome {
     Reject { counter: LimitCounter },
 }
 
-/// Without an `auto_router` entitlement each capability may be held by one auto router.
-const UNLICENSED_AUTO_ROUTER_CAP: u64 = 1;
+/// Router profiles an `auto_router:<capability>` counter allows without the `auto_router`
+/// entitlement: none, since an unlicensed profile may not use a gated capability at all (user
+/// ruling 2026-12-02, ruling 175a; the write gate refuses it with `license_required`).
+const UNLICENSED_AUTO_ROUTER_CAP: u64 = 0;
 
-/// Counter values after the write's increment. The four core rows always exist in
-/// `license_usage`, so they are required fields; an auto-router capability missing from
-/// the map fails closed.
+/// The core counter values after the write's increment; the four core rows always exist in
+/// `license_usage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageAfter {
     pub users: u64,
     pub orgs: u64,
     pub teams: u64,
     pub idp_users: u64,
-    pub auto_router: BTreeMap<String, u64>,
 }
 
 impl UsageAfter {
+    /// `None` for an auto router capability counter, which no limit point judges.
     fn value(&self, counter: &LimitCounter) -> Option<u64> {
         match counter {
             LimitCounter::Users => Some(self.users),
             LimitCounter::Orgs => Some(self.orgs),
             LimitCounter::Teams => Some(self.teams),
             LimitCounter::IdpUsers => Some(self.idp_users),
-            LimitCounter::AutoRouter(capability) => self.auto_router.get(capability).copied(),
+            LimitCounter::AutoRouter(_) => None,
         }
     }
 }
 
-/// The most `counter` may reach; `None` is unlimited.
+/// The most a counter may reach at a limit point under `limits`; `None` is unlimited. An auto
+/// router capability counter is only counted, never judged at a write (ruling 175a), so it has
+/// none here.
+pub fn core_cap(counter: &LimitCounter, limits: Option<&Limits>) -> Option<u64> {
+    match counter {
+        LimitCounter::Users => limits.and_then(|l| l.max_users),
+        LimitCounter::Orgs => limits.and_then(|l| l.max_orgs),
+        LimitCounter::Teams => limits.and_then(|l| l.max_teams),
+        LimitCounter::IdpUsers => limits.and_then(|l| l.max_idp_users),
+        LimitCounter::AutoRouter(_) => None,
+    }
+}
+
+/// The most `counter` may reach as reported (metrics, router availability); `None` is
+/// unlimited. An auto router capability allows no profile without the `auto_router`
+/// entitlement and any number with it.
 pub fn counter_cap(
     counter: &LimitCounter,
     limits: Option<&Limits>,
@@ -147,24 +156,19 @@ pub fn counter_cap(
         LimitCounter::AutoRouter(_) => {
             (!auto_router_entitled).then_some(UNLICENSED_AUTO_ROUTER_CAP)
         }
-        LimitCounter::Users => limits.and_then(|l| l.max_users),
-        LimitCounter::Orgs => limits.and_then(|l| l.max_orgs),
-        LimitCounter::Teams => limits.and_then(|l| l.max_teams),
-        LimitCounter::IdpUsers => limits.and_then(|l| l.max_idp_users),
+        core => core_cap(core, limits),
     }
 }
 
-/// `limits = None` is community: no limits apply except the unlicensed auto-router cap.
+/// `limits = None` is community: no limits apply.
 pub fn limit_outcome(
     point: &LimitPoint,
     after: &UsageAfter,
     limits: Option<&Limits>,
-    auto_router_entitled: bool,
 ) -> LimitOutcome {
-    let exceeded = counters_for(point).into_iter().find(|c| {
-        counter_cap(c, limits, auto_router_entitled)
-            .is_some_and(|cap| after.value(c).is_none_or(|v| v > cap))
-    });
+    let exceeded = counters_for(point)
+        .into_iter()
+        .find(|c| core_cap(c, limits).is_some_and(|cap| after.value(c).is_none_or(|v| v > cap)));
     match exceeded {
         None => LimitOutcome::Allow,
         Some(counter) if point.hard() => LimitOutcome::Reject { counter },

@@ -145,7 +145,7 @@ where
         self.upstream
             .bridged(user, name)
             .await
-            .map_err(|_| OAuthError::unavailable())
+            .map_err(|e| OAuthError::from_cause(&e))
     }
 
     /// Whether the relay of `route` sits on a server whose shared upstream client is confidential.
@@ -159,7 +159,7 @@ where
         self.upstream
             .confidential_client(name)
             .await
-            .map_err(|_| OAuthError::unavailable())
+            .map_err(|e| OAuthError::from_cause(&e))
     }
 
     fn flow_key(state: &str) -> String {
@@ -261,7 +261,7 @@ where
         self.flows
             .put(FlowKind::OAuthFlow, &key, &sealed, self.cfg.flow_ttl)
             .await
-            .map_err(|_| fail(OAuthError::unavailable()))?;
+            .map_err(|e| fail(OAuthError::from_cause(&e)))?;
         tracing::info!(event = "oauth_bridge_started", %user, server = %server, client = %client.wire_id);
         Ok(url)
     }
@@ -283,7 +283,7 @@ where
             .flows
             .take(FlowKind::OAuthFlow, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(ended)?;
         let plain = self
             .sealer
@@ -333,7 +333,7 @@ where
         self.flows
             .put(FlowKind::OAuthCode, &code_key, &sealed, ttl)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         let mut pairs = vec![("code", bridge_code.as_str()), ("iss", issuer.as_str())];
         if let Some(state) = client_state {
             pairs.push(("state", state));
@@ -356,7 +356,7 @@ where
             .flows
             .take(FlowKind::OAuthCode, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(invalid)?;
         let plain = self
             .sealer

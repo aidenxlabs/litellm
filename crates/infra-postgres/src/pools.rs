@@ -44,6 +44,21 @@ impl Default for PoolSizes {
     }
 }
 
+/// The longest `statement_timeout` PostgreSQL takes: an `int` of milliseconds.
+pub const MAX_STATEMENT_TIMEOUT: Duration = Duration::from_millis(2_147_483_647);
+
+/// `statement_timeout` as the whole milliseconds a session option carries. PostgreSQL reads `0`
+/// as "no limit", the opposite of intent, so a duration under one millisecond, which would
+/// truncate to `0`, is refused with `refusal` like zero; so is one above
+/// [`MAX_STATEMENT_TIMEOUT`], which PostgreSQL refuses at connect.
+fn statement_timeout_ms(timeout: Duration, refusal: &'static str) -> Result<String, PoolError> {
+    let millis = timeout.as_millis();
+    if millis == 0 || timeout > MAX_STATEMENT_TIMEOUT {
+        return Err(PoolError::Config(refusal));
+    }
+    Ok(millis.to_string())
+}
+
 /// Connection settings shared by all pools.
 #[derive(Debug, Clone)]
 pub struct PoolsConfig {
@@ -189,30 +204,23 @@ impl PgPools {
         if cfg.close_timeout.is_zero() {
             return Err(PoolError::Config("close_timeout must not be zero"));
         }
-        if cfg.analytics_statement_timeout.is_zero() {
-            // PostgreSQL reads `statement_timeout = 0` as "no limit", the opposite of intent.
-            return Err(PoolError::Config(
-                "analytics_statement_timeout must not be zero",
-            ));
-        }
-        if cfg.admission_statement_timeout.is_zero() {
-            return Err(PoolError::Config(
-                "admission_statement_timeout must not be zero",
-            ));
-        }
+        let analytics_timeout = statement_timeout_ms(
+            cfg.analytics_statement_timeout,
+            "analytics_statement_timeout must be between 1ms and 2147483647ms",
+        )?;
+        let admission_timeout = statement_timeout_ms(
+            cfg.admission_statement_timeout,
+            "admission_statement_timeout must be between 1ms and 2147483647ms",
+        )?;
         let primary = base_options(&cfg.url, &cfg.application_name)?;
         let analytics_base = match &cfg.read_replica_url {
             Some(url) => base_options(url, &cfg.application_name)?,
             None => primary.clone(),
         };
-        let analytics_opts = analytics_base.options([(
-            "statement_timeout",
-            cfg.analytics_statement_timeout.as_millis().to_string(),
-        )]);
-        let admission_opts = primary.clone().options([(
-            "statement_timeout",
-            cfg.admission_statement_timeout.as_millis().to_string(),
-        )]);
+        let analytics_opts = analytics_base.options([("statement_timeout", analytics_timeout)]);
+        let admission_opts = primary
+            .clone()
+            .options([("statement_timeout", admission_timeout)]);
         let retired: Arc<[RetireMark; 6]> = Arc::default();
         let open = async |name: PoolName| -> Result<(Refreshed, Option<SystemTime>), PoolError> {
             let (base, size) = match name {

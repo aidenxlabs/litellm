@@ -1,0 +1,75 @@
+# Every platform metric the design names as exported (spec 2026-10-31-rust-rewrite-design.md:
+# §8.9, §8.10.18, §8.17.12, §8.19.7 new-name column, §8.26.3; plan P8 disposition table), one per
+# line: `<name> <evidence>`. Legacy names the design maps away are not listed; they are the
+# disposition table of `infra_telemetry::mapping`.
+#
+# Evidence:
+#   scrape        the name is in the /metrics scrape of a running server or of a registry driven
+#                 through every emitter (`infra_telemetry::mapping::every_design_metric_name_is_registered`);
+#   test:<name>   the series exists only for state that needs its own rig (an effective license,
+#                 a platform provider budget); the named test function asserts it.
+litellm_requests_total scrape
+litellm_request_failures_total scrape
+litellm_request_duration_seconds scrape
+litellm_upstream_duration_seconds scrape
+litellm_ttft_seconds scrape
+litellm_gateway_overhead_seconds scrape
+litellm_tokens_total scrape
+litellm_spend_total scrape
+litellm_cache_hits_total scrape
+litellm_cache_misses_total scrape
+litellm_fallbacks_total scrape
+litellm_affinity_hits_total scrape
+litellm_affinity_misses_total scrape
+litellm_bridge_lossy_total scrape
+litellm_request_control_rejected_total scrape
+litellm_continuity_provenance_invalid_total scrape
+litellm_price_missing_total scrape
+litellm_upstream_failures_total scrape
+litellm_ratelimit_rejections_total scrape
+litellm_ratelimit_compensation_failures_total scrape
+litellm_deployment_state scrape
+litellm_deployment_cooldowns_total scrape
+litellm_zero_cost_requests_total scrape
+litellm_spend_capture_rate scrape
+litellm_metric_series_folded_total scrape
+litellm_dependency_latency_seconds scrape
+litellm_active_users scrape
+litellm_total_users scrape
+litellm_teams_count scrape
+litellm_team_members_metric scrape
+litellm_integration_delivery_failures_total scrape
+litellm_integration_lag_seconds scrape
+litellm_integration_dlq_total scrape
+litellm_guardrail_latency_seconds scrape
+litellm_guardrail_errors_total scrape
+litellm_guardrail_requests_total scrape
+litellm_mcp_tool_calls_total scrape
+litellm_mcp_tool_call_spend_metric scrape
+litellm_mcp_upstream_latency_seconds scrape
+litellm_mcp_sessions_active scrape
+litellm_mcp_stream_handoffs_total scrape
+litellm_mcp_replay_gap_total scrape
+litellm_mcp_oauth_refresh_total scrape
+litellm_mcp_upstream_faults_total scrape
+litellm_sandbox_instances scrape
+litellm_billing_operations scrape
+litellm_background_loop_last_success_timestamp_seconds scrape
+litellm_background_loop_failures_total scrape
+litellm_async_job_poll_total scrape
+litellm_request_log_dropped_total scrape
+litellm_request_log_stream_body_over_bound_total scrape
+litellm_smart_route_total scrape
+litellm_managed_file_created_total scrape
+litellm_managed_file_deleted_total scrape
+litellm_managed_batch_created_total scrape
+litellm_managed_batch_duration_seconds scrape
+litellm_license_state scrape
+litellm_license_feature_blocked_total scrape
+litellm_license_feature_skipped_total scrape
+litellm_license_deferred_events scrape
+litellm_license_days_to_expiry test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
+litellm_license_usage test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
+litellm_license_limit test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
+litellm_provider_remaining_budget_metric test:remaining_budget_gauge_covers_platform_provider_budgets_only
+litellm_cel_expressions_refused test:a_refused_stored_expression_is_alerted_every_pass_audited_once_and_counted

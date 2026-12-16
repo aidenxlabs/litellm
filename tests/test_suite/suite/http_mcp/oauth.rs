@@ -18,8 +18,7 @@ use http_body_util::BodyExt;
 use litellm_api_http::admin::error::AdminError;
 use litellm_api_http::admin::extract::{AdminAuthority, AdminCaller};
 use litellm_api_http::client_ip::{TrustedProxies, request_context};
-use litellm_api_http::mcp::public::{IpLimiter, PublicRateLimit};
-use litellm_api_http::oauth::{introspect_router, router};
+use litellm_api_http::oauth::{OAuthGates, introspect_router, router};
 use litellm_api_http::session::{CookieConfig, PublicEdge};
 use litellm_app::OsSecretRng;
 use litellm_app::admin::Actor;
@@ -32,11 +31,17 @@ use litellm_app::oauth::exchange::{
     PrincipalDirectory, VerifiedAssertion,
 };
 use litellm_app::oauth::{OAuthConfig, OAuthError, OAuthServer, UpstreamSigningKeys};
+use litellm_app::ops::edge::{IpCounter, IpGate, IpThrottle, IpVerdict};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{McpServerId, OrgId, TeamId, UserId};
 use litellm_domain::mcp::session::RouteScope;
 use litellm_domain::oauth::redirect::RedirectPolicy;
+use litellm_infra_redis::{
+    KeySpace, RedisClient, RedisConfig, RedisLimiter, RedisMode, RedisStatus,
+};
 use litellm_ports::media::{DocumentFetcher, FetchError, FetchScope, FetchedDocument};
+use litellm_test_suite::env::TestEnv;
+use litellm_test_suite::redis::TestRedis;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -305,6 +310,48 @@ fn app_built<A: SessionFlows>(
     app_around(service, rig, limit, trusted, sessions)
 }
 
+/// A per-address throttle over the shared Redis limiter, under a case prefix of its own that is
+/// removed with the router.
+struct SharedGate {
+    throttle: IpThrottle<RedisLimiter>,
+    client: RedisClient,
+    _redis: TestRedis,
+}
+
+impl IpGate for SharedGate {
+    /// Counts once the lazily connected client is up, so a case never sees the connect race.
+    fn check(&self, ip: std::net::IpAddr) -> BoxFuture<'_, IpVerdict> {
+        Box::pin(async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while self.client.status() != RedisStatus::Up {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "redis did not come up"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.throttle.check(ip).await
+        })
+    }
+}
+
+fn shared_gate(counter: IpCounter, per_minute: u32) -> Arc<dyn IpGate> {
+    let redis = TestRedis::new("http_mcp_oauth_gate").unwrap();
+    let client = RedisClient::connect_lazy(RedisConfig::new(RedisMode::Single {
+        url: SecretValue::new(TestEnv::get().unwrap().redis_url.clone()),
+    }));
+    let limiter = RedisLimiter::new(
+        client.clone(),
+        KeySpace::new(redis.prefix()),
+        Duration::from_secs(30),
+    );
+    Arc::new(SharedGate {
+        throttle: IpThrottle::new(Arc::new(limiter), counter, u64::from(per_minute)),
+        client,
+        _redis: redis,
+    })
+}
+
 fn app_around<A: SessionFlows>(
     service: Arc<Server>,
     rig: Rig,
@@ -323,23 +370,21 @@ fn app_around<A: SessionFlows>(
             domain: None,
         },
     };
-    let limiter = Arc::new(IpLimiter::new(
-        PublicRateLimit {
-            requests: limit,
-            window: Duration::from_secs(60),
-        },
-        100,
-    ));
+    let gates = OAuthGates {
+        routes: shared_gate(IpCounter::OAuth, limit),
+        register: shared_gate(IpCounter::OAuthRegister, limit),
+    };
+    let introspect = Arc::clone(&gates.routes);
     let app = router(
         Arc::clone(&service),
         Arc::new(sessions),
-        Arc::clone(&limiter),
+        gates,
         edge.clone(),
     )
     .merge(introspect_router(
         service,
         HeaderAuthority(proxies),
-        limiter,
+        introspect,
         edge,
     ));
     (app, rig)
@@ -517,6 +562,23 @@ async fn metadata_announces_only_s256_and_no_store_cache_headers() {
     );
 }
 
+/// Design A.3.14 `mcp_prefer_client_id_metadata_document`: the gateway's authorization server
+/// metadata always declares `client_id_metadata_document_supported` (design §8.10.12), so a
+/// client may use an https metadata document URL as its `client_id` instead of registering; no
+/// key turns it off.
+#[tokio::test]
+async fn authorization_server_metadata_always_declares_client_id_metadata_documents() {
+    let (app, _) = app_for(BASE, 100, &[]);
+    let doc = get(&app, "/.well-known/oauth-authorization-server").await;
+    assert_eq!(doc.status, StatusCode::OK);
+    assert_eq!(
+        doc.body["client_id_metadata_document_supported"],
+        json!(true),
+        "{}",
+        doc.body
+    );
+}
+
 #[tokio::test]
 async fn registration_is_ip_rate_limited() {
     let (app, _) = app_for(BASE, 2, &[]);
@@ -556,6 +618,42 @@ async fn registration_is_ip_rate_limited() {
     )
     .await;
     assert_eq!(other.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn registration_counts_in_a_budget_apart_from_the_other_routes() {
+    let (app, _) = app_for(BASE, 1, &[]);
+    let metadata = call(&app, "GET", "/.well-known/jwks.json", PEER, &[], None).await;
+    assert_eq!(metadata.status, StatusCode::OK);
+    let spent = call(&app, "GET", "/.well-known/jwks.json", PEER, &[], None).await;
+    assert_eq!(spent.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(spent.headers.contains_key(http::header::RETRY_AFTER));
+    let register = call(
+        &app,
+        "POST",
+        "/register",
+        PEER,
+        &[],
+        Some(registration_body()),
+    )
+    .await;
+    assert_eq!(
+        register.status,
+        StatusCode::CREATED,
+        "the spent route budget does not hold back registration: {}",
+        register.body
+    );
+    let again = call(
+        &app,
+        "POST",
+        "/register",
+        PEER,
+        &[],
+        Some(registration_body()),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(again.body["error"], "slow_down");
 }
 
 #[tokio::test]
@@ -1242,6 +1340,36 @@ impl SessionFlows for LoggedIn {
     }
 }
 
+/// The session cookie `s1` is the login of `first`, any other session cookie the login of `other`.
+struct TwoUsers {
+    first: UserId,
+    other: UserId,
+}
+
+impl SessionFlows for TwoUsers {
+    async fn authenticate(
+        &self,
+        session: &SecretValue,
+        csrf: Option<&SecretValue>,
+        echoed: Option<&SecretValue>,
+        unsafe_method: bool,
+        ctx: &RequestContext,
+    ) -> Result<Actor, AuthError> {
+        let user = if session.expose() == "s1" {
+            self.first
+        } else {
+            self.other
+        };
+        LoggedIn(user)
+            .authenticate(session, csrf, echoed, unsafe_method, ctx)
+            .await
+    }
+
+    async fn logout(&self, _: &SecretValue) -> Result<Option<Url>, SessionError> {
+        Ok(None)
+    }
+}
+
 const SESSION: (&str, &str) = ("cookie", "litellm_session=s1");
 const BRIDGE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
@@ -1391,7 +1519,10 @@ async fn connect_and_callback_store_the_users_own_server_credential_only_for_the
         BASE,
         100,
         &[],
-        LoggedIn(user),
+        TwoUsers {
+            first: user,
+            other: UserId::new(Ulid::new()),
+        },
         None,
         vec![team("platform")],
     );
@@ -1486,10 +1617,23 @@ async fn connect_and_callback_store_the_users_own_server_credential_only_for_the
         [(server, state.clone())]
     );
 
-    // The callback stores nothing without the session, nor for a state this flow never started.
+    // The callback stores nothing without the flow handle, nor for a state this flow never
+    // started, nor from another user's session.
     let callback = format!("/callback?code=upstream-code&state={state}");
     let stranger = get(&app, &callback).await;
     assert_eq!(stranger.status, StatusCode::FORBIDDEN);
+    let handle_only = cookie.trim_start_matches("litellm_session=s1; ").to_owned();
+    let other_session = format!("litellm_session=s2; {handle_only}");
+    let other_user = call(
+        &app,
+        "GET",
+        &callback,
+        PEER,
+        &[("cookie", other_session.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(other_user.status, StatusCode::FORBIDDEN);
     let forged = call(
         &app,
         "GET",
@@ -1502,19 +1646,24 @@ async fn connect_and_callback_store_the_users_own_server_credential_only_for_the
     assert_eq!(forged.status, StatusCode::BAD_REQUEST);
     assert!(rig.upstream.completed.lock().unwrap().is_empty());
 
-    // The upstream's answer for the parked state stores the user's credential and returns the
-    // browser to the connection page, which now shows the server connected.
+    // The upstream's cross-site redirect carries only the `SameSite=Lax` flow handle, not the
+    // `SameSite=Strict` session: its answer for the parked state stores the credential of the user
+    // the flow stores and returns the browser to the connection page through a same-site page,
+    // which then shows the server connected.
     let back = call(
         &app,
         "GET",
         &callback,
         PEER,
-        &[("cookie", cookie.as_str())],
+        &[("cookie", handle_only.as_str())],
         None,
     )
     .await;
-    assert_eq!(back.status, StatusCode::SEE_OTHER, "{}", back.body);
-    assert_eq!(location(&back).path(), "/authorize/flow");
+    assert_eq!(back.status, StatusCode::OK, "{}", back.body);
+    assert_eq!(
+        back.headers.get("refresh").unwrap(),
+        "0; url=/authorize/flow"
+    );
     assert_eq!(*rig.upstream.completed.lock().unwrap(), [server]);
     let page = call(
         &app,
@@ -1534,12 +1683,405 @@ async fn connect_and_callback_store_the_users_own_server_credential_only_for_the
         "GET",
         &callback,
         PEER,
-        &[("cookie", cookie.as_str())],
+        &[("cookie", handle_only.as_str())],
         None,
     )
     .await;
     assert_eq!(replay.status, StatusCode::BAD_REQUEST);
     assert_eq!(rig.upstream.completed.lock().unwrap().len(), 1);
+}
+
+/// The whole browser journey on the real routes: the user signs in to the gateway through a
+/// Keycloak OIDC login (Keycloak core group; skipped without it), a client starts the aggregate
+/// authorization, the connection page sends the browser to the upstream (the `Upstream` script,
+/// vendor boundary) whose callback stores the user's credential, the user completes with the CSRF
+/// token of the real session, and the code redeems for tokens the gateway admits as that user.
+#[tokio::test(flavor = "multi_thread")]
+async fn full_browser_flow_with_keycloak_login_and_fake_upstream_oauth() {
+    use std::collections::BTreeMap;
+    use std::net::IpAddr;
+
+    use crate::app::oauth::admission::{admission, gateway};
+    use crate::http_identity::{BASE_URL, Base, Req, cookie_named, edge, header};
+    use crate::support::fake_idp::FakeIdp;
+    use litellm_api_http::auth_v1::{AuthV1State, router as auth_router};
+    use litellm_app::auth::Selected;
+    use litellm_app::mcp::session::McpAdmission;
+    use litellm_domain::identity::provider::ProviderKind;
+    use litellm_domain::ids::IdentityProviderId;
+    use litellm_test_suite::browser::Browser;
+    use litellm_test_suite::keycloak::{KeycloakAdmin, OidcClientSpec, UserSpec};
+
+    let Some(keycloak) = KeycloakAdmin::connect(
+        "http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth",
+    )
+    .unwrap() else {
+        return;
+    };
+    fn encode(pairs: &[(&str, &str)]) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish()
+    }
+    let base = Base::new("http_mcp_oauth_kc_browser").await;
+    let realm = keycloak.create_realm().await.unwrap();
+    let kc_client = realm
+        .oidc_client(OidcClientSpec {
+            client_id: "lgw".to_owned(),
+            redirect_uri: Url::parse(&format!("{BASE_URL}auth/v1/oidc/callback")).unwrap(),
+            confidential: true,
+            require_pkce: false,
+        })
+        .await
+        .unwrap();
+    realm
+        .user(UserSpec {
+            username: "dana".to_owned(),
+            email: "dana@example.test".to_owned(),
+            email_verified: true,
+            password: SecretValue::new("dana-pw-1"),
+            groups: Vec::new(),
+            attributes: Default::default(),
+        })
+        .await
+        .unwrap();
+    let provider = IdentityProviderId::new(Ulid::new());
+    base.provider(
+        provider,
+        None,
+        ProviderKind::Oidc,
+        json!({
+            "template": "generic", "issuer": realm.issuer.as_str(), "client_id": "lgw",
+            "scopes": ["openid", "email"], "email_trust": "verified_claim",
+        }),
+    )
+    .await;
+    let login_app = auth_router(AuthV1State {
+        sso: base.sso_with(kc_client.secret.clone()),
+        local: base.local_login(),
+        sessions: Arc::clone(&base.sessions),
+        edge: edge(&[], true, None),
+    });
+
+    // 1. The gateway login through Keycloak's own sign-in page.
+    let login = Req::get(&format!(
+        "/auth/v1/oidc/{provider}/login?{}",
+        encode(&[("return_to", "/authorize/flow")])
+    ))
+    .send(&login_app)
+    .await;
+    let to_keycloak = Url::parse(&header(&login, "location").unwrap()).unwrap();
+    let binding = cookie_named(&login, "litellm_oidc_binding");
+    let mut browser = Browser::new(vec!["127.0.0.0/8".parse().unwrap()]).unwrap();
+    let first = browser.get(&to_keycloak).await.unwrap();
+    let page = browser.follow(first, |_| false).await.unwrap();
+    let done = browser
+        .keycloak_login(&page, "dana", &SecretValue::new("dana-pw-1"))
+        .await
+        .unwrap();
+    let back = done.location.unwrap();
+    let signed_in = Req::get(&format!(
+        "/auth/v1/oidc/callback?{}",
+        encode(&[
+            ("state", &FakeIdp::state_of(&back).unwrap()),
+            ("code", &FakeIdp::code_of(&back).unwrap()),
+        ])
+    ))
+    .cookie(&format!("{}={}", binding.name, binding.value))
+    .send(&login_app)
+    .await;
+    assert_eq!(
+        header(&signed_in, "location").as_deref(),
+        Some("/authorize/flow")
+    );
+    let session = cookie_named(&signed_in, "__Host-litellm_session").value;
+    let csrf = cookie_named(&signed_in, "litellm_csrf").value;
+    let jar = format!("__Host-litellm_session={session}; litellm_csrf={csrf}");
+    let context = RequestContext {
+        peer: IpAddr::from(PEER),
+        client_ip: IpAddr::from(PEER),
+        method: "GET".to_owned(),
+        route: "/authorize".to_owned(),
+        trusted_peer: false,
+        identity_headers: BTreeMap::new(),
+        webhook_headers: BTreeMap::new(),
+    };
+    let actor = SessionFlows::authenticate(
+        base.sessions.as_ref(),
+        &SecretValue::new(session.clone()),
+        None,
+        None,
+        false,
+        &context,
+    )
+    .await
+    .unwrap();
+    let Caller::Session { user } = actor.subject.caller else {
+        panic!("an OIDC login is a session of its user");
+    };
+
+    // 2. The authorization server on the same real session store.
+    let rig = rig();
+    let chosen = team("platform");
+    let service = server(&rig, config(BASE), None, vec![chosen.clone()]);
+    let app = router(
+        service,
+        Arc::clone(&base.sessions),
+        OAuthGates {
+            routes: shared_gate(IpCounter::OAuth, 100),
+            register: shared_gate(IpCounter::OAuthRegister, 100),
+        },
+        edge(&[], true, None),
+    );
+    let upstream_server = McpServerId::new(Ulid::new());
+    rig.upstream.needs.lock().unwrap().push(upstream_server);
+    let client = register_client(&app).await;
+    let started = call(
+        &app,
+        "GET",
+        &authorize_path("/authorize", &client),
+        PEER,
+        &[("cookie", jar.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&started).path(), "/authorize/flow");
+    let flow_pair = started
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|v| v.starts_with(FLOW_COOKIE_NAME))
+        .and_then(|v| v.split(';').next())
+        .expect("the authorization route sets the flow cookie")
+        .to_owned();
+    let browser_jar = format!("{jar}; {flow_pair}");
+
+    // 3. The connection page lists the server that needs the user's own authorization; the
+    // browser goes to the upstream and comes back through the cross-site callback.
+    let page = call(
+        &app,
+        "GET",
+        "/authorize/flow",
+        PEER,
+        &[("cookie", browser_jar.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = String::from_utf8_lossy(&page.raw).into_owned();
+    assert!(html.contains(&upstream_server.to_string()), "{html}");
+    let connected = call(
+        &app,
+        "POST",
+        "/authorize/connect",
+        PEER,
+        &[("cookie", browser_jar.as_str())],
+        Some((
+            "application/x-www-form-urlencoded",
+            format!("csrf={csrf}&server={upstream_server}"),
+        )),
+    )
+    .await;
+    assert_eq!(
+        connected.status,
+        StatusCode::SEE_OTHER,
+        "{}",
+        connected.body
+    );
+    let state = query(&location(&connected), "state").unwrap();
+    let callback = call(
+        &app,
+        "GET",
+        &format!("/callback?code=upstream-code&state={state}"),
+        PEER,
+        &[("cookie", flow_pair.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(callback.status, StatusCode::OK, "{}", callback.body);
+    assert_eq!(*rig.upstream.completed.lock().unwrap(), [upstream_server]);
+
+    // 4. Completing needs the real session's CSRF token: a wrong one issues no code.
+    let forged = call(
+        &app,
+        "POST",
+        "/authorize/complete",
+        PEER,
+        &[("cookie", browser_jar.as_str())],
+        Some(complete_form("not-the-token", None)),
+    )
+    .await;
+    assert!(!location_string(&forged).contains("code="));
+    let completed = call(
+        &app,
+        "POST",
+        "/authorize/complete",
+        PEER,
+        &[("cookie", browser_jar.as_str())],
+        Some(complete_form(&csrf, None)),
+    )
+    .await;
+    assert_eq!(
+        completed.status,
+        StatusCode::SEE_OTHER,
+        "{}",
+        completed.body
+    );
+    let back_to_client = location(&completed);
+    assert_eq!(
+        query(&back_to_client, "state").as_deref(),
+        Some("client-state")
+    );
+    let code = query(&back_to_client, "code").unwrap();
+
+    // 5. The code redeems once for tokens of that user and team.
+    let tokens = call(
+        &app,
+        "POST",
+        "/token",
+        PEER,
+        &[],
+        Some((
+            "application/x-www-form-urlencoded",
+            format!(
+                "grant_type=authorization_code&client_id={client}&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A7777%2Fcallback&code_verifier={CLIENT_VERIFIER}"
+            ),
+        )),
+    )
+    .await;
+    assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.body);
+    assert_eq!(tokens.body["scope"], "mcp");
+    let access = SecretValue::new(tokens.body["access_token"].as_str().unwrap().to_owned());
+    let admitted = admission(&rig)
+        .admit(&gateway(&access), &RouteScope::Aggregate)
+        .await
+        .unwrap();
+    assert_eq!(
+        admitted.granted.unwrap().selection.entity,
+        Selected::User {
+            user,
+            team: Some(chosen.id),
+            email: None,
+        }
+    );
+    realm.delete().await.unwrap();
+}
+
+/// L-1: the authorization server's local-session path depends on no controlled feature. With no
+/// license installed (community) and no identity provider configured, a user signed in through
+/// the local password login authorizes a client and redeems the code for tokens.
+#[tokio::test]
+async fn unlicensed_or_missing_idp_does_not_block_local_login_based_authorization() {
+    use crate::app::oauth::admission::{admission, gateway};
+    use crate::http_identity::{Base, PASSWORD, Req, cookie_named, edge};
+    use litellm_api_http::auth_v1::{AuthV1State, router as auth_router};
+    use litellm_app::auth::Selected;
+    use litellm_app::mcp::session::McpAdmission;
+    use litellm_domain::state::license::LicenseState;
+
+    let base = Base::new("http_mcp_oauth_unlicensed_local").await;
+    let evaluation = base.license.load();
+    assert_eq!(evaluation.state, LicenseState::Community);
+    assert_eq!(evaluation.effective_license, None);
+    let user = base.user_with_password("erin@example.test", PASSWORD).await;
+    let login_app = auth_router(AuthV1State {
+        sso: base.sso(),
+        local: base.local_login(),
+        sessions: Arc::clone(&base.sessions),
+        edge: edge(&[], true, None),
+    });
+    let signed_in = Req::post("/auth/v1/local/login")
+        .json(&json!({"email": "erin@example.test", "password": PASSWORD}))
+        .send(&login_app)
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let session = cookie_named(&signed_in, "__Host-litellm_session").value;
+    let csrf = cookie_named(&signed_in, "litellm_csrf").value;
+    let jar = format!("__Host-litellm_session={session}; litellm_csrf={csrf}");
+
+    let rig = rig();
+    let chosen = team("platform");
+    let service = server(&rig, config(BASE), None, vec![chosen.clone()]);
+    let app = router(
+        service,
+        Arc::clone(&base.sessions),
+        OAuthGates {
+            routes: shared_gate(IpCounter::OAuth, 100),
+            register: shared_gate(IpCounter::OAuthRegister, 100),
+        },
+        edge(&[], true, None),
+    );
+    let client = register_client(&app).await;
+    let started = call(
+        &app,
+        "GET",
+        &authorize_path("/authorize", &client),
+        PEER,
+        &[("cookie", jar.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&started).path(),
+        "/authorize/flow",
+        "the local session is enough to start the flow"
+    );
+    let flow_pair = started
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|v| v.starts_with(FLOW_COOKIE_NAME))
+        .and_then(|v| v.split(';').next())
+        .expect("the authorization route sets the flow cookie")
+        .to_owned();
+    let completed = call(
+        &app,
+        "POST",
+        "/authorize/complete",
+        PEER,
+        &[("cookie", format!("{jar}; {flow_pair}").as_str())],
+        Some(complete_form(&csrf, None)),
+    )
+    .await;
+    assert_eq!(
+        completed.status,
+        StatusCode::SEE_OTHER,
+        "{}",
+        completed.body
+    );
+    let code = query(&location(&completed), "code").unwrap();
+    let tokens = call(
+        &app,
+        "POST",
+        "/token",
+        PEER,
+        &[],
+        Some((
+            "application/x-www-form-urlencoded",
+            format!(
+                "grant_type=authorization_code&client_id={client}&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A7777%2Fcallback&code_verifier={CLIENT_VERIFIER}"
+            ),
+        )),
+    )
+    .await;
+    assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.body);
+    let access = SecretValue::new(tokens.body["access_token"].as_str().unwrap().to_owned());
+    let admitted = admission(&rig)
+        .admit(&gateway(&access), &RouteScope::Aggregate)
+        .await
+        .unwrap();
+    assert_eq!(
+        admitted.granted.unwrap().selection.entity,
+        Selected::User {
+            user,
+            team: Some(chosen.id),
+            email: None,
+        }
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2074,6 +2616,112 @@ async fn authorize_routes_send_an_anonymous_browser_to_login_and_a_signed_in_one
             .unwrap_or_default();
         assert!(cookie.contains("HttpOnly"), "{route}: {cookie}");
     }
+}
+
+#[tokio::test]
+async fn flow_record_is_encrypted_in_redis_and_handle_cookie_is_httponly_lax_secure() {
+    use litellm_ports::sessions::{FlowKind, FlowStore};
+
+    let user = UserId::new(Ulid::new());
+    let rig = rig();
+    let flows = rig.flows.clone();
+    let service = server(&rig, config(BASE), None, Vec::new());
+    // A gateway served over TLS: the cookie configuration asks for `Secure`.
+    let app = router(
+        service,
+        Arc::new(LoggedIn(user)),
+        OAuthGates {
+            routes: shared_gate(IpCounter::OAuth, 100),
+            register: shared_gate(IpCounter::OAuthRegister, 100),
+        },
+        PublicEdge {
+            trusted_proxies: TrustedProxies {
+                cidrs: Vec::new(),
+                xff_hops: 1,
+            },
+            cookies: CookieConfig {
+                secure: true,
+                domain: None,
+            },
+        },
+    );
+    let client = register_client(&app).await;
+    let challenge = litellm_domain::oauth::pkce::challenge_s256(CLIENT_VERIFIER);
+    // Over TLS without a cookie domain the session cookie carries the `__Host-` prefix.
+    let started = call(
+        &app,
+        "GET",
+        &authorize_path("/authorize", &client),
+        PEER,
+        &[("cookie", "__Host-litellm_session=s1")],
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::SEE_OTHER);
+    let set_cookie = started
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .find(|v| v.starts_with(FLOW_COOKIE_NAME))
+        .expect("the authorization route sets the flow cookie");
+    let attributes: Vec<String> = set_cookie
+        .split(';')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .collect();
+    for wanted in ["httponly", "samesite=lax", "secure", "path=/"] {
+        assert!(
+            attributes.iter().any(|a| a == wanted),
+            "{wanted} missing: {set_cookie}"
+        );
+    }
+    let pair = set_cookie.split(';').next().unwrap().to_owned();
+    let handle = pair
+        .split_once('=')
+        .map(|(_, value)| value.to_owned())
+        .unwrap();
+    assert!(handle.len() >= 32, "the handle is a random secret");
+
+    // The flow record is sealed: nothing of the request, the user or the handle is readable in
+    // the store, and the handle is not the record's key.
+    assert_eq!(flows.holds(FlowKind::OAuthFlow), 1);
+    let user_text = user.to_string();
+    let readable = [
+        handle.as_str(),
+        client.as_str(),
+        "client-state",
+        "127.0.0.1",
+        challenge.as_str(),
+        user_text.as_str(),
+    ];
+    for stored in flows.dump() {
+        let text = String::from_utf8_lossy(&stored);
+        for plain in readable {
+            assert!(!text.contains(plain), "the store holds {plain} in clear");
+        }
+    }
+    assert!(
+        flows
+            .peek(FlowKind::OAuthFlow, &handle)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The browser that holds the handle reaches its flow: the sealed record opens.
+    let page = call(
+        &app,
+        "GET",
+        "/authorize/flow",
+        PEER,
+        &[(
+            "cookie",
+            format!("__Host-litellm_session=s1; {pair}").as_str(),
+        )],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
 }
 
 #[tokio::test]

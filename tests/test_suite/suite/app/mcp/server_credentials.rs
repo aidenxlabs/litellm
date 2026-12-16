@@ -73,7 +73,7 @@ pub(super) struct Secrets {
 }
 
 impl Secrets {
-    fn give(&self, server: &McpServerRow, secret: Result<ServerSecret, SecretFailure>) {
+    pub(super) fn give(&self, server: &McpServerRow, secret: Result<ServerSecret, SecretFailure>) {
         self.servers.lock().unwrap().insert(server.id, secret);
     }
 
@@ -260,27 +260,40 @@ type TokenAnswer = dyn Fn() -> Result<TokenOutcome, CredError> + Send + Sync;
 #[derive(Clone)]
 pub(super) struct Users {
     token: Arc<Mutex<Arc<TokenAnswer>>>,
+    renewal: Arc<Mutex<Arc<TokenAnswer>>>,
     variables: Arc<Mutex<Resolved>>,
     asked: Arc<Mutex<Vec<UserId>>>,
+    renewed: Arc<Mutex<Vec<String>>>,
+    discarded: Arc<Mutex<Vec<String>>>,
 }
 
 impl Users {
     pub(super) fn new() -> Users {
         Users {
             token: Arc::new(Mutex::new(Arc::new(|| Ok(TokenOutcome::NoUserCredential)))),
+            renewal: Arc::new(Mutex::new(Arc::new(|| Ok(TokenOutcome::NoUserCredential)))),
             variables: Arc::default(),
             asked: Arc::default(),
+            renewed: Arc::default(),
+            discarded: Arc::default(),
         }
     }
 
-    fn token_is(
+    fn renewal_is(
+        &self,
+        answer: impl Fn() -> Result<TokenOutcome, CredError> + Send + Sync + 'static,
+    ) {
+        *self.renewal.lock().unwrap() = Arc::new(answer);
+    }
+
+    pub(super) fn token_is(
         &self,
         answer: impl Fn() -> Result<TokenOutcome, CredError> + Send + Sync + 'static,
     ) {
         *self.token.lock().unwrap() = Arc::new(answer);
     }
 
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         self.asked.lock().unwrap().len()
     }
 }
@@ -303,18 +316,45 @@ impl UserUpstream for Users {
     ) -> Result<Resolved, CredError> {
         Ok(self.variables.lock().unwrap().clone())
     }
+
+    async fn renew(
+        &self,
+        _: &CredentialUser,
+        _: &ServerCredentials<'_>,
+        rejected: &SecretValue,
+    ) -> Result<TokenOutcome, CredError> {
+        self.renewed
+            .lock()
+            .unwrap()
+            .push(rejected.expose().to_owned());
+        let answer = Arc::clone(&self.renewal.lock().unwrap());
+        answer()
+    }
+
+    async fn discard(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<Url, CredError> {
+        self.discarded
+            .lock()
+            .unwrap()
+            .push(rejected.expose().to_owned());
+        Ok(Url::parse("https://gw.example.test/authorize/flow").unwrap())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SubjectAsk {
+pub(super) struct SubjectAsk {
     user: UserId,
-    idp: Option<IdentityProviderId>,
+    pub(super) idp: Option<IdentityProviderId>,
     downstream: Option<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct Subjects {
-    result: Arc<Mutex<Result<&'static str, SubjectError>>>,
+    pub(super) result: Arc<Mutex<Result<&'static str, SubjectError>>>,
     asks: Arc<Mutex<Vec<SubjectAsk>>>,
 }
 
@@ -326,7 +366,7 @@ impl Subjects {
         }
     }
 
-    fn asks(&self) -> Vec<SubjectAsk> {
+    pub(super) fn asks(&self) -> Vec<SubjectAsk> {
         self.asks.lock().unwrap().clone()
     }
 }
@@ -365,15 +405,15 @@ impl CredentialUsers for Directory {
 type Resolver =
     ServerCredentialResolver<Secrets, McpUpstreamHeaders, Tokens, Users, Subjects, Directory>;
 
-struct Rig {
-    resolver: Resolver,
-    secrets: Secrets,
+pub(super) struct Rig {
+    pub(super) resolver: Resolver,
+    pub(super) secrets: Secrets,
     tokens: Tokens,
-    users: Users,
-    subjects: Subjects,
+    pub(super) users: Users,
+    pub(super) subjects: Subjects,
 }
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let (secrets, tokens, users, subjects) = (
         Secrets::default(),
         Tokens::new(),
@@ -396,7 +436,7 @@ fn rig() -> Rig {
     }
 }
 
-fn server(owner: Option<OrgId>, auth: UpstreamAuth) -> McpServerRow {
+pub(super) fn server(owner: Option<OrgId>, auth: UpstreamAuth) -> McpServerRow {
     McpServerRow {
         id: McpServerId::new(Ulid::new()),
         def: McpServerDef {
@@ -433,7 +473,7 @@ fn server(owner: Option<OrgId>, auth: UpstreamAuth) -> McpServerRow {
     }
 }
 
-fn caller(
+pub(super) fn caller(
     user: Option<UserId>,
     via: AuthMethod,
     headers: &[(&str, &str)],
@@ -461,7 +501,7 @@ fn caller(
     }
 }
 
-fn member() -> McpPrincipal {
+pub(super) fn member() -> McpPrincipal {
     caller(
         Some(UserId::new(Ulid::new())),
         AuthMethod::VirtualKey,
@@ -470,7 +510,7 @@ fn member() -> McpPrincipal {
     )
 }
 
-fn header(access: &ServerAccess, name: &str) -> Option<String> {
+pub(super) fn header(access: &ServerAccess, name: &str) -> Option<String> {
     access
         .credential
         .headers
@@ -479,14 +519,14 @@ fn header(access: &ServerAccess, name: &str) -> Option<String> {
         .map(|(_, value)| value.expose().to_owned())
 }
 
-fn static_key() -> UpstreamAuth {
+pub(super) fn static_key() -> UpstreamAuth {
     UpstreamAuth::Static {
         scheme: StaticScheme::ApiKey,
         header_name: None,
     }
 }
 
-fn aws_auth() -> UpstreamAuth {
+pub(super) fn aws_auth() -> UpstreamAuth {
     UpstreamAuth::AwsSigv4 {
         region: "us-east-1".to_owned(),
         service: "bedrock-agentcore".to_owned(),
@@ -505,7 +545,7 @@ fn client_credentials(method: ClientAuthMethod) -> UpstreamAuth {
     }
 }
 
-fn authorization_code() -> UpstreamAuth {
+pub(super) fn authorization_code() -> UpstreamAuth {
     UpstreamAuth::Oauth2AuthorizationCode {
         discovery: DiscoveryMode::PerServer,
         dcr: DcrMode::None,
@@ -514,7 +554,7 @@ fn authorization_code() -> UpstreamAuth {
     }
 }
 
-fn exchange() -> UpstreamAuth {
+pub(super) fn exchange() -> UpstreamAuth {
     UpstreamAuth::Oauth2TokenExchange {
         endpoint: Url::parse("https://idp.example.test/exchange").unwrap(),
         audience: "api://upstream".to_owned(),
@@ -523,7 +563,7 @@ fn exchange() -> UpstreamAuth {
     }
 }
 
-fn id_jag() -> UpstreamAuth {
+pub(super) fn id_jag() -> UpstreamAuth {
     UpstreamAuth::Oauth2IdJag {
         idp_token_endpoint: Url::parse("https://idp.example.test/token").unwrap(),
         resource_token_endpoint: Url::parse("https://as.example.test/token").unwrap(),
@@ -537,7 +577,7 @@ fn id_jag() -> UpstreamAuth {
     }
 }
 
-fn jwt_signer_auth() -> UpstreamAuth {
+pub(super) fn jwt_signer_auth() -> UpstreamAuth {
     UpstreamAuth::JwtSigner {
         issuer: "https://gateway.example.test".to_owned(),
         audience: "https://mcp.example.test".to_owned(),
@@ -563,7 +603,7 @@ fn service_account_caller(account: ServiceAccountId, headers: &[(&str, &str)]) -
     caller
 }
 
-fn user_variable(name: &str) -> McpVariable {
+pub(super) fn user_variable(name: &str) -> McpVariable {
     McpVariable {
         name: name.to_owned(),
         scope: VarScope::User,
@@ -805,13 +845,114 @@ async fn an_authorization_code_server_asks_for_authorization_when_the_user_has_n
     });
     assert_eq!(
         rig.resolver.resolve(&member(), &row).await.unwrap_err(),
-        AccessIssue::AuthRequired
+        AccessIssue::Authorize(Url::parse("https://gw.example.test/authorize").unwrap()),
+        "the refusal carries where the user authorizes (ruling 226)"
     );
     rig.users.token_is(|| Err(CredError::PrincipalMismatch));
     assert_eq!(
         rig.resolver.resolve(&member(), &row).await.unwrap_err(),
         AccessIssue::Internal
     );
+}
+
+#[tokio::test]
+async fn an_authorization_code_token_the_upstream_refused_is_renewed_and_discarded_by_that_token() {
+    let rig = rig();
+    let row = server(Some(OrgId::new(Ulid::new())), authorization_code());
+    let principal = member();
+    rig.users
+        .token_is(|| Ok(TokenOutcome::Token(SecretValue::new("token-1"))));
+    let access = rig.resolver.resolve(&principal, &row).await.unwrap();
+    assert_eq!(
+        header(&access, "authorization").as_deref(),
+        Some("Bearer token-1")
+    );
+    assert_eq!(
+        access.user_token.as_ref().map(|t| t.expose().to_owned()),
+        Some("token-1".to_owned())
+    );
+
+    rig.users
+        .renewal_is(|| Ok(TokenOutcome::Token(SecretValue::new("token-2"))));
+    let renewed = rig.resolver.renew(&principal, &row, &access).await.unwrap();
+    assert_eq!(
+        header(&renewed, "authorization").as_deref(),
+        Some("Bearer token-2")
+    );
+    assert_eq!(
+        *rig.users.renewed.lock().unwrap(),
+        vec!["token-1".to_owned()]
+    );
+
+    rig.users.renewal_is(|| {
+        Ok(TokenOutcome::NeedsAuthorization {
+            url: Url::parse("https://gw.example.test/authorize").unwrap(),
+        })
+    });
+    assert_eq!(
+        rig.resolver
+            .renew(&principal, &row, &renewed)
+            .await
+            .unwrap_err(),
+        AccessIssue::Authorize(Url::parse("https://gw.example.test/authorize").unwrap()),
+        "a grant that cannot be refreshed needs the user, at the authorization link"
+    );
+    rig.users.renewal_is(|| Err(CredError::Unavailable));
+    assert_eq!(
+        rig.resolver
+            .renew(&principal, &row, &renewed)
+            .await
+            .unwrap_err(),
+        AccessIssue::Internal
+    );
+
+    let link = rig
+        .resolver
+        .discard(&principal, &row, &renewed)
+        .await
+        .unwrap();
+    assert_eq!(
+        *rig.users.discarded.lock().unwrap(),
+        vec!["token-2".to_owned()],
+        "only the refused token is deleted"
+    );
+    assert_eq!(
+        link,
+        Some(Url::parse("https://gw.example.test/authorize/flow").unwrap()),
+        "the deletion names where the user authorizes again"
+    );
+}
+
+#[tokio::test]
+async fn a_credential_without_the_callers_oauth_token_is_neither_renewed_nor_discarded() {
+    let rig = rig();
+    let row = server(
+        None,
+        UpstreamAuth::Byok {
+            scheme: StaticScheme::Bearer,
+        },
+    );
+    let principal = member();
+    rig.users
+        .token_is(|| Ok(TokenOutcome::Token(SecretValue::new("users-own-key"))));
+    let access = rig.resolver.resolve(&principal, &row).await.unwrap();
+    assert!(access.user_token.is_none());
+    assert_eq!(
+        rig.resolver
+            .renew(&principal, &row, &access)
+            .await
+            .unwrap_err(),
+        AccessIssue::AuthRequired
+    );
+    assert_eq!(
+        rig.resolver
+            .discard(&principal, &row, &access)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(rig.users.renewed.lock().unwrap().is_empty());
+    assert!(rig.users.discarded.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1923,23 +2064,23 @@ async fn a_jwt_signer_server_that_cannot_sign_refuses_and_sends_nothing() {
     );
 }
 
-fn rsa_pem() -> String {
+pub(super) fn rsa_pem() -> String {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-    rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+    rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
         .to_string()
 }
 
-fn pem_key(pem: &str, kid: Option<&str>) -> ServerSecret {
+pub(super) fn pem_key(pem: &str, kid: Option<&str>) -> ServerSecret {
     ServerSecret::Key(ClientKey {
         pem: SecretValue::new(pem),
         kid: kid.map(str::to_owned),
     })
 }
 
-fn kids(keys: &[serde_json::Value]) -> Vec<&str> {
+pub(super) fn kids(keys: &[serde_json::Value]) -> Vec<&str> {
     keys.iter()
         .map(|key| key["kid"].as_str().unwrap())
         .collect()
@@ -1985,7 +2126,7 @@ async fn a_signer_whose_key_cannot_be_published_is_left_out_and_the_others_stay(
     let secrets = Secrets::default();
     let good = server(None, jwt_signer_auth());
     secrets.give(&good, Ok(pem_key(&rsa_pem(), Some("good"))));
-    let ec = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let ec = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()
         .to_string();
@@ -2295,7 +2436,8 @@ impl SigningKeyRepo for RotatedKeys {
         _: McpServerId,
         _: CredentialId,
         _: UserId,
-    ) -> Result<SigningKeyRow, ServerRepoError> {
+        _: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<litellm_ports::idempotency::Guarded<SigningKeyRow>, ServerRepoError> {
         Err(ServerRepoError::Db(
             "the JWKS source never writes".to_owned(),
         ))

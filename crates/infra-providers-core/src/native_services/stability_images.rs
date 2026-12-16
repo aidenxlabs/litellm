@@ -8,6 +8,7 @@ use litellm_protocol::images;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::edit_wire::{edit_fields, whole};
 use crate::exchange::{malformed, refused, sent_failure};
 use crate::services::{ServiceImpl, ServiceTarget};
 use crate::spec::SpecService;
@@ -211,5 +212,199 @@ impl ServiceImpl for StabilityImages {
         serde_json::to_vec(&body)
             .map(Bytes::from)
             .map_err(|_| malformed())
+    }
+}
+
+/// The Stability AI image edits (reference `litellm/llms/stability/image_edit` and
+/// `litellm/types/llms/stability.py` `STABILITY_EDIT_ENDPOINTS`, git a713ed6bab;
+/// [协调方按推荐裁定 2026-12-07：ruling 153]): a multipart `POST {base}/v2beta/stable-image/
+/// {edit|upscale|control}/{model}` of the text fields below and the `image`, `mask`, `init_image`
+/// and `style_image` parts, answered like a generation (JSON with a base64 image). The model picks
+/// the route from an exact list of the fourteen; the reference's substring match and its fallback
+/// to inpaint for any other model are refused. `size` becomes `aspect_ratio` for the reference's
+/// five sizes, `n` must be 1 (the vendor answers one image) and the answer is `b64_json` only; the
+/// vendor fields are the reference's list, each checked for its type, every other field refused.
+pub(super) struct StabilityImageEdit;
+
+const EDIT_ROUTES: [(&str, &str); 14] = [
+    ("inpaint", "edit"),
+    ("outpaint", "edit"),
+    ("erase", "edit"),
+    ("search-and-replace", "edit"),
+    ("search-and-recolor", "edit"),
+    ("remove-background", "edit"),
+    ("replace-background-and-relight", "edit"),
+    ("fast", "upscale"),
+    ("conservative", "upscale"),
+    ("creative", "upscale"),
+    ("sketch", "control"),
+    ("structure", "control"),
+    ("style", "control"),
+    ("style-transfer", "control"),
+];
+const EDIT_PARTS: [&str; 4] = ["image", "mask", "init_image", "style_image"];
+/// The image parts besides the mask: the image, or the init and style images of a transfer.
+const MAX_EDIT_IMAGES: usize = 2;
+const EDIT_TEXT: [&str; 5] = [
+    "negative_prompt",
+    "mode",
+    "style_preset",
+    "search_prompt",
+    "select_prompt",
+];
+const EDIT_WHOLE: [&str; 5] = ["left", "bottom", "right", "top", "grow_mask"];
+const EDIT_FRACTIONS: [&str; 5] = [
+    "strength",
+    "creativity",
+    "control_strength",
+    "composition_fidelity",
+    "change_strength",
+];
+const EDIT_EXTRA: [&str; 17] = [
+    "negative_prompt",
+    "mode",
+    "style_preset",
+    "search_prompt",
+    "select_prompt",
+    "left",
+    "bottom",
+    "right",
+    "top",
+    "grow_mask",
+    "strength",
+    "creativity",
+    "control_strength",
+    "composition_fidelity",
+    "change_strength",
+    "seed",
+    "aspect_ratio",
+];
+
+fn edit_route(model: &str) -> Result<[&'static str; 4], UpstreamError> {
+    let name = model.to_ascii_lowercase();
+    EDIT_ROUTES
+        .iter()
+        .find(|(route, _)| *route == name)
+        .map(|&(route, group)| ["v2beta", "stable-image", group, route])
+        .ok_or_else(unsupported)
+}
+
+/// A number from a JSON number or its text in a form, within 0 to 1.
+fn fraction(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|fraction| (0.0..=1.0).contains(fraction))
+}
+
+fn edit_value(name: &str, value: &Value, sized: bool) -> Result<Value, UpstreamError> {
+    let text = |value: &Value| value.as_str().map(|text| Value::String(text.to_owned()));
+    let typed = if EDIT_TEXT.contains(&name) {
+        text(value).filter(|text| {
+            text.as_str()
+                .is_some_and(|text| text.len() <= MAX_NEGATIVE_PROMPT_BYTES)
+        })
+    } else if EDIT_WHOLE.contains(&name) {
+        whole(value).map(|number| json!(number))
+    } else if EDIT_FRACTIONS.contains(&name) {
+        fraction(value).map(|number| json!(number))
+    } else if name == "seed" {
+        whole(value)
+            .filter(|seed| *seed <= MAX_SEED)
+            .map(|seed| json!(seed))
+    } else if name == "aspect_ratio" && !sized {
+        text(value).filter(|ratio| {
+            ratio
+                .as_str()
+                .is_some_and(|ratio| ASPECT_RATIOS.contains(&ratio))
+        })
+    } else {
+        None
+    };
+    typed.ok_or_else(unsupported)
+}
+
+impl ServiceImpl for StabilityImageEdit {
+    fn service(&self) -> SpecService {
+        SpecService::ImagesEdit
+    }
+
+    fn accepted_extra(&self) -> &'static [&'static str] {
+        &EDIT_EXTRA
+    }
+
+    fn bounded_by_request(&self) -> bool {
+        true
+    }
+
+    fn request(&self, _request: Value) -> Result<Value, UpstreamError> {
+        Err(unsupported())
+    }
+
+    fn response(&self, wire: Bytes) -> Result<Bytes, UpstreamError> {
+        StabilityImages.response(wire)
+    }
+
+    fn model_segments(&self, model: &str) -> Vec<String> {
+        edit_route(model).map_or_else(
+            |_| Vec::new(),
+            |route| route.iter().map(|segment| (*segment).to_owned()).collect(),
+        )
+    }
+
+    fn serves_model(&self, model: &str) -> bool {
+        edit_route(model).is_ok()
+    }
+
+    fn form_fields(&self, fields: Value) -> Result<Value, UpstreamError> {
+        let request = edit_fields(fields)?;
+        edit_route(&request.model)?;
+        let unsupported_field = request.n.is_some_and(|n| n != 1)
+            || request
+                .response_format
+                .as_deref()
+                .is_some_and(|format| format != "b64_json")
+            || request.quality.is_some()
+            || request.output_compression.is_some()
+            || request.background.is_some()
+            || request.input_fidelity.is_some()
+            || request.stream.is_some()
+            || request.partial_images.is_some()
+            || request.user.is_some()
+            || request.safety_identifier.is_some();
+        if unsupported_field {
+            return Err(unsupported());
+        }
+        let format = request.output_format.as_deref().unwrap_or(DEFAULT_FORMAT);
+        if !OUTPUT_FORMATS.contains(&format) {
+            return Err(unsupported());
+        }
+        let mut form =
+            Map::from_iter([("output_format".to_owned(), Value::String(format.to_owned()))]);
+        if !request.prompt.is_empty() {
+            form.insert("prompt".to_owned(), Value::String(request.prompt.clone()));
+        }
+        if let Some(size) = request.size.as_deref() {
+            let (_, ratio) = SIZES
+                .iter()
+                .find(|(openai, _)| *openai == size)
+                .ok_or_else(unsupported)?;
+            form.insert("aspect_ratio".to_owned(), json!(ratio));
+        }
+        for (name, value) in &request.extra {
+            let value = edit_value(name, value, request.size.is_some())?;
+            form.insert(name.clone(), value);
+        }
+        Ok(Value::Object(form))
+    }
+
+    fn edit_parts(&self) -> &'static [&'static str] {
+        &EDIT_PARTS
+    }
+
+    fn max_edit_images(&self) -> Option<usize> {
+        Some(MAX_EDIT_IMAGES)
     }
 }

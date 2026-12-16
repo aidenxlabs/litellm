@@ -25,6 +25,7 @@ mod interactions;
 pub mod media;
 mod media_gate;
 mod messages;
+mod messages_polyfill;
 mod mock_stream;
 pub mod models;
 pub mod moderations;
@@ -105,6 +106,9 @@ pub use interactions::InteractionsEndpoint;
 pub use litellm_ports::media::FetchScope;
 pub use media::MediaUploads;
 pub use messages::MessagesEndpoint;
+pub use messages_polyfill::{
+    DEFAULT_SUMMARY_MAX_TOKENS, GatewayCx, MessagesPolyfillConfig, ResponseExtras,
+};
 pub use moderations::ModerationsEndpoint;
 pub use ocr::{OcrDocuments, OcrEndpoint};
 pub use pipeline::{CallPipeline, InternalCall};
@@ -124,13 +128,14 @@ pub use stream::{
     inject_include_usage, post_commit_error_frames, strip_usage_chunk,
 };
 
-pub(crate) use interactions::reject_foreign_pointers as reject_interaction_pointers;
 pub(crate) use gemini_native::reject_live_pointers;
+pub(crate) use interactions::reject_foreign_pointers as reject_interaction_pointers;
 pub(crate) use media_gate::{is_data_url, unique_keys};
 pub(crate) use pipeline::{
     charge_of, check_wildcard, deployment_url, group_output_capacity, price_version, zero_bound,
 };
-pub(crate) use settle::{OwnedPricing, completed, failed, settle_with_retries};
+pub(crate) use settle::{OwnedPricing, completed, failed, failed_item, proven_zero_of};
+pub use settle::{SettlementSubmitter, settle_with_retries};
 
 /// Settings of the call pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +156,10 @@ pub struct InferenceConfig {
     /// How many chunks of a streamed part that runs ahead of the one the client is reading are held
     /// before the stream ends with an error.
     pub part_buffer: std::num::NonZeroUsize,
-    /// How many times a ledger write that PostgreSQL did not confirm is retried (§4.2 step 8).
+    /// How many times a ledger write that PostgreSQL did not confirm is retried for a request that
+    /// dispatched nothing (§4.2 step 8); a request holding dispatched operations retries for one
+    /// lease TTL and then hands its settlement to the background (rulings 145, 148,
+    /// [`settle_with_retries`]).
     pub settle_retries: u32,
 }
 
@@ -184,6 +192,10 @@ pub trait PartMerge<C>: Send {
 }
 
 /// The wire shapes and accessors of one endpoint family (chat, completions, messages).
+/// What [`CallEndpoint::gateway_fields`] answers: the request as it is bounded and admitted, and
+/// what its response must carry.
+pub type GatewayFields<R> = Result<(R, Option<std::sync::Arc<ResponseExtras>>), AppError>;
+
 pub trait CallEndpoint: Send + Sync + 'static {
     type Req: DeserializeOwned + Serialize + Clone + Send + Sync + 'static;
     type Resp: DeserializeOwned + Serialize + Clone + Send + Sync + 'static;
@@ -217,6 +229,13 @@ pub trait CallEndpoint: Send + Sync + 'static {
         usage
     }
 
+    /// `usage` of a completed call or call part with `counted_input`, the gateway's own count of
+    /// that operation's input at admission, filled in where the endpoint settles an upstream that
+    /// reports no count on that count (rulings 195 and 203).
+    fn gateway_counted(usage: Usage, _counted_input: u64) -> Usage {
+        usage
+    }
+
     /// The request as an attempt on `deployment` sends it: the gateway ids of the managed resources
     /// it names replaced by the ids that deployment holds them under. A request that names none
     /// goes as it is.
@@ -236,6 +255,13 @@ pub trait CallEndpoint: Send + Sync + 'static {
         _dialect: BreakpointDialect,
     ) -> Result<usize, AppError> {
         Ok(0)
+    }
+
+    /// The request of an attempt with its instruction messages moved before the others, for a
+    /// group whose cache policy asks for it (`CachePolicy::system_messages_first`); whether any
+    /// message moved. An endpoint other than chat leaves the request as it is.
+    fn instruction_messages_first(_req: &mut Self::Req) -> Result<bool, AppError> {
+        Ok(false)
     }
 
     /// The request as the upstream receives it, as JSON, for an endpoint whose upstream keeps a
@@ -275,6 +301,11 @@ pub trait CallEndpoint: Send + Sync + 'static {
     fn model(req: &Self::Req) -> &str;
     fn max_tokens(req: &Self::Req) -> Option<u64>;
     fn n(req: &Self::Req) -> u32;
+    /// The choices the upstream generates and bills for `req` (design §7.4.5 ①), which admission
+    /// reserves output tokens for: `n`, unless the protocol generates more than it returns.
+    fn generated_choices(req: &Self::Req) -> u32 {
+        Self::n(req)
+    }
     fn stream(req: &Self::Req) -> bool;
     /// The name of the output cap parameter the client used.
     fn output_cap_param(req: &Self::Req) -> &'static str;
@@ -411,6 +442,36 @@ pub trait CallEndpoint: Send + Sync + 'static {
         req: Self::Req,
     ) -> BoxFuture<'a, Result<Prepared<Self::Req>, AppError>> {
         Box::pin(std::future::ready(Ok(Prepared::unchanged(req))))
+    }
+
+    /// Step 2 for the request fields the gateway answers itself where the deployments in
+    /// `cx.rows` do not (`/v1/messages` `context_management` and `safeguards`, §8.18.11): the
+    /// request as it is bounded and admitted, and what its response must carry. The default leaves
+    /// the request as it is.
+    fn gateway_fields<'a, A: ApiAuthentication + 'static>(
+        _svc: &'a std::sync::Arc<PipelineServices<A>>,
+        _cx: GatewayCx<'a>,
+        req: Self::Req,
+    ) -> BoxFuture<'a, GatewayFields<Self::Req>> {
+        Box::pin(std::future::ready(Ok((req, None))))
+    }
+
+    /// A complete response with what [`CallEndpoint::gateway_fields`] said it must carry.
+    fn finish_response<'a, A: ApiAuthentication + 'static>(
+        _svc: &'a std::sync::Arc<PipelineServices<A>>,
+        _extras: &'a ResponseExtras,
+        resp: Self::Resp,
+    ) -> BoxFuture<'a, Self::Resp> {
+        Box::pin(std::future::ready(resp))
+    }
+
+    /// A stream with what [`CallEndpoint::gateway_fields`] said it must carry.
+    fn finish_stream<A: ApiAuthentication + 'static>(
+        _svc: &std::sync::Arc<PipelineServices<A>>,
+        _extras: std::sync::Arc<ResponseExtras>,
+        stream: ClientStream,
+    ) -> ClientStream {
+        stream
     }
 
     /// The writes the admission transaction makes with the reservations of attempt `attempt` (the

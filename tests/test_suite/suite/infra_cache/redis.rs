@@ -9,6 +9,7 @@ use litellm_ports::cache::{CacheError, CacheKey, CacheStore};
 use litellm_ports::cache_admin::{CacheAdmin, CacheNamespace};
 use litellm_test_suite::live;
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 
 use super::{assert_aged, entry, key, remaining_ttl_contract, store_contract, team};
@@ -48,7 +49,13 @@ async fn payload_roundtrip_and_ttl() {
         .unwrap();
     assert!((901..=1000).contains(&pttl), "PX lifetime was {pttl}");
 
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (cache_ref, k_ref) = (&cache, &k);
+    wait::until(
+        "the 1 s entry to expire",
+        Duration::from_secs(5),
+        move || async move { cache_ref.get(k_ref).await == Ok(None) },
+    )
+    .await;
     assert_eq!(cache.get(&k).await, Ok(None));
 }
 
@@ -238,7 +245,13 @@ async fn the_interval_and_the_shutdown_write_the_buffer_and_later_writes_go_stra
     let team = team();
     let (by_timer, by_shutdown, after) = (key(team, 1), key(team, 2), key(team, 3));
     cache.put(&by_timer, entry(b"timer", 60)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let (t_ref, by_timer_ref) = (&t, &by_timer);
+    wait::until(
+        "the interval to write the buffer",
+        Duration::from_secs(10),
+        move || stored(t_ref, by_timer_ref),
+    )
+    .await;
     assert!(stored(&t, &by_timer).await, "the interval wrote the buffer");
 
     let slow = batched(&t, 100, LONG).await;
@@ -287,13 +300,19 @@ async fn a_spent_buffered_write_is_neither_returned_nor_written() {
     let cache = batched(&t, 100, LONG).await;
     let k = key(team(), 1);
     cache.put(&k, entry(b"short", 1)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let (cache_ref, k_ref) = (&cache, &k);
+    wait::until(
+        "the buffered 1 s write to be spent",
+        Duration::from_secs(5),
+        move || async move { cache_ref.get(k_ref).await == Ok(None) },
+    )
+    .await;
     assert_eq!(cache.get(&k).await, Ok(None));
     cache
         .put(&key(k.team, 2), entry(b"short", 1))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await; // scenario sleep: the buffered write must be spent before the flush, and a read would drop it
     cache.flush_periodically(std::future::ready(())).await;
     assert!(!stored(&t, &key(k.team, 2)).await);
 }

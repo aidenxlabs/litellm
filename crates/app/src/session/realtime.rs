@@ -14,7 +14,9 @@ use litellm_protocol::realtime::{self, ServerEvent};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
-use super::{ClientFrameKind, SessionEndpoint, SessionOverrides, TurnEnd, UpstreamEventKind};
+use super::{
+    ClientFrameKind, SessionEndpoint, SessionOverrides, TurnEnd, UpstreamEventKind, VoiceFrame,
+};
 use litellm_domain::admission::models::Resolution;
 
 use crate::auth::{Principal, resolve_requested_model};
@@ -222,7 +224,9 @@ impl SessionEndpoint for RealtimeEndpoint {
             },
             "input_audio_buffer.commit" => ClientFrameKind::AudioCommit,
             "response.create" => ClientFrameKind::ResponseCreate,
-            "conversation.item.create" if is_user_text(&value) => ClientFrameKind::UserTextMessage,
+            "conversation.item.create" if is_billable_text_item(&value) => {
+                ClientFrameKind::TextMessage
+            }
             _ => ClientFrameKind::Other,
         }
     }
@@ -272,6 +276,60 @@ impl SessionEndpoint for RealtimeEndpoint {
         vec![kind]
     }
 
+    fn voice_client(frame: &[u8]) -> Option<VoiceFrame> {
+        let (value, kind) = event_type(frame)?;
+        match kind.as_str() {
+            "session.update" => {
+                let session = value.get("session")?;
+                let (input, output) = session_audio_rates(session);
+                Some(VoiceFrame {
+                    push_to_talk: push_to_talk(session),
+                    input_bytes_per_second: input,
+                    output_bytes_per_second: output,
+                    ..VoiceFrame::default()
+                })
+            }
+            "input_audio_buffer.append" => Some(VoiceFrame {
+                audio_bytes: audio_len(value.get("audio")),
+                content: true,
+                ..VoiceFrame::default()
+            }),
+            "conversation.item.create" => Some(VoiceFrame {
+                audio_bytes: item_audio_parts(&value)
+                    .map(|part| audio_len(part.get("audio")))
+                    .fold(0, u64::saturating_add),
+                content: true,
+                ..VoiceFrame::default()
+            }),
+            _ => None,
+        }
+    }
+
+    fn voice_upstream(e: &UpstreamEvent) -> Option<VoiceFrame> {
+        let UpstreamEvent::Event(event) = e else {
+            return None;
+        };
+        let ServerEvent::Other(raw) = event.as_ref() else {
+            return None;
+        };
+        let value: Value = serde_json::from_str(raw.get()).ok()?;
+        match value.get("type").and_then(Value::as_str)? {
+            "session.created" | "session.updated" => {
+                let (input, output) = session_audio_rates(value.get("session")?);
+                Some(VoiceFrame {
+                    input_bytes_per_second: input,
+                    output_bytes_per_second: output,
+                    ..VoiceFrame::default()
+                })
+            }
+            "response.output_audio.delta" | "response.audio.delta" => Some(VoiceFrame {
+                audio_bytes: audio_len(value.get("delta")),
+                ..VoiceFrame::default()
+            }),
+            _ => None,
+        }
+    }
+
     fn create_response() -> Bytes {
         json_frame(&json!({"type": "response.create"}))
     }
@@ -313,7 +371,10 @@ const FIELD_REFUSED: &str = "unknown_parameter";
 
 /// Where a `session.update` turns the upstream's own start of responses on or off: the beta top
 /// level and the GA `audio.input`.
-const TURN_DETECTION_PATHS: [&str; 2] = ["/session/turn_detection", "/session/audio/input/turn_detection"];
+const TURN_DETECTION_PATHS: [&str; 2] = [
+    "/session/turn_detection",
+    "/session/audio/input/turn_detection",
+];
 
 /// The code of the error that refuses a `session.update` whose input transcription does not name
 /// one of the deployment's `realtime_transcription_models` (ruling 132).
@@ -366,7 +427,10 @@ fn realtime_refusal(
     o: &SessionOverrides,
 ) -> Option<(&'static str, String)> {
     let Some((_, shape)) = REALTIME_EVENTS.iter().find(|(known, _)| *known == event) else {
-        return Some((EVENT_REFUSED, format!("the event type {event} is not accepted")));
+        return Some((
+            EVENT_REFUSED,
+            format!("the event type {event} is not accepted"),
+        ));
     };
     if let Some(path) = refused_field(value, *shape) {
         return Some((FIELD_REFUSED, field_not_accepted("", &path)));
@@ -425,11 +489,10 @@ fn refused_field(value: &Value, shape: Shape) -> Option<String> {
                 None => Some(format!(".{name}")),
             }
         }),
-        (Shape::Each(shape), Value::Array(items)) => {
-            items.iter().enumerate().find_map(|(at, item)| {
-                refused_field(item, *shape).map(|rest| format!("[{at}]{rest}"))
-            })
-        }
+        (Shape::Each(shape), Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .find_map(|(at, item)| refused_field(item, *shape).map(|rest| format!("[{at}]{rest}"))),
         _ => Some(String::new()),
     }
 }
@@ -437,7 +500,10 @@ fn refused_field(value: &Value, shape: Shape) -> Option<String> {
 /// The message that names the refused field at `path` below `root`.
 fn field_not_accepted(root: &str, path: &str) -> String {
     let field = format!("{root}{path}");
-    format!("the field {} is not accepted", field.trim_start_matches('.'))
+    format!(
+        "the field {} is not accepted",
+        field.trim_start_matches('.')
+    )
 }
 
 const ANY: Shape = Shape::Any;
@@ -792,7 +858,10 @@ fn live_refusal(
     let (Some((name, body)), None) = (messages.next(), messages.next()) else {
         return one_message();
     };
-    let Some((_, shape)) = LIVE_MESSAGES.iter().find(|(known, _)| *known == name.as_str()) else {
+    let Some((_, shape)) = LIVE_MESSAGES
+        .iter()
+        .find(|(known, _)| *known == name.as_str())
+    else {
         return Some((EVENT_REFUSED, format!("the message {name} is not accepted")));
     };
     if let Some(path) = refused_field(body, *shape) {
@@ -847,7 +916,10 @@ fn thinking_refusal(
     if within {
         return None;
     }
-    let limit = cap.map_or_else(|| "the deployment's output cap".to_owned(), |cap| cap.to_string());
+    let limit = cap.map_or_else(
+        || "the deployment's output cap".to_owned(),
+        |cap| cap.to_string(),
+    );
     Some((
         THINKING_REFUSED,
         format!(
@@ -856,20 +928,98 @@ fn thinking_refusal(
     ))
 }
 
-fn is_user_text(value: &Value) -> bool {
+/// The content part types that carry audio (Python `xai/realtime/usage_meter.py`).
+const AUDIO_PART_TYPES: [&str; 2] = ["input_audio", "audio"];
+
+/// The bytes per second of PCM16 at the default 24 kHz, and of G.711 (8 kHz, one byte a sample).
+const PCM16_BYTES_PER_SECOND: u64 = 48_000;
+const G711_BYTES_PER_SECOND: u64 = 8_000;
+const PCM_DEFAULT_RATE_HZ: u64 = 24_000;
+
+/// The decoded bytes of a base64 field.
+fn audio_len(field: Option<&Value>) -> u64 {
+    decoded_len(field.and_then(Value::as_str).map_or(0, str::len))
+}
+
+/// The audio content parts of a `conversation.item.create`.
+fn item_audio_parts(value: &Value) -> impl Iterator<Item = &Value> {
+    value
+        .pointer("/item/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|part| {
+            part.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| AUDIO_PART_TYPES.contains(&kind))
+        })
+}
+
+/// A conversation item a per-message price bills ([协调方按推荐裁定 2026-12-07：ruling 176], Python
+/// `xai/realtime/usage_meter.py` `_is_billable_text_item`): any item but a function call output,
+/// with no audio part.
+fn is_billable_text_item(value: &Value) -> bool {
     let Some(item) = value.get("item") else {
         return false;
     };
-    item.get("type").and_then(Value::as_str) == Some("message")
-        && item.get("role").and_then(Value::as_str) == Some("user")
-        && item
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts
-                    .iter()
-                    .any(|part| part.get("type").and_then(Value::as_str) == Some("input_text"))
-            })
+    item.get("type").and_then(Value::as_str) != Some("function_call_output")
+        && item_audio_parts(value).next().is_none()
+}
+
+/// The turn detection a client `session.update` sets (Python `_apply_client_turn_detection`): the
+/// top-level one, else the GA `audio.input` one. `null`, or an object whose `type` is `null`, is
+/// push-to-talk; an object with another `type` is not; anything else, or none, leaves it.
+fn push_to_talk(session: &Value) -> Option<bool> {
+    let detection = session
+        .get("turn_detection")
+        .or_else(|| session.pointer("/audio/input/turn_detection"))?;
+    match detection {
+        Value::Null => Some(true),
+        Value::Object(fields) => fields.get("type").map(Value::is_null),
+        _ => None,
+    }
+}
+
+/// The bytes per second a beta format name stands for (`pcm16`, `g711_ulaw`, `g711_alaw`).
+fn beta_format_rate(name: Option<&Value>) -> Option<u64> {
+    match name?.as_str()? {
+        "pcm16" => Some(PCM16_BYTES_PER_SECOND),
+        "g711_ulaw" | "g711_alaw" => Some(G711_BYTES_PER_SECOND),
+        _ => None,
+    }
+}
+
+/// The bytes per second of a GA format object: PCM at its `rate` (24 kHz when unset), G.711 at
+/// 8000. A format the reference does not know counts at the G.711 rate, the most seconds its bytes
+/// can stand for, so an unknown format never bills less audio than it carried.
+fn format_rate(format: &Value) -> u64 {
+    match format.get("type").and_then(Value::as_str) {
+        None | Some("audio/pcm") => {
+            let hz = format
+                .get("rate")
+                .and_then(Value::as_u64)
+                .filter(|hz| *hz > 0)
+                .unwrap_or(PCM_DEFAULT_RATE_HZ);
+            hz.saturating_mul(2)
+        }
+        Some(_) => G711_BYTES_PER_SECOND,
+    }
+}
+
+/// The input and output audio rates a session object sets (Python `_apply_session_config`): the
+/// beta format names, then the GA `audio.input.format` and `audio.output.format`, which win.
+fn session_audio_rates(session: &Value) -> (Option<u64>, Option<u64>) {
+    let input = session
+        .pointer("/audio/input/format")
+        .filter(|format| format.is_object())
+        .map(format_rate)
+        .or_else(|| beta_format_rate(session.get("input_audio_format")));
+    let output = session
+        .pointer("/audio/output/format")
+        .filter(|format| format.is_object())
+        .map(format_rate)
+        .or_else(|| beta_format_rate(session.get("output_audio_format")));
+    (input, output)
 }
 
 fn other_event(raw: &str) -> UpstreamEventKind {
@@ -988,7 +1138,7 @@ impl SessionEndpoint for GeminiLiveEndpoint {
             };
         }
         if value.pointer("/clientContent/turns").is_some() {
-            return ClientFrameKind::UserTextMessage;
+            return ClientFrameKind::TextMessage;
         }
         ClientFrameKind::Other
     }

@@ -244,7 +244,7 @@ async fn sigv4_signs_each_request_with_fresh_timestamp() {
             .unwrap();
         signer.sign(&mut req).await.unwrap();
         stamps.push(req.headers()["x-amz-date"].to_str().unwrap().to_owned());
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await; // scenario sleep: x-amz-date has one-second resolution, so the second signature must fall in a later second
     }
     assert_ne!(stamps[0], stamps[1]);
     assert_ne!(stamps[0], "20150830T123600Z");
@@ -600,7 +600,6 @@ fn connector() -> McpUpstreamConnector {
         HttpClients::new(HttpConfig::default()).unwrap(),
         ConnectorConfig {
             global_policy: UrlPolicy::with_allowed(vec![net]),
-            org_policy: UrlPolicy::public_only(),
             limits: BackendLimits {
                 max_response_bytes: 1 << 20,
                 max_sse_event_bytes: 64 << 10,
@@ -751,9 +750,10 @@ async fn sigv4_requests_reach_the_upstream_signed() {
 #[test]
 fn sigv4_signer_refuses_unusable_region_or_service() {
     for (region, service) in [("bad region!", "svc"), ("", "svc"), ("us-east-1", "")] {
+        let err = SigV4Signer::new(suite_aws(), region, service).unwrap_err();
         assert!(
-            SigV4Signer::new(suite_aws(), region, service).is_err(),
-            "{region} {service}"
+            matches!(err, AuthBuildError::InvalidHeader),
+            "{region} {service}: {err:?}"
         );
     }
 }

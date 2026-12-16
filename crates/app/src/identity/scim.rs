@@ -25,11 +25,11 @@ use litellm_domain::identity::scim::{
 use litellm_domain::ids::{
     EventId, IdentityProviderId, ScimGroupId, ScimTokenId, TeamId, UserId, UserIdentityId,
 };
-use litellm_domain::keys::{KeyFormatError, hash_token};
+use litellm_domain::keys::{KeyFormatError, KeyHash, hash_matches, hash_token};
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::limits::LimitPoint;
 use litellm_ports::clock::{Clock, IdGen, SecretRng};
-use litellm_ports::idempotency::{IdempotencyKey, principal_id};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey, principal_id};
 use litellm_ports::identity::{
     GroupLinkError, GuardRequest, IdentityRepo, IdentityRepoError, NewScimGroup, NewScimToken,
     NewScimUser, ProviderMode, ScimContext, ScimGroupRow, ScimRepo, ScimRepoError, ScimTokenError,
@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use super::directory::{IdentityDirectory, LoadedProvider};
 use super::providers::provider_target;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::auth::RequestContext;
 use crate::license::{Gate, LicenseHandle, RuntimeDecision};
@@ -352,6 +353,9 @@ where
             .token_lookup(&parsed.hash.0)
             .await?
             .ok_or_else(ScimHttpError::unauthorized)?;
+        if !hash_matches(&KeyHash(row.token_hash), &parsed.hash) {
+            return Err(ScimHttpError::unauthorized());
+        }
         if row.revoked || row.expires_at <= self.clock.now() {
             return Err(ScimHttpError::unauthorized());
         }
@@ -420,6 +424,7 @@ where
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: format!("scim:{}", caller.provider),
+            jwt_subject: None,
         }
     }
 
@@ -435,7 +440,6 @@ where
         LimitContext {
             point,
             limits: evaluation.effective_license.map(|_| evaluation.limits),
-            auto_router_entitled: false,
             audit_id: EventId::new(self.ids.ulid()),
             alert_id: EventId::new(self.ids.ulid()),
         }
@@ -1095,25 +1099,44 @@ where
 
     /// Links the IdP group `external_group` to `team`: a SCIM `POST /Groups` of that name then
     /// lands in the team instead of creating one. Takes effect for groups created afterwards.
+    /// With `idem_key` a retry of the same request answers the first link and writes nothing;
+    /// another request under the key is a mismatch (§8.11).
     pub async fn create_group_link(
         &self,
         actor: &Actor,
         provider: IdentityProviderId,
         external_group: &str,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> Result<ScimGroupLink, ScimAdminError> {
         self.provider_for(actor, provider, Action::Write(AdminResource::RoleMappings))
             .await?;
         check_external_group(external_group)?;
-        Ok(self
+        let idem = create_key(
+            actor,
+            "scim-group-links-create",
+            idem_key,
+            &serde_json::json!({
+                "provider_id": provider.to_string(),
+                "external_group": external_group,
+                "team_id": team.to_string(),
+            }),
+        )
+        .map_err(|_| ScimAdminError::Invalid("Idempotency-Key must be 1 to 255 bytes"))?;
+        match self
             .repo
             .create_group_link(
                 &audit_entry(actor, EventId::new(self.ids.ulid())),
                 provider,
                 external_group,
                 team,
+                idem.as_ref(),
             )
-            .await?)
+            .await?
+        {
+            Guarded::New(link) | Guarded::Replay(link) => Ok(link),
+            Guarded::Mismatch => Err(ScimAdminError::IdempotencyMismatch),
+        }
     }
 
     pub async fn update_group_link(
@@ -1302,15 +1325,6 @@ fn list_json(total: u64, offset: u64, resources: Vec<Value>) -> Value {
     })
 }
 
-impl From<IdentityRepoError> for ScimAdminError {
-    fn from(e: IdentityRepoError) -> ScimAdminError {
-        match e {
-            IdentityRepoError::NotFound => ScimAdminError::NotFound,
-            other => ScimAdminError::Persistence(other.to_string()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScimResource {
     Users,
@@ -1466,6 +1480,7 @@ pub trait ScimAdminFlows: Send + Sync + 'static {
         provider: IdentityProviderId,
         external_group: &str,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<ScimGroupLink, ScimAdminError>> + Send;
 
     fn update_group_link(
@@ -1563,8 +1578,9 @@ where
         provider: IdentityProviderId,
         external_group: &str,
         team: TeamId,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<ScimGroupLink, ScimAdminError>> + Send {
-        Scim::create_group_link(self, actor, provider, external_group, team)
+        Scim::create_group_link(self, actor, provider, external_group, team, idem_key)
     }
 
     fn update_group_link(

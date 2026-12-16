@@ -162,6 +162,15 @@ async fn catalog_is_off_until_the_hub_settings_switch_it_on() {
         info["useful_links"],
         json!(["https://docs.example.test/start"])
     );
+
+    // A settings store that cannot answer is not a switched-off hub: the route says so.
+    rig.base.pools.close().await.unwrap();
+    let resp = Req::get("/public/model_hub/info").send(&app).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body_json(resp).await,
+        json!({"code": "service_unavailable"})
+    );
 }
 
 #[tokio::test]

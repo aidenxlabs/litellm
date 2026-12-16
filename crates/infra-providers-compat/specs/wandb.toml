@@ -1,5 +1,7 @@
 # Weights and Biases Inference (plan P5 Task 28, batch C5). Evidence: https://docs.coreweave.com/inference/api-reference/chat-completions (checked 2026-11-14, doc, not recorded) for the base URL, the path, Bearer auth and the usage fields, and the reference litellm/llms/wandb for the parameter table and the max_completion_tokens rename.
 # The page shows only model and messages. The reference adds reasoning_effort for models the catalog marks as reasoning. Here it needs the reasoning capability (user ruling 2026-12-04): sent when the catalog says the model reasons or does not say, an unsupported parameter under the deployment policy when the catalog states supports_reasoning = false. The optional OpenAI-Project header is deployment configuration, not part of the spec.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): B1 = https://docs.coreweave.com/products/inference/serverless/api-reference/chat-completions: max_tokens "Sets a positive upper bound on generated tokens. Accepted for compatibility with older OpenAI clients."; only max_completion_tokens is said to include reasoning. No text says generation stops at the cap and this spec renames max_completion_tokens to max_tokens; the serverless API reference documents no text completions endpoint. output_cap_enforced stays false (matrix unverified).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.coreweave.com/products/inference/serverless/api-reference/chat-completions, max_completion_tokens: "Sets a positive upper bound on generated tokens, including visible output and reasoning tokens."; max_tokens: "Accepted for compatibility with older OpenAI clients. Use max_completion_tokens in new code." The chat cap is sent as max_completion_tokens (text completion keeps max_tokens). No text says generation stops at it: output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "wandb"
 display_name = "Weights and Biases Inference"
@@ -12,6 +14,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+text_completion = "/completions"
 models = "/models"
 
 [auth]
@@ -24,17 +27,29 @@ format = "Bearer {key}"
 stream = true
 stream_usage = "none"
 
+# Text completion ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/constants.py openai_text_completion_compatible_providers and main.py, which send a wandb text completion to {base}/completions through the OpenAI text completion client): the vendor page shows chat only, the route is the reference's, a live case. The parameters are the reference's text completion list (litellm/llms/openai/completion/transformation.py) that the chat table above also lists; any other field is refused before sending. Streamed usage follows the chat stream of the same base. Tokens are priced from the catalog; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.text_completion]
+stream = true
+stream_usage = "none"
+
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "parallel_tool_calls", "response_format", "seed", "user", "logprobs", "top_logprobs", "logit_bias",
   "presence_penalty", "frequency_penalty", "reasoning_effort",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [params.chat.requires_capability]
 reasoning_effort = "reasoning"
+
+[params.text_completion]
+output_cap = "max_tokens"
+supported = [
+  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "seed", "user", "logprobs",
+  "logit_bias", "presence_penalty", "frequency_penalty",
+]
 
 [usage]
 source = "upstream"

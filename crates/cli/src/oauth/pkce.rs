@@ -1,6 +1,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore as _;
+use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 
 const VERIFIER_BYTES: usize = 32;
@@ -11,7 +12,7 @@ pub struct Verifier(String);
 impl Verifier {
     pub fn generate() -> Verifier {
         let mut bytes = [0u8; VERIFIER_BYTES];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        OsRng.fill_bytes(&mut bytes);
         Verifier(URL_SAFE_NO_PAD.encode(bytes))
     }
 

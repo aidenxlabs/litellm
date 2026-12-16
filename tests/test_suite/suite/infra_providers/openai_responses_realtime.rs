@@ -398,12 +398,16 @@ async fn a_helper_failure_is_classified_with_its_status_and_code() {
 async fn only_statuses_rejected_before_any_work_are_declared_unbilled() {
     let target = Target::new("openai", "https://api.openai.com/v1", "gpt-realtime");
     let view = target.view();
-    for flavor in [Flavor::OpenAi, Flavor::Azure] {
+    // User ruling 260: Azure's pages document 400, 401, 403, 404 and 429, not OpenAI's 422.
+    for (flavor, documented) in [
+        (Flavor::OpenAi, [400, 401, 403, 404, 422, 429].as_slice()),
+        (Flavor::Azure, [400, 401, 403, 404, 429].as_slice()),
+    ] {
         let (socket, _) = socket(Vec::new());
         let adapter = openai_adapter(flavor, ScriptedDialer::with(Ok(socket)));
         let zero = adapter.proven_zero_statuses(&view);
-        for status in [400, 401, 403, 404, 422, 429] {
-            assert!(zero.contains(&status), "{status}");
+        for status in documented {
+            assert!(zero.contains(status), "{status}");
         }
         for status in [500, 502, 503, 504] {
             assert!(!zero.contains(&status), "{status}");

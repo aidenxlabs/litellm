@@ -75,7 +75,9 @@ mod p5_s5b;
 mod p5_s5c;
 mod vertex_audio;
 mod vertex_gemini_tts;
+mod vertex_generate;
 mod vertex_image_edit;
+mod vertex_live;
 mod vertex_vector_stores;
 
 const GEMINI_MODEL: &str = "gemini-2.5-flash";
@@ -219,6 +221,7 @@ impl Target {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }
@@ -2119,6 +2122,13 @@ fn capabilities_follow_the_publisher_and_the_model() {
     let caps = vertex.capabilities(&google.view());
     assert!(caps.native.contains(Protocol::Chat) && !caps.native.contains(Protocol::Messages));
     assert!(!caps.count_tokens_native);
+    // User ruling 260: the Vertex AI error page has no 402, so the Gemini API's is not borrowed.
+    for target in [&google, &claude] {
+        assert_eq!(
+            vertex.proven_zero_statuses(&target.view()),
+            [400u16, 403, 404, 429].into_iter().collect()
+        );
+    }
     assert_eq!(caps.max_batch, Some(vertex::MAX_EMBEDDINGS_BATCH));
     let single = Target::vertex("http://127.0.0.1:1", "gemini-embedding-001", &[]);
     assert_eq!(vertex.capabilities(&single.view()).max_batch, Some(1));
@@ -2181,9 +2191,11 @@ fn the_gemini_bound_is_the_window_in_and_the_cap_times_n_out() {
     let uncapped =
         json!({ "model": GEMINI_MODEL, "messages": [{ "role": "user", "content": "hi" }] });
     let (_, output) = units_of(&bound(&frozen_chat(uncapped, false, 1)).unwrap());
+    // The gemini provider's own row (`gemini/gemini-2.5-flash`, ruling 228), not the bare row of
+    // Vertex AI's (65 535).
     assert_eq!(
         output,
-        Some(Quantity::from_u64(65_535)),
+        Some(Quantity::from_u64(65_536)),
         "the model's own output limit"
     );
 
@@ -2209,8 +2221,11 @@ fn the_gemini_bound_is_the_window_in_and_the_cap_times_n_out() {
     assert_eq!((missing.unit, missing.reason), ("cost", "price_missing"));
 }
 
+/// Thinking counts against `maxOutputTokens` on the Gemini API (G2) and on Vertex AI (V5, the
+/// Vertex thinking page read 2026-12-11: "including both thinking tokens and final output tokens.
+/// Setting max_output_tokens enforces a hard cutoff"), so a thinking chat is bounded on both.
 #[test]
-fn thinking_is_in_the_cap_on_the_gemini_api_and_unboundable_on_vertex() {
+fn thinking_is_in_the_cap_on_the_gemini_api_and_on_vertex() {
     let mut thinking = plain();
     thinking["reasoning_effort"] = json!("high");
     let gemini = GeminiAdapter::new(deps());
@@ -2233,14 +2248,46 @@ fn thinking_is_in_the_cap_on_the_gemini_api_and_unboundable_on_vertex() {
     let vertex = VertexAdapter::new(deps());
     let target = Target::vertex("http://127.0.0.1:1", GEMINI_MODEL, &[]);
     for body in [thinking, plain()] {
-        let error = vertex
-            .bound(&target.view(), &frozen_chat(body, false, 1), &price())
-            .unwrap_err();
-        assert_eq!(
-            (error.unit, error.reason),
-            ("output_reasoning", "reasoning_not_in_cap")
-        );
+        let bound = vertex.bound(&target.view(), &frozen_chat(body, false, 1), &price());
+        assert!(bound.is_ok(), "{bound:?}");
     }
+}
+
+/// The catalog's image generation models answer with image tokens that `maxOutputTokens` does not
+/// cap (https://aistudio.google.com/docs/thinking?generate-content=true, read 2026-12-11: "This
+/// parameter doesn't cap image tokens or billed output"): a chat call to one is unboundable on the
+/// Gemini API and on Vertex AI, after the price check.
+#[test]
+fn a_chat_call_to_an_image_generation_model_is_unboundable_on_both_adapters() {
+    let image_model = Target::of(row(
+        "gemini",
+        "http://127.0.0.1:1",
+        "gemini-2.5-flash-image",
+        &[],
+    ));
+    let error = GeminiAdapter::new(deps())
+        .bound(
+            &image_model.view(),
+            &frozen_chat(plain(), false, 1),
+            &price(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        (error.unit, error.reason),
+        ("output_image", "output_cap_not_enforced")
+    );
+    let image_model = Target::vertex("http://127.0.0.1:1", "gemini-2.5-flash-image", &[]);
+    let error = VertexAdapter::new(deps())
+        .bound(
+            &image_model.view(),
+            &frozen_chat(plain(), false, 1),
+            &price(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        (error.unit, error.reason),
+        ("output_image", "output_cap_not_enforced")
+    );
 }
 
 #[test]

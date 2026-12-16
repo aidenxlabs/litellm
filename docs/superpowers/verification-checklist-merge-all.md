@@ -98,9 +98,9 @@ Disk check before each heavy step: `df -k /System/Volumes/Data | awk 'NR==2{prin
 2. `xtask sqlx-prepare` against that database. Commit the `.sqlx/` changes.
 3. Regenerate the openapi documents and `console/src/api/schema.d.ts`; regenerate `openapispec.go`.
 4. One `cargo check` over the workspace to read every compile error at once (section E lists where to look first). Fix them together, then proceed.
-5. Build `litellm-server`, `litellm-sandbox-runner`, `litellm-infra-documents`.
+5. Build `litellm-server`, `litellm-sandbox-runner`, `litellm-infra-documents`, `litellm-cli`, `xtask`.
 6. Full suite, once:
-   `LITELLM_TEST_PG_ADMIN_URL='postgres:///litellm_rust_test?host=/tmp&port=5432&user=litellm_rust' LITELLM_TEST_REDIS_URL=redis://127.0.0.1:6379 cargo test --profile release-fast --test test_suite`
+   `cargo test --profile release-fast --test test_suite` (PostgreSQL and Redis from `tests/test_suite/test-env.toml`, ruling 248; copy `test-env.example.toml`)
    Profile ruling (coordinator, session ruling): every verification run uses `--profile release-fast`; one plain `--release` run happens after the merge into main and is done by the coordinator.
 7. Console: `npm run typecheck`, `npm test` (vitest), then `npm run test:e2e` (playwright). Vitest cases named in the ledgers: `src/pages/top.test.tsx -t "chat::"`, `src/pages/budgetAdjustments.test.tsx`, `integrations.test.tsx`, `platform.test.tsx`.
 8. Terraform provider (`/opt/homebrew/bin/go`): `go vet ./...` then `go test ./...` in `clients/terraform-provider-litellm`.

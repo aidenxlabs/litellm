@@ -10,14 +10,17 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::future::BoxFuture;
 use litellm_api_http::client_ip::TrustedProxies;
 use litellm_api_http::memory::{MemoryApi, router};
 use litellm_app::UlidGen;
 use litellm_app::platform::memory::MemoryService;
 use litellm_app::secrets::TeamSealer;
+use litellm_domain::ids::TeamId;
 use litellm_infra_postgres::memories::PgMemoryRepo;
 use litellm_infra_postgres::team_deks::PgTeamDekRepo;
 use litellm_infra_secrets::KeyRing;
+use litellm_ports::blob::{ChunkSealer, SealFailure};
 use litellm_ports::secrets::KekId;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
@@ -47,6 +50,11 @@ fn app(site: &Site) -> Router {
         Duration::from_secs(60),
         16,
     );
+    app_sealing_with(site, sealer)
+}
+
+/// The memory routes over `site` whose values are sealed by `sealer`.
+fn app_sealing_with<C: ChunkSealer + 'static>(site: &Site, sealer: C) -> Router {
     router(MemoryApi {
         auth: Arc::new(ViaServices(site.rig.services())),
         service: Arc::new(MemoryService::new(
@@ -61,6 +69,29 @@ fn app(site: &Site) -> Router {
         identity_header_names: Vec::new(),
         webhook_header_names: Vec::new(),
     })
+}
+
+/// A sealer whose team key is not wrapped by the active KEK: a rotation is under way.
+struct StaleSealer;
+
+impl ChunkSealer for StaleSealer {
+    fn seal<'a>(
+        &'a self,
+        _: TeamId,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, SealFailure>> {
+        Box::pin(async { Err(SealFailure::StaleKek) })
+    }
+
+    fn open<'a>(
+        &'a self,
+        _: TeamId,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, SealFailure>> {
+        Box::pin(async { Err(SealFailure::StaleKek) })
+    }
 }
 
 fn json_request(
@@ -294,6 +325,29 @@ async fn malformed_and_oversized_requests_are_refused_without_echoing_them() {
         assert_eq!(refused["error"]["code"], "invalid_key");
         let (_, empty) = call(&app, "GET", "/v1/memory", &key, None).await;
         assert_eq!(empty["total"], 0);
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_write_that_meets_a_key_rotation_is_503_kek_rotating() {
+    bounded(async {
+        let site = Site::open("http_memory_kek_rotating", Setup::default(), 100).await;
+        let app = app_sealing_with(&site, StaleSealer);
+        let key = site.key().to_owned();
+
+        let (status, refused) = call(
+            &app,
+            "POST",
+            "/v1/memory",
+            &key,
+            Some(&json!({"key": "notes/late", "value": CANARY})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused["error"]["code"], "kek_rotating");
+        assert!(!refused.to_string().contains(CANARY));
         site.close().await;
     })
     .await;

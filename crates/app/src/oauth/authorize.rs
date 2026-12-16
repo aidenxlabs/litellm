@@ -22,7 +22,9 @@ use litellm_domain::oauth::client::ClientKind;
 use litellm_domain::oauth::grant::GrantKind;
 use litellm_domain::oauth::pkce::valid_challenge_method;
 use litellm_domain::oauth::redirect::{exact_match, is_loopback};
-use litellm_domain::oauth::scope::{OAuthScope, audience_for, minimize, minimize_cli};
+use litellm_domain::oauth::scope::{
+    OAuthScope, audience_for, is_proxy_api_resource, minimize, minimize_cli,
+};
 use litellm_ports::clock::{Clock, SecretRng};
 use litellm_ports::secrets::SubkeyPurpose;
 use litellm_ports::sessions::{FlowKind, FlowStore};
@@ -41,6 +43,15 @@ const MAX_PENDING_UPSTREAM: usize = 32;
 const CHALLENGE_LEN: usize = 43;
 pub(crate) const CODE_AAD_PREFIX: &str = "lgw-oauth-code-v1|";
 const FLOW_AAD_PREFIX: &str = "lgw-oauth-flow-v1|";
+/// The `route_kind` of a flow for the proxy API, which has no MCP route (ruling 262).
+const PROXY_API_ROUTE: &str = "proxy_api";
+
+/// What an authorization is for: an MCP route, or the proxy API (the gateway's own base URL as
+/// the `resource`, ruling 262), whose grant is served with an `oauth_session` key.
+enum AuthorizeTarget {
+    Mcp(RouteScope),
+    ProxyApi,
+}
 
 /// A team the user may authorize for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +112,19 @@ pub enum UpstreamAuthError {
     Unavailable,
     #[error("the upstream refused the authorization it was asked to continue")]
     Revoked,
+}
+
+impl UpstreamAuthError {
+    /// A store the upstream authorization reads failed with `cause`: logged once (ruling 146
+    /// C1), answered as [`UpstreamAuthError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> UpstreamAuthError {
+        litellm_ports::cause::report(
+            "upstream_auth",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        UpstreamAuthError::Unavailable
+    }
 }
 
 /// The tokens an upstream issued to a bridged authorization.
@@ -464,12 +488,22 @@ where
                 "code_challenge_method must be S256",
             )));
         }
-        let route = self.route(&req).map_err(&fail)?;
-        let (scopes, kind) = self
-            .scopes(req.scope.as_deref(), &redirect)
-            .map_err(&fail)?;
-        let audience = audience_for(&route, &self.cfg.public_base)
-            .ok_or_else(|| fail(OAuthError::server_error()))?;
+        let target = self.target(&req).map_err(&fail)?;
+        let (scopes, kind, audience) = match &target {
+            AuthorizeTarget::Mcp(route) => {
+                let (scopes, kind) = self
+                    .scopes(req.scope.as_deref(), &redirect)
+                    .map_err(&fail)?;
+                let audience = audience_for(route, &self.cfg.public_base)
+                    .ok_or_else(|| fail(OAuthError::server_error()))?;
+                (scopes, kind, audience)
+            }
+            AuthorizeTarget::ProxyApi => (
+                Self::proxy_api_scopes(req.scope.as_deref(), &redirect).map_err(&fail)?,
+                GrantKind::ProxyApi,
+                self.cfg.public_base.clone(),
+            ),
+        };
         let Some(user) = user else {
             return Ok(AuthorizeStep::NeedsLogin);
         };
@@ -481,8 +515,13 @@ where
             .into_iter()
             .map(|team| team.id)
             .collect();
-        self.require_served(&route, &teams).map_err(&fail)?;
-        let (route_kind, name) = route_parts(&route);
+        let (route_kind, name) = match &target {
+            AuthorizeTarget::Mcp(route) => {
+                self.require_served(route, &teams).map_err(&fail)?;
+                route_parts(route)
+            }
+            AuthorizeTarget::ProxyApi => (PROXY_API_ROUTE, None),
+        };
         let record = FlowRecord {
             grant_kind: kind.name().to_owned(),
             user: user.to_string(),
@@ -519,6 +558,51 @@ where
 
     fn failure(&self, redirect: &str, state: Option<&str>, error: &OAuthError) -> AuthorizeFailure {
         redirect_failure(&self.cfg.issuer(), redirect, state, error)
+    }
+
+    /// What the request authorizes: the proxy API when the `resource` indicator is the gateway's
+    /// own base URL (only on the gateway's own `/authorize`, not a server's), else an MCP route.
+    fn target(&self, req: &AuthorizeRequest) -> Result<AuthorizeTarget, OAuthError> {
+        let proxy_api = req
+            .resource
+            .as_deref()
+            .and_then(|resource| Url::parse(resource).ok())
+            .is_some_and(|resource| is_proxy_api_resource(&resource, &self.cfg.public_base));
+        if !proxy_api {
+            return self.route(req).map(AuthorizeTarget::Mcp);
+        }
+        if matches!(req.route, RouteScope::Server(_)) {
+            return Err(OAuthError::new(
+                OAuthErrorKind::InvalidTarget,
+                "the resource does not match the authorization route",
+            ));
+        }
+        Ok(AuthorizeTarget::ProxyApi)
+    }
+
+    /// The scopes of a proxy API grant: `litellm:llm`, which an empty request means, and nothing
+    /// else. The key it gets belongs on the user's own machine, so only a loopback redirect is
+    /// served (as for the command line login).
+    fn proxy_api_scopes(
+        requested: Option<&str>,
+        redirect: &str,
+    ) -> Result<BTreeSet<OAuthScope>, OAuthError> {
+        if !Url::parse(redirect).is_ok_and(|url| is_loopback(&url)) {
+            return Err(OAuthError::invalid_request(
+                "a proxy API grant may only redirect to a loopback address",
+            ));
+        }
+        let only_llm = requested
+            .unwrap_or_default()
+            .split_whitespace()
+            .all(|raw| raw.parse::<OAuthScope>() == Ok(OAuthScope::LitellmLlm));
+        if !only_llm {
+            return Err(OAuthError::new(
+                OAuthErrorKind::InvalidScope,
+                "a proxy API grant holds only litellm:llm",
+            ));
+        }
+        Ok(BTreeSet::from([OAuthScope::LitellmLlm]))
     }
 
     /// The route the request authorizes: the `resource` indicator when present, else the route the
@@ -625,15 +709,17 @@ where
         self.flows
             .put(FlowKind::OAuthFlow, &key, &sealed, ttl)
             .await
-            .map_err(|_| OAuthError::unavailable())
+            .map_err(|e| OAuthError::from_cause(&e))
     }
 
     /// The flow under `handle`, if it belongs to `user`. A handle of someone else's flow is as
-    /// absent as an unknown one.
+    /// absent as an unknown one. With `user` `None` the flow is its stored owner's: only the
+    /// upstream callback, which a cross-site redirect reaches without the session cookie, reads a
+    /// flow by its `SameSite=Lax` handle alone (ruling 147, security re-audit D-C3b).
     async fn load(
         &self,
         handle: &SecretValue,
-        user: UserId,
+        user: Option<UserId>,
         consume: bool,
     ) -> Result<(FlowRecord, Duration), OAuthError> {
         let key = Self::key(handle);
@@ -642,7 +728,7 @@ where
             .flows
             .peek(FlowKind::OAuthFlow, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(ended)?;
         let seen = self.read_flow(&key, &sealed, user)?;
         if !consume {
@@ -654,17 +740,18 @@ where
             .flows
             .take(FlowKind::OAuthFlow, &key)
             .await
-            .map_err(|_| OAuthError::unavailable())?
+            .map_err(|e| OAuthError::from_cause(&e))?
             .ok_or_else(ended)?;
         self.read_flow(&key, &taken, user)
     }
 
-    /// The flow a sealed value holds, if it belongs to `user` and has not outlived its time to live.
+    /// The flow a sealed value holds, if it belongs to `user` (when one is named) and has not
+    /// outlived its time to live.
     fn read_flow(
         &self,
         key: &str,
         sealed: &[u8],
-        user: UserId,
+        user: Option<UserId>,
     ) -> Result<(FlowRecord, Duration), OAuthError> {
         let plain = self
             .sealer
@@ -672,7 +759,7 @@ where
             .ok_or_else(|| OAuthError::access_denied("the authorization flow has ended"))?;
         let record: FlowRecord = serde_json::from_slice(&plain)
             .map_err(|_| OAuthError::access_denied("the authorization flow has ended"))?;
-        if record.user != user.to_string() {
+        if user.is_some_and(|user| record.user != user.to_string()) {
             return Err(OAuthError::access_denied(
                 "the authorization flow has ended",
             ));
@@ -694,8 +781,13 @@ where
         Ok((record, remaining))
     }
 
-    fn scope_of(record: &FlowRecord) -> Result<RouteScope, OAuthError> {
+    /// The MCP route of the flow; `None` for the proxy API, which has no servers to connect.
+    fn scope_of(record: &FlowRecord) -> Result<Option<RouteScope>, OAuthError> {
+        if record.route_kind == PROXY_API_ROUTE {
+            return Ok(None);
+        }
         route_of(&record.route_kind, record.route_name.as_deref())
+            .map(Some)
             .ok_or_else(OAuthError::server_error)
     }
 
@@ -705,13 +797,15 @@ where
         handle: &SecretValue,
         user: UserId,
     ) -> Result<FlowView, OAuthError> {
-        let (record, _) = self.load(handle, user, false).await?;
-        let scope = Self::scope_of(&record)?;
-        let mut servers = self
-            .upstream
-            .pending(user, &scope)
-            .await
-            .map_err(|_| OAuthError::unavailable())?;
+        let (record, _) = self.load(handle, Some(user), false).await?;
+        let mut servers = match Self::scope_of(&record)? {
+            Some(scope) => self
+                .upstream
+                .pending(user, &scope)
+                .await
+                .map_err(|e| OAuthError::from_cause(&e))?,
+            None => Vec::new(),
+        };
         for server in &mut servers {
             server.connected |= record.connected.contains(&server.id.to_string());
         }
@@ -758,13 +852,17 @@ where
         user: UserId,
         server: McpServerId,
     ) -> Result<Url, OAuthError> {
-        let (mut record, remaining) = self.load(handle, user, false).await?;
-        let scope = Self::scope_of(&record)?;
+        let (mut record, remaining) = self.load(handle, Some(user), false).await?;
+        let Some(scope) = Self::scope_of(&record)? else {
+            return Err(OAuthError::access_denied(
+                "the server cannot be connected here",
+            ));
+        };
         let pending = self
             .upstream
             .pending(user, &scope)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         if !pending.iter().any(|candidate| candidate.id == server) {
             return Err(OAuthError::access_denied(
                 "the server cannot be connected here",
@@ -802,13 +900,21 @@ where
 
     /// The upstream redirect back to `/callback`: `state` must be a handle this flow started and
     /// has not used, so another session's flow, a replay and a forged callback are all refused.
+    /// The flow is found by the browser's `SameSite=Lax` flow handle and acts for the user stored
+    /// in it; `session`, the user of a session cookie the callback carried, must be that user
+    /// (ruling 147, D-C3b). The connection page and `POST /authorize/complete` re-check the
+    /// session.
     pub async fn upstream_callback(
         &self,
         handle: &SecretValue,
-        user: UserId,
+        session: Option<UserId>,
         result: UpstreamResult<'_>,
     ) -> Result<(), OAuthError> {
-        let (mut record, remaining) = self.load(handle, user, false).await?;
+        let (mut record, remaining) = self.load(handle, session, false).await?;
+        let user: UserId = record
+            .user
+            .parse()
+            .map_err(|_| OAuthError::server_error())?;
         let state = match &result {
             UpstreamResult::Code { state, .. } | UpstreamResult::Denied { state } => *state,
         };
@@ -849,7 +955,7 @@ where
         user: UserId,
         team_choice: Option<TeamId>,
     ) -> Result<String, OAuthError> {
-        let (record, _) = self.load(handle, user, true).await?;
+        let (record, _) = self.load(handle, Some(user), true).await?;
         let teams = self.teams.teams(user).await?;
         let team = match (team_choice, teams.as_slice()) {
             (Some(choice), _) if teams.iter().any(|team| team.id == choice) => choice,
@@ -884,7 +990,7 @@ where
         self.flows
             .put(FlowKind::OAuthCode, &key, &sealed, ttl)
             .await
-            .map_err(|_| OAuthError::unavailable())?;
+            .map_err(|e| OAuthError::from_cause(&e))?;
         let issuer = self.cfg.issuer();
         let mut pairs = vec![("code", code.as_str()), ("iss", issuer.as_str())];
         if let Some(state) = record.state.as_deref() {

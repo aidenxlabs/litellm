@@ -13,12 +13,12 @@ use litellm_domain::ids::{EventId, OperationId, OrgId};
 use litellm_domain::money::Money;
 use litellm_ports::billing::{BillingError, BillingRepo};
 use litellm_ports::billing_ops::{
-    AuditedResolver, BillingOpsRepo, OperationFilter, ResolveOutcome, ResolveRecord,
+    AuditedResolver, BillingOpsRepo, OperationFilter, ResolveOutcome, ResolveRecord, WorkerFacts,
 };
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::{IdemState, IdempotencyKey, IdempotencyRepo, principal_id};
 use litellm_ports::tenancy::Actor;
-use litellm_util::redaction::{REDACTED, SecretRedactor};
+use litellm_util::redaction::{JsonKeys, SecretRedactor};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
@@ -84,36 +84,6 @@ fn invalid(path: &str, reason: &str) -> AdminFailure {
     }
 }
 
-/// `value` with every string scrubbed of secret shapes and every value under a sensitive key
-/// replaced; a redaction engine failure replaces the value (fail closed).
-pub fn redact_json(redactor: &SecretRedactor, key: Option<&str>, value: &Value) -> Value {
-    let sensitive = key.is_some_and(
-        |k| !matches!(redactor.try_redact_structured(Some(k), "x"), Ok(text) if text == "x"),
-    );
-    if sensitive {
-        return Value::String(REDACTED.to_owned());
-    }
-    match value {
-        Value::String(text) => Value::String(
-            redactor
-                .try_redact(text)
-                .unwrap_or_else(|_| REDACTED.to_owned()),
-        ),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| redact_json(redactor, key, v))
-                .collect(),
-        ),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), redact_json(redactor, Some(k), v)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 fn billing_failure(error: BillingError) -> AdminFailure {
     match error {
         BillingError::NotFound(_) => AdminFailure::NotFound,
@@ -121,11 +91,11 @@ fn billing_failure(error: BillingError) -> AdminFailure {
         BillingError::InvalidTransition { .. } => AdminFailure::StateConflict {
             reason: "the operation is not uncertain",
         },
-        BillingError::StaleGeneration { .. } | BillingError::LeaseLost => {
-            AdminFailure::StateConflict {
-                reason: "the operation changed while it was being resolved",
-            }
-        }
+        BillingError::StaleGeneration { .. }
+        | BillingError::LeaseLost
+        | BillingError::WorkerFactsChanged => AdminFailure::StateConflict {
+            reason: "the operation changed while it was being resolved",
+        },
         other => {
             tracing::error!(error = %other, "a billing resolution failed");
             AdminFailure::Persistence
@@ -288,7 +258,7 @@ where
             .await
             .map_err(failure)?
             .ok_or(AdminFailure::NotFound)?;
-        let evidence = redact_json(&self.redactor, None, &req.evidence);
+        let evidence = self.redactor.redact_json(&req.evidence, JsonKeys::Redact);
         let slot = IdempotencyKey {
             principal_id: principal_id(actor),
             key: idem_key.to_owned(),
@@ -315,10 +285,19 @@ where
             }
             IdemState::InFlightOrCompleted { response: None, .. } | IdemState::New => {}
         }
-        self.require_worker_gone(op, &view.state).await?;
+        // Only an uncertain operation is resolved, and only once its worker is proven gone; the
+        // take-over re-checks both under the operation's lock (ruling 211, audit B6), so an
+        // operation that turns uncertain, or sees a write of its old worker, after this check is
+        // refused rather than taken over unchecked.
+        if view.state != "uncertain" {
+            return Err(AdminFailure::StateConflict {
+                reason: "the operation is not uncertain",
+            });
+        }
+        let judged = self.require_worker_gone(op).await?;
         let (user, lease) = self
             .resolution
-            .prepare(&actor.subject, op)
+            .prepare(&actor.subject, op, &judged)
             .await
             .map_err(billing_failure)?;
         let decision = if verified.is_some() {
@@ -362,27 +341,20 @@ where
 
     /// An uncertain operation is taken over only once the worker that held its lease has
     /// certainly stopped (design §8.7: resolving it earlier could cut off a settlement still in
-    /// flight). Operations in any other state fall through to the take-over, which refuses them.
-    async fn require_worker_gone(&self, op: OperationId, state: &str) -> Result<(), AdminFailure> {
-        if state != "uncertain" {
-            return Ok(());
-        }
+    /// flight): the worker facts that proved it, which the take-over must still find.
+    async fn require_worker_gone(&self, op: OperationId) -> Result<WorkerFacts, AdminFailure> {
         let facts = self
             .reads
             .worker_facts(op)
             .await
             .map_err(failure)?
             .ok_or(AdminFailure::NotFound)?;
-        let gone = self
-            .worker
-            .is_gone(facts.owner, facts.taken_over_at)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "the worker of an uncertain operation could not be checked");
-                AdminFailure::Persistence
-            })?;
+        let gone = self.worker.is_gone(facts).await.map_err(|error| {
+            tracing::error!(%error, "the worker of an uncertain operation could not be checked");
+            AdminFailure::Persistence
+        })?;
         if gone {
-            Ok(())
+            Ok(facts)
         } else {
             Err(AdminFailure::StateConflict {
                 reason: "the worker that held the operation may still be running",

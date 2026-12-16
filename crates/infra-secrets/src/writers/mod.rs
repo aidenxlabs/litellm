@@ -82,20 +82,26 @@ impl ExternalSecretWriter {
                 let auth =
                     AzureAuth::client_secret(tenant_id, client_id, secret, AzureCloud::Public)
                         .map_err(|_| SecretWriteError::InvalidTarget)?;
-                let token = auth
-                    .token(AZURE_SCOPE)
-                    .await
-                    .map_err(|_| SecretWriteError::Unavailable)?;
+                let token = auth.token(AZURE_SCOPE).await.map_err(|e| {
+                    litellm_ports::cause::transient(
+                        "secret_writer",
+                        &e,
+                        SecretWriteError::Unavailable,
+                    )
+                })?;
                 azure_kv::write(t, endpoint, &token, path, value).await
             }
             BackendSettings::GcpSm { project } => {
                 let json = credential(credentials, "service_account_json")?;
                 let auth = GcpAuth::from_service_account_json(json, &[GCP_SCOPE])
                     .map_err(|_| SecretWriteError::InvalidTarget)?;
-                let token = auth
-                    .token()
-                    .await
-                    .map_err(|_| SecretWriteError::Unavailable)?;
+                let token = auth.token().await.map_err(|e| {
+                    litellm_ports::cause::transient(
+                        "secret_writer",
+                        &e,
+                        SecretWriteError::Unavailable,
+                    )
+                })?;
                 gcp_sm::write(t, endpoint, &token, project, path, value).await
             }
         }

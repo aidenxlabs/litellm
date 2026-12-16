@@ -10,10 +10,10 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_domain::limits::LimitScope;
-use litellm_domain::ratelimit::{LimitCheck, WindowSpec};
+use litellm_domain::ratelimit::{self, LimitCheck, WindowSpec};
 use litellm_ports::limits::{
-    AdmitOutcome, AdmitRequest, AuthFailureScope, ConcurrencyLimiter, LimiterError, RateLimiter,
-    ScopeGrant,
+    AdmitOutcome, AdmitRequest, AuthFailureScope, ConcurrencyLimiter, FixedWindowScope,
+    LimiterError, RateLimiter, ScopeGrant,
 };
 use redis::Value;
 
@@ -21,7 +21,7 @@ use crate::client::RedisClient;
 use crate::error::RedisError;
 use crate::keys::KeySpace;
 use crate::script::Script;
-use keys::{ScopeKeys, auth_failure_key, iterations_key, pressure_key};
+use keys::{ScopeKeys, auth_failure_key, fixed_window_key, iterations_key, pressure_key};
 use scripts::{AdmitMode, PermitOp, ScopeOutcome, ScriptCall, Scripts};
 
 /// How long an agent session's iteration count lives after its last iteration.
@@ -176,12 +176,27 @@ impl RateLimiter for RedisLimiter {
         }
         let rolled_back = (failure.is_some() || rejection.is_some()) && !r.precheck_only;
         let compensated = !rolled_back
-            || self
-                .roll_back(&admitted, &errored, &r.request_token)
-                .await
-                .is_ok();
+            || match self.roll_back(&admitted, &errored, &r.request_token).await {
+                Ok(()) => true,
+                Err(error) => {
+                    if !admitted.is_empty() {
+                        tracing::error!(
+                            event = "ratelimit_rollback_failed",
+                            %error,
+                            admitted = admitted.len(),
+                            "the writes of the admitted scopes stay until their windows or permits end"
+                        );
+                    }
+                    false
+                }
+            };
         if let Some(error) = failure {
-            return Err(error);
+            // Ruling 225: a rollback failure after scopes were admitted surfaces with the error.
+            return Err(if compensated || admitted.is_empty() {
+                error
+            } else {
+                LimiterError::Uncompensated(Box::new(error))
+            });
         }
         Ok(match rejection {
             Some((scope, rejected)) => rejected.into_outcome(scope, compensated),
@@ -250,6 +265,24 @@ impl RateLimiter for RedisLimiter {
         let call = scripts::counter_call(pressure_key(&self.keys, deployment), None, 0, true);
         let reply = self.eval(&self.scripts.admit, &call).await?;
         scripts::under_pressure(&reply)
+    }
+
+    async fn hit_fixed_window(
+        &self,
+        scope: &FixedWindowScope,
+        limit: u64,
+    ) -> Result<LimitCheck, LimiterError> {
+        // The window is judged by Redis `TIME`, as every other window (D-W2); the counter lives
+        // until the window ends.
+        let now = self.redis_now_ms().await?;
+        let (window, left_ms) = ratelimit::fixed_window(scope.window(), now);
+        let call = scripts::iterations_call(
+            fixed_window_key(&self.keys, scope, window),
+            limit,
+            Duration::from_millis(left_ms),
+        );
+        let reply = self.eval(&self.scripts.iterations, &call).await?;
+        scripts::fixed_window_check(limit, left_ms, &reply)
     }
 }
 

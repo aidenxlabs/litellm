@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner_org, owner_team, matcher ? 'scope' AS \"scope_in_json!\"\n                 FROM alert_silences WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_silences",
+            "name": "owner_org"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_team",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alert_silences",
+            "name": "owner_team"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "scope_in_json!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "327be87c7abe6abc3d3899041ea99b17102c09779baa54d30bda4c4ba447f1bb"
+}

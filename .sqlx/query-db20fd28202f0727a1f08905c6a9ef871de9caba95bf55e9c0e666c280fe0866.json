@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(sum(value), 0)::bigint AS \"n!\" FROM license_usage\n            WHERE starts_with(name, 'auto_router:')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "db20fd28202f0727a1f08905c6a9ef871de9caba95bf55e9c0e666c280fe0866"
+}

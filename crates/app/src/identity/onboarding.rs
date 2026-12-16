@@ -50,6 +50,7 @@ use super::sessions::{IssuedSession, Sessions, random_token, token_hash, well_fo
 use crate::admin::failure::AdminFailure;
 use crate::admin::tenancy::audit_entry;
 use crate::admin::throttle::{AdminCallClass, AdminRateGate};
+use crate::admin::visible_keyset;
 use crate::auth::RequestContext;
 use crate::license::LicenseHandle;
 
@@ -393,6 +394,7 @@ where
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::User,
             actor_id: user_id.to_string(),
+            jwt_subject: None,
         };
         let claim = InvitationClaim {
             invitation,
@@ -456,6 +458,7 @@ where
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::User,
             actor_id: user.to_string(),
+            jwt_subject: None,
         };
         let acceptance = ExistingAcceptance {
             invitation: row.id,
@@ -559,23 +562,37 @@ where
         Ok(row)
     }
 
-    /// The invitations of `org` the actor may read, newest first.
+    /// At most `want` invitations of `org` the actor may read with an id above `after`, in id
+    /// order (a keyset page, ruling 144 C1).
     pub async fn list(
         &self,
         actor: &Actor,
         org: OrgId,
+        after: Option<InvitationId>,
+        want: u32,
     ) -> Result<Vec<InvitationRow>, OnboardingError> {
-        let rows = self.invitations.list(org).await.map_err(unavailable)?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                authorize(
-                    &actor.subject,
-                    &Action::Read(AdminResource::Invitations),
-                    &row_target(row),
-                ) == Decision::Allow
-            })
-            .collect())
+        let invitations = &self.invitations;
+        visible_keyset(
+            after,
+            want,
+            |row: &InvitationRow| row.id,
+            move |after, want| invitations.list(org, after, want),
+            move |rows: Vec<InvitationRow>| {
+                std::future::ready(Ok::<_, IdentityRepoError>(
+                    rows.into_iter()
+                        .filter(|row| {
+                            authorize(
+                                &actor.subject,
+                                &Action::Read(AdminResource::Invitations),
+                                &row_target(row),
+                            ) == Decision::Allow
+                        })
+                        .collect(),
+                ))
+            },
+        )
+        .await
+        .map_err(unavailable)
     }
 
     pub async fn revoke(&self, actor: &Actor, id: InvitationId) -> Result<(), OnboardingError> {
@@ -762,7 +779,6 @@ where
         LimitContext {
             point,
             limits: evaluation.effective_license.map(|_| evaluation.limits),
-            auto_router_entitled: false,
             audit_id: EventId::new(self.ids.ulid()),
             alert_id: EventId::new(self.ids.ulid()),
         }
@@ -867,6 +883,8 @@ pub trait InvitationAdminFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         org: OrgId,
+        after: Option<InvitationId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<InvitationRow>, OnboardingError>> + Send;
 
     fn revoke(
@@ -925,8 +943,10 @@ where
         &self,
         actor: &Actor,
         org: OrgId,
+        after: Option<InvitationId>,
+        want: u32,
     ) -> impl Future<Output = Result<Vec<InvitationRow>, OnboardingError>> + Send {
-        Onboarding::list(self, actor, org)
+        Onboarding::list(self, actor, org, after, want)
     }
 
     fn revoke(

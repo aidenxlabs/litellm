@@ -32,7 +32,8 @@ pub(crate) fn routes(
         PgCatalogStore::new(parts.pools, Arc::new(UlidGen)),
         SystemClock,
         UlidGen,
-    );
+    )
+    .with_aliases(parts.aliases.clone());
     let pricing = Arc::new(
         match prompt_cache_observations(parts.redis, parts.keys, subkeys) {
             Some(observations) => pricing.with_prompt_cache(observations),

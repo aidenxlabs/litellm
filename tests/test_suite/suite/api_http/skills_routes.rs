@@ -18,9 +18,8 @@ use futures_util::future::BoxFuture;
 use litellm_api_http::client_ip::TrustedProxies;
 use litellm_api_http::skills_local::{PublicSkillsApi, attach, public_router};
 use litellm_app::UlidGen;
-use litellm_app::platform::skills::{
-    SkillDeps, SkillEdge, SkillService, SkillsGate, SkillsThrottle,
-};
+use litellm_app::ops::edge::{IpCounter, IpGate, IpThrottle};
+use litellm_app::platform::skills::{SkillDeps, SkillEdge, SkillService};
 use litellm_app::router::smart::Embedder;
 use litellm_app::secrets::TeamSealer;
 use litellm_app::subcall::{EmbedReply, SubCallError, SubCallParent};
@@ -362,7 +361,11 @@ async fn upload_errors_are_the_documented_statuses() {
 }
 
 fn public_app(site: &Site, per_minute: u64, edge: Arc<dyn SkillEdge>) -> Router {
-    let gate: Arc<dyn SkillsGate> = Arc::new(SkillsThrottle::new(site.rig.limiter(), per_minute));
+    let gate: Arc<dyn IpGate> = Arc::new(IpThrottle::new(
+        site.rig.limiter(),
+        IpCounter::Skills,
+        per_minute,
+    ));
     public_router(PublicSkillsApi {
         edge,
         gate,
@@ -505,4 +508,18 @@ async fn the_public_routes_are_throttled_per_ip_and_fail_closed() {
         site.close().await;
     })
     .await;
+}
+
+/// The data-plane document lists the archive download as `GET` under every OpenAI prefix, the
+/// method the local selector serves (`skills_local`), and lists no `POST` form of it.
+#[test]
+fn the_data_plane_document_lists_the_skill_archive_as_a_get_under_every_prefix() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&litellm_api_http::data_plane_openapi::data_plane_document().unwrap())
+            .unwrap();
+    for prefix in ["/v1", "", "/openai/v1"] {
+        let item = &doc["paths"][format!("{prefix}/skills/{{id}}/archive")];
+        assert!(item.get("get").is_some(), "`{prefix}`: {item}");
+        assert!(item.get("post").is_none(), "`{prefix}`: {item}");
+    }
 }

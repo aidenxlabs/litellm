@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::fake_destination::{Behavior, FakeDestination};
 use litellm_test_suite::server::{ServerProcess, run};
+use litellm_test_suite::wait;
 use serde_json::json;
-use serial_test::serial;
 use ulid::Ulid;
 
 use super::p6_wiring::{MASTER, http, with_master_key};
@@ -64,8 +64,8 @@ async fn wait_for_leaders(fx: &Fixture, jobs: &[&str]) -> BTreeSet<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_steps_unchanged_and_scheduler_registers_p8_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_jobs");
     let server = fx.spawn("server_p8_jobs", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -74,8 +74,8 @@ async fn startup_steps_unchanged_and_scheduler_registers_p8_jobs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn data_plane_runs_delivery_loops_but_not_admin_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_data_plane");
     let data_plane = fx.spawn(
         "server_p8_data_plane",
@@ -87,8 +87,23 @@ async fn data_plane_runs_delivery_loops_but_not_admin_jobs() {
         .wait_for_log(|line| line["message"] == "delivery_loops_started", STARTUP)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
     let pool = fx.db.pool().await.unwrap();
+    let led_pool = &pool;
+    wait::holds_for(
+        "no admin job led by the data plane",
+        Duration::from_secs(3),
+        move || async move {
+            sqlx::query_scalar!(
+                "SELECT job_name FROM job_runs WHERE leader_instance_id IS NOT NULL AND job_name = ANY($1)",
+                &P8_JOBS.map(str::to_owned)[..]
+            )
+            .fetch_all(led_pool)
+            .await
+            .unwrap()
+            .is_empty()
+        },
+    )
+    .await;
     let led = sqlx::query_scalar!(
         "SELECT job_name FROM job_runs WHERE leader_instance_id IS NOT NULL AND job_name = ANY($1)",
         &P8_JOBS.map(str::to_owned)[..]
@@ -111,8 +126,8 @@ async fn data_plane_runs_delivery_loops_but_not_admin_jobs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_surfaces_absent_on_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_surfaces");
     let data_plane = fx.spawn(
         "server_p8_surfaces_dp",
@@ -194,8 +209,8 @@ fn bad_p8_config_exits_2_with_key_paths_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn internal_consumers_are_upserted_idempotently_across_two_instances() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_consumers");
     let first = fx.spawn(
         "server_p8_consumers_a",
@@ -209,7 +224,13 @@ async fn internal_consumers_are_upserted_idempotently_across_two_instances() {
     );
     first.wait_ready(STARTUP).await.unwrap();
     second.wait_ready(STARTUP).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Each instance logs its delivery loops started after it registered its internal consumers.
+    for server in [&first, &second] {
+        server
+            .wait_for_log(|line| line["message"] == "delivery_loops_started", STARTUP)
+            .await
+            .unwrap();
+    }
     let pool = fx.db.pool().await.unwrap();
     let rows =
         sqlx::query!("SELECT name, config FROM integrations WHERE kind = 'internal' ORDER BY name")
@@ -232,8 +253,8 @@ async fn internal_consumers_are_upserted_idempotently_across_two_instances() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn invitation_route_is_exposed_only_with_a_delivery_implementation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_invitation");
     let server = fx.spawn("server_p8_invitation", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -251,8 +272,8 @@ async fn invitation_route_is_exposed_only_with_a_delivery_implementation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_p8_job_reports_last_success_metric() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p8_metrics");
     let server = fx.spawn("server_p8_metrics", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -337,8 +358,8 @@ async fn all_destinations_down(fx: &Fixture, server: &ServerProcess, fake: &Fake
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn all_destinations_down_does_not_change_request_latency_or_readiness() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let fx = Fixture::new("server_p8_down");
     let fake = FakeDestination::start().await.unwrap();
     fake.set(Behavior::Status(503));
@@ -374,7 +395,7 @@ fn spend_capture_endpoint_that_could_leak_the_admin_key_exits_2() {
         set(
             &mut config,
             "alerting.spend_capture.openai.admin_key",
-            admin_key.into(),
+            fx.secret_file("openai_admin_key", admin_key).into(),
         );
         set(
             &mut config,

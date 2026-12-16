@@ -12,15 +12,26 @@ use std::time::Duration;
 use litellm_app::error::AppError;
 use litellm_app::inference::ResponseBody;
 use litellm_domain::admission::models::ModelGroupKind;
+use litellm_domain::billing::{PartialReason, SettlementBasis};
 use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+use litellm_domain::ids::DeploymentId;
 use litellm_domain::money::Money;
+use litellm_domain::request_log::Outcome;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::RoutingPolicy;
+use litellm_domain::usage::event::ErrorClass;
+use litellm_infra_postgres::ids::to_uuid;
+use litellm_ports::provider::UpstreamError;
 use litellm_test_suite::tenant::GroupPolicy;
-use serde_json::Value;
+use rust_decimal::prelude::ToPrimitive;
+use serde_json::{Value, json};
 
+use super::metrics::{close, value_of};
 use super::rig::{Edit, Rig, STUB, base_of, binding, chat, closed_base};
-use crate::app::admission::e2e::Setup;
+use super::stream::{basis_of, evidence_of, usage_of, written};
+use crate::app::admission::e2e::{Setup, policy};
+use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
 pub(crate) const PRICED_MODEL: &str = "gpt-4o";
@@ -101,6 +112,23 @@ async fn success_settles_at_the_priced_amount_and_sets_the_headers() {
             text.contains(r#"provider="stubchat",status_class="2xx"} 1"#),
             "{text}"
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Ruling 232: the first attempt is admitted before routing; its dispatch writes the routed
+/// deployment and provider onto the operation, so the call's usage event names them.
+#[tokio::test]
+async fn a_served_calls_usage_event_names_its_deployment_and_provider() {
+    bounded(async {
+        let mut rig = Rig::open("inf_served_by", Setup::default()).await;
+        let deployment = stubbed(&mut rig, "served").await;
+        rig.call(chat("served"), &[]).await.unwrap();
+        let events = rig.events().await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].deployment, Some(deployment));
+        assert_eq!(events[0].provider.as_deref(), Some(STUB));
         rig.close().await;
     })
     .await;
@@ -192,23 +220,20 @@ async fn post_call_plugins_rewrite_the_answer_but_not_the_cached_result() {
 }
 
 #[tokio::test]
-async fn unconfirmed_settlements_are_retried_three_times_then_refused() {
+async fn a_dispatched_call_keeps_retrying_an_unconfirmed_settlement_past_settle_retries() {
     bounded(async {
         let mut rig = Rig::open("inf_ok_retry", Setup::default()).await;
         stubbed(&mut rig, "retried").await;
-        rig.settle_retries.store(3, Ordering::SeqCst);
+        // Ruling 145: `settle_retries` (3 in the rig) bounds only a call that dispatched nothing.
+        rig.settle_retries.store(5, Ordering::SeqCst);
         let settled = rig.call(chat("retried"), &[]).await;
         assert!(
             settled.is_ok(),
-            "the third retry reaches the ledger: {settled:?}"
+            "the sixth attempt reaches the ledger: {settled:?}"
         );
+        assert_eq!(rig.settle_retries.load(Ordering::SeqCst), 0);
         assert_eq!(rig.stack.in_state("settled").await, 1);
-        rig.settle_retries.store(4, Ordering::SeqCst);
-        let refused = rig.call(chat("retried"), &[]).await;
-        assert!(
-            matches!(refused, Err(AppError::SettlementUnavailable)),
-            "{refused:?}"
-        );
+        assert_eq!(rig.stack.in_state("dispatched").await, 0);
         rig.close().await;
     })
     .await;
@@ -338,18 +363,205 @@ async fn only_statuses_the_adapter_declares_settle_as_proven_zero() {
             "422 is declared unbilled"
         );
         assert_eq!(rig.stack.in_state("uncertain").await, 0);
-        *rig.stub.fail.lock().unwrap() = Some(upstream_failure(500));
-        let undeclared = rig.call(chat("declared"), &[]).await;
+        *rig.stub.fail.lock().unwrap() = Some(upstream_failure(409));
+        let undeclared = rig.call(once("declared"), &[]).await;
         assert!(matches!(undeclared, Err(AppError::Upstream(_))));
         assert_eq!(
             rig.stack.in_state("uncertain").await,
             1,
-            "a 500 cannot prove zero"
+            "a 4xx the adapter does not declare cannot prove zero"
         );
         assert_eq!(rig.stack.in_state("settled").await, 1);
         rig.close().await;
     })
     .await;
+}
+
+/// A chat body that is tried once, on one deployment.
+fn once(model: &str) -> Value {
+    let mut body = chat(model);
+    body["litellm"] = serde_json::json!({"num_retries": 0, "disable_fallbacks": true});
+    body
+}
+
+/// A failure after the send with no answer status, of `class`.
+fn unanswered(class: UpstreamErrorClass) -> UpstreamError {
+    UpstreamError {
+        class,
+        status: None,
+        provider_code: None,
+        retry_after: None,
+        sent: true,
+    }
+}
+
+/// User ruling 245: a 5xx, a timeout or a reset after the send and before any byte of an answer
+/// settles on `PartialEvidence` at the input counted at admission and nothing generated, never
+/// uncertain, so it holds no reservation and adds nothing to the billing backlog.
+#[tokio::test]
+async fn a_failure_before_any_answer_settles_on_the_admitted_input() {
+    bounded(async {
+        let mut rig = Rig::open("inf_unanswered", Setup::default()).await;
+        let deployment = stubbed(&mut rig, "unanswered").await;
+        let failures = [
+            UpstreamError {
+                class: UpstreamErrorClass::Server,
+                ..upstream_failure(500)
+            },
+            UpstreamError {
+                class: UpstreamErrorClass::Overloaded,
+                ..upstream_failure(503)
+            },
+            UpstreamError {
+                class: UpstreamErrorClass::Overloaded,
+                ..upstream_failure(529)
+            },
+            unanswered(UpstreamErrorClass::Timeout),
+            unanswered(UpstreamErrorClass::Connection),
+        ];
+        for (n, failure) in failures.iter().enumerate() {
+            *rig.stub.fail.lock().unwrap() = Some(failure.clone());
+            let outcome = rig.call(once("unanswered"), &[]).await;
+            assert!(matches!(outcome, Err(AppError::Upstream(_))), "{outcome:?}");
+            let items = written(&rig);
+            assert_eq!(items.len(), n + 1, "one attempt per call");
+            let item = &items[n];
+            assert_eq!(
+                basis_of(item),
+                SettlementBasis::PartialEvidence,
+                "{failure:?}"
+            );
+            let evidence = evidence_of(item);
+            assert_eq!(evidence.reason, PartialReason::UpstreamFailedBeforeAnswer);
+            assert_eq!(evidence.observed_input, None);
+            assert_eq!(evidence.forwarded_output, 0);
+            assert_eq!(
+                item.evidence.as_ref().unwrap()["reason"],
+                "upstream_failed_before_answer"
+            );
+            let admitted = rig.plans.lock().unwrap()[n].input.uncached;
+            assert!(admitted > 0);
+            let usage = usage_of(item);
+            assert_eq!(
+                usage.input_uncached, admitted,
+                "the input counted at admission"
+            );
+            assert_eq!(usage.output_text, 0, "nothing was generated");
+            assert!(item.cost.total > Money::ZERO, "the input is billed");
+            assert_eq!(item.meta.error, Some(ErrorClass::Upstream(failure.class)));
+        }
+        assert_eq!(rig.stack.in_state("settled").await, 5);
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
+        assert_eq!(
+            backlog(&rig, deployment).await,
+            0,
+            "nothing counts against the backlog"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Ruling 262: a single call that fails before any answer is billed its estimate (ruling 245),
+/// and the request metrics count that spend as they count the failed parts of a fan-out.
+#[tokio::test]
+async fn a_failure_settled_on_its_estimate_counts_in_the_spend_metric() {
+    bounded(async {
+        let mut rig = Rig::open("inf_unanswered_spend", Setup::default()).await;
+        stubbed(&mut rig, "unanswered").await;
+        *rig.stub.fail.lock().unwrap() = Some(UpstreamError {
+            class: UpstreamErrorClass::Server,
+            ..upstream_failure(500)
+        });
+        let outcome = rig.call(once("unanswered"), &[]).await;
+        assert!(matches!(outcome, Err(AppError::Upstream(_))), "{outcome:?}");
+        let items = written(&rig);
+        assert_eq!(items.len(), 1, "one attempt");
+        let billed = items[0].cost.total.amount().to_f64().unwrap();
+        assert!(billed > 0.0, "the input is billed");
+        let text = rig.metrics.render();
+        let spent = value_of(
+            &text,
+            r#"litellm_spend_total{model_group="unanswered",protocol="chat",provider="none"}"#,
+        );
+        assert!(close(spent, billed), "{spent} != {billed}: {text}");
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The bytes of an answer arrived but the gateway could not use them (an unreadable body): the
+/// estimate of a failure before any answer does not apply, so nothing proves what was generated
+/// and the attempt stays uncertain, as before user ruling 245.
+#[tokio::test]
+async fn an_answer_the_gateway_cannot_read_stays_uncertain() {
+    bounded(async {
+        let mut rig = Rig::open("inf_unreadable_answer", Setup::default()).await;
+        let deployment = stubbed(&mut rig, "unreadable").await;
+        *rig.stub.fail.lock().unwrap() = Some(unanswered(UpstreamErrorClass::Server));
+        let outcome = rig.call(once("unreadable"), &[]).await;
+        assert!(matches!(outcome, Err(AppError::Upstream(_))), "{outcome:?}");
+        assert_eq!(basis_of(&written(&rig)[0]), SettlementBasis::Unknown);
+        assert_eq!(rig.stack.in_state("uncertain").await, 1);
+        assert_eq!(backlog(&rig, deployment).await, 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// User ruling 245 (audit g1 G1): a provider that fails with 5xx before answering, more often
+/// than the backlog threshold (100), neither blocks the tenant with `billing_backlog_exceeded`
+/// nor freezes the hard budget with the reservations of uncertain operations: the next request
+/// is admitted and served. Before the ruling each failure kept its reservation (0.01 here), so the
+/// sixth call of a 0.05 budget was refused with 402, and the hundredth blocked the deployment.
+#[tokio::test]
+async fn upstream_server_errors_neither_fill_the_backlog_nor_freeze_the_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let mut rig = Rig::open(
+            "inf_unanswered_backlog",
+            Setup {
+                team_policy: Some(policy(Some(monthly("0.05")), None)),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let deployment = stubbed(&mut rig, "failing").await;
+        *rig.stub.fail.lock().unwrap() = Some(UpstreamError {
+            class: UpstreamErrorClass::Server,
+            ..upstream_failure(500)
+        });
+        for n in 0..101 {
+            let outcome = rig.call(once("failing"), &[]).await;
+            assert!(
+                matches!(outcome, Err(AppError::Upstream(_))),
+                "call {n}: {outcome:?}"
+            );
+        }
+        assert_eq!(rig.stack.in_state("uncertain").await, 0);
+        assert_eq!(backlog(&rig, deployment).await, 0);
+        tokio::time::sleep(Duration::from_millis(500)).await; // scenario sleep: the backlog guard of the stack refreshes every 100 ms, so a filled backlog would refuse the next call
+        *rig.stub.fail.lock().unwrap() = None;
+        let served = rig.call(once("failing"), &[]).await;
+        assert_eq!(served.unwrap().status, 200, "neither 503 nor 402");
+        assert_eq!(rig.stack.in_state("settled").await, 102);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The uncertain operations the billing backlog counts for the fixture organization on
+/// `deployment`.
+async fn backlog(rig: &Rig, deployment: DeploymentId) -> i64 {
+    sqlx::query_scalar!(
+        "SELECT uncertain_count FROM billing_backlog WHERE org_id = $1 AND deployment_id = $2",
+        to_uuid(rig.stack.fx.org.ulid()),
+        to_uuid(deployment.ulid())
+    )
+    .fetch_optional(rig.pg())
+    .await
+    .unwrap()
+    .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -384,7 +596,7 @@ async fn request_credential_failures_do_not_cool_down_the_shared_deployment() {
                                             "litellm": {"num_retries": 0}});
         assert!(matches!(rig.call(plain_call, &[]).await, Err(AppError::Upstream(_))));
         rig.health.flush().await;
-        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        tokio::time::sleep(Duration::from_millis(1_200)).await; // scenario sleep: outlasts the 1 s health state cache, so the byok reads below come from the store
         let state = |deployment| HealthKey {
             deployment,
             captured: None,
@@ -479,6 +691,100 @@ async fn a_rejected_answer_is_still_settled() {
             rig.cache_slot.lock().unwrap().is_none(),
             "a rejected answer is not cached"
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guardrail_block_before_the_call_is_logged_as_blocked_by_guardrail() {
+    bounded(async {
+        let mut rig = Rig::open_full(
+            "inf_log_guardrail_pre",
+            Setup::default(),
+            false,
+            vec![crate::app::guardrails::plugin::pre_call_block_binding()],
+        )
+        .await;
+        stubbed(&mut rig, "judged").await;
+        let (outcome, logged) = rig.logged(400, rig.call(chat("judged"), &[])).await;
+        assert!(
+            matches!(outcome, Err(AppError::GuardrailBlocked(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(logged, Outcome::BlockedByGuardrail);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guardrail_block_of_the_answer_is_logged_as_aborted_by_plugin() {
+    bounded(async {
+        let mut rig = Rig::open_full(
+            "inf_log_guardrail_post",
+            Setup::default(),
+            false,
+            vec![crate::app::guardrails::plugin::post_call_block_binding()],
+        )
+        .await;
+        stubbed(&mut rig, "judged").await;
+        let (outcome, logged) = rig.logged(400, rig.call(chat("judged"), &[])).await;
+        assert!(
+            matches!(outcome, Err(AppError::GuardrailBlocked(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(logged, Outcome::AbortedByPlugin);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_refuses_before_the_call_is_logged_as_aborted_by_plugin() {
+    bounded(async {
+        let mut rig = Rig::open_full(
+            "inf_log_plugin_pre",
+            Setup::default(),
+            false,
+            vec![binding(Edit::Reject)],
+        )
+        .await;
+        stubbed(&mut rig, "judged").await;
+        let (outcome, logged) = rig.logged(451, rig.call(chat("judged"), &[])).await;
+        assert!(
+            matches!(
+                &outcome,
+                Err(AppError::Plugin(
+                    litellm_app::plugins::PluginRejection::Rejected { status: 451, .. }
+                ))
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            logged,
+            Outcome::AbortedByPlugin,
+            "only a guardrail's block before the call is blocked_by_guardrail"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_rejects_the_answer_is_logged_as_aborted_by_plugin() {
+    bounded(async {
+        let mut rig = Rig::open_full(
+            "inf_log_plugin_post",
+            Setup::default(),
+            false,
+            vec![binding(Edit::RejectAnswer)],
+        )
+        .await;
+        stubbed(&mut rig, "judged").await;
+        let (outcome, logged) = rig.logged(451, rig.call(chat("judged"), &[])).await;
+        assert!(matches!(outcome, Err(AppError::Plugin(_))), "{outcome:?}");
+        assert_eq!(logged, Outcome::AbortedByPlugin);
         rig.close().await;
     })
     .await;
@@ -806,6 +1112,52 @@ async fn the_clients_api_version_and_betas_reach_the_provider_call() {
                 litellm_ports::provider::ClientHeaders::default(),
             ]
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Roadmap Review Focus (plan P5 Task 5): an operation is settled under the price version it was
+/// admitted with. The call is held at the provider after admission while an override version
+/// prices its model ten times higher; it still settles at the catalog price, and only a call
+/// admitted after the override pays the new one.
+#[tokio::test]
+async fn override_revision_change_does_not_reprice_an_admitted_operation() {
+    bounded(async {
+        let mut rig = Rig::open("inf_override_after_admission", Setup::default()).await;
+        stubbed(&mut rig, "repriced").await;
+        let admitted = expected_cost(&rig);
+        assert!(admitted > Money::ZERO);
+        rig.pause_next_call();
+        let response = {
+            let held = rig.call(chat("repriced"), &[]);
+            tokio::pin!(held);
+            tokio::select! {
+                _ = &mut held => panic!("the paused call cannot finish"),
+                () = rig.call_entered() => {}
+            }
+            rig.publish_price_content(json!({ "model_price_overrides": {
+                format!("{STUB}/{PRICED_MODEL}"): {
+                    "input_cost_per_token": 0.000025,
+                    "output_cost_per_token": 0.0001,
+                }
+            } }))
+            .await;
+            rig.release_call();
+            held.await.unwrap()
+        };
+        assert_eq!(
+            response.headers.response_cost,
+            Some(admitted),
+            "the admitted operation settles under its own price version"
+        );
+        let after = rig.call(chat("repriced"), &[]).await.unwrap();
+        let repriced = after.headers.response_cost.unwrap();
+        assert!(
+            repriced > admitted,
+            "a call admitted after the override pays it: {repriced:?} against {admitted:?}"
+        );
+        assert_eq!(rig.stack.in_state("settled").await, 2);
         rig.close().await;
     })
     .await;

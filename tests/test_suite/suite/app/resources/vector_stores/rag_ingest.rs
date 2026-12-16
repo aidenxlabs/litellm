@@ -33,14 +33,17 @@ use litellm_infra_http::multipart::MultipartUploadParser;
 use litellm_infra_http::{HttpClients, HttpConfig, HttpDocumentFetcher, UrlPolicy};
 use litellm_ports::blob::BlobError;
 use litellm_ports::documents::{DocError, PdfExtractor, PdfLimits};
+use litellm_ports::media::DocumentFetcher;
 use litellm_ports::provider::{FamilyPorts, FilesProvider, ProviderPorts, ProviderRegistry};
 use litellm_ports::upload::BodyError;
 use litellm_protocol::vector_stores::VectorStore;
 use litellm_test_suite::stubs::StubBound;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 use super::super::files::UploadFiles;
 use super::{NoCredentials, PROVIDER, Vs, create_req, locked, vs_world};
+use crate::app::inference::attached::events;
 use crate::app::inference::images::{OCR_MODEL, media_group};
 use crate::infra_postgres::billing::monthly;
 use crate::support::{bounded, capture_logs};
@@ -86,6 +89,17 @@ struct Ingesting {
 /// A world with a chat group of two deployments of one provider that serves both files and
 /// vector stores, a store of the owner's team, and the ingest service over all of it.
 async fn ingesting(case: &str, limits: impl FnOnce(&mut IngestLimits)) -> Ingesting {
+    let clients = Arc::new(HttpClients::new(HttpConfig::default()).unwrap());
+    let fetcher = Arc::new(HttpDocumentFetcher::new(clients, UrlPolicy::public_only()));
+    ingesting_with(case, limits, fetcher).await
+}
+
+/// [`ingesting`] with the fetcher that reads a `file_url`.
+async fn ingesting_with(
+    case: &str,
+    limits: impl FnOnce(&mut IngestLimits),
+    fetcher: Arc<dyn DocumentFetcher>,
+) -> Ingesting {
     let v = vs_world(case, 2, false).await;
     let provider_files = UploadFiles::new(PROVIDER);
     let combined = ProviderPorts {
@@ -167,15 +181,11 @@ async fn ingesting(case: &str, limits: impl FnOnce(&mut IngestLimits)) -> Ingest
         (Duration::from_secs(30), Duration::from_secs(30)),
     );
     limits(&mut bounds);
-    let clients = Arc::new(HttpClients::new(HttpConfig::default()).unwrap());
     let ingest = Arc::new(
         RagIngest::new(
             Arc::clone(&v.w.rig.svc),
             (files, Some(copier)),
-            (
-                Arc::clone(&pdf) as Arc<dyn PdfExtractor>,
-                Arc::new(HttpDocumentFetcher::new(clients, UrlPolicy::public_only())),
-            ),
+            (Arc::clone(&pdf) as Arc<dyn PdfExtractor>, fetcher),
             (Arc::new(MultipartUploadParser), BodyLimits::default()),
             bounds,
         )
@@ -542,6 +552,60 @@ async fn hard_budget_denial_mid_ingest_stops_and_stores_nothing() {
     .await;
 }
 
+/// The sub-calls of an ingest are operations of its request id, each settled on its own event
+/// (design §8.23.8: sub-call costs are not merged, the total is aggregated by request id): every
+/// operation of the request is settled, there is one event per operation, the OCR is billed, and
+/// the total the operations settled for is the sum of the events.
+#[tokio::test]
+async fn ingest_total_cost_equals_the_sum_of_its_events() {
+    bounded(async {
+        let mut w = ingesting("ingest_total_cost", |_| {}).await;
+        media_group(&mut w.v.w.rig, "ocr", OCR_MODEL, 1).await;
+        let owner = w.v.w.owner().await;
+        *locked(&w.v.w.rig.stub_media.ocr_response) = Some(json!({"pages": [
+            {"index": 0, "markdown": "first page"},
+            {"index": 1, "markdown": "second page"}
+        ]}));
+        let reply = ingest(
+            &w,
+            &owner,
+            options(&w.store.id, json!({"ocr": {"model": "ocr"}})),
+            document("scan.pdf", "application/pdf", pdf(10)),
+        )
+        .await
+        .unwrap();
+        let operations = sqlx::query!(
+            "SELECT state, settled_amount FROM billing_operations WHERE request_id = $1",
+            litellm_infra_postgres::ids::to_uuid(reply.id.ulid())
+        )
+        .fetch_all(w.v.w.rig.pg())
+        .await
+        .unwrap();
+        assert!(
+            !operations.is_empty(),
+            "the OCR is an operation of the ingest's request"
+        );
+        assert!(
+            operations.iter().all(|op| op.state == "settled"),
+            "every operation of the ingest is settled"
+        );
+        let total: Decimal = operations
+            .iter()
+            .map(|op| op.settled_amount.unwrap_or(Decimal::ZERO))
+            .sum();
+        let recorded = events(&w.v.w.rig, reply.id).await;
+        assert_eq!(recorded.len(), operations.len(), "one event per operation");
+        let sum: Decimal = recorded.iter().map(|row| row.6).sum();
+        assert!(sum > Decimal::ZERO, "the OCR is billed");
+        assert_eq!(
+            total, sum,
+            "the total of the ingest is the sum of its events"
+        );
+        w.v.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn concurrent_ingests_into_one_store_do_not_lose_attached_files() {
     bounded(async {
@@ -621,9 +685,23 @@ impl litellm_app::auth::OwnerSeats for OwnerSeat {
     }
 }
 
+/// What an owner-side ingest leaves in its audit sink.
+#[derive(Default)]
+struct RecordedAudit(Mutex<Vec<litellm_ports::audit::AuditEntry>>);
+
+impl litellm_ports::audit::AuditSink for RecordedAudit {
+    fn record(
+        &self,
+        entry: litellm_ports::audit::AuditEntry,
+    ) -> BoxFuture<'_, Result<(), litellm_ports::audit::AuditError>> {
+        locked(&self.0).push(entry);
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 fn owner_calls(
     w: &Ingesting,
-    audit: &Arc<super::RecordedAudit>,
+    audit: &Arc<RecordedAudit>,
 ) -> litellm_app::resources::vector_store_admin::VectorStoreOwnerCalls<
     litellm_app::resources::vector_store_admin::PipelineOwnerCalls<crate::app::inference::rig::Api>,
 > {
@@ -661,11 +739,11 @@ async fn an_org_admin_ingests_into_a_store_as_its_owner_and_the_audit_row_names_
     use litellm_domain::authz::{Role, RoleScope};
     bounded(async {
         let w = ingesting("ingest_as_owner", |_| {}).await;
-        let audit = Arc::new(super::RecordedAudit::default());
+        let audit = Arc::new(RecordedAudit::default());
         let calls = owner_calls(&w, &audit);
         let actor = super::actor_with(Role::OrgAdmin, RoleScope::Org(w.owner.org));
         let reply = calls
-            .ingest(&actor, &w.store.id, notes_document())
+            .ingest(&actor, &w.store.id, notes_document(), None)
             .await
             .unwrap();
         assert_eq!(reply.vector_store_id, w.store.id);
@@ -693,6 +771,73 @@ async fn an_org_admin_ingests_into_a_store_as_its_owner_and_the_audit_row_names_
     .await;
 }
 
+/// An ingest stores a file and bills the owner outside any PostgreSQL transaction, so it runs
+/// under a pending record (ruling 150): the retry of a finished ingest answers its reply without
+/// ingesting again, another document under the key is refused, and a record still pending
+/// answers `idempotency_in_progress`.
+#[tokio::test]
+async fn ingest_replays_a_finished_key_refuses_another_body_and_holds_a_pending_one() {
+    use litellm_app::admin::failure::AdminFailure;
+    use litellm_app::resources::vector_store_admin::OwnerCallFailure;
+    use litellm_domain::authz::{Role, RoleScope};
+    use litellm_ports::idempotency::{IdempotencyKey, PendingRecords};
+    bounded(async {
+        let w = ingesting("ingest_idempotent", |_| {}).await;
+        let audit = Arc::new(RecordedAudit::default());
+        let records = Arc::new(litellm_infra_postgres::idempotency::PgIdempotencyRepo::new(
+            w.v.w.rig.pools(),
+        ));
+        let calls = owner_calls(&w, &audit).with_pending_records(records.clone());
+        let actor = super::actor_with(Role::OrgAdmin, RoleScope::Org(w.owner.org));
+        let first = calls
+            .ingest(&actor, &w.store.id, notes_document(), Some("ing-1"))
+            .await
+            .unwrap();
+        let replay = calls
+            .ingest(&actor, &w.store.id, notes_document(), Some("ing-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first reply");
+        assert_eq!(locked(&w.v.stub.attached).len(), 1, "attached once");
+        assert_eq!(locked(&audit.0).len(), 1, "ingested once");
+        let mut other = notes_document();
+        other.ocr_model = Some("mistral-ocr".to_owned());
+        assert!(matches!(
+            calls
+                .ingest(&actor, &w.store.id, other, Some("ing-1"))
+                .await,
+            Err(OwnerCallFailure::Admin(AdminFailure::IdempotencyMismatch))
+        ));
+        // A record left pending by an ingest whose outcome is unknown holds its key.
+        let pending = IdempotencyKey {
+            principal_id: litellm_ports::idempotency::principal_id(&actor),
+            key: "ing-2".to_owned(),
+            request_sha256: litellm_app::admin::idempotent::request_digest(
+                "vector-stores-ingest",
+                None,
+                &json!({
+                    "ingest_options": {"vector_store": {"vector_store_id": w.store.id}},
+                    "file": notes_document().file,
+                }),
+            ),
+        };
+        records.hold(&pending).await.unwrap();
+        assert!(matches!(
+            calls
+                .ingest(&actor, &w.store.id, notes_document(), Some("ing-2"))
+                .await,
+            Err(OwnerCallFailure::Admin(AdminFailure::IdempotencyInProgress))
+        ));
+        assert_eq!(
+            locked(&w.v.stub.attached).len(),
+            1,
+            "nothing ran under the pending key"
+        );
+        w.v.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_administrator_outside_the_owners_scope_ingests_and_searches_nothing() {
     use litellm_app::admin::failure::AdminFailure;
@@ -701,7 +846,7 @@ async fn an_administrator_outside_the_owners_scope_ingests_and_searches_nothing(
     bounded(async {
         let mut w = ingesting("ingest_foreign_admin", |_| {}).await;
         let other = w.v.w.other_team().await;
-        let audit = Arc::new(super::RecordedAudit::default());
+        let audit = Arc::new(RecordedAudit::default());
         let calls = owner_calls(&w, &audit);
         let actors = [
             (
@@ -729,7 +874,9 @@ async fn an_administrator_outside_the_owners_scope_ingests_and_searches_nothing(
             ),
         ];
         for (who, actor) in &actors {
-            let ingested = calls.ingest(actor, &w.store.id, notes_document()).await;
+            let ingested = calls
+                .ingest(actor, &w.store.id, notes_document(), None)
+                .await;
             assert!(
                 matches!(
                     ingested,
@@ -788,7 +935,7 @@ async fn a_team_admin_search_is_billed_to_the_owner_and_shows_files_and_scores_o
             next_page: Nullable::Null,
             extra: Extra::new(),
         });
-        let audit = Arc::new(super::RecordedAudit::default());
+        let audit = Arc::new(RecordedAudit::default());
         let calls = owner_calls(&w, &audit);
         let actor = super::actor_with(Role::TeamAdmin, RoleScope::Team(w.owner.team));
         assert_eq!(super::search_operations(&w.v, w.owner.team).await, 0);
@@ -828,3 +975,4 @@ async fn a_team_admin_search_is_billed_to_the_owner_and_shows_files_and_scores_o
 }
 
 mod http;
+mod ingest_edges;

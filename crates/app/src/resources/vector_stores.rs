@@ -22,6 +22,7 @@ use litellm_domain::state::managed_resource::{
     BindingState, MinBindings, ResourceEvent, ResourceState,
 };
 use litellm_domain::usage::Usage;
+use litellm_ports::audit::AuditEntry;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, Created, DeleteOutcome, DeploymentView, ProviderId, ProviderRegistry,
@@ -105,6 +106,7 @@ impl Session {
             row: &self.row,
             captured_model: None,
             base_url: &self.base,
+            client_base: false,
             provider_params: &self.row.params.provider,
             flags: None,
         }
@@ -339,7 +341,7 @@ impl ResourceEndpoint for VectorStoresEndpoint {
     type Update = UpdateRequest;
     type View = VectorStore;
     const KIND: &'static str = "vector_store";
-    const PREFIX: &'static str = "vs";
+    const PREFIX: &'static str = litellm_domain::managed::VECTOR_STORE_PREFIX;
 
     fn select_targets(&self, targets: Vec<DeploymentRow>, _: &CreateRequest) -> Vec<DeploymentRow> {
         targets
@@ -644,7 +646,8 @@ impl VectorStores {
 
     /// Creates a vector store on one deployment of `groups`, then attaches the files the request
     /// names. Every file is checked before anything is created, and a failed attachment removes
-    /// the store again.
+    /// the store again. Creating is not limited by the caller's vector store grants (ruling 157),
+    /// but attaching files at creation needs grants that reach a store no list names yet.
     pub async fn create(
         &self,
         principal: &Principal,
@@ -653,6 +656,19 @@ impl VectorStores {
     ) -> Result<VectorStore, AppError> {
         let file_ids = request.file_ids.take().unwrap_or_default();
         let chunking = request.chunking_strategy.clone();
+        if !file_ids.is_empty()
+            && !self
+                .resources
+                .vector_store_grants(principal)
+                .await?
+                .admits_unlisted()
+        {
+            return Err(AppError::InvalidRequest {
+                reason: "the caller's vector store grants do not reach a new store; create it \
+                         without file_ids and attach the files once it is listed"
+                    .to_owned(),
+            });
+        }
         for file_id in &file_ids {
             self.file_ref(principal, file_id).await?;
         }
@@ -679,16 +695,17 @@ impl VectorStores {
                 extra: Extra::new(),
             };
             if let Err(error) = self.attach(principal, &store_id, attach).await {
-                if let Err(cleanup) = self.delete(principal, &store_id).await {
+                if let Err(cleanup) = self.delete_as(&viewer_of(principal), &store_id, None).await {
                     tracing::error!(event = "vector_store_cleanup_failed", store = %store_id,
                         error = %cleanup);
                 }
                 return Err(error);
             }
         }
+        // The new id is in no grant yet: the creator's rendering is judged on ownership alone.
         let refs = self
             .resources
-            .resolve_refs(std::slice::from_ref(&store_id), principal)
+            .resolve_refs_as(std::slice::from_ref(&store_id), &viewer_of(principal))
             .await?;
         let deployment = active_deployment(refs.refs().first())?;
         render_store(&made.record, made.view, &refs.rewriter_for(deployment))
@@ -762,15 +779,18 @@ impl VectorStores {
         principal: &Principal,
         raw: &str,
     ) -> Result<files::DeleteResponse, AppError> {
-        self.delete_as(&viewer_of(principal), raw).await
+        self.store_row(principal, raw).await?;
+        self.delete_as(&viewer_of(principal), raw, None).await
     }
 
     /// [`delete`](Self::delete) for a caller already reduced to a viewer: the management API acts
-    /// as the store's owner after it has authorized the administrator against that owner.
+    /// as the store's owner after it has authorized the administrator against that owner, and
+    /// its `audit` row is committed with the store's move to `deleting`.
     pub async fn delete_as(
         &self,
         viewer: &Viewer,
         raw: &str,
+        audit: Option<&AuditEntry>,
     ) -> Result<files::DeleteResponse, AppError> {
         let row = self.resources.get_as(raw, viewer).await?;
         if row.kind != VectorStoresEndpoint::KIND {
@@ -780,7 +800,9 @@ impl VectorStores {
             .authorize_delete_as(row.id.as_str(), viewer)
             .await?;
         self.cascade(&row.id).await?;
-        self.resources.delete_as(row.id.as_str(), viewer).await?;
+        self.resources
+            .delete_as(row.id.as_str(), viewer, audit)
+            .await?;
         Ok(files::DeleteResponse {
             id: row.id.to_string(),
             deleted: true,
@@ -1330,7 +1352,11 @@ impl VectorStores {
             tracing::warn!(event = "vector_store_file_still_creating_at_cascade", resource = %child.id);
             return Ok(());
         }
-        if !self.resources.move_to(child, ResourceEvent::Delete).await? {
+        if !self
+            .resources
+            .move_to(child, ResourceEvent::Delete, None)
+            .await?
+        {
             return Ok(());
         }
         let deleting = self.resources.row(&child.id).await?;

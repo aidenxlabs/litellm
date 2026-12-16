@@ -1,0 +1,143 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.check_id AS \"check_id!\", c.deployment_id AS \"deployment_id!\",\n                      c.model_group_id AS \"model_group_id?\",\n                      (extract(epoch from c.checked_at) * 1000000)::bigint AS \"checked_us!\",\n                      c.source AS \"source!\", c.status AS \"status!\", c.latency_ms AS \"latency_ms?\",\n                      c.error_class AS \"error_class?\", c.error_message AS \"error_message?\",\n                      c.checked_by AS \"checked_by?\", c.instance_id AS \"instance_id?\"\n                 FROM deployments d\n                 CROSS JOIN LATERAL (\n                      SELECT h.check_id, h.deployment_id, h.model_group_id, h.checked_at, h.source,\n                             h.status, h.latency_ms, h.error_class, h.error_message, h.checked_by,\n                             h.instance_id\n                        FROM deployment_health_checks h\n                       WHERE h.deployment_id = d.id\n                       ORDER BY h.checked_at DESC, h.check_id DESC\n                       LIMIT 1) c\n                WHERE d.deleted_at IS NULL AND ($1::uuid[] IS NULL OR d.owner_org = ANY($1))\n                ORDER BY d.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "check_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "check_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "deployment_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "deployment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "model_group_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "model_group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "checked_us!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "status!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "latency_ms?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "latency_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "error_class?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "error_class"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "error_message?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "error_message"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "checked_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "checked_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "instance_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deployment_health_checks",
+            "name": "instance_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8b4ff7d0e9db76cd372ade4d007bfcc9e39cf08c01bf058e55288c50810ec751"
+}

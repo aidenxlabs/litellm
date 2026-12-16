@@ -7,3 +7,5 @@ dist
 **/node_modules
 .env
 **/.env
+deploy/compose/secrets
+deploy/compose/production/secrets

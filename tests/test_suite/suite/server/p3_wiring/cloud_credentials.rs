@@ -7,6 +7,7 @@
 //! and made-up strings. Organization rows are written with their sealed payload directly, as a
 //! legacy or damaged row would be, because the seed file can only describe gateway-wide rows.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -29,7 +30,6 @@ use litellm_ports::secrets::{Envelope, KekId};
 use litellm_test_suite::pg::test_pool_sizes;
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
 use litellm_util::secret::SecretValue;
-use serial_test::serial;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use ulid::Ulid;
@@ -303,8 +303,8 @@ fn aws_keys(access_key: &str, secret: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_gateway_wide_aws_credential_signs_the_call_with_its_keys() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = Bedrock::start().await;
     let gateway = open("cloud_credentials_platform", &upstream).await;
     let reply = chat(&gateway, "chat-main").await;
@@ -316,8 +316,8 @@ async fn a_gateway_wide_aws_credential_signs_the_call_with_its_keys() {
     assert!(!seen.contains(PLATFORM_SECRET), "{seen}");
 }
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_organization_row_without_keys_never_borrows_the_host_identity() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = Bedrock::start().await;
     let gateway = open("cloud_credentials_org_host", &upstream).await;
     let tenant = Tenant::new(&gateway).await;
@@ -337,8 +337,8 @@ async fn an_organization_row_without_keys_never_borrows_the_host_identity() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn an_organization_row_never_reads_a_platform_secret() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = Bedrock::start().await;
     let gateway = open("cloud_credentials_org_reference", &upstream).await;
     let tenant = Tenant::new(&gateway).await;
@@ -363,4 +363,131 @@ async fn an_organization_row_never_reads_a_platform_secret() {
         "{output}"
     );
     tenant.close().await;
+}
+
+// Databricks OAuth M2M (plan P5 Task 14, design §7.3.5): a databricks deployment takes the token of
+// a `databricks_oauth` credential, minted at the workspace's own `/oidc/v1/token`, and never a
+// generic `oauth_client_credentials` one. Both payloads must name https URLs (credential payload
+// rule), and the spawned server trusts no test certificate authority, so the workspace below only
+// counts the connections dialled to it and closes them: the databricks kind dials the workspace
+// for a token, the generic kind is refused before any connection. The token request itself
+// (path, HTTP Basic client authentication, the workspace binding) is covered by
+// `infra_cloud_auth::p5_token_providers::databricks_request_uses_the_workspace_host_with_basic_client_auth`
+// and `infra_cloud_auth::p5_token_providers::a_databricks_token_serves_only_the_workspace_it_is_minted_for`.
+const DATABRICKS_MODEL: &str = "databricks-meta-llama-3-3-70b-instruct";
+const DATABRICKS_CLIENT: &str = "dbx-service-principal";
+const DATABRICKS_SECRET: &str = "dbx-client-secret-value";
+const DATABRICKS_TOKEN_PATH: &str = "/oidc/v1/token";
+
+struct Workspace {
+    base: String,
+    dialled: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+
+impl Workspace {
+    async fn start() -> Workspace {
+        let dialled = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let counter = Arc::clone(&dialled);
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        Workspace {
+            base: format!("https://{addr}"),
+            dialled,
+            task,
+        }
+    }
+
+    fn dialled(&self) -> usize {
+        self.dialled.load(Ordering::SeqCst)
+    }
+
+    /// The gateway-wide seed: one credential of `kind` with `payload`, used by a databricks
+    /// deployment on this workspace.
+    fn seed(&self, kind: &str, payload: &str) -> String {
+        format!(
+            r#"
+[[credentials]]
+name = "databricks-principal"
+kind = "{kind}"
+payload = {payload}
+
+[[model_groups]]
+name = "chat-main"
+
+[[deployments]]
+model_group = "chat-main"
+provider = "databricks"
+endpoint = {{ kind = "url", base_url = "{base}/serving-endpoints" }}
+upstream_model = "{DATABRICKS_MODEL}"
+credential = "databricks-principal"
+"#,
+            base = self.base
+        )
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn databricks_uses_the_databricks_oauth_kind_not_client_credentials() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+
+    let workspace = Workspace::start().await;
+    let m2m = workspace.seed(
+        "databricks_oauth",
+        &format!(
+            r#"{{ host = "{}", client_id = "{DATABRICKS_CLIENT}", client_secret = "{DATABRICKS_SECRET}" }}"#,
+            workspace.base
+        ),
+    );
+    let gateway = Gateway::open_seeded("databricks_oauth_m2m", &m2m, None, |_| {}).await;
+    let reply = chat(&gateway, "chat-main").await;
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    assert!(
+        workspace.dialled() >= 1,
+        "the token was requested from the credential's workspace"
+    );
+    let output = gateway.server().output_text();
+    assert!(
+        output.contains("a databricks access token cannot be obtained"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("the credential kind is not served by this provider"),
+        "{output}"
+    );
+    drop(gateway);
+
+    let workspace = Workspace::start().await;
+    let generic = workspace.seed(
+        "oauth_client_credentials",
+        &format!(
+            r#"{{ token_endpoint = "{}{DATABRICKS_TOKEN_PATH}", client_id = "{DATABRICKS_CLIENT}", client_secret = "{DATABRICKS_SECRET}" }}"#,
+            workspace.base
+        ),
+    );
+    let gateway = Gateway::open_seeded("databricks_generic_client", &generic, None, |_| {}).await;
+    let reply = chat(&gateway, "chat-main").await;
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    assert_eq!(
+        workspace.dialled(),
+        0,
+        "neither a token nor the call was requested"
+    );
+    let output = gateway.server().output_text();
+    assert!(
+        output.contains("the credential kind is not served by this provider"),
+        "{output}"
+    );
 }

@@ -6,7 +6,14 @@
 //! caller identity leaves the gateway). `action` decides: `NONE` allows, `BLOCKED` blocks,
 //! `GUARDRAIL_INTERVENED` rewrites the texts with the answer's `texts` when it has exactly one per
 //! text sent and is a failure otherwise. An answer without one of the three actions is a failure
-//! (the reference reads a missing action as `NONE`). A body above `max_payload_bytes` (524288 by
+//! (the reference reads a missing action as `NONE`).
+//!
+//! Detect mode (ruling 253, the reference's semantics): a Straiker control set to detect fires
+//! into the answer's `controls` without changing the decision, which stays `NONE`. Such an answer
+//! is recorded and never blocks: it is a `Flag` naming the controls that fired (as detection
+//! categories), so the detection reaches the verdict row and the metrics while the request goes
+//! on. `controls` that is present but not a list of strings is a failure, never an allow. Only
+//! `blocked_by` and `BLOCKED` block, as in the reference. A body above `max_payload_bytes` (524288 by
 //! default) is a failure before anything is sent. A v3 key (`sk_agt_` prefix) is refused: the v3
 //! route relays the client's provider bodies and headers, which is not implemented.
 //!
@@ -23,7 +30,7 @@ use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::driver_kind::DriverKind;
 use litellm_domain::guardrails::failure::DriverFailure;
 use litellm_domain::guardrails::input::Direction;
-use litellm_domain::guardrails::verdict::Verdict;
+use litellm_domain::guardrails::verdict::{Detection, DetectionLabel, Verdict};
 use litellm_infra_guardrails_core::config::{invalid, parse};
 use litellm_infra_guardrails_core::native::{
     bearer_header, blocked, checked_base, json_answer, secret, send_json,
@@ -89,6 +96,37 @@ fn settings(cfg: &ResolvedGuardrail) -> Result<Settings, ConfigError> {
     })
 }
 
+/// The verdict of a `NONE` answer: allow, or a flag naming the detect-mode controls that fired.
+/// A control name that is not a usable label is kept as the driver's own category, so a
+/// detection is never dropped for its spelling.
+fn detected(answer: &Value) -> Result<Verdict, DriverFailure> {
+    let fired = match answer.get("controls") {
+        None | Some(Value::Null) => return Ok(Verdict::Allow),
+        Some(Value::Array(controls)) => controls
+            .iter()
+            .map(|control| control.as_str().ok_or(DriverFailure::Error))
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(DriverFailure::Error),
+    };
+    if fired.is_empty() {
+        return Ok(Verdict::Allow);
+    }
+    let mut categories: Vec<DetectionLabel> = fired
+        .iter()
+        .filter_map(|name| DetectionLabel::new(name).ok())
+        .collect();
+    if categories.len() < fired.len() {
+        categories.extend(DetectionLabel::new(CATEGORY).ok());
+    }
+    categories.sort();
+    categories.dedup();
+    Ok(Verdict::Flag(Detection {
+        categories,
+        score: None,
+        entities: Vec::new(),
+    }))
+}
+
 #[derive(Debug, Default)]
 pub struct StraikerDriver;
 
@@ -111,6 +149,7 @@ impl GuardrailDriver for StraikerDriver {
         Capabilities {
             block: true,
             modify: true,
+            flag: true,
             ..Capabilities::default()
         }
     }
@@ -174,7 +213,7 @@ impl GuardrailDriver for StraikerDriver {
             let response = send_json(cx.egress, &url, headers, &envelope).await?;
             let answer = json_answer(&response)?;
             match answer.get("action").and_then(Value::as_str) {
-                Some("NONE") => Ok(Verdict::Allow),
+                Some("NONE") => detected(&answer),
                 Some("BLOCKED") => Ok(blocked(self.name(), CATEGORY)),
                 Some("GUARDRAIL_INTERVENED") => {
                     let new = positional_rewrite(answer.get("texts"), &cx.input.texts)

@@ -110,7 +110,7 @@ impl Harness {
             email: email.to_owned(),
             platform_role,
         };
-        self.tenancy.create_user(&self.root, u).await.unwrap()
+        self.tenancy.create_user(&self.root, u, None).await.unwrap()
     }
 
     /// Makes `user` a `role` member at the team (or the organization when `team` is `None`)
@@ -129,7 +129,10 @@ impl Harness {
             project: None,
             role,
         };
-        self.tenancy.add_membership(&self.root, m).await.unwrap();
+        self.tenancy
+            .add_membership(&self.root, m, None)
+            .await
+            .unwrap();
         let scope = team.map_or(RoleScope::Org(org), RoleScope::Team);
         session(user, at(role, scope))
     }
@@ -240,6 +243,7 @@ fn key_actor(owner: Option<UserId>, scopes: &[KeyScope]) -> Actor {
                 key: ApiKeyId::new(Ulid::new()),
                 owner_user: owner,
                 scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
+                jwt_subject: None,
             },
             grants: at(Role::PlatformAdmin, RoleScope::Platform),
         },
@@ -310,7 +314,7 @@ async fn create_org_bumps_revision_and_creates_system_team() {
             role: Role::Member,
         };
         assert!(matches!(
-            h.tenancy.add_membership(&h.root, m).await,
+            h.tenancy.add_membership(&h.root, m, None).await,
             Err(TenancyError::Validation(_))
         ));
         assert_eq!(h.revision(org).await, 1);
@@ -357,7 +361,7 @@ async fn target_comes_from_db_rows_not_input() {
             role: Role::Member,
         };
         assert!(matches!(
-            h.tenancy.add_membership(&admin_a, forged).await,
+            h.tenancy.add_membership(&admin_a, forged, None).await,
             Err(TenancyError::Forbidden)
         ));
 
@@ -388,7 +392,7 @@ async fn team_admin_cannot_grant_org_admin() {
         };
         assert_eq!(
             h.tenancy
-                .add_membership(&team_admin, as_role(Role::OrgAdmin))
+                .add_membership(&team_admin, as_role(Role::OrgAdmin), None)
                 .await,
             Err(TenancyError::RoleAboveActor)
         );
@@ -397,12 +401,12 @@ async fn team_admin_cannot_grant_org_admin() {
             ..as_role(Role::OrgAdmin)
         };
         assert_eq!(
-            h.tenancy.add_membership(&team_admin, at_org).await,
+            h.tenancy.add_membership(&team_admin, at_org, None).await,
             Err(TenancyError::Forbidden)
         );
         let before = h.revision(org).await;
         h.tenancy
-            .add_membership(&team_admin, as_role(Role::Member))
+            .add_membership(&team_admin, as_role(Role::Member), None)
             .await
             .unwrap();
         assert_eq!(h.revision(org).await, before + 1);
@@ -415,7 +419,9 @@ async fn team_admin_cannot_grant_org_admin() {
             ..as_role(Role::Member)
         };
         assert_eq!(
-            h.tenancy.add_membership(&team_admin, chief_in_team).await,
+            h.tenancy
+                .add_membership(&team_admin, chief_in_team, None)
+                .await,
             Err(TenancyError::RoleAboveActor)
         );
     })
@@ -440,7 +446,7 @@ async fn org_admin_cannot_touch_platform_admin() {
         };
         assert_eq!(
             h.tenancy
-                .add_membership(&org_admin, into_team(platform))
+                .add_membership(&org_admin, into_team(platform), None)
                 .await,
             Err(TenancyError::RoleAboveActor)
         );
@@ -459,13 +465,13 @@ async fn org_admin_cannot_touch_platform_admin() {
             platform_role: Some(Role::PlatformAdmin),
         };
         assert_eq!(
-            h.tenancy.create_user(&org_admin, elevated).await,
+            h.tenancy.create_user(&org_admin, elevated, None).await,
             Err(TenancyError::Forbidden)
         );
 
         let plain = h.user("plain@example.test", None).await;
         h.tenancy
-            .add_membership(&org_admin, into_team(plain))
+            .add_membership(&org_admin, into_team(plain), None)
             .await
             .unwrap();
     })
@@ -487,13 +493,13 @@ async fn service_account_role_not_above_creator() {
         };
         assert_eq!(
             h.tenancy
-                .create_service_account(&member, sa(Role::TeamAdmin))
+                .create_service_account(&member, sa(Role::TeamAdmin), None)
                 .await,
             Err(TenancyError::RoleAboveActor)
         );
         let id = h
             .tenancy
-            .create_service_account(&member, sa(Role::Member))
+            .create_service_account(&member, sa(Role::Member), None)
             .await
             .unwrap();
         let row = sqlx::query!(
@@ -506,6 +512,69 @@ async fn service_account_role_not_above_creator() {
         assert_eq!(row.role, "member");
         assert_eq!(row.created_by_user_id, to_uuid(dev.ulid()));
         assert_eq!(row.org_id, to_uuid(org.ulid()));
+    })
+    .await;
+}
+
+/// `service_accounts` has no natural key, so only the `Idempotency-Key` stops a retried create
+/// from making a second account (design §8.11, ruling 145 C2): the same request answers the first
+/// id and writes nothing, another request under the key is refused, and a create that fails
+/// after its claim keeps no record.
+#[tokio::test]
+async fn service_account_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("tenancy_sa_idempotent").await;
+        let org = h.org("acme").await;
+        let team = h.team(org, "core").await;
+        let dev = h.user("dev@example.test", None).await;
+        let member = h.member(dev, org, Some(team), Role::Member).await;
+        let sa = |name: &str| NewServiceAccount {
+            team,
+            name: name.to_owned(),
+            role: Role::Member,
+        };
+        let first = h
+            .tenancy
+            .create_service_account(&member, sa("ci-bot"), Some("sa-1"))
+            .await
+            .unwrap();
+        let replay = h
+            .tenancy
+            .create_service_account(&member, sa("ci-bot"), Some("sa-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first);
+        assert_eq!(
+            h.tenancy
+                .create_service_account(&member, sa("other-bot"), Some("sa-1"))
+                .await,
+            Err(TenancyError::IdempotencyMismatch)
+        );
+        let accounts = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM service_accounts WHERE team_id = $1"#,
+            to_uuid(team.ulid())
+        )
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+        assert_eq!(accounts, 1, "the replay wrote nothing");
+        let gone = NewServiceAccount {
+            team: TeamId::new(Ulid::new()),
+            ..sa("ghost")
+        };
+        assert!(
+            h.tenancy
+                .create_service_account(&h.root, gone, Some("sa-2"))
+                .await
+                .is_err()
+        );
+        let claimed = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM idempotency_keys WHERE key = 'sa-2'"#
+        )
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+        assert_eq!(claimed, 0, "a refused create keeps no record");
     })
     .await;
 }
@@ -631,7 +700,7 @@ async fn invalid_policy_is_rejected() {
             policy: Some(hard("1.00", Some("2.00"))),
         };
         assert!(matches!(
-            h.tenancy.create_tag(&h.root, tag).await,
+            h.tenancy.create_tag(&h.root, tag, None).await,
             Err(TenancyError::Validation(_))
         ));
     })
@@ -652,7 +721,7 @@ async fn grant_makes_global_group_resolvable() {
             model_group: group,
             grantee: Grantee::Org(org),
         };
-        let id = h.tenancy.grant(&h.root, grant).await.unwrap();
+        let id = h.tenancy.grant(&h.root, grant, None).await.unwrap();
         assert_eq!(h.revision(org).await, before + 1);
         assert_eq!(h.resolve(org, "gpt-x").await, Some(group));
 
@@ -665,7 +734,7 @@ async fn grant_makes_global_group_resolvable() {
         let boss = h.user("boss@example.test", None).await;
         let org_admin = h.member(boss, org, None, Role::OrgAdmin).await;
         assert_eq!(
-            h.tenancy.grant(&org_admin, grant).await,
+            h.tenancy.grant(&org_admin, grant, None).await,
             Err(TenancyError::Forbidden)
         );
         let foreign = h.insert_group(Some(other), "theirs").await;
@@ -674,7 +743,7 @@ async fn grant_makes_global_group_resolvable() {
             grantee: Grantee::Org(org),
         };
         assert_eq!(
-            h.tenancy.grant(&h.root, foreign_grant).await,
+            h.tenancy.grant(&h.root, foreign_grant, None).await,
             Err(TenancyError::Forbidden)
         );
         let own = h.insert_group(Some(org), "ours").await;
@@ -683,7 +752,7 @@ async fn grant_makes_global_group_resolvable() {
             model_group: own,
             grantee: Grantee::Team(team),
         };
-        h.tenancy.grant(&org_admin, own_grant).await.unwrap();
+        h.tenancy.grant(&org_admin, own_grant, None).await.unwrap();
         let grants = sqlx::query_scalar!(
             r#"SELECT count(*) AS "n!" FROM grants WHERE model_group_id = $1"#,
             to_uuid(foreign.ulid())
@@ -708,23 +777,169 @@ async fn tag_names_unique_per_org() {
             policy: None,
         };
         h.tenancy
-            .create_tag(&h.root, tag(org_a, "prod"))
+            .create_tag(&h.root, tag(org_a, "prod"), None)
             .await
             .unwrap();
         assert!(matches!(
-            h.tenancy.create_tag(&h.root, tag(org_a, "prod")).await,
+            h.tenancy
+                .create_tag(&h.root, tag(org_a, "prod"), None)
+                .await,
             Err(TenancyError::Conflict(_))
         ));
         h.tenancy
-            .create_tag(&h.root, tag(org_b, "prod"))
+            .create_tag(&h.root, tag(org_b, "prod"), None)
             .await
             .unwrap();
         for bad in ["", "a|b"] {
             assert!(matches!(
-                h.tenancy.create_tag(&h.root, tag(org_a, bad)).await,
+                h.tenancy.create_tag(&h.root, tag(org_a, bad), None).await,
                 Err(TenancyError::Validation(_))
             ));
         }
+    })
+    .await;
+}
+
+/// A retried user create under its `Idempotency-Key` answers the first id instead of the 409 its
+/// unique email would give, so nothing was inserted again; another body under the key is refused
+/// (design §8.11, ruling 145 C2).
+#[tokio::test]
+async fn user_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("tenancy_user_idempotent").await;
+        let user = |email: &str| NewUser {
+            email: email.to_owned(),
+            platform_role: None,
+        };
+        let first = h
+            .tenancy
+            .create_user(&h.root, user("idem@example.test"), Some("user-1"))
+            .await
+            .unwrap();
+        let replay = h
+            .tenancy
+            .create_user(&h.root, user("idem@example.test"), Some("user-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the replay wrote nothing");
+        assert_eq!(
+            h.tenancy
+                .create_user(&h.root, user("other@example.test"), Some("user-1"))
+                .await,
+            Err(TenancyError::IdempotencyMismatch)
+        );
+    })
+    .await;
+}
+
+/// A retried membership under its `Idempotency-Key` answers the first id instead of the conflict
+/// a second row would give; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn membership_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("tenancy_membership_idempotent").await;
+        let org = h.org("acme").await;
+        let team = h.team(org, "core").await;
+        let dev = h.user("dev@example.test", None).await;
+        let join = |role| NewMembership {
+            user: dev,
+            org,
+            team: Some(team),
+            project: None,
+            role,
+        };
+        let first = h
+            .tenancy
+            .add_membership(&h.root, join(Role::Member), Some("member-1"))
+            .await
+            .unwrap();
+        let replay = h
+            .tenancy
+            .add_membership(&h.root, join(Role::Member), Some("member-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the replay wrote nothing");
+        assert_eq!(
+            h.tenancy
+                .add_membership(&h.root, join(Role::TeamAdmin), Some("member-1"))
+                .await,
+            Err(TenancyError::IdempotencyMismatch)
+        );
+    })
+    .await;
+}
+
+/// A retried tag create under its `Idempotency-Key` answers the first id instead of the conflict
+/// of its unique name; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn tag_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("tenancy_tag_idempotent").await;
+        let org = h.org("acme").await;
+        let tag = |name: &str| NewTag {
+            org,
+            name: name.to_owned(),
+            policy: None,
+        };
+        let first = h
+            .tenancy
+            .create_tag(&h.root, tag("prod"), Some("tag-1"))
+            .await
+            .unwrap();
+        let replay = h
+            .tenancy
+            .create_tag(&h.root, tag("prod"), Some("tag-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the replay wrote nothing");
+        assert_eq!(
+            h.tenancy
+                .create_tag(&h.root, tag("dev"), Some("tag-1"))
+                .await,
+            Err(TenancyError::IdempotencyMismatch)
+        );
+    })
+    .await;
+}
+
+/// A retried model grant under its `Idempotency-Key` answers the first id and writes no second
+/// grant; another body under the key is refused (design §8.11).
+#[tokio::test]
+async fn grant_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let h = harness("tenancy_grant_idempotent").await;
+        let org = h.org("acme").await;
+        let team = h.team(org, "core").await;
+        let group = h.insert_group(None, "gpt-x").await;
+        let grant = |grantee| NewGrant {
+            model_group: group,
+            grantee,
+        };
+        let first = h
+            .tenancy
+            .grant(&h.root, grant(Grantee::Org(org)), Some("grant-1"))
+            .await
+            .unwrap();
+        let replay = h
+            .tenancy
+            .grant(&h.root, grant(Grantee::Org(org)), Some("grant-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first);
+        assert_eq!(
+            h.tenancy
+                .grant(&h.root, grant(Grantee::Team(team)), Some("grant-1"))
+                .await,
+            Err(TenancyError::IdempotencyMismatch)
+        );
+        let grants = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM grants WHERE model_group_id = $1"#,
+            to_uuid(group.ulid())
+        )
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+        assert_eq!(grants, 1, "the replay wrote nothing");
     })
     .await;
 }
@@ -758,7 +973,7 @@ async fn foreign_ids_are_forbidden_whether_or_not_they_exist() {
                 grantee: Grantee::Org(org_a),
             };
             assert_eq!(
-                h.tenancy.grant(&admin_a, g).await,
+                h.tenancy.grant(&admin_a, g, None).await,
                 Err(TenancyError::Forbidden)
             );
         }
@@ -771,7 +986,7 @@ async fn foreign_ids_are_forbidden_whether_or_not_they_exist() {
         };
         assert_eq!(
             h.tenancy
-                .add_membership(&admin_a, probe(UserId::new(Ulid::new())))
+                .add_membership(&admin_a, probe(UserId::new(Ulid::new())), None)
                 .await,
             Err(TenancyError::Forbidden)
         );
@@ -790,7 +1005,7 @@ async fn foreign_ids_are_forbidden_whether_or_not_they_exist() {
             grantee: Grantee::Org(org_a),
         };
         assert_eq!(
-            h.tenancy.grant(&h.root, g).await,
+            h.tenancy.grant(&h.root, g, None).await,
             Err(TenancyError::NotFound)
         );
         let missing_project = ProjectId::new(Ulid::new());
@@ -816,7 +1031,7 @@ async fn cross_tenant_writes_are_denied() {
             model_group: global,
             grantee: Grantee::Team(team_b),
         };
-        let grant_b = h.tenancy.grant(&h.root, grant).await.unwrap();
+        let grant_b = h.tenancy.grant(&h.root, grant, None).await.unwrap();
         let admin = h.user("admin-a@example.test", None).await;
         let admin_a = h.member(admin, org_a, None, Role::OrgAdmin).await;
         let revision_b = h.revision(org_b).await;
@@ -866,8 +1081,16 @@ async fn org_admin_cannot_set_limits_on_a_platform_admins_membership() {
             project: None,
             role: Role::Member,
         };
-        let ops_membership = h.tenancy.add_membership(&h.root, join(ops)).await.unwrap();
-        let dev_membership = h.tenancy.add_membership(&h.root, join(dev)).await.unwrap();
+        let ops_membership = h
+            .tenancy
+            .add_membership(&h.root, join(ops), None)
+            .await
+            .unwrap();
+        let dev_membership = h
+            .tenancy
+            .add_membership(&h.root, join(dev), None)
+            .await
+            .unwrap();
         let revision = h.revision(org).await;
         assert_eq!(
             h.tenancy
@@ -920,7 +1143,7 @@ async fn key_callers_need_admin_write_and_an_owner_user() {
             role: Role::Member,
         };
         assert_eq!(
-            h.tenancy.create_service_account(&ownerless, sa).await,
+            h.tenancy.create_service_account(&ownerless, sa, None).await,
             Err(TenancyError::Forbidden)
         );
         let global = h.insert_group(None, "gpt-x").await;
@@ -929,12 +1152,12 @@ async fn key_callers_need_admin_write_and_an_owner_user() {
             grantee: Grantee::Org(org),
         };
         assert_eq!(
-            h.tenancy.grant(&ownerless, grant).await,
+            h.tenancy.grant(&ownerless, grant, None).await,
             Err(TenancyError::Forbidden)
         );
 
         let writer = key_actor(Some(owner), &[KeyScope::AdminWrite]);
-        h.tenancy.grant(&writer, grant).await.unwrap();
+        h.tenancy.grant(&writer, grant, None).await.unwrap();
         let actor_kind =
             sqlx::query_scalar!("SELECT actor_kind FROM audit_log WHERE action = 'grant.create'")
                 .fetch_one(&h.pool)

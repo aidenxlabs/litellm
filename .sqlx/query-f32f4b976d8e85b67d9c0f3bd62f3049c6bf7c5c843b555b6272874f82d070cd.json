@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.target_id,\n                  EXISTS (SELECT 1 FROM event_outbox e\n                          WHERE e.event_id = a.id AND e.kind = 'admin_audit') AS \"outboxed!\"\n           FROM audit_log a WHERE a.action = $1 ORDER BY a.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "audit_log",
+            "name": "target_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "outboxed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "f32f4b976d8e85b67d9c0f3bd62f3049c6bf7c5c843b555b6272874f82d070cd"
+}

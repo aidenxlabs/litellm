@@ -11,6 +11,7 @@ pub mod data;
 mod error;
 mod page;
 mod request;
+mod secret;
 mod write;
 
 pub use admin::AdminClient;
@@ -20,4 +21,5 @@ pub use error::{ApiError, ClientError};
 pub use litellm_protocol as protocol;
 pub use page::{Page, paginate};
 pub use request::{ResponseMeta, encode_path};
+pub use secret::Secret;
 pub use write::{IdempotencyKey, WriteOptions};

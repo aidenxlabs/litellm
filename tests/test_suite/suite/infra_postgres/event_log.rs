@@ -910,6 +910,9 @@ async fn notify_fires_after_commit_with_high_watermark() {
                 .is_err(),
             "an empty batch notifies nobody"
         );
+        // The listener holds one of the pool's connections, and `Pool::close` waits for every
+        // connection to come back (sqlx 0.9): drop it first.
+        drop(listener);
         h.close().await;
     })
     .await;

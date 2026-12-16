@@ -48,8 +48,32 @@ const EVENT_STREAM: &str = "text/event-stream";
 const BETA_HEADER: &str = "openai-beta";
 const ASSISTANTS_BETA: &str = "assistants=v2";
 
-/// Statuses OpenAI rejects before any work is done, so a request answered with one is not billed.
-const PROVEN_ZERO: [u16; 7] = [400, 401, 403, 404, 409, 422, 429];
+/// Statuses OpenAI rejects before any work is done, so a request answered with one is not billed
+/// (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before
+/// execution, design §7.3.8). Sources read 2026-12-12:
+/// https://raw.githubusercontent.com/openai/openai-python/main/README.md ("Error codes are as
+/// follows": 400 `BadRequestError`, 401 `AuthenticationError`, 403 `PermissionDeniedError`, 404
+/// `NotFoundError`, 409 `ConflictError`, 422 `UnprocessableEntityError`, 429 `RateLimitError`) and
+/// https://developers.openai.com/api/docs/guides/error-codes: "BadRequestError Cause: Your request
+/// was malformed or missing some required parameters"; "AuthenticationError Cause: Your API key or
+/// token was invalid, expired, or revoked."; "PermissionDeniedError Cause: You don’t have access to
+/// the requested resource."; "NotFoundError Cause: Requested resource does not exist.";
+/// "ConflictError Cause: The resource was updated by another request."; "UnprocessableEntityError
+/// Cause: Unable to process the request despite the format being correct."; "RateLimitError Cause:
+/// The API returned 429 for throttling, a billing issue, or a quota issue."
+const OPENAI_PROVEN_ZERO: [u16; 7] = [400, 401, 403, 404, 409, 422, 429];
+/// Statuses Azure OpenAI documents as rejections before execution (user ruling 260). Sources read
+/// 2026-12-12: https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter
+/// "Prompts that are classified at a filtered category and severity level return an HTTP 400
+/// error."; https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses?pivots=rest-api
+/// "401/403 : If you use Microsoft Entra ID, verify your token is scoped for
+/// https://ai.azure.com/.default . If you use an API key, confirm you're using the correct key for
+/// the resource. 404 : Confirm model matches your deployment name.";
+/// https://learn.microsoft.com/en-us/azure/foundry-classic/openai/how-to/quota "When the deployment
+/// reaches its TPM limit, further requests receive an HTTP 429 response until token capacity
+/// becomes available." No Azure page gives 409 or 422 a meaning, so they are left out (fail
+/// closed); OpenAI's own pages are not evidence for Azure.
+const AZURE_PROVEN_ZERO: [u16; 5] = [400, 401, 403, 404, 429];
 
 /// Which wire an adapter speaks. `PgVector` is the OpenAI vector store wire of the pgvector sidecar
 /// (`https://github.com/BerriAI/litellm-pgvector`): the deployment names the sidecar root, the
@@ -182,11 +206,12 @@ impl Provider for OpenAiFamilies {
         }
     }
 
-    /// OpenAI's own statuses; the sidecar documents none.
+    /// Each vendor's own documented statuses; the sidecar documents none.
     fn proven_zero_statuses(&self, _: &DeploymentView<'_>) -> BTreeSet<u16> {
         match self.flavor {
             Flavor::PgVector => BTreeSet::new(),
-            Flavor::OpenAi | Flavor::Azure => PROVEN_ZERO.into_iter().collect(),
+            Flavor::OpenAi => OPENAI_PROVEN_ZERO.into_iter().collect(),
+            Flavor::Azure => AZURE_PROVEN_ZERO.into_iter().collect(),
         }
     }
 
@@ -322,28 +347,27 @@ impl Spec {
     }
 }
 
+/// The API root below `base`: the base URL without query or fragment, with `prefix` appended.
+pub(crate) fn api_root(base: &Url, prefix: &[&str]) -> Result<Url, UpstreamError> {
+    let mut url = base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.path_segments_mut()
+        .map_err(|()| refused(UpstreamErrorClass::Server))?
+        .pop_if_empty()
+        .extend(prefix);
+    Ok(url)
+}
+
 impl OpenAiFamilies {
     /// The API root of a deployment: its base URL, and below it `openai/v1` on Azure.
     pub(crate) fn root(&self, d: &DeploymentView<'_>) -> Result<Url, UpstreamError> {
-        let mut url = d.base_url.clone();
-        url.set_query(None);
-        url.set_fragment(None);
-        {
-            let mut path = url
-                .path_segments_mut()
-                .map_err(|()| refused(UpstreamErrorClass::Server))?;
-            path.pop_if_empty();
-            match self.flavor {
-                Flavor::Azure => {
-                    path.extend(AZURE_PREFIX);
-                }
-                Flavor::PgVector => {
-                    path.extend(PG_VECTOR_PREFIX);
-                }
-                Flavor::OpenAi => {}
-            }
-        }
-        Ok(url)
+        let prefix: &[&str] = match self.flavor {
+            Flavor::Azure => &AZURE_PREFIX,
+            Flavor::PgVector => &PG_VECTOR_PREFIX,
+            Flavor::OpenAi => &[],
+        };
+        api_root(d.base_url, prefix)
     }
 
     fn url(&self, ctx: &Ctx<'_>, spec: &Spec) -> Result<Url, UpstreamError> {

@@ -10,6 +10,9 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use http::{HeaderName, HeaderValue, Method};
+use litellm_domain::cost::apply::PricingContext;
+use litellm_domain::cost::bound::Unboundable;
+use litellm_domain::cost::catalog::CatalogEntry;
 use litellm_domain::decisions::extraction;
 use litellm_domain::decisions::ir::{IrRequest, IrResponse};
 use litellm_domain::money::Quantity;
@@ -46,7 +49,7 @@ use crate::adapter::{
 use crate::deadline::{attempt_deadline, complete_by, stream_by};
 use crate::decisions::{Wire, answer, extraction_answer, request_body};
 use crate::events::{Parsed, sse_items};
-use crate::exchange::{after_send, malformed, parse_json, sent_failure};
+use crate::exchange::{after_send, malformed, parse_json, sent_failure, usage_unreadable};
 use crate::form::Form;
 use crate::native_services::SERVICE_IMPLS;
 use crate::spec::{ServiceUnits, SpecService, model_of};
@@ -81,6 +84,14 @@ pub trait ServiceImpl: Send + Sync {
         false
     }
 
+    /// The characters a speech request is billed for, read from the canonical request, when the
+    /// upstream bills more than the characters of the client's input (markup the implementation
+    /// writes, characters it counts twice). It is both the admission bound and the estimated usage
+    /// of an answer that reports none. `None` bills the characters of the input.
+    fn billed_characters(&self, _request: &audio::SpeechRequest) -> Option<u64> {
+        None
+    }
+
     /// The request keys outside the protocol type's own fields this implementation reads (user
     /// ruling 122); the gateway refuses every other one before dispatch. An entry that ends in
     /// `*` takes every key that starts with what precedes it (the bracketed fields of a form).
@@ -91,6 +102,30 @@ pub trait ServiceImpl: Send + Sync {
 
     fn billed_queries(&self, requested: u64, _response: &search::Response) -> u64 {
         requested
+    }
+
+    /// The units a search can bill at most under the catalog entry its tool is priced with
+    /// (`SearchProvider::bound_units`); `None` for a search API billed by its queries.
+    fn search_bound(
+        &self,
+        _queries: u64,
+        _entry: &CatalogEntry,
+        _ctx: &PricingContext,
+    ) -> Option<Result<Usage, Unboundable>> {
+        None
+    }
+
+    /// The canonical answer of a search and the usage it bills: by default the translated answer
+    /// and the queries `billed_queries` keeps of the request's.
+    fn search_answer(
+        &self,
+        request: &search::Request,
+        wire: Bytes,
+    ) -> Result<(search::Response, Usage), UpstreamError> {
+        let canonical = self.response(wire)?;
+        let response: search::Response = parse_json(&canonical)?;
+        let billed = self.billed_queries(request.query_count(), &response);
+        Ok((response, wire::searches(billed)))
     }
 
     fn http_get(&self) -> bool {
@@ -125,6 +160,17 @@ pub trait ServiceImpl: Send + Sync {
     /// service's declared path (`base_path` is the path of the deployment's base URL).
     fn absolute_path(&self, _base_path: &str, _model: &str) -> Option<String> {
         None
+    }
+
+    /// The base URL the service is sent to when the upstream's host is derived from the deployment
+    /// (a region it names) instead of being the deployment's own base `base`; `None` keeps `base`.
+    /// An error refuses the call before anything is sent.
+    fn service_base(
+        &self,
+        _d: &DeploymentView<'_>,
+        _base: &Url,
+    ) -> Result<Option<Url>, UpstreamError> {
+        Ok(None)
     }
 
     /// The model the request body names for the deployment's `model`.
@@ -214,6 +260,12 @@ pub trait ServiceImpl: Send + Sync {
     /// anything is sent.
     fn edit_parts(&self) -> &'static [&'static str] {
         &IMAGE_EDIT_FIELDS
+    }
+
+    /// The most input images an edit may carry; more are refused before anything is read or
+    /// sent. `None` takes as many as the upload limits allow.
+    fn max_edit_images(&self) -> Option<usize> {
+        None
     }
 
     /// Whether the clip of a finished video job is read at the upstream's OpenAI content route
@@ -393,7 +445,7 @@ pub mod wire {
     use bytes::Bytes;
     use litellm_domain::money::Quantity;
     use litellm_domain::router::UpstreamErrorClass;
-    use litellm_domain::usage::{ServiceTier, ServiceUnit, Usage, VideoResolution};
+    use litellm_domain::usage::{ServiceTier, ServiceUnit, Usage, UsageSource, VideoResolution};
     use litellm_ports::provider::{ImageStreamEvent, UpstreamError};
     use litellm_protocol::{audio, files, images, video};
     use rust_decimal::Decimal;
@@ -416,6 +468,19 @@ pub mod wire {
         }
     }
 
+    /// A speech answer that reports no usage: the characters the implementation says the request
+    /// is billed for, estimated, or the request alone when it says nothing.
+    pub fn spoken(billed_characters: Option<u64>) -> Usage {
+        let mut usage = requested();
+        if let Some(characters) = billed_characters {
+            usage.usage_source = UsageSource::Estimated;
+            usage
+                .service
+                .insert(ServiceUnit::TtsCharacters, Quantity::from_u64(characters));
+        }
+        usage
+    }
+
     pub fn searches(queries: u64) -> Usage {
         let mut usage = requested();
         usage.service.insert(
@@ -432,13 +497,15 @@ pub mod wire {
         }
     }
 
-    /// Adds the `usage` object of one batch row: `prompt_tokens` and `completion_tokens` (chat) or
-    /// `input_tokens` and `output_tokens` (responses, embeddings), with `cached_tokens` and
-    /// `reasoning_tokens` among their details. `None` when a sum overflows. A row without usage
-    /// counts as one request with no tokens.
+    /// Adds the `usage` object of one answered batch row: `prompt_tokens` and `completion_tokens`
+    /// (chat) or `input_tokens` and `output_tokens` (responses, embeddings), with `cached_tokens`
+    /// and `reasoning_tokens` among their details; an output count is absent only where nothing is
+    /// generated (embeddings) and adds 0. `None` when a sum overflows, or when the row carries no
+    /// usage object with an input count: an answered row without readable usage is never billed
+    /// as zero tokens, the batch result fails instead (ruling 207, audit p5p6 G1).
     pub fn add_row(total: &mut Usage, row: &Value) -> Option<()> {
         let first = |names: &[&str]| names.iter().find_map(|name| row.get(*name)?.as_u64());
-        let prompt = first(&["prompt_tokens", "input_tokens"]).unwrap_or(0);
+        let prompt = first(&["prompt_tokens", "input_tokens"])?;
         let completion = first(&["completion_tokens", "output_tokens"]).unwrap_or(0);
         let detail = |names: &[&str], field: &str| {
             names
@@ -1090,12 +1157,14 @@ impl CompatAdapter {
         .boxed())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn image_call(
         &self,
         env: &Env<'_>,
         service: SpecService,
         body: ServiceBody,
         tier: ImageTier,
+        asked: Option<u32>,
         streaming: bool,
         target: &ServiceTarget,
     ) -> Result<Outcome<images::Response, ImageStreamEvent>, UpstreamError> {
@@ -1106,6 +1175,13 @@ impl CompatAdapter {
         }
         let bytes = self.unary(env, service, body, target).await?;
         let response: images::Response = parse_json(&bytes)?;
+        // [协调方按推荐裁定 2026-12-07：ruling 161] every native image service, generation or
+        // edit, polled or not, refuses an answer with more images than asked (`n`, default 1;
+        // fail closed), so settlement never exceeds the bound admitted at the requested count.
+        let asked = usize::try_from(asked.unwrap_or(1)).unwrap_or(usize::MAX);
+        if self.native(service)?.is_some() && response.data.len() > asked {
+            return Err(malformed());
+        }
         let units = self.units(service).unwrap_or(ServiceUnits::Count);
         let usage = image_usage(units, &tier, &response, tier.input_images);
         Ok(Outcome::Complete(response, usage))
@@ -1208,7 +1284,9 @@ fn pixels(tier: &ImageTier, response: &images::Response, produced: u64) -> Optio
         .checked_mul(produced)
 }
 
-fn transcript_usage(units: ServiceUnits, response: &audio::TranscriptionResponse) -> Usage {
+/// The usage of a transcription answer: its reported usage, else, for a service billed in
+/// seconds, the `duration` it reports.
+pub fn transcript_usage(units: ServiceUnits, response: &audio::TranscriptionResponse) -> Usage {
     let reported = wire::transcription(response.usage.as_ref());
     let unmetered = reported.service.is_empty()
         && reported.audio_in == 0
@@ -1275,7 +1353,10 @@ impl CompatAdapter {
         let file = match delivered.await {
             Ok(Ok(uploaded)) => uploaded.adopt(),
             Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(sent_failure(UpstreamErrorClass::Server)),
+            Err(error) => {
+                tracing::error!(%error, "staged upload task ended without a result");
+                return Err(sent_failure(UpstreamErrorClass::Server));
+            }
         };
         let mut staged = StagedCleanup {
             adapter: self,
@@ -1423,6 +1504,7 @@ impl StagedOwner {
             row: &self.row,
             captured_model: self.captured_model.as_deref(),
             base_url: &self.base_url,
+            client_base: false,
             provider_params: &self.provider_params,
             flags: self.flags,
         };
@@ -1631,28 +1713,16 @@ impl ImagesProvider for CompatAdapter {
             };
             let target = self.service_target(SpecService::ImagesGenerate, &request)?;
             let body = self.service_body(SpecService::ImagesGenerate, &request)?;
-            let outcome = self
-                .image_call(
-                    &env,
-                    SpecService::ImagesGenerate,
-                    body,
-                    tier,
-                    streaming,
-                    &target,
-                )
-                .await?;
-            let polled = self
-                .native(SpecService::ImagesGenerate)?
-                .is_some_and(|native| native.polls());
-            let asked = usize::try_from(request.n.unwrap_or(1)).unwrap_or(usize::MAX);
-            let over = matches!(
-                &outcome,
-                Outcome::Complete(response, _) if polled && response.data.len() > asked
-            );
-            if over {
-                return Err(malformed());
-            }
-            Ok(outcome)
+            self.image_call(
+                &env,
+                SpecService::ImagesGenerate,
+                body,
+                tier,
+                request.n,
+                streaming,
+                &target,
+            )
+            .await
         })
     }
 
@@ -1664,7 +1734,11 @@ impl ImagesProvider for CompatAdapter {
             let env = Env::of(&call);
             let Upload { mut fields, files } = call.request;
             let inputs = files.iter().filter(|part| part.field != MASK).count();
-            if inputs == 0 {
+            let over = self
+                .native(SpecService::ImagesEdit)?
+                .and_then(|native| native.max_edit_images())
+                .is_some_and(|max| inputs > max);
+            if inputs == 0 || over {
                 return Err(refusal(UpstreamErrorClass::BadRequest));
             }
             fields.model = model_of(env.d).into_owned();
@@ -1700,6 +1774,7 @@ impl ImagesProvider for CompatAdapter {
                 SpecService::ImagesEdit,
                 body,
                 tier,
+                fields.n,
                 streaming,
                 &ServiceTarget::default(),
             )
@@ -1807,14 +1882,13 @@ impl AudioProvider for CompatAdapter {
                 ));
             }
             let answer = self.unary(&env, service, body, &target).await?;
-            let audio = match self
-                .native(service)?
-                .filter(|native| native.fetches_result())
-            {
+            let native = self.native(service)?;
+            let audio = match native.filter(|native| native.fetches_result()) {
                 Some(native) => self.fetch_result(&env, native, &answer).await?,
                 None => answer,
             };
-            Ok(Outcome::Complete(audio, wire::requested()))
+            let billed = native.and_then(|native| native.billed_characters(&request));
+            Ok(Outcome::Complete(audio, wire::spoken(billed)))
         })
     }
 }
@@ -2461,19 +2535,21 @@ fn add_batch_line(total: &mut Usage, line: &[u8]) -> Result<(), UpstreamError> {
     add_batch_row(total, row)
 }
 
+/// Adds the usage of one batch row. A row without a response or with a non-200 status is not
+/// billed; an answered row whose usage cannot be read (no body, no usage) fails the result
+/// (ruling 207), so the job stays unsettled, with the error the poller alerts on (ruling 207a).
 fn add_batch_row(total: &mut Usage, row: BatchRow) -> Result<(), UpstreamError> {
-    let Some(BatchRowResponse {
-        status_code,
-        body: Some(body),
-    }) = row.response
-    else {
+    let Some(BatchRowResponse { status_code, body }) = row.response else {
         return Ok(());
     };
     if status_code.is_some_and(|code| code != BATCH_ROW_OK) {
         return Ok(());
     }
-    wire::add_row(total, body.get("usage").unwrap_or(&Value::Null))
-        .ok_or_else(|| sent_failure(UpstreamErrorClass::Server))
+    let usage = body
+        .as_ref()
+        .and_then(|body| body.get("usage"))
+        .unwrap_or(&Value::Null);
+    wire::add_row(total, usage).ok_or_else(usage_unreadable)
 }
 
 impl CompatAdapter {
@@ -2699,6 +2775,18 @@ impl SearchProvider for CompatAdapter {
         self.service_accepted_extra(SpecService::Search)
     }
 
+    fn bound_units(
+        &self,
+        queries: u64,
+        entry: &CatalogEntry,
+        ctx: &PricingContext,
+    ) -> Option<Result<Usage, Unboundable>> {
+        self.native(SpecService::Search)
+            .ok()
+            .flatten()?
+            .search_bound(queries, entry, ctx)
+    }
+
     fn search<'a>(&'a self, call: Call<'a, search::Request>) -> UnaryResult<'a, search::Response> {
         Box::pin(async move {
             if !has_usable_queries(&call.request) {
@@ -2708,6 +2796,11 @@ impl SearchProvider for CompatAdapter {
             let queries = call.request.query_count();
             let native = self.native(SpecService::Search)?;
             let body = self.service_body(SpecService::Search, &call.request)?;
+            let on_host = host_path_url(native, env.d);
+            let path = match &on_host {
+                Some(url) => ResourcePath::Vendor(url),
+                None => ResourcePath::Under(&[]),
+            };
             let wire = if native.is_some_and(|native| native.http_get()) {
                 let pairs = query_pairs(&body)?;
                 let pairs: Vec<(&str, &str)> = pairs
@@ -2718,28 +2811,19 @@ impl SearchProvider for CompatAdapter {
                     &env,
                     SpecService::Search,
                     Method::GET,
-                    ResourcePath::Under(&[]),
+                    path,
                     &pairs,
                     ServiceBody::Empty,
                 )
                 .await?
             } else {
-                self.resource_bytes(
-                    &env,
-                    SpecService::Search,
-                    Method::POST,
-                    ResourcePath::Under(&[]),
-                    body,
-                )
-                .await?
+                self.resource_bytes(&env, SpecService::Search, Method::POST, path, body)
+                    .await?
             };
-            let canonical = match native {
-                Some(native) => native.response(wire)?,
-                None => wire,
-            };
-            let response: search::Response = parse_json(&canonical)?;
-            let billed = native.map_or(queries, |native| native.billed_queries(queries, &response));
-            Ok((response, wire::searches(billed)))
+            match native {
+                Some(native) => native.search_answer(&call.request, wire),
+                None => Ok((parse_json(&wire)?, wire::searches(queries))),
+            }
         })
     }
 }

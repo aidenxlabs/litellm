@@ -6,32 +6,63 @@
       {
         "ordinal": 0,
         "name": "request_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_observations",
+            "name": "request_id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "started_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 2,
         "name": "revision",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_observations",
+            "name": "revision"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "data",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_observations",
+            "name": "data"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "publication",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_observations",
+            "name": "publication"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "conflicted",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "autorouter_baseline_observations",
+            "name": "conflicted"
+          }
+        }
       }
     ],
     "parameters": {

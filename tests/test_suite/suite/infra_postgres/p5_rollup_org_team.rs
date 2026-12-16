@@ -41,7 +41,7 @@ async fn settle_for(l: &Ledger, ids: FixtureIds, amount: &str) {
     let op = l.repo.admit(batch).await.unwrap().ops[0].id;
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;

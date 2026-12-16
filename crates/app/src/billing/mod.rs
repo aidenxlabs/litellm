@@ -10,7 +10,8 @@ pub mod recovery;
 pub mod recovery_background;
 
 pub use lease::{
-    ConfigError, LeaseKeeper, LeaseKeeperHandle, LeaseSettings, lease_renewal, validate,
+    ConfigError, LeaseKeeper, LeaseKeeperHandle, LeaseSettings, lease_renewal, ledger_retry_pause,
+    validate,
 };
 pub use recovery::{
     ExpiredOpHook, HeartbeatWorkerCheck, RecoveryConfig, RecoveryHookError, RecoveryLoop,
@@ -36,6 +37,7 @@ use litellm_ports::billing::{
     AdmissionBatch, AdmitEffect, Attribution, BillingError, BillingRepo, BudgetScope, EventMeta,
     Lease, OperationSpec, PeriodAnchor, ReservationReason, SettleItem, SettleOutcome,
 };
+use litellm_ports::billing_ops::WorkerFacts;
 
 use crate::auth::Principal;
 
@@ -318,16 +320,18 @@ impl<R: BillingRepo> ManualResolution<R> {
 
     /// Resolves an uncertain operation at the verified amount, for an actor holding
     /// `billing:resolve` on it: authorization against the operation's stored org/team/project,
-    /// then a take-over of its lease by this instance (only an uncertain operation can be taken
-    /// over; a dispatched one is refused before any write), then the resolution.
+    /// then a take-over of its lease by this instance (only an uncertain operation whose worker
+    /// facts are still `judged` can be taken over; anything else is refused before any write),
+    /// then the resolution.
     pub async fn resolve_as(
         &self,
         actor: &Subject,
         op: OperationId,
+        judged: &WorkerFacts,
         verified: Money,
         evidence: serde_json::Value,
     ) -> Result<SettleOutcome, BillingError> {
-        let (user, lease) = self.prepare(actor, op).await?;
+        let (user, lease) = self.prepare(actor, op, judged).await?;
         self.repo.resolve(op, lease, verified, evidence, user).await
     }
 
@@ -337,9 +341,10 @@ impl<R: BillingRepo> ManualResolution<R> {
         &self,
         actor: &Subject,
         op: OperationId,
+        judged: &WorkerFacts,
         evidence: serde_json::Value,
     ) -> Result<SettleOutcome, BillingError> {
-        let (user, lease) = self.prepare(actor, op).await?;
+        let (user, lease) = self.prepare(actor, op, judged).await?;
         self.repo
             .resolve_not_executed(op, lease, evidence, user)
             .await
@@ -350,15 +355,17 @@ impl<R: BillingRepo> ManualResolution<R> {
         &self.repo
     }
 
-    /// Authorizes `actor` for `op` and takes its lease over: the resolver's user and the lease
-    /// the resolution must present.
+    /// Authorizes `actor` for `op` and takes its lease over, provided its worker facts are still
+    /// the `judged` ones the worker check proved the worker gone on (ruling 211): the resolver's
+    /// user and the lease the resolution must present.
     pub async fn prepare(
         &self,
         actor: &Subject,
         op: OperationId,
+        judged: &WorkerFacts,
     ) -> Result<(UserId, Lease), BillingError> {
         let user = self.authorize_resolution(actor, op).await?;
-        let lease = self.repo.take_over(op, self.instance).await?;
+        let lease = self.repo.take_over(op, self.instance, judged).await?;
         Ok((user, lease))
     }
 

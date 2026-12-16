@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { definePageCases, openAs, say, sectionOf } from '../test/pages';
+import { definePageCases, entryOf, openAs, say, sectionOf } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
 
@@ -207,7 +207,8 @@ describe('tenancy', () => {
         headers: { 'content-type': 'application/json' },
       });
     for (const edit of edits) {
-      await openAs('admin', edit.page);
+      // A form a license widens is only there when the license holds its feature.
+      await openAs('admin', edit.page, Object.fromEntries(entryOf(edit.page).gated.map((feature) => [feature, true])));
       const live = runtime.fetch;
       const etagPath = (edit.panel.submit.etagFrom ?? '').replace(/\{\w+\}/g, '[^/]+');
       runtime.fetch = async (input, init) => {

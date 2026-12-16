@@ -244,3 +244,30 @@ fn classifier_output_must_parse_to_a_tier_or_it_is_a_failure_never_a_guess() {
         assert_eq!(tier_from_label(bad, &labels), None, "{bad:?}");
     }
 }
+
+#[test]
+fn in_json_object_mode_the_capability_schema_follows_the_card() {
+    use litellm_domain::smart_routing::complexity::capability::{
+        SYSTEM_PROMPT, response_format, system_prompt,
+    };
+    use litellm_domain::smart_routing::profile::ResponseFormat;
+    assert_eq!(
+        response_format(ResponseFormat::JsonObject),
+        json!({"type": "json_object"})
+    );
+    assert_eq!(
+        response_format(ResponseFormat::JsonSchema)["json_schema"]["name"],
+        "CapabilityClassifierDecision"
+    );
+    assert_eq!(system_prompt(ResponseFormat::JsonSchema), SYSTEM_PROMPT);
+    let with_schema = system_prompt(ResponseFormat::JsonObject);
+    let (card, schema) = with_schema
+        .split_once("\n\nReturn exactly one JSON object matching this JSON Schema:\n")
+        .unwrap();
+    assert_eq!(card, SYSTEM_PROMPT);
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    assert_eq!(
+        schema["required"],
+        json!(["crux", "primary_rule", "capability_boundary", "p_solve"])
+    );
+}

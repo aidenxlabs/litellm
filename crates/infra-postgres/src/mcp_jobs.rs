@@ -209,6 +209,7 @@ async fn purge_upstream_clients(
                     id: EventId::new(Ulid::new()),
                     actor_kind: AuditActorKind::System,
                     actor_id: lease.job.0.to_owned(),
+                    jwt_subject: None,
                 };
                 write_audit_details(
                     tx,

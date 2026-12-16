@@ -11,8 +11,8 @@ use http::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use ipnet::IpNet;
 use litellm_domain::platform::agent::record::CARD_MAX_BYTES;
 use litellm_infra_http::{
-    ClientTimeouts, ConnectionReuse, Egress, HttpClients, HttpError, OutboundClient,
-    OutboundResponse, PoolKey, TlsProfile, UrlPolicy,
+    ClientTimeouts, ConnectionReuse, HttpClients, HttpError, OutboundClient, OutboundResponse,
+    PoolKey, TargetScope, TlsProfile, UrlPolicy,
 };
 use litellm_ports::a2a::{A2aClient, A2aError, AgentBackend, BridgeBackend, RpcCall, SseEvent};
 use litellm_ports::platform::NetworkScope;
@@ -86,18 +86,16 @@ impl HttpA2aClient {
         timeouts: ClientTimeouts,
     ) -> Result<OutboundClient, A2aError> {
         let origin = PoolKey::origin_of(url).ok_or(A2aError::Refused)?;
-        let (policy, egress) = match network {
-            NetworkScope::PublicOnly => (
-                UrlPolicy::public_only(),
-                self.clients
-                    .org_egress(url)
-                    .map_err(|_| A2aError::Refused)?,
-            ),
-            NetworkScope::PrivateAllowed => (
-                UrlPolicy::with_allowed(self.private_networks.clone()),
-                Egress::Configured,
-            ),
+        let target = match network {
+            NetworkScope::PublicOnly => TargetScope::Tenant,
+            NetworkScope::PrivateAllowed => {
+                TargetScope::Platform(UrlPolicy::with_allowed(self.private_networks.clone()))
+            }
         };
+        let (policy, egress) = self
+            .clients
+            .egress_for(&target, url)
+            .map_err(|_| A2aError::Refused)?;
         let key = PoolKey {
             purpose: PURPOSE.to_owned(),
             origin,

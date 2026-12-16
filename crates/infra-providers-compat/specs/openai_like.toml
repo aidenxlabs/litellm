@@ -1,5 +1,6 @@
 # openai_like (plan P5 Task 29, E-P5E-4), also served under the alias custom_openai. The generic OpenAI-shaped upstream: it has no base URL of its own, every deployment supplies one (base_url_override = "required"), and the credential goes only to that URL. Authentication is Authorization: Bearer, a custom header name goes through an appended spec (design 7.4.6, 7.4.7). Evidence: reference litellm/llms/openai_like (pre-rewrite gateway), no vendor documentation exists for a generic provider.
 # The parameter tables are the OpenAI-shaped unions the other config-only specs declare, a parameter outside them is refused under the reject policy. Streamed usage is not known for an arbitrary upstream: estimated.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: none (a generic upstream named by each deployment has no vendor page). Conclusion: no public evidence (2026-12-11). No statement can cover an arbitrary upstream. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "openai_like"
 display_name = "OpenAI compatible"

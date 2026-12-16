@@ -1,5 +1,17 @@
 # Hosted vLLM (plan P5 Task 31, batch D2, local, also served under the alias vllm for its HTTP part). Evidence: https://docs.vllm.ai/en/latest/serving/online_serving/ and the OpenAI-compatible server page (checked 2026-11-15, doc, not recorded) for /v1/chat/completions, /v1/completions, /v1/embeddings and /v1/models, Completions not supporting suffix, Chat ignoring user, parallel_tool_calls = false limiting a turn to at most one tool call, and --api-key authenticating only the /v1 style prefixes (the page shows no header scheme, Bearer is the OpenAI client convention). The base URL is the deployment's own server, nothing is pinned. vllm in-process inference is not an HTTP API and is out of scope (design 7.3.6).
-# A local server: allow_private_network is for this built-in local spec only and still needs a platform_admin allowance per deployment (design 8.14), the key is optional. The hook converts custom tools into function tools, drops strict from tools, removes thinking_blocks from assistant turns, folds an assistant content list into text and tool_calls (tool_use blocks), and sends a video file given as data as video_url (the reference does the same, a file given as an id or an http URL is refused earlier by the media gate, so the server is never made to fetch a client URL). thinking is not declared, reasoning_effort is, the reference maps thinking to an effort by the catalog. Nothing settles at zero on a status, the cap is not documented as enforced.
+# A local server: allow_private_network is for this built-in local spec only and still needs a platform_admin allowance per deployment (design 8.14), the key is optional. The hook converts custom tools into function tools, drops strict from tools, removes thinking_blocks from assistant turns, folds an assistant content list into text and tool_calls (tool_use blocks), and sends a video file given as data as video_url (the reference does the same, a file given as an id or an http URL is refused earlier by the media gate, so the server is never made to fetch a client URL). thinking is not declared, reasoning_effort is, the reference maps thinking to an effort by the catalog. Nothing settles at zero on a status, the cap is not documented as enforced (matrix note below).
+# Responses and files [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10385-10386 picks HostedVLLMResponsesAPIConfig, hosted_vllm/responses/transformation.py:52-73 posts the OpenAI Responses body to {server}/v1/responses (a base ending in /v1 gets /responses) with the Bearer key; the hook rewrites chat only, a Responses body passes it unchanged. For a model that takes no system message inside the conversation the hook folds the instruction items into instructions as the reference does ([协调方按推荐裁定 2026-12-07：ruling 200]; the deployment parameter supports_mid_conversation_system = "false" declares it, else the catalog's supports_mid_conversation_system: false; the hook reads the flags, so the unknown-model profile below is declared and says nothing). Responses are priced from the catalog by their token counts like chat. hosted_vllm is in OPENAI_COMPATIBLE_BATCH_AND_FILES_PROVIDERS (litellm/types/utils.py:4704-4708), so the reference sends upload, retrieve, delete and content to {server}/v1/files with the OpenAI client (litellm/files/main.py:248-263, 386, 568, 973); here they are the shared OpenAI-shaped file service at /v1/files, and the file list is the gateway's own visible-scope list (the upstream list is never called).
+# Cost-bound matrix (ruling 252, checked 2026-12-11, doc and source, not recorded): V1 = https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html,
+# SamplingParams max_tokens: "Maximum number of tokens to generate per output sequence." V2 = the server source
+# https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/entrypoints/openai/chat_completion/serving.py: chat computes
+# "max_tokens = get_max_tokens( max_model_len, request.max_completion_tokens if request.max_completion_tokens is not None
+# else request.max_tokens," and passes it to "request.to_sampling_params( max_tokens,". V3 = .../openai/completion/protocol.py:
+# "max_tokens: int | None = 16" and "max_tokens=max_tokens if not echo_without_generation else 1,". V4 =
+# .../openai/responses/protocol.py: "max_tokens = min(self.max_output_tokens, default_max_tokens)". Every declared generative
+# protocol's cap reaches the engine's per-sequence max_tokens [V1-V4], but V1 is a definition, not a statement that
+# generation stops there (coordinator evidence rule, 2026-12-11: only a text saying generation stops at the cap, or a hard cap, proves enforcement),
+# and the chat table renames max_completion_tokens to max_tokens with no text that reasoning tokens are bounded by it
+# (thinking_token_budget is a separate field): output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "hosted_vllm"
 display_name = "Hosted vLLM"
@@ -16,7 +28,9 @@ allow_private_network = true
 chat = "/v1/chat/completions"
 text_completion = "/v1/completions"
 embeddings = "/v1/embeddings"
+responses = "/v1/responses"
 models = "/v1/models"
+files = "/v1/files"
 audio_transcriptions = "/v1/audio/transcriptions"
 rerank = "/v1/rerank"
 decisions = "/v1/systemone"
@@ -39,6 +53,9 @@ stream_usage = "none"
 
 [protocols.embeddings]
 
+[protocols.responses]
+stream = true
+
 [params.chat]
 output_cap = "max_tokens"
 supported = [
@@ -57,6 +74,14 @@ supported = [
 
 [params.embeddings]
 supported = ["encoding_format", "dimensions", "user"]
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
 
 [usage]
 source = "upstream"
@@ -96,8 +121,13 @@ units = "seconds"
 native = "hosted_vllm_video"
 status_map = { completed = "completed", failed = "failed" }
 
+[services.files]
+units = "count"
+
 [capabilities]
 tools = true
+
+[capabilities.unknown_model]
 
 [model_listing]
 kind = "openai_models"

@@ -134,6 +134,8 @@ pub(crate) struct StubMedia {
     pub(crate) usage: Mutex<Usage>,
     pub(crate) bound_units: Mutex<BTreeMap<Meter, Quantity>>,
     pub(crate) rerank_response: Mutex<Option<Value>>,
+    /// The failure the reranks answer with after they were sent, when set.
+    pub(crate) rerank_failure: Mutex<Option<litellm_ports::provider::UpstreamError>>,
     pub(crate) ocr_response: Mutex<Option<Value>>,
     pub(crate) extraction_response: Mutex<Option<Value>>,
     pub(crate) decisions_caps: Mutex<DecisionsCaps>,
@@ -151,6 +153,7 @@ impl Default for StubMedia {
             usage: Mutex::new(Usage::default()),
             bound_units: Mutex::new(BTreeMap::new()),
             rerank_response: Mutex::new(None),
+            rerank_failure: Mutex::new(None),
             ocr_response: Mutex::new(None),
             extraction_response: Mutex::new(None),
             decisions_caps: Mutex::new(DecisionsCaps {
@@ -444,6 +447,9 @@ impl RerankProvider for StubMedia {
     fn rerank<'a>(&'a self, call: Call<'a, rerank::Request>) -> UnaryResult<'a, rerank::Response> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         locked(&self.seen).reranks.push(call.request);
+        if let Some(failure) = locked(&self.rerank_failure).clone() {
+            return Box::pin(std::future::ready(Err(failure)));
+        }
         let body = locked(&self.rerank_response)
             .clone()
             .unwrap_or_else(|| json!({ "results": [{ "index": 0, "relevance_score": 0.5 }] }));

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use litellm_domain::ids::RouterProfileId;
 use litellm_domain::smart_routing::adaptive::bandit::{
-    self, Beta, Candidate, DEFAULT_QUALITY_TIER, Prefs, SplitMix64,
+    self, Beta, COLD_START_MASS, Candidate, DEFAULT_QUALITY_TIER, Prefs, SAMPLE_CAP, SplitMix64,
 };
 use litellm_domain::smart_routing::adaptive::request_type::{self, RequestType};
 use litellm_domain::smart_routing::adaptive::signals::{Signals, increments};
@@ -20,6 +20,7 @@ use litellm_domain::smart_routing::profile::RouterProfileConfig;
 use litellm_domain::smart_routing::text::last_user_text;
 use litellm_ports::adaptive::{AdaptiveStore, CellDelta, FlushReport, StoredCell};
 use litellm_ports::config::RouterProfileRow;
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
@@ -79,6 +80,17 @@ impl AdaptiveAccumulator {
         });
     }
 
+    /// The updates of `profile` not persisted yet, in the order they were recorded.
+    fn unflushed(&self, profile: RouterProfileId) -> Vec<CellDelta> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|delta| delta.profile == profile)
+            .cloned()
+            .collect()
+    }
+
     fn take(&self) -> Vec<CellDelta> {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -125,21 +137,33 @@ impl AdaptiveAccumulator {
 pub struct AdaptiveFlusher<S> {
     accumulator: std::sync::Arc<AdaptiveAccumulator>,
     store: S,
+    loops: Arc<dyn LoopMetrics>,
 }
 
 impl<S: AdaptiveStore> AdaptiveFlusher<S> {
-    pub fn new(accumulator: std::sync::Arc<AdaptiveAccumulator>, store: S) -> AdaptiveFlusher<S> {
-        AdaptiveFlusher { accumulator, store }
+    pub fn new(
+        accumulator: std::sync::Arc<AdaptiveAccumulator>,
+        store: S,
+        loops: Arc<dyn LoopMetrics>,
+    ) -> AdaptiveFlusher<S> {
+        AdaptiveFlusher {
+            accumulator,
+            store,
+            loops,
+        }
     }
 
-    /// One flush. A failed flush keeps its updates for the next one.
+    /// One flush. A failed flush keeps its updates for the next one. Every flush is reported to
+    /// `loops` as `adaptive_router_flush` (§8.9); one with nothing to add is a success.
     pub async fn flush_once(&self) {
         let batch = self.accumulator.take();
         if batch.is_empty() {
+            self.loops.pass(LoopName::AdaptiveRouterFlush, true);
             return;
         }
         match self.store.flush_cells(&batch).await {
             Ok(report) => {
+                self.loops.pass(LoopName::AdaptiveRouterFlush, true);
                 self.accumulator.account(report);
                 if report.dropped_over_cap > 0 || report.unknown_model > 0 {
                     tracing::warn!(
@@ -150,6 +174,7 @@ impl<S: AdaptiveStore> AdaptiveFlusher<S> {
                 }
             }
             Err(error) => {
+                self.loops.pass(LoopName::AdaptiveRouterFlush, false);
                 self.accumulator
                     .failed_flushes
                     .fetch_add(1, Ordering::Relaxed);
@@ -183,13 +208,16 @@ type ProfileCells = HashMap<RouterProfileId, (Instant, Arc<Vec<StoredCell>>)>;
 
 /// The adaptive router as a strategy of step 0 (design §8.24.4): a Thompson draw per eligible
 /// model from its cell for the request type, the cell being the model's prior plus what the
-/// persisted updates taught. The cells are read from the store at most once per `refresh` for a
-/// profile; a store that fails leaves the last read, or the priors when there is none.
+/// persisted updates taught plus the updates of this instance not flushed yet. The cells are read
+/// from the store at most once per `refresh` for a profile; a store that fails leaves the last
+/// read, or the priors when there is none.
 pub struct AdaptiveStrategy<S> {
     store: S,
     refresh: Duration,
     cells: Mutex<ProfileCells>,
     draws: Mutex<SplitMix64>,
+    /// The updates of this instance that the flusher has not persisted yet.
+    local: Arc<AdaptiveAccumulator>,
 }
 
 impl<S: AdaptiveStore> AdaptiveStrategy<S> {
@@ -199,10 +227,26 @@ impl<S: AdaptiveStore> AdaptiveStrategy<S> {
             refresh,
             cells: Mutex::new(HashMap::new()),
             draws: Mutex::new(SplitMix64(Ulid::new().random() as u64)),
+            local: Arc::new(AdaptiveAccumulator::default()),
         }
     }
 
+    /// Reads the cells together with the updates `accumulator` holds until its next flush.
+    pub fn with_local_updates(
+        mut self,
+        accumulator: Arc<AdaptiveAccumulator>,
+    ) -> AdaptiveStrategy<S> {
+        self.local = accumulator;
+        self
+    }
+
+    /// The persisted cells of `profile` merged with this instance's unflushed updates (§8.24.4).
     async fn cells_of(&self, profile: RouterProfileId) -> Arc<Vec<StoredCell>> {
+        let stored = self.stored_cells_of(profile).await;
+        merge_unflushed(stored, self.local.unflushed(profile))
+    }
+
+    async fn stored_cells_of(&self, profile: RouterProfileId) -> Arc<Vec<StoredCell>> {
         let known = self
             .cells
             .lock()
@@ -229,6 +273,41 @@ impl<S: AdaptiveStore> AdaptiveStrategy<S> {
             }
         }
     }
+}
+
+/// Adds unflushed updates to the persisted cells, in order, as the store would add them: an update
+/// that would take alpha + beta (the prior mass included) past the sample cap is left out.
+fn merge_unflushed(stored: Arc<Vec<StoredCell>>, pending: Vec<CellDelta>) -> Arc<Vec<StoredCell>> {
+    if pending.is_empty() {
+        return stored;
+    }
+    let mut cells = (*stored).clone();
+    for delta in pending {
+        let cell = cells
+            .iter_mut()
+            .find(|cell| cell.request_type == delta.request_type && cell.model == delta.model);
+        let held = cell
+            .as_ref()
+            .map_or(0.0, |cell| cell.alpha_delta + cell.beta_delta);
+        if held + delta.alpha + delta.beta + COLD_START_MASS > SAMPLE_CAP {
+            continue;
+        }
+        match cell {
+            Some(cell) => {
+                cell.alpha_delta += delta.alpha;
+                cell.beta_delta += delta.beta;
+                cell.total_samples = cell.total_samples.saturating_add(1);
+            }
+            None => cells.push(StoredCell {
+                request_type: delta.request_type,
+                model: delta.model,
+                alpha_delta: delta.alpha,
+                beta_delta: delta.beta,
+                total_samples: 1,
+            }),
+        }
+    }
+    Arc::new(cells)
 }
 
 /// What the group declares, as the bandit reads it: the tier (1 to 3) and the request types the
@@ -277,7 +356,8 @@ where
             let text = last_user_text(cx.messages, usize::MAX).unwrap_or_default();
             let kind = request_type::classify(&text);
             let floor =
-                bandit::min_quality_tier(cx.header(MIN_TIER_HEADER), cx.body.get("metadata"));
+                bandit::min_quality_tier(cx.header(MIN_TIER_HEADER), cx.body.get("metadata"))
+                    .map_err(SmartError::InvalidFloor)?;
             let models: Vec<(String, Prefs, Option<f64>)> = cfg
                 .available_models
                 .iter()
@@ -329,7 +409,13 @@ where
                 let mut draws = self.draws.lock().unwrap_or_else(PoisonError::into_inner);
                 bandit::sample_pick(&candidates, &cfg.weights, &mut *draws)
             }
-            .ok_or(SmartError::Forbidden)?;
+            // With a floor, no pick is a refusal of its own: the router's fallback never reads
+            // the floor, so it must not serve the call (ruling 208).
+            .ok_or(if floor.is_some() {
+                SmartError::BelowFloor
+            } else {
+                SmartError::Forbidden
+            })?;
             let mut decision = StrategyDecision::to(picked, Cause::Bandit);
             decision.response_headers = vec![(MODEL_HEADER.to_owned(), picked.to_owned())];
             Ok(decision)

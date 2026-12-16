@@ -752,6 +752,7 @@ async fn sync_roles(
         id: plan.ids.sync_audit,
         actor_kind: AuditActorKind::User,
         actor_id: user.to_string(),
+        jwt_subject: None,
     };
     write_audit_details(conn, &audit, what, &details)
         .await

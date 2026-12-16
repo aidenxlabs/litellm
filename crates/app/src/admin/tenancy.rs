@@ -20,10 +20,10 @@ use litellm_domain::ids::{
 };
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::gate::GatedConfig;
-use litellm_domain::license::gate::{Entitlement, entitled};
 use litellm_domain::license::limits::{LimitPoint, Limits};
 use litellm_domain::limits::LimitPolicy;
 use litellm_ports::clock::IdGen;
+use litellm_ports::config::Grantee;
 use litellm_ports::idempotency::{IdempotencyKey, RequiredPolicy};
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::license::LimitContext;
@@ -37,7 +37,8 @@ use litellm_ports::tenancy::{
 };
 
 use super::failure::AdminFailure;
-use super::idempotent::{principal_id, request_digest, resolve};
+use super::idempotent::{create_key, principal_id, request_digest, resolve};
+use super::keys::{KeyWriteBounds, check_key_write_ceilings};
 use super::scope::failure;
 use super::settings::Namespace;
 use crate::license::{Gate, GatedObject, LicenseError};
@@ -71,10 +72,6 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         LimitContext {
             point,
             limits: evaluation.effective_license.map(|_| evaluation.limits),
-            auto_router_entitled: matches!(
-                entitled(&evaluation, FeatureId::AutoRouter),
-                Entitlement::Entitled
-            ),
             audit_id: EventId::new(self.ids.ulid()),
             alert_id: EventId::new(self.ids.ulid()),
         }
@@ -135,8 +132,24 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
     /// Users are gateway-wide: creating one is platform-admin-only in P2 (organization-level
     /// provisioning arrives with SSO/SCIM in P6), and a platform role must be within the
     /// actor's ceiling. A user created without a platform role takes the platform default
-    /// (`tenant-defaults.user`), which is checked against the same ceiling.
-    pub async fn create_user(&self, actor: &Actor, mut u: NewUser) -> Result<UserId, TenancyError> {
+    /// (`tenant-defaults.user`), which is checked against the same ceiling. With `idem_key` a
+    /// retry of the same request answers the first id and creates nothing (§8.11).
+    pub async fn create_user(
+        &self,
+        actor: &Actor,
+        mut u: NewUser,
+        idem_key: Option<&str>,
+    ) -> Result<UserId, TenancyError> {
+        let idem = create_key(
+            actor,
+            "users-create",
+            idem_key,
+            &serde_json::json!({
+                "email": u.email,
+                "platform_role": u.platform_role.map(|role| role.name()),
+            }),
+        )
+        .map_err(key_refused)?;
         u.platform_role = u.platform_role.or(self.default_platform_role().await?);
         check_new_user(actor, &u)?;
         let id = UserId::new(self.ids.ulid());
@@ -146,9 +159,9 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
                 &u,
                 id,
                 &self.limit_context(LimitPoint::AdminCreateUser),
+                idem.as_ref(),
             )
-            .await?;
-        Ok(id)
+            .await
     }
 
     /// The stored `tenant-defaults.*` value, parsed; an unreadable row fails closed.
@@ -206,11 +219,13 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
 
     /// The granted role must fit and stay within the actor's ceiling at the membership's
     /// scope, and the actor must outrank every role the user already holds there (an OrgAdmin
-    /// cannot touch a platform admin).
+    /// cannot touch a platform admin). With `idem_key` a retry of the same request answers the
+    /// first id and writes nothing (§8.11).
     pub async fn add_membership(
         &self,
         actor: &Actor,
         m: NewMembership,
+        idem_key: Option<&str>,
     ) -> Result<MembershipId, TenancyError> {
         let scope = match (m.project, m.team) {
             (Some(p), _) => LimitTarget::Project(p),
@@ -228,17 +243,33 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         ceiling(actor, m.role, &target)?;
         self.check_member(actor, AdminResource::Memberships, m.user, &target)
             .await?;
+        let idem = create_key(
+            actor,
+            "memberships-create",
+            idem_key,
+            &serde_json::json!({
+                "user_id": m.user,
+                "org_id": m.org,
+                "team_id": m.team,
+                "project_id": m.project,
+                "role": m.role.name(),
+            }),
+        )
+        .map_err(key_refused)?;
         let id = MembershipId::new(self.ids.ulid());
-        self.repo.add_membership(&self.audit(actor), &m, id).await?;
-        Ok(id)
+        self.repo
+            .add_membership(&self.audit(actor), &m, id, idem.as_ref())
+            .await
     }
 
     /// A ServiceAccount is the creator's automation identity in the team: the creator needs
-    /// `keys:write` on keys they own there, and its role is not above the creator's (§6.1).
+    /// `keys:write` on keys they own there, and its role is not above the creator's (§6.1). With
+    /// `idem_key` a retry of the same request answers the first id and creates nothing (§8.11).
     pub async fn create_service_account(
         &self,
         actor: &Actor,
         s: NewServiceAccount,
+        idem_key: Option<&str>,
     ) -> Result<ServiceAccountId, TenancyError> {
         require_name("service account name", &s.name)?;
         let creator = acting_user(actor)?;
@@ -253,27 +284,52 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         };
         permit(actor, AdminResource::Keys, &target)?;
         ceiling(actor, s.role, &target)?;
+        let idem = create_key(
+            actor,
+            "service-accounts-create",
+            idem_key,
+            &serde_json::json!({"team_id": s.team, "name": s.name, "role": s.role.name()}),
+        )
+        .map_err(key_refused)?;
         let id = ServiceAccountId::new(self.ids.ulid());
         self.repo
-            .create_service_account(&self.audit(actor), &s, id, creator)
-            .await?;
-        Ok(id)
+            .create_service_account(&self.audit(actor), &s, id, creator, idem.as_ref())
+            .await
     }
 
-    pub async fn create_tag(&self, actor: &Actor, t: NewTag) -> Result<TagId, TenancyError> {
+    /// Creates a tag; with `idem_key` a retry of the same request answers the first id (§8.11).
+    pub async fn create_tag(
+        &self,
+        actor: &Actor,
+        t: NewTag,
+        idem_key: Option<&str>,
+    ) -> Result<TagId, TenancyError> {
         validate_tag_name(&t.name).map_err(|e| TenancyError::Validation(e.to_string()))?;
         validate_tag_policy(t.policy.as_ref())?;
         self.authorized_target(actor, AdminResource::Tags, LimitTarget::Org(t.org))
             .await?;
+        let idem = create_key(
+            actor,
+            "tags-create",
+            idem_key,
+            &serde_json::json!({"org_id": t.org, "name": t.name, "policy": t.policy}),
+        )
+        .map_err(key_refused)?;
         let id = TagId::new(self.ids.ulid());
-        self.repo.create_tag(&self.audit(actor), &t, id).await?;
-        Ok(id)
+        self.repo
+            .create_tag(&self.audit(actor), &t, id, idem.as_ref())
+            .await
     }
 
     /// Grants a global model group (platform only) or a group owned by the grantee's own
     /// organization (that organization's admins); another organization's private group is
-    /// never grantable.
-    pub async fn grant(&self, actor: &Actor, g: NewGrant) -> Result<GrantId, TenancyError> {
+    /// never grantable. With `idem_key` a retry of the same request answers the first id (§8.11).
+    pub async fn grant(
+        &self,
+        actor: &Actor,
+        g: NewGrant,
+        idem_key: Option<&str>,
+    ) -> Result<GrantId, TenancyError> {
         let creator = acting_user(actor)?;
         let grantee = self
             .authorized_target(actor, AdminResource::ModelGroups, g.grantee.into())
@@ -284,9 +340,24 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
             .await
             .map_err(|e| hide_missing(actor, AdminResource::ModelGroups, e))?;
         permit_group(actor, owner, &grantee)?;
+        let idem = create_key(
+            actor,
+            "grants-create",
+            idem_key,
+            &serde_json::json!({
+                "model_group_id": g.model_group,
+                "grantee": match g.grantee {
+                    Grantee::Org(org) => org.to_string(),
+                    Grantee::Team(team) => team.to_string(),
+                    Grantee::Project(project) => project.to_string(),
+                },
+            }),
+        )
+        .map_err(key_refused)?;
         let id = GrantId::new(self.ids.ulid());
-        self.repo.grant(&self.audit(actor), &g, id, creator).await?;
-        Ok(id)
+        self.repo
+            .grant(&self.audit(actor), &g, id, creator, idem.as_ref())
+            .await
     }
 
     pub async fn revoke_grant(&self, actor: &Actor, id: GrantId) -> Result<(), TenancyError> {
@@ -331,6 +402,15 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         if let LimitTarget::Membership(id) = target {
             let user = self.repo.membership_user(id).await?;
             self.check_member(actor, resource, user, &at).await?;
+        }
+        if let LimitTarget::Key(_) = target {
+            check_key_write_ceilings(
+                &self.repo,
+                at.team.map(|team| (team, at.project)),
+                &actor.subject.caller,
+                KeyWriteBounds::limit(policy.as_ref()),
+            )
+            .await?;
         }
         self.repo
             .set_limit_policy(
@@ -389,8 +469,17 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
     }
 }
 
-/// The audit record `id` of a write by `actor`.
-pub(crate) fn audit_entry(actor: &Actor, id: EventId) -> AuditEntry {
+/// A refused `Idempotency-Key` header as the tenancy refusal it maps back to (400).
+pub(super) fn key_refused(failure: AdminFailure) -> TenancyError {
+    match failure {
+        AdminFailure::InvalidRequest { reason } => TenancyError::Validation(reason),
+        other => TenancyError::Validation(format!("{other:?}")),
+    }
+}
+
+/// The audit record `id` of a write by `actor`, the one place an actor becomes an audit identity:
+/// a JWT subject acting through a mapped key (§8.21.8) rides along to the row's details.
+pub fn audit_entry(actor: &Actor, id: EventId) -> AuditEntry {
     AuditEntry {
         id,
         actor_kind: match actor.subject.caller {
@@ -401,6 +490,7 @@ pub(crate) fn audit_entry(actor: &Actor, id: EventId) -> AuditEntry {
             Caller::MasterKey => AuditActorKind::MasterKey,
         },
         actor_id: actor.audit_id.clone(),
+        jwt_subject: actor.subject.caller.jwt_subject().cloned(),
     }
 }
 
@@ -744,6 +834,30 @@ where
         Ok(())
     }
 
+    /// Requiring body parameters of a team is the licensed `enforced_params` feature (deny new
+    /// config); clearing the list, or not touching it, passes.
+    async fn gate_enforced_params(
+        &self,
+        actor: &Actor,
+        object: &GatedObject,
+        params: Option<&Vec<String>>,
+    ) -> Result<(), TenancyError> {
+        let Some(params) = params.filter(|p| !p.is_empty()) else {
+            return Ok(());
+        };
+        let after = GatedConfig::Mounts(params.iter().cloned().collect());
+        self.gate
+            .check_write(actor, FeatureId::EnforcedParams, None, Some(&after), object)
+            .await
+            .map_err(|error| match error {
+                LicenseError::LicenseRequired { feature } => {
+                    TenancyError::LicenseRequired { feature }
+                }
+                other => TenancyError::Persistence(other.to_string()),
+            })?;
+        Ok(())
+    }
+
     /// Changes an organization: its name by `organizations:update_profile` in that organization, any
     /// other field by `organizations:write` (platform).
     pub async fn update_org(
@@ -773,7 +887,9 @@ where
             && patch.end_user_auto_create.is_none()
             && patch.end_user_cap.is_none()
             && patch.end_user_default_policy.is_none()
-            && patch.blocked_end_users.is_none();
+            && patch.blocked_end_users.is_none()
+            && patch.agent_access_default_deny.is_none()
+            && patch.vector_store_deny_by_default.is_none();
         let action = if profile_only {
             Action::UpdateOrgProfile
         } else {
@@ -794,7 +910,9 @@ where
     }
 
     /// Changes a team (`teams:write` in its organization). Tags must be well formed, and every
-    /// alias must name a model group the team's organization can see.
+    /// alias must name a model group the team's organization can see. A patch that sets only the
+    /// member key lifetime cap needs `keys:write` at the team instead, so a team admin governs it
+    /// (ruling 262); setting or raising the cap is the licensed `key_duration_policy` feature.
     pub async fn update_team(
         &self,
         actor: &Actor,
@@ -813,9 +931,23 @@ where
         {
             validate_tag_name(tag).map_err(|e| TenancyError::Validation(e.to_string()))?;
         }
+        if patch
+            .member_key_max_duration
+            .flatten()
+            .is_some_and(|cap| cap.is_zero() || i64::try_from(cap.as_secs()).is_err())
+        {
+            return Err(TenancyError::Validation(
+                "member_key_max_duration_seconds must be a positive number of seconds".to_owned(),
+            ));
+        }
+        let resource = if patch.only_member_key_max_duration() {
+            AdminResource::Keys
+        } else {
+            AdminResource::Teams
+        };
         let target = self
             .tenancy
-            .authorized_target(actor, AdminResource::Teams, LimitTarget::Team(id))
+            .authorized_target(actor, resource, LimitTarget::Team(id))
             .await?;
         if let Some(aliases) = &patch.model_aliases {
             let org = target.org.ok_or(TenancyError::Forbidden)?;
@@ -831,11 +963,22 @@ where
                 "`allowed_agents` holds too many agents".to_owned(),
             ));
         }
+        if patch.allowed_vector_stores.iter().flatten().any(|stores| {
+            stores.len() > litellm_domain::platform::limits::MAX_ALLOWED_VECTOR_STORES
+        }) {
+            return Err(TenancyError::Validation(
+                "`allowed_vector_stores` holds too many vector stores".to_owned(),
+            ));
+        }
         validate_object_lists(
             patch.policies.as_ref(),
             patch.allowed_prompts.as_ref(),
             patch.allowed_search_tools.as_ref(),
         )?;
+        if let Some(params) = &patch.enforced_params {
+            litellm_domain::admission::enforced_params::validate_enforced_params(params)
+                .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        }
         if patch
             .opted_out_global_guardrails
             .as_ref()
@@ -859,14 +1002,51 @@ where
         };
         self.gate_names(
             actor,
-            object,
+            object.clone(),
             patch.policies.as_ref(),
             patch.allowed_prompts.as_ref(),
         )
         .await?;
+        self.gate_enforced_params(actor, &object, patch.enforced_params.as_ref())
+            .await?;
+        if let Some(cap) = patch.member_key_max_duration {
+            self.gate_member_key_max_duration(actor, &object, id, cap)
+                .await?;
+        }
         self.admin
             .update_team(&self.tenancy.audit(actor), id, expected_version, &patch)
             .await
+    }
+
+    /// The member key lifetime cap is the licensed `key_duration_policy` feature (deny new
+    /// config): a first cap or a longer one needs the license, a shorter one or none passes.
+    async fn gate_member_key_max_duration(
+        &self,
+        actor: &Actor,
+        object: &GatedObject,
+        team: TeamId,
+        cap: Option<std::time::Duration>,
+    ) -> Result<(), TenancyError> {
+        let config = |cap: Option<std::time::Duration>| {
+            cap.map(|cap| GatedConfig::DurationCap(Some(cap.as_secs())))
+        };
+        let before = config(self.tenancy.repo.member_key_max_duration(team).await?);
+        self.gate
+            .check_write(
+                actor,
+                FeatureId::KeyDurationPolicy,
+                before.as_ref(),
+                config(cap).as_ref(),
+                object,
+            )
+            .await
+            .map_err(|error| match error {
+                LicenseError::LicenseRequired { feature } => {
+                    TenancyError::LicenseRequired { feature }
+                }
+                other => TenancyError::Persistence(other.to_string()),
+            })?;
+        Ok(())
     }
 
     /// Every alias target must be a model group the organization can see (a bad alias would
@@ -1004,20 +1184,16 @@ where
             .await
     }
 
-    /// The target of `r` from its rows when the caller may read `resource` there; anything else,
-    /// a missing row included, is `NotFound`.
+    /// The target of `r` from its rows when the caller may read `resource` there; a missing row
+    /// and one the caller may not read are `NotFound`, a store failure passes through (ruling 146
+    /// C3).
     async fn readable(
         &self,
         actor: &Actor,
         resource: AdminResource,
         r: LimitTarget,
     ) -> Result<(), TenancyError> {
-        let target = self
-            .tenancy
-            .repo
-            .load_target(r)
-            .await
-            .map_err(|_| TenancyError::NotFound)?;
+        let target = self.tenancy.repo.load_target(r).await?;
         match authorize(&actor.subject, &Action::Read(resource), &target) {
             Decision::Allow => Ok(()),
             Decision::Deny(_) => Err(TenancyError::NotFound),
@@ -1049,12 +1225,39 @@ where
         self.tenancy.create_team(actor, team).await
     }
 
+    /// Creating a project is the licensed `projects` feature (deny new config, design §8.17
+    /// table): without it a new project is refused once the actor may write projects at the team,
+    /// while existing projects keep being read, changed and deleted.
     pub async fn create_project(
         &self,
         actor: &Actor,
         team: TeamId,
         name: String,
     ) -> Result<ProjectId, TenancyError> {
+        let target = self
+            .tenancy
+            .authorized_target(actor, AdminResource::Projects, LimitTarget::Team(team))
+            .await?;
+        let object = GatedObject {
+            kind: "team",
+            id: team.to_string(),
+            org: target.org,
+        };
+        self.gate
+            .check_write(
+                actor,
+                FeatureId::Projects,
+                None,
+                Some(&GatedConfig::Count(1)),
+                &object,
+            )
+            .await
+            .map_err(|error| match error {
+                LicenseError::LicenseRequired { feature } => {
+                    TenancyError::LicenseRequired { feature }
+                }
+                other => TenancyError::Persistence(other.to_string()),
+            })?;
         self.tenancy
             .create_project(actor, NewProject { team, name })
             .await
@@ -1089,8 +1292,11 @@ where
         &self,
         actor: &Actor,
         membership: NewMembership,
+        idem_key: Option<&str>,
     ) -> Result<MembershipId, TenancyError> {
-        self.tenancy.add_membership(actor, membership).await
+        self.tenancy
+            .add_membership(actor, membership, idem_key)
+            .await
     }
 
     pub async fn remove_member(
@@ -1138,8 +1344,7 @@ where
             .tenancy
             .repo
             .load_target(LimitTarget::Team(team))
-            .await
-            .map_err(|_| TenancyError::NotFound)?;
+            .await?;
         // A placeholder member: only the shape of the role matters, not a person.
         let member = UserId::new(ulid::Ulid::nil());
         let subject = Subject {
@@ -1182,7 +1387,7 @@ flows! {
         fn delete_org(&self, actor: &Actor, id: OrgId) -> Result<CascadeEffects, TenancyError>;
         fn delete_team(&self, actor: &Actor, id: TeamId, mode: CascadeMode) -> Result<CascadeEffects, TenancyError>;
         fn delete_project(&self, actor: &Actor, id: ProjectId) -> Result<CascadeEffects, TenancyError>;
-        fn add_membership(&self, actor: &Actor, membership: NewMembership) -> Result<MembershipId, TenancyError>;
+        fn add_membership(&self, actor: &Actor, membership: NewMembership, idem_key: Option<&str>) -> Result<MembershipId, TenancyError>;
         fn remove_member(&self, actor: &Actor, id: MembershipId) -> Result<CascadeEffects, TenancyError>;
         fn set_limit_policy(&self, actor: &Actor, target: LimitTarget, policy: Option<LimitPolicy>, expected_version: u64) -> Result<u64, TenancyError>;
         fn member_permissions(&self, actor: &Actor, team: TeamId) -> Result<BTreeSet<&'static str>, TenancyError>;

@@ -33,6 +33,7 @@ pub(super) fn semantic_cache_policy(embedding: ModelGroupId) -> CachePolicy {
         }),
         cache_control_injection_points: Vec::new(),
         auto_cache_control: false,
+        system_messages_first: false,
     }
 }
 

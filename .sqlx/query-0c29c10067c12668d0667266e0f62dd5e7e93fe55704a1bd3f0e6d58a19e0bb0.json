@@ -6,192 +6,410 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "settlement_contract",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settlement_contract"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "lease_generation",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "lease_generation"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "settled_amount",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settled_amount"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "request_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "request_id"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "attempt_index",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "attempt_index"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "part_index",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "part_index"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "slot",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "slot"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "role",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "role"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "attached_role",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "attached_role"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "origin",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "origin"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "charge_policy",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "charge_policy"
+          }
+        }
       },
       {
         "ordinal": 13,
         "name": "parent_operation_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "parent_operation_id"
+          }
+        }
       },
       {
         "ordinal": 14,
         "name": "parent_request_id?",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "request_id"
+          }
+        }
       },
       {
         "ordinal": 15,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 16,
         "name": "team_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "team_id"
+          }
+        }
       },
       {
         "ordinal": 17,
         "name": "project_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "project_id"
+          }
+        }
       },
       {
         "ordinal": 18,
         "name": "key_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "key_id"
+          }
+        }
       },
       {
         "ordinal": 19,
         "name": "user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "user_id"
+          }
+        }
       },
       {
         "ordinal": 20,
         "name": "end_user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "end_user_id"
+          }
+        }
       },
       {
         "ordinal": 21,
         "name": "membership_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "membership_id"
+          }
+        }
       },
       {
         "ordinal": 22,
         "name": "tags",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "tags"
+          }
+        }
       },
       {
         "ordinal": 23,
         "name": "tag_ids",
-        "type_info": "UuidArray"
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "tag_ids"
+          }
+        }
       },
       {
         "ordinal": 24,
         "name": "resource_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "resource_kind"
+          }
+        }
       },
       {
         "ordinal": 25,
         "name": "resource_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "resource_id"
+          }
+        }
       },
       {
         "ordinal": 26,
         "name": "deployment_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "deployment_id"
+          }
+        }
       },
       {
         "ordinal": 27,
         "name": "provider",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "provider"
+          }
+        }
       },
       {
         "ordinal": 28,
         "name": "catalog_version_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "catalog_version_id"
+          }
+        }
       },
       {
         "ordinal": 29,
         "name": "overrides_revision",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "overrides_revision"
+          }
+        }
       },
       {
         "ordinal": 30,
         "name": "upper_bound",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "upper_bound"
+          }
+        }
       },
       {
         "ordinal": 31,
         "name": "bound_units",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "bound_units"
+          }
+        }
       },
       {
         "ordinal": 32,
         "name": "event_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "event_id"
+          }
+        }
       },
       {
         "ordinal": 33,
         "name": "event_at_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       },
       {
         "ordinal": 34,
         "name": "session_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "session_id"
+          }
+        }
       },
       {
         "ordinal": 35,
         "name": "captured_model",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "captured_model"
+          }
+        }
       },
       {
         "ordinal": 36,
         "name": "event_controls",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "event_controls"
+          }
+        }
       },
       {
         "ordinal": 37,
         "name": "lease_expired!",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {

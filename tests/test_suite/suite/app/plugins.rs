@@ -19,6 +19,7 @@ use litellm_ports::plugin::{
     PluginSettlement, PrincipalSummary, ResponseView, VendorCall,
 };
 use litellm_test_suite::spans::set_thread_default;
+use litellm_test_suite::wait;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::fmt::MakeWriter;
 use ulid::Ulid;
@@ -245,6 +246,7 @@ fn closed(plugin: ScriptedPlugin) -> PluginBinding {
 
 fn context() -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::from_parts(1, 1)),
             team_id: Some(TeamId::new(Ulid::from_parts(1, 2))),
@@ -340,19 +342,17 @@ async fn timeout_counts_as_failure_mode() {
         PluginMode::Blocking,
     )]);
     let err = closed_chain.pre_call(&mut context()).await.unwrap_err();
-    let PluginRejection::Rejected {
-        plugin_id,
-        status,
-        message,
-        ..
-    } = err
-    else {
+    let PluginRejection::Failed { plugin_id, refusal } = err else {
         panic!("fail_closed timeout must reject");
     };
-    assert_eq!((plugin_id.as_str(), status), ("slow", 504));
+    assert_eq!(
+        (plugin_id.as_str(), refusal.status, refusal.code),
+        ("slow", 504, "plugin_timeout")
+    );
     assert!(
-        !message.contains("30"),
-        "no plugin detail in the error: {message}"
+        !refusal.message.contains("30"),
+        "no plugin detail in the error: {}",
+        refusal.message
     );
 
     let open_chain = chain(vec![
@@ -373,7 +373,8 @@ async fn timeout_counts_as_failure_mode() {
     )]);
     assert!(matches!(
         failing.pre_call(&mut context()).await,
-        Err(PluginRejection::Rejected { status: 503, .. })
+        Err(PluginRejection::Failed { ref refusal, .. })
+            if refusal.status == 503 && refusal.code == "plugin_unavailable"
     ));
 }
 
@@ -445,7 +446,12 @@ async fn dropping_the_chain_stops_during_tasks() {
         )
     }]);
     let _abort = chain.during_call(Arc::new(context()), CancellationToken::new());
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait::holds_for(
+        "the plugin future staying alive while the chain lives",
+        Duration::from_millis(50),
+        || std::future::ready(!dropped.load(Ordering::SeqCst)),
+    )
+    .await;
     assert!(!dropped.load(Ordering::SeqCst));
 
     drop(chain);
@@ -618,15 +624,18 @@ async fn panicking_plugin_follows_its_failure_mode() {
     let ctx = context();
     assert!(matches!(
         fail_closed().pre_call(&mut context()).await,
-        Err(PluginRejection::Rejected { status: 503, ref plugin_id, .. }) if plugin_id == "p"
+        Err(PluginRejection::Failed { ref plugin_id, ref refusal })
+            if plugin_id == "p" && refusal.status == 503 && refusal.code == "plugin_unavailable"
     ));
     assert!(matches!(
         fail_closed().post_call(&ctx, response()).await,
-        Err(PluginRejection::Rejected { status: 503, .. })
+        Err(PluginRejection::Failed { ref refusal, .. })
+            if refusal.status == 503 && refusal.code == "plugin_unavailable"
     ));
     assert!(matches!(
         fail_closed().on_chunk(&ctx, chunk()).await,
-        Err(PluginRejection::Rejected { status: 503, .. })
+        Err(PluginRejection::Failed { ref refusal, .. })
+            if refusal.status == 503 && refusal.code == "plugin_unavailable"
     ));
     let open_all = chain(vec![open(
         ScriptedPlugin::new("p", all_hooks, Step::Panic),
@@ -660,7 +669,8 @@ async fn panicking_during_plugin_obeys_mode_and_failure_mode() {
     let _abort = blocking.during_call(Arc::new(context()), upstream.clone());
     assert!(matches!(
         blocking.await_during().await,
-        Err(PluginRejection::Rejected { status: 503, ref plugin_id, .. }) if plugin_id == "guard"
+        Err(PluginRejection::Failed { ref plugin_id, ref refusal })
+            if plugin_id == "guard" && refusal.status == 503 && refusal.code == "plugin_unavailable"
     ));
     assert!(upstream.is_cancelled());
 
@@ -709,11 +719,13 @@ async fn fail_closed_timeout_rejects_post_call_and_chunk() {
     let ctx = context();
     assert!(matches!(
         slow(POST).post_call(&ctx, response()).await,
-        Err(PluginRejection::Rejected { status: 504, ref code, .. }) if code == "plugin_timeout"
+        Err(PluginRejection::Failed { ref refusal, .. })
+            if refusal.status == 504 && refusal.code == "plugin_timeout"
     ));
     assert!(matches!(
         slow(CHUNK).on_chunk(&ctx, chunk()).await,
-        Err(PluginRejection::Rejected { status: 504, .. })
+        Err(PluginRejection::Failed { ref refusal, .. })
+            if refusal.status == 504 && refusal.code == "plugin_timeout"
     ));
 }
 
@@ -728,8 +740,8 @@ async fn out_of_range_reject_status_is_a_plugin_failure() {
         assert!(
             matches!(
                 closed_chain.pre_call(&mut context()).await,
-                Err(PluginRejection::Rejected { status: 500, ref code, .. })
-                    if code == "plugin_invalid_status"
+                Err(PluginRejection::Failed { ref refusal, .. })
+                    if refusal.status == 500 && refusal.code == "plugin_invalid_status"
             ),
             "status {status}"
         );
@@ -768,7 +780,7 @@ async fn aborted_during_check_rejects_with_the_real_plugin_id() {
 
     assert!(matches!(
         chain.await_during().await,
-        Err(PluginRejection::Rejected { ref plugin_id, .. }) if plugin_id == "guard"
+        Err(PluginRejection::Unfinished { ref plugin_id }) if plugin_id == "guard"
     ));
 }
 

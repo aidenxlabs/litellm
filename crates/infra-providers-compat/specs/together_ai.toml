@@ -2,6 +2,20 @@
 # "together_ai · tc / emb", evidence T1 = https://docs.together.ai/reference/chat-completions,
 # T2 = https://docs.together.ai/docs/inference/chat/reasoning,
 # T3 = https://docs.together.ai/reference/completions, checked 2026-11-02).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): T2
+# (https://docs.together.ai/docs/inference/chat/reasoning.md): "Combine it with `max_tokens` for a hard
+# ceiling on total output."; "set `max_tokens` generously, since the reasoning and the answer share the
+# same completion budget"; T1 (https://docs.together.ai/reference/chat-completions.md)
+# context_length_exceeded_behavior still "default: error" (the hook pins it). The chat cap stays enforced
+# with reasoning in it. T3 (https://docs.together.ai/reference/completions.md) max_tokens: "The maximum
+# number of tokens to generate." and a FinishReason enum only; the chat reasoning guide is not borrowed
+# for /completions, so text_completion is listed in output_cap_unenforced (矩阵未核实). proven_zero
+# [400, 401, 404, 429] follows the design §7.3.8 "rejected before execution 4xx" rule, no page says
+# they are not billed (裁定 260, see below).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Source read 2026-12-12: https://docs.together.ai/docs/error-codes: "400 - Invalid Request The
+# request is misconfigured, the input token count plus max_tokens exceeds the model’s context length"; "401 -
+# Authentication Error The API key is missing or invalid."; "404 - Not Found The endpoint URL or model name is
+# invalid."; "429 - Too Many Requests Together is limiting serverless requests during high demand".
 schema_version = 1
 id = "together_ai"
 display_name = "Together AI"
@@ -69,10 +83,12 @@ retry_after_headers = ["retry-after"]
 proven_zero = [400, 401, 404, 429]
 
 # Matrix: max_tokens is the hard ceiling on total output including reasoning [T1][T2]; the hook
-# pins `context_length_exceeded_behavior` to `error` so the cap is never replaced [T1].
+# pins `context_length_exceeded_behavior` to `error` so the cap is never replaced [T1]. The
+# /completions cap has no stop text [T3] and is not enforced (recheck 2026-12-12, 矩阵未核实).
 [cost_bound]
 input = "context_window"
 output_cap_enforced = true
+output_cap_unenforced = ["text_completion"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"

@@ -69,11 +69,11 @@ rust_decimal = { version = "1.41", features = ["serde", "serde-arbitrary-precisi
 jiff = { version = "0.2.37", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 ulid = { version = "1", features = ["serde", "uuid"] }
 uuid = "1"
-sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "macros", "uuid", "json", "rust_decimal"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "macros", "uuid", "json", "rust_decimal"] }
 subtle = "2.6"
 veil = "0.3.0"
 fancy-regex = "0.19.2"
-jsonschema = { version = "=0.61.2", default-features = false, features = ["arbitrary-precision"] }
+jsonschema = { version = "=0.65.0", default-features = false, features = ["arbitrary-precision"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
@@ -123,7 +123,10 @@ aws-sigv4 = { version = "1.5.1", features = ["http1"] }
 aws-credential-types = "1.3.0"
 # Only for `InvokeModelWithBidirectionalStream` (Nova Sonic realtime); requires
 # aws-smithy-eventstream ^0.61.6.
-aws-sdk-bedrockruntime = "=1.153.0"
+# Without its default `rustls` feature, which pulls the legacy hyper 0.14 / rustls 0.21 client
+# (RUSTSEC-2026-0098 and the other rustls 0.21, rustls-webpki 0.101 and h2 0.3 advisories); the
+# stream dials through the rustls 0.23 client below.
+aws-sdk-bedrockruntime = { version = "=1.153.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 # The HTTP client of that stream, built with the gateway's policy resolver (litellm-infra-http
 # `PolicyLookup`) so that every address it dials passes the URL policy; pinned to the versions
 # the SDK resolves.
@@ -147,30 +150,31 @@ zeroize = "1.8"
 pem-rfc7468 = { version = "0.7", features = ["alloc"] }
 pkcs8 = { version = "0.10", default-features = false }
 pkcs1 = { version = "0.7", default-features = false, features = ["alloc"] }
-rsa = { version = "0.9", features = ["pem"] }
-p256 = "0.13"
-p384 = "0.13"
-p521 = "0.13"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+# The OS random source (rand_core 0.10 `TryCryptoRng`) of the rsa 0.10 / p256 0.14 operations.
+getrandom = { version = "0.4", features = ["sys_rng"] }
+p256 = "0.14"
+p384 = "0.14"
+p521 = "0.14.1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 http-body = "1"
 tower-http = { version = "0.6", default-features = false, features = ["cors", "limit"] }
 clap = { version = "4.5", features = ["derive"] }
-humantime = "2.3"
 serde_path_to_error = "0.1.20"
 hyper = { version = "1.12", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto", "server-graceful", "service", "http1", "http2"] }
 hdrhistogram = { version = "7", default-features = false }
 http-body-util = "0.1"
-ed25519-dalek = { version = "2.2", features = ["pkcs8", "pem"] }
+# 3.x: curve25519-dalek 5.1 (RUSTSEC-2026-0620 covers 4.x through 5.0.0).
+ed25519-dalek = { version = "3.0", features = ["pkcs8", "pem"] }
 regex = "1"
 regex-syntax = "0.8"
 rust-embed = "=8.14.0"
 aho-corasick = "1"
 unicode-normalization = "0.1"
-cel-parser = "0.10.1"
-cel-interpreter = { version = "0.10.0", default-features = false }
+cel = { version = "0.16.1", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
-lettre = { version = "=0.11.24", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
+lettre = { version = "=0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "with-serde"] }
 prost = "=0.14.4"
 tonic = { version = "0.14.9", default-features = false, features = ["channel", "codegen", "tls-ring", "tls-native-roots"] }
@@ -182,20 +186,20 @@ tower-service = "0.3"
 symphonia = { version = "0.5.5", default-features = false, features = ["all-codecs", "all-formats"] }
 rubato = "5.1"
 serde_yaml = "=0.9.34"
-parquet = { version = "=60.1.0", default-features = false, features = ["arrow"] }
-arrow-array = { version = "=60.1.0", default-features = false }
-arrow-schema = { version = "=60.1.0", default-features = false }
+parquet = { version = "=60.2.0", default-features = false, features = ["arrow"] }
+arrow-array = { version = "=60.2.0", default-features = false }
+arrow-schema = { version = "=60.2.0", default-features = false }
 cryptoki = "=0.12.1"
 argon2 = "0.5"
 sha1 = "0.10"
-bergshamra-dsig = { version = "=0.11.1", default-features = false, features = ["rustcrypto"] }
-bergshamra-keys = { version = "=0.11.1", default-features = false, features = ["rustcrypto"] }
-uppsala = "=0.12.0"
+bergshamra-dsig = { version = "=0.12.2", default-features = false, features = ["rustcrypto"] }
+bergshamra-keys = { version = "=0.12.2", default-features = false, features = ["rustcrypto"] }
+uppsala = "=0.12.1"
 x509-cert = "=0.2.5"
 der = "0.7"
 cookie = { version = "0.18", default-features = false }
 multer = { version = "3.1", default-features = false }
-rmcp = { version = "=3.8.0", default-features = false, features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client", "elicitation"] }
+rmcp = { version = "=3.9.0", default-features = false, features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client", "elicitation"] }
 sse-stream = "=0.2.6"
 
 [workspace.lints.rust]
@@ -226,9 +230,15 @@ strip = "symbols"
 inherits = "release"
 lto = "thin"
 codegen-units = 16
-incremental = true
+incremental = false
 debug-assertions = false
 overflow-checks = false
+
+# The test crate only (product crates keep the profile above): its compile time dominates the
+# suite build, and its own code is harness code, not the code under test (ruling 236).
+[profile.release-fast.package.litellm-test-suite]
+opt-level = 1
+codegen-units = 256
 
 [patch.crates-io]
 bergshamra-dsig = { path = "vendor/bergshamra-dsig" }

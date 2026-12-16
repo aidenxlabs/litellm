@@ -36,6 +36,7 @@ use litellm_infra_secrets::{
 use litellm_ports::secrets::{SecretError, SecretResolver};
 use litellm_test_suite::http_fixture::HttpFixture;
 use litellm_test_suite::live;
+use litellm_test_suite::process::{is_relay_child, relay_to_child};
 use litellm_util::secret::SecretValue;
 use url::Url;
 
@@ -1058,6 +1059,16 @@ async fn gcp_sm_reads_and_verifies_crc() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_cloud::gcp_sm_reads_and_verifies_crc",
+            &[("LITELLM_TEST_GCP_SA_JSON", &env["LITELLM_TEST_GCP_SA_JSON"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = parse(&format!(
         "secret://gcp-sm/{}",
         env["LITELLM_TEST_GCP_SM_SECRET"]
@@ -1078,6 +1089,16 @@ async fn gcp_sm_missing_is_not_found() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_cloud::gcp_sm_missing_is_not_found",
+            &[("LITELLM_TEST_GCP_SA_JSON", &env["LITELLM_TEST_GCP_SA_JSON"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let resource = &env["LITELLM_TEST_GCP_SM_SECRET"];
     let project = resource
         .strip_prefix("projects/")
@@ -1105,6 +1126,16 @@ async fn gcp_kms_decrypts() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_cloud::gcp_kms_decrypts",
+            &[("LITELLM_TEST_GCP_SA_JSON", &env["LITELLM_TEST_GCP_SA_JSON"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = parse(&format!(
         "secret://gcp-kms/{}#{}",
         env["LITELLM_TEST_GCP_KMS_KEY"], env["LITELLM_TEST_GCP_KMS_CIPHERTEXT_B64"]
@@ -1134,6 +1165,19 @@ async fn azure_kv_reads() {
     else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_cloud::azure_kv_reads",
+            &[(
+                "LITELLM_TEST_AZURE_CLIENT_SECRET",
+                &env["LITELLM_TEST_AZURE_CLIENT_SECRET"],
+            )],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = parse(&format!(
         "secret://azure-kv/{}/{}",
         env["LITELLM_TEST_AZURE_KV_VAULT"], env["LITELLM_TEST_AZURE_KV_SECRET"]
@@ -1156,6 +1200,19 @@ async fn azure_kv_missing_is_not_found() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_cloud::azure_kv_missing_is_not_found",
+            &[(
+                "LITELLM_TEST_AZURE_CLIENT_SECRET",
+                &env["LITELLM_TEST_AZURE_CLIENT_SECRET"],
+            )],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = parse(&format!(
         "secret://azure-kv/{}/ltmissing{}",
         env["LITELLM_TEST_AZURE_KV_VAULT"],

@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH locked AS (SELECT id, state, lease_generation FROM billing_operations\n                            WHERE id = ANY($1) ORDER BY id FOR UPDATE),\n                now AS (SELECT clock_timestamp() AS t),\n                gen AS (SELECT COALESCE(max(lease_generation), 0) + 1 AS g FROM locked),\n                route AS (SELECT r.id, r.deployment_id, r.provider\n                            FROM unnest($4::uuid[], $5::uuid[], $6::text[])\n                                 AS r(id, deployment_id, provider)),\n                up AS (UPDATE billing_operations o\n                          SET state = 'dispatched', lease_owner = $2, lease_generation = gen.g,\n                              lease_until = now.t + $3::bigint * interval '1 microsecond',\n                              dispatched_at = now.t,\n                              deployment_id = COALESCE(o.deployment_id, route.deployment_id),\n                              provider = COALESCE(o.provider, route.provider)\n                         FROM locked LEFT JOIN route ON route.id = locked.id, now, gen\n                        WHERE o.id = locked.id AND locked.state = 'reserved'\n                    RETURNING o.id, o.lease_generation, o.lease_until)\n           SELECT w.id AS \"id!\", up.lease_generation AS \"generation?\",\n                  (extract(epoch FROM up.lease_until) * 1000000)::bigint AS \"lease_until_us?\",\n                  locked.state AS \"state?\"\n             FROM unnest($1::uuid[]) WITH ORDINALITY AS w(id, ord)\n             LEFT JOIN up ON up.id = w.id\n             LEFT JOIN locked ON locked.id = w.id\n            ORDER BY w.ord",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "generation?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "lease_generation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "lease_until_us?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "state?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Int8",
+        "UuidArray",
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "49e456cdd5d42e32b9f33704bae6e2d4e9ccae8bb400d088ef04e76386573f02"
+}

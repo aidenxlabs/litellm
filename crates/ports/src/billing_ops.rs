@@ -62,11 +62,13 @@ pub struct CaptureCheck {
 /// Who held the lease of an operation before its first take-over, and when that was: the inputs of
 /// the "worker is gone" check that precedes a manual resolution (design §8.7). `owner` is the
 /// lease owner as it stood before the take-over, or the current one when the lease was never
-/// taken over; `None` when no instance ever held it.
+/// taken over; `None` when no instance ever held it. `last_stale_write_at` is the latest write of
+/// a holder whose lease was taken over, refused by the generation fence (ruling 211).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerFacts {
     pub owner: Option<litellm_domain::ids::InstanceId>,
     pub taken_over_at: Option<jiff::Timestamp>,
+    pub last_stale_write_at: Option<jiff::Timestamp>,
 }
 
 pub trait BillingOpsRepo: Send + Sync {

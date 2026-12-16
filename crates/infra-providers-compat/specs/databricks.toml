@@ -1,5 +1,7 @@
 # Databricks chat (plan P5 follow-up to Task 33). Evidence: litellm/llms/databricks/chat/transformation.py, common_utils.py and streaming_utils.py (reference gateway, read 2026-11-27, not recorded) for POST {workspace}/serving-endpoints/chat/completions, Authorization: Bearer with a personal access token or an OAuth M2M access token (client credentials at {workspace}/oidc/v1/token, scope all-apis), and the supported parameter list.
-# The base is the deployment's, the workspace URL followed by /serving-endpoints, set by an administrator and never taken from a client. An OAuth credential (kind databricks_oauth) is only used for a deployment whose base is that credential's workspace. Every stream chunk carries usage, so streamed usage is read as reported and a later chunk's values replace an earlier one's. The reference treats a chunk with usage as cumulative, the vendor page was not read. NOT implemented: the reference's response_format-to-tool mapping, thinking and reasoning_effort, service_tier, the AI gateway route (/ai-gateway/mlflow/v1) selected by a model name with two dots, the Anthropic Messages and embeddings routes, and the message rewrites (empty content, parallel tool calls split). Those parameters are refused before sending. The cap is not treated as enforced.
+# The base is the deployment's, the workspace URL followed by /serving-endpoints, set by an administrator and never taken from a client. An OAuth credential (kind databricks_oauth) is only used for a deployment whose base is that credential's workspace. Every stream chunk carries usage, so streamed usage is read as reported and a later chunk's values replace an earlier one's. The reference treats a chunk with usage as cumulative, the vendor page was not read. NOT implemented: the reference's response_format-to-tool mapping, thinking and reasoning_effort, service_tier, the AI gateway routes (/ai-gateway/mlflow/v1 and /ai-gateway/anthropic/v1/messages) selected by a model name with two dots, and the message rewrites (empty content, parallel tool calls split). Those parameters are refused before sending. The cap is not treated as enforced.
+# Responses, Anthropic messages and embeddings [协调方按推荐裁定 2026-12-07：ruling 142] follow the reference litellm/llms/databricks/{responses,messages,embed}/ (read 2026-12-07, not recorded): POST {base}/responses with the OpenAI Responses body (the reference serves it for GPT models; the gateway always sends store = false); POST {base}/anthropic/v1/messages, the serving-endpoints Anthropic route, only for the models whose names start databricks-claude- or system.ai.claude- (the reference's DATABRICKS_NATIVE_MESSAGES_MODEL_PREFIXES; any other model answers no messages endpoint), with the same bearer key and anthropic-version 2023-06-01, no client anthropic-* header forwarded; POST {base}/embeddings with model and input only (the reference supports no optional embedding parameter, so encoding_format, dimensions and user are refused). The reference drops a client's server tools (web_search_, web_fetch_, code_execution_) and container from a messages call when drop_params is set; here they are sent as the client wrote them and the workspace refuses them, and a server tool is unbounded under a hard budget. The reference strips amazon-bedrock-invocationMetrics from the messages stream; a stream event's unknown field is ignored here. Streamed messages usage is estimated.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/api-reference. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the reference says max_tokens is "The maximum number of tokens to generate" with default "no limit"; it does not say generation stops at it nor that reasoning counts toward it. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "databricks"
 display_name = "Databricks"
@@ -11,6 +13,9 @@ base_url_override = "required"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
+messages = "/anthropic/v1/messages"
+embeddings = "/embeddings"
 # The path of a serving endpoint call is `{base}/{endpoint}/invocations`; the `ai_decide` AI Function is at the workspace root (the native hook).
 decisions = "/"
 
@@ -19,14 +24,54 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
+# The Anthropic route takes the same bearer key and names the Anthropic API version.
+[auth.messages]
+header = "Authorization"
+format = "Bearer {key}"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
 [protocols.chat]
 stream = true
 stream_usage = "always"
+
+[protocols.responses]
+stream = true
+
+[protocols.messages]
+stream = true
+stream_usage = "none"
+
+[protocols.embeddings]
+
+[[protocols.model_rules]]
+match = "*"
+endpoints = ["chat", "responses", "embeddings"]
+
+[[protocols.model_rules]]
+match = "databricks-claude-*"
+endpoints = ["chat", "messages"]
+
+[[protocols.model_rules]]
+match = "system.ai.claude-*"
+endpoints = ["chat", "messages"]
 
 [params.chat]
 output_cap = "max_tokens"
 supported = ["max_tokens", "temperature", "top_p", "stop", "stream", "n", "tools", "tool_choice"]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice",
+  "parallel_tool_calls", "temperature", "top_p", "stream", "store", "reasoning", "text", "include",
+  "user",
+]
+
+[params.messages]
+supported = [
+  "stop_sequences", "stream", "temperature", "top_p", "top_k", "thinking", "tools", "tool_choice", "metadata",
+]
 
 [usage]
 source = "upstream"

@@ -38,6 +38,7 @@ mod plugin_assembly;
 mod plugin_rerun;
 mod plugins;
 mod policy;
+mod ports_contracts;
 mod pricing;
 pub(crate) mod prompts;
 mod providers;
@@ -53,3 +54,10 @@ pub(crate) mod session;
 pub(crate) mod subcall;
 mod tenancy;
 mod uploads;
+
+mod catalog_edges;
+mod error_edges;
+mod ops_edge_edges;
+mod plugin_rerun_edges;
+mod plugin_runtime_edges;
+mod subcall_runner_edges;

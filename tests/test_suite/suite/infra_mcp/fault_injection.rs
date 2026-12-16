@@ -15,19 +15,20 @@ use std::time::{Duration, Instant};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_test_suite::live::require;
 use litellm_test_suite::mcp_client::{
-    McpSession, McpStream, McpTestClient, Opened, PROTOCOL_VERSION_HEADER, SESSION_HEADER,
-    SseEvent, Transport, rpc_body,
+    LEGACY_SSE_PATH, McpSession, McpStream, McpTestClient, Opened, PROTOCOL_VERSION_HEADER,
+    SESSION_HEADER, SseEvent, Transport, rpc_body,
 };
 use litellm_test_suite::mcp_fixture::HoldingMcpUpstream;
 use litellm_test_suite::redis::{TestRedis, unlink_case_keys};
 use litellm_test_suite::server::ServerGroup;
 use litellm_test_suite::tenant::TenantFixture;
+use litellm_test_suite::wait;
 use serde_json::json;
-use serial_test::serial;
 use sqlx::PgPool;
 use ulid::Ulid;
 
 use crate::server::p3_wiring::test_key;
+use crate::server::p6_wiring::{ADMIN_EMAIL, MASTER, http, with_master_key};
 use crate::server::{Fixture, STARTUP, set};
 
 pub(crate) const VERSION: &str = "2025-11-25";
@@ -47,6 +48,8 @@ struct Gateways {
     group: ServerGroup,
     key: String,
     key_id: Ulid,
+    /// The organization of `key`.
+    org: Ulid,
     second_key: String,
     redis: TestRedis,
     pool: PgPool,
@@ -90,22 +93,25 @@ async fn register_upstream(pool: &PgPool, upstream: &HoldingMcpUpstream) {
 
 impl Gateways {
     async fn start(case: &str, members: usize, cluster: Option<Vec<String>>) -> Gateways {
-        Gateways::start_with(case, members, cluster, None).await
+        Gateways::start_with(case, members, cluster, None, false).await
     }
 
+    /// `master_key`: the members also take the master key with break-glass, so that a case can
+    /// bootstrap the gateway and call the management API.
     async fn start_with(
         case: &str,
         members: usize,
         cluster: Option<Vec<String>>,
         upstream: Option<&HoldingMcpUpstream>,
+        master_key: bool,
     ) -> Gateways {
         let fx = Fixture::new(case);
         let pool = fx.db.pool().await.unwrap();
         let (key, second_key) = (test_key(), test_key());
-        let key_id = TenantFixture::insert_org_team_key_with_secret(&pool, &key)
+        let ids = TenantFixture::insert_org_team_key_with_secret(&pool, &key)
             .await
-            .unwrap()
-            .key;
+            .unwrap();
+        let (key_id, org) = (ids.key, ids.org);
         let second_key_id = TenantFixture::insert_org_team_key_with_secret(&pool, &second_key)
             .await
             .unwrap()
@@ -125,7 +131,11 @@ impl Gateways {
             register_upstream(&pool, upstream).await;
         }
         let redis = TestRedis::new(case).unwrap();
-        let mut config = fx.config();
+        let mut config = if master_key {
+            with_master_key(&fx)
+        } else {
+            fx.config()
+        };
         set(&mut config, "mcp.allowed_hosts", vec!["127.0.0.1"].into());
         set(&mut config, "redis.key_prefix", redis.prefix().into());
         if upstream.is_some() {
@@ -159,6 +169,7 @@ impl Gateways {
             group,
             key,
             key_id,
+            org,
             second_key,
             redis,
             pool,
@@ -269,7 +280,7 @@ pub(crate) async fn resume_until_served(
             "no instance served the resume within {wait:?}: statuses {statuses:?}"
         );
         drop(stream);
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -326,8 +337,8 @@ pub(crate) async fn list_tools_on(client: &McpTestClient, sid: &str, what: &str)
 /// out the dead owner's lease, replays only what follows that id, and serves the session, restored
 /// from Redis, afterwards.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigkill_owner_then_resume_elsewhere() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut g = Gateways::start(&format!("{CASE_PREFIX}_sigkill"), 2, None).await;
     let session = g.open_session(0).await;
     let sid = session.session_id().unwrap().to_owned();
@@ -371,8 +382,8 @@ async fn sigkill_owner_then_resume_elsewhere() {
 /// The owner is told to stop. It writes `retry` and ends the stream, exits within the grace, and a
 /// reconnect on another instance replays without delay and without duplicates.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_drain_writes_retry_and_replays() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut g = Gateways::start(&format!("{CASE_PREFIX}_sigterm"), 2, None).await;
     let session = g.open_session(0).await;
     let sid = session.session_id().unwrap().to_owned();
@@ -416,8 +427,8 @@ async fn sigterm_drain_writes_retry_and_replays() {
 /// process, with one session open the whole time: the session is served by whichever instance
 /// lives, and after the last replacement none of the original three is left.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn three_instances_rolling_restart_keeps_sessions() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let mut g = Gateways::start(&format!("{CASE_PREFIX}_rolling"), 3, None).await;
     let session = g.open_session(0).await;
     let sid = session.session_id().unwrap().to_owned();
@@ -455,8 +466,8 @@ async fn three_instances_rolling_restart_keeps_sessions() {
 /// later use of the session or of its event ids is refused with an error status and a body,
 /// never answered 200 with nothing; a new session works at once.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn redis_failover_midstream_fails_loudly_never_silently() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let g = Gateways::start(&format!("{CASE_PREFIX}_failover"), 2, None).await;
     let session = g.open_session(0).await;
     let sid = session.session_id().unwrap().to_owned();
@@ -590,8 +601,8 @@ async fn adr_008_flow(g: &Gateways) {
 
 /// S1 to S8 over processes on a single Redis node.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn adr_008_s1_to_s8_across_processes_on_single_redis() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let g = Gateways::start(&format!("{CASE_PREFIX}_s1_s8"), 2, None).await;
     adr_008_flow(&g).await;
 }
@@ -602,8 +613,8 @@ async fn adr_008_s1_to_s8_across_processes_on_single_redis() {
 /// cluster keys written by the processes expire with their TTLs (the single-node prefix cleanup
 /// does not reach a cluster).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn adr008_s1_to_s8_on_redis_cluster() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = require(
         "infra_mcp::fault_injection::adr008_s1_to_s8_on_redis_cluster",
         &["LITELLM_TEST_REDIS_CLUSTER_URLS"],
@@ -654,11 +665,17 @@ async fn tool_operations(pool: &PgPool, key: Ulid) -> Vec<LedgerRow> {
 /// cannot be known, `uncertain` with nothing charged: never open, never settled at another
 /// amount.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigkill_with_a_priced_call_in_flight_settles_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let upstream = HoldingMcpUpstream::start().await.unwrap();
-    let mut g =
-        Gateways::start_with(&format!("{CASE_PREFIX}_inflight"), 2, None, Some(&upstream)).await;
+    let mut g = Gateways::start_with(
+        &format!("{CASE_PREFIX}_inflight"),
+        2,
+        None,
+        Some(&upstream),
+        false,
+    )
+    .await;
     let mut session = g.open_session(0).await;
     let sid = session.session_id().unwrap().to_owned();
     let listed = session.rpc("tools/list", json!({})).await.unwrap();
@@ -743,7 +760,16 @@ async fn sigkill_with_a_priced_call_in_flight_settles_once() {
     // The surviving instance serves the session, and a repeat of the ledger read shows the
     // operation is final: no second row, no second charge.
     list_tools_on(&g.client(1), &sid, "the session after the kill").await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (pool, key_id, settled) = (&g.pool, g.key_id, &row.settled);
+    wait::holds_for(
+        "the operation staying one row with its first charge",
+        Duration::from_secs(5),
+        move || async move {
+            let rows = tool_operations(pool, key_id).await;
+            rows.len() == 1 && rows[0].settled == *settled
+        },
+    )
+    .await;
     let again = tool_operations(&g.pool, g.key_id).await;
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(
@@ -751,4 +777,83 @@ async fn sigkill_with_a_priced_call_in_flight_settles_once() {
         "the charge changed: {again:?}"
     );
     g.assert_outputs_are_quiet(&[sid.as_str()]);
+}
+
+/// An administrator's termination on one instance reaches the instance that holds a legacy SSE
+/// stream: the production instance sink ends the session there and the stream closes at once,
+/// not when the holder's next keep-alive (60 s) finds the session record gone (design §8.10.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_termination_on_one_instance_ends_a_legacy_stream_held_by_another() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let g =
+        Gateways::start_with(&format!("{CASE_PREFIX}_legacy_revoke"), 2, None, None, true).await;
+    let auth = format!("Bearer {MASTER}");
+    let admin = g.group.member(1).unwrap();
+    let (status, body) = http(
+        admin,
+        "POST",
+        "/admin/v1/bootstrap",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+
+    let mut stream = g
+        .client(0)
+        .open_stream(
+            "GET",
+            LEGACY_SSE_PATH,
+            &[(PROTOCOL_VERSION_HEADER, "2024-11-05")],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), 200);
+    let endpoint = stream
+        .next_event(Duration::from_secs(15))
+        .await
+        .unwrap()
+        .filter(|event| event.event.as_deref() == Some("endpoint"))
+        .map(|event| event.data)
+        .expect("the legacy stream starts with its endpoint event");
+    let sid = endpoint
+        .split_once("session_id=")
+        .map(|(_, sid)| sid.to_owned())
+        .expect("the endpoint names the session");
+
+    let path = format!(
+        "/admin/v1/mcp-sessions?org_id={}&session_id_prefix={sid}",
+        g.org
+    );
+    let (status, body) = http(
+        admin,
+        "DELETE",
+        &path,
+        &[("Authorization", auth.as_str())],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let ended: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        ended["terminated"].as_array().map(Vec::len),
+        Some(1),
+        "{body}"
+    );
+
+    // Well under the 60 s keep-alive: only the revocation can end the stream this soon.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match stream.next_event(remaining).await {
+            Ok(None) => break,
+            Ok(Some(_)) => {}
+            Err(error) => panic!("the legacy stream outlived its termination: {error}"),
+        }
+    }
+    g.assert_outputs_are_quiet(&[&sid]);
 }

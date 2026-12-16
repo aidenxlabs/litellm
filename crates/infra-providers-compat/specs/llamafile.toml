@@ -1,5 +1,9 @@
 # llamafile (plan P5 Task 28, batch C5). Evidence: reference litellm/llms/llamafile (pre-rewrite gateway), the default port 8080 is from https://docs.mozilla.ai/llamafile/using-llamafile/running_llamafile (checked 2026-11-14). The documented pages do not list the endpoints or the API key behavior.
-# A local server: the default base is the loopback address, which only a builtin spec may reach (allow_private_network), and the key is optional because llamafile does not require one. Text completion is not declared, a text completion request is bridged to chat.
+# A local server: the default base is the loopback address, which only a builtin spec may reach (allow_private_network), and the key is optional because llamafile does not require one. Text completion is declared below.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://docs.mozilla.ai/llamafile/ and
+# https://raw.githubusercontent.com/mozilla-ai/llamafile/main/docs/api.md, which defines max_tokens only for the Anthropic
+# Messages route ("Maximum generated tokens. Defaults to 4096 when omitted."), not for the chat or completions routes this
+# spec declares. Conclusion: no public evidence (2026-12-11); output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "llamafile"
 display_name = "llamafile"
@@ -13,6 +17,7 @@ allow_private_network = true
 
 [endpoint.paths]
 chat = "/chat/completions"
+text_completion = "/completions"
 models = "/models"
 
 [auth]
@@ -26,6 +31,11 @@ optional = true
 stream = true
 stream_usage = "none"
 
+# Text completion ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/constants.py openai_text_completion_compatible_providers and main.py, which send a llamafile text completion to {base}/completions through the OpenAI text completion client): the llama.cpp server llamafile runs serves the OpenAI /v1/completions route. The parameters are the reference's text completion list (litellm/llms/openai/completion/transformation.py) that the chat table above also lists; any other field is refused before sending. Streamed usage follows the chat stream of the same base. Tokens are priced from the catalog; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.text_completion]
+stream = true
+stream_usage = "none"
+
 [params.chat]
 output_cap = "max_tokens"
 supported = [
@@ -34,6 +44,13 @@ supported = [
   "presence_penalty", "frequency_penalty",
 ]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.text_completion]
+output_cap = "max_tokens"
+supported = [
+  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "seed", "user", "logprobs",
+  "logit_bias", "presence_penalty", "frequency_penalty",
+]
 
 [usage]
 source = "upstream"

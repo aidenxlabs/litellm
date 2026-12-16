@@ -134,9 +134,14 @@ struct LocalCounters {
 }
 
 impl FailureThrottle {
+    /// The marks are capped at [`LOCAL_SCOPES_CAP`] like the counters; a mark evicted under a flood
+    /// of addresses is a cache of the shared counter, which still refuses that scope.
     pub fn new(window: Duration) -> FailureThrottle {
         FailureThrottle {
-            marks: Cache::builder().time_to_live(window).build(),
+            marks: Cache::builder()
+                .max_capacity(u64::try_from(LOCAL_SCOPES_CAP).unwrap_or(u64::MAX))
+                .time_to_live(window)
+                .build(),
             local: Mutex::new(LocalCounters::default()),
         }
     }
@@ -153,10 +158,11 @@ impl FailureThrottle {
         self.marks.insert(scope, Instant::now() + refused_for).await;
     }
 
-    /// Counts one failure of `scope` against `limit` in this instance's one-minute window; a
-    /// refused hit is not counted (the Redis script's semantics).
-    pub fn hit_local(&self, scope: AuthFailureScope, limit: u64) -> LimitCheck {
-        let now_ms = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0);
+    /// Counts one failure of `scope` against `limit` in this instance's one-minute window at
+    /// `now` (the authenticator's injected clock); a refused hit is not counted (the Redis
+    /// script's semantics).
+    pub fn hit_local(&self, scope: AuthFailureScope, limit: u64, now: Timestamp) -> LimitCheck {
+        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or(0);
         let window = now_ms / WindowSpec::MINUTE.length_ms;
         let mut local = self.local.lock().unwrap_or_else(PoisonError::into_inner);
         if local.swept != window {

@@ -15,7 +15,8 @@ use axum::routing::{delete, get, put};
 use http::StatusCode;
 use litellm_app::mcp::embedded_catalog::{CatalogReadError, EmbeddedCatalogFlows};
 use litellm_app::mcp::me::{
-    CredentialAdminError, CredentialAdminFlows, CredentialInfo, UserCredentialRow,
+    CredentialAdminError, CredentialAdminFlows, CredentialInfo, UserCredentialKind,
+    UserCredentialRow,
 };
 use litellm_domain::ids::{McpServerId, UserId};
 use litellm_util::secret::SecretValue;
@@ -23,8 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, json_body};
-use super::{no_content, ok, path_id, shape};
+use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
+use super::paging::{decode_cursor, encode_cursor, paged};
+use super::{no_content, ok, page_reply, path_id, shape};
 use crate::session::{form_pairs, only};
 
 pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: crate::session::PublicEdge) -> Router
@@ -215,11 +217,6 @@ pub struct McpMissingVariablesList {
     pub items: Vec<McpMissingVariablesView>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct McpUserCredentialList {
-    pub items: Vec<McpUserCredentialView>,
-}
-
 /// An entry of the built-in MCP server catalog.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct McpCatalogEntryView {
@@ -280,6 +277,7 @@ fn row_view(row: &UserCredentialRow) -> McpUserCredentialView {
 #[serde(deny_unknown_fields)]
 #[schema(as = McpKeyBody)]
 pub(super) struct KeyBody {
+    #[schema(format = Password)]
     key: String,
 }
 
@@ -288,6 +286,7 @@ pub(super) struct KeyBody {
 #[serde(deny_unknown_fields)]
 #[schema(as = McpVariablesBody)]
 pub(super) struct VariablesBody {
+    #[schema(schema_with = super::openapi::secret_values)]
     values: BTreeMap<String, String>,
 }
 
@@ -441,18 +440,33 @@ async fn variable_status<Au: AdminAuthority, S: CredentialAdminFlows>(
     })))
 }
 
+/// The `(user, kind)` a cursor of the user credential list names; anything else is a `400`.
+fn credential_cursor(cursor: &str) -> Result<(UserId, UserCredentialKind), AdminError> {
+    let (user, kind): (String, String) = decode_cursor(cursor)?;
+    let invalid = || AdminError::bad_request("`cursor` is not valid");
+    let user = user.parse::<UserId>().map_err(|_| invalid())?;
+    let kind = UserCredentialKind::from_name(&kind).ok_or_else(invalid)?;
+    Ok((user, kind))
+}
+
 async fn list_user_credentials<Au: AdminAuthority, S: CredentialAdminFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    page: Page,
     Path(id): Path<String>,
 ) -> Result<Response, AdminError> {
+    let after = page.cursor.as_deref().map(credential_cursor).transpose()?;
     let rows = st
         .service
-        .list_user_credentials(&caller.actor, path_id(&id)?)
+        .list_user_credentials(&caller.actor, path_id(&id)?, after, page.fetch())
         .await?;
-    Ok(ok(&shape(&McpUserCredentialList {
-        items: rows.iter().map(row_view).collect(),
-    })))
+    let (rows, next_cursor) = paged(rows, page.limit, |row| {
+        encode_cursor(&row.user.to_string(), row.info.kind.name())
+    });
+    Ok(ok(&page_reply(
+        rows.iter().map(|row| shape(&row_view(row))).collect(),
+        next_cursor,
+    )))
 }
 
 async fn revoke_user_credentials<Au: AdminAuthority, S: CredentialAdminFlows>(

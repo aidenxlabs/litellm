@@ -22,6 +22,7 @@ use litellm_ports::guardrail::{
     DecideReply, GuardrailCx, GuardrailDriver, ModelCallError, ModelCallReply, ModelCallRequest,
     ModelCaller, PredicateQuestion, ResolvedGuardrail, UnitMeter,
 };
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{FakeGuardrailVendor, LoopbackEgressProvider};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -454,35 +455,61 @@ async fn every_check_is_asked_in_order_to_the_named_group() {
 #[tokio::test]
 async fn invalid_configuration_is_refused_and_fail_open_is_not_offered() {
     let bad = [
-        json!({ "checks": [] }),
-        json!({ "checks": [
-            { "name": "same", "instructions": "a" },
-            { "name": "same", "instructions": "b" },
-        ]}),
-        json!({ "checks": [{ "name": "t", "instructions": "   " }] }),
-        json!({ "checks": [{ "name": "t", "instructions": "x", "threshold": 1.5 }] }),
-        json!({ "checks": [{ "name": "t<>", "instructions": "x" }] }),
-        json!({ "checks": [{ "name": "t", "instructions": "x", "action": "allow" }] }),
-        json!({ "chunk_chars": 0 }),
-        json!({ "max_concurrent_decision_calls": 0 }),
-        json!({ "decision_model": "" }),
-        json!({ "unreachable_fallback": "fail_open" }),
+        (json!({ "checks": [] }), "checks"),
+        (
+            json!({ "checks": [
+                { "name": "same", "instructions": "a" },
+                { "name": "same", "instructions": "b" },
+            ]}),
+            "checks",
+        ),
+        (
+            json!({ "checks": [{ "name": "t", "instructions": "   " }] }),
+            "checks",
+        ),
+        (
+            json!({ "checks": [{ "name": "t", "instructions": "x", "threshold": 1.5 }] }),
+            "checks",
+        ),
+        (
+            json!({ "checks": [{ "name": "t<>", "instructions": "x" }] }),
+            "checks",
+        ),
+        (
+            json!({ "checks": [{ "name": "t", "instructions": "x", "action": "allow" }] }),
+            "checks[0].action",
+        ),
+        (json!({ "chunk_chars": 0 }), "chunk_chars"),
+        (
+            json!({ "max_concurrent_decision_calls": 0 }),
+            "max_concurrent_decision_calls",
+        ),
+        (json!({ "decision_model": "" }), "decision_model"),
+        (
+            json!({ "unreachable_fallback": "fail_open" }),
+            "unreachable_fallback",
+        ),
     ];
     let driver = DecisionModelDriver::new();
-    for extra in bad {
-        assert!(
-            driver.validate(&guardrail(config(&extra))).await.is_err(),
+    for (extra, path) in bad {
+        assert_eq!(
+            driver.validate(&guardrail(config(&extra))).await,
+            Err(ConfigError::InvalidField {
+                path: path.to_owned()
+            }),
             "{extra}"
         );
     }
     let many: Vec<Value> = (0..129)
         .map(|i| json!({ "name": format!("c{i}"), "instructions": "x" }))
         .collect();
-    assert!(
+    assert_eq!(
         driver
             .validate(&guardrail(config(&json!({ "checks": many }))))
-            .await
-            .is_err(),
+            .await,
+        Err(ConfigError::InvalidField {
+            path: "checks".to_owned()
+        }),
         "more checks than a decisions call takes"
     );
     assert!(

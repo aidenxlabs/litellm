@@ -23,12 +23,14 @@ use litellm_app::identity::diagnostics::ProviderDiagnostics;
 use litellm_app::identity::domains::{EmailDomains, IdentityLinks};
 use litellm_app::identity::providers::ProviderAdmin;
 use litellm_app::identity::scim::{Scim, ScimStores};
+use litellm_app::identity::sessions::IssuedSession;
 use litellm_app::identity::sso::SsoError;
 use litellm_app::license::{Gate, GateCounters, LicenseApi};
 use litellm_app::{OsSecretRng, SystemClock, UlidGen};
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
+use litellm_domain::identity::login::MAX_PENDING_CLAIMS_PER_ORG;
 use litellm_domain::identity::provider::ProviderKind;
-use litellm_domain::ids::{ApiKeyId, IdentityProviderId, UserId};
+use litellm_domain::ids::{ApiKeyId, IdentityProviderId, OrgId, UserId};
 use litellm_domain::keys::RotationPolicy;
 use litellm_infra_http::TxtResolver;
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
@@ -191,6 +193,18 @@ impl Browser {
     /// CSRF cookie sends.
     pub(super) fn write_without_csrf(&self, method: Method, uri: &str) -> Req {
         Req::new(method, uri).cookie(&self.cookies)
+    }
+
+    /// The browser holding the cookies of `issued`, a session started outside the login routes.
+    pub(super) fn of_session(issued: &IssuedSession) -> Browser {
+        let csrf = issued.csrf.expose().to_owned();
+        Browser {
+            cookies: format!(
+                "{SESSION_COOKIE}={}; litellm_csrf={csrf}",
+                issued.session_id.expose()
+            ),
+            csrf,
+        }
     }
 }
 
@@ -657,6 +671,7 @@ impl AdminRig {
                 Arc::new(litellm_app::billing::HeartbeatWorkerCheck::new(
                     litellm_infra_postgres::instances::PgInstanceRegistry::new(&base.pools),
                     litellm_app::SystemClock,
+                    Duration::from_secs(60),
                     Duration::from_secs(600),
                 )),
             )),
@@ -954,6 +969,7 @@ impl AdminRig {
                     email: email.to_owned(),
                     platform_role,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -976,6 +992,7 @@ impl AdminRig {
                         project: None,
                         role: Role::OrgAdmin,
                     },
+                    None,
                 )
                 .await
                 .unwrap();
@@ -999,6 +1016,7 @@ impl AdminRig {
                     project: None,
                     role: Role::Member,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1047,6 +1065,7 @@ impl AdminRig {
             allowed_cidrs: None,
             allowed_routes: None,
             allowed_cache_controls: None,
+            enforced_params: Vec::new(),
         };
         keys.create(
             &actor,
@@ -1417,7 +1436,20 @@ async fn legacy_jwt_mapping_and_sso_settings_parity() {
         assert_eq!(mapping.status(), StatusCode::CREATED);
         let mapping = body_json(mapping).await["id"].as_str().unwrap().to_owned();
 
-        // /jwt/key/mapping/info and /list
+        // /jwt/key/mapping/info
+        let one = browser
+            .get(&format!("/admin/v1/jwt-key-mappings/{mapping}"))
+            .send(&rig.app)
+            .await;
+        assert_eq!(one.status(), StatusCode::OK);
+        let one = body_json(one).await;
+        assert_eq!(one["id"], json!(mapping));
+        assert_eq!(one["provider_id"], json!(provider));
+        assert_eq!(one["claim_value"], json!("eng"));
+        assert_eq!(one["key_id"], json!(key.to_string()));
+        assert_eq!(one["version"], json!(1));
+
+        // /jwt/key/mapping/list
         let list_uri = format!("/admin/v1/jwt-key-mappings?provider_id={provider}");
         let listed = body_json(browser.get(&list_uri).send(&rig.app).await).await;
         assert_eq!(listed["items"].as_array().unwrap().len(), 1);
@@ -1584,6 +1616,90 @@ async fn legacy_jwt_mapping_and_sso_settings_parity() {
     .await;
 }
 
+/// `GET /admin/v1/jwt-key-mappings/{id}` reads through the targets of the mapping's PATCH and
+/// DELETE: an org admin is refused a platform provider's mapping with the same 403 it gets for an
+/// id that does not exist, and only a platform admin learns that an id does not exist (404).
+#[tokio::test]
+async fn a_jwt_key_mapping_read_outside_the_callers_reach_is_refused_like_an_unknown_id() {
+    bounded(async {
+        let rig = AdminRig::new("admin_jwt_mapping_read").await;
+        rig.base.grant(&["jwt_auth", "jwt_key_mapping"]).await;
+        rig.bootstrap().await;
+        let base = &rig.base;
+        let browser = rig.admin_browser().await;
+        let key = rig.issue_key().await;
+        let provider = browser
+            .write(Method::POST, "/admin/v1/identity-providers")
+            .header("idempotency-key", &idem())
+            .json(&json!({
+                "name": "read-jwt", "kind": "jwt", "max_role": "member",
+                "config": {
+                    "issuer": "https://jwt.example.test", "audience": "api",
+                    "jwks_uri": "https://jwt.example.test/jwks",
+                },
+            }))
+            .send(&rig.app)
+            .await;
+        assert_eq!(provider.status(), StatusCode::CREATED);
+        let provider = body_json(provider).await["id"].as_str().unwrap().to_owned();
+        let mapping = browser
+            .write(Method::POST, "/admin/v1/jwt-key-mappings")
+            .header("idempotency-key", &idem())
+            .json(&json!({
+                "provider_id": provider, "claim_name": "team", "claim_value": "eng",
+                "key_id": key.to_string(),
+            }))
+            .send(&rig.app)
+            .await;
+        assert_eq!(mapping.status(), StatusCode::CREATED);
+        let mapping = body_json(mapping).await["id"].as_str().unwrap().to_owned();
+        let uri = format!("/admin/v1/jwt-key-mappings/{mapping}");
+
+        let read = browser.get(&uri).send(&rig.app).await;
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(body_json(read).await["provider_id"], json!(provider));
+
+        let org_admin = base
+            .user_with_password("jwt-reader@example.test", PASSWORD)
+            .await;
+        base.tenancy
+            .add_membership(
+                &base.root,
+                NewMembership {
+                    user: org_admin,
+                    org: base.org,
+                    team: None,
+                    project: None,
+                    role: Role::OrgAdmin,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let org_admin = rig.login("jwt-reader@example.test", PASSWORD).await;
+        let foreign = org_admin.get(&uri).send(&rig.app).await;
+        assert_eq!(
+            foreign.status(),
+            StatusCode::FORBIDDEN,
+            "a platform provider's mapping is outside an org admin's reach"
+        );
+        assert_eq!(code(&body_json(foreign).await), "forbidden");
+
+        let deleted = browser.write(Method::DELETE, &uri).send(&rig.app).await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let gone = browser.get(&uri).send(&rig.app).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let unknown = org_admin.get(&uri).send(&rig.app).await;
+        assert_eq!(
+            unknown.status(),
+            StatusCode::FORBIDDEN,
+            "an unknown id answers an org admin exactly like a foreign one"
+        );
+        assert_eq!(code(&body_json(unknown).await), "forbidden");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn authorization_reads_rows_and_enforces_the_role_ceiling() {
     bounded(async {
@@ -1621,6 +1737,7 @@ async fn authorization_reads_rows_and_enforces_the_role_ceiling() {
                     project: None,
                     role: Role::OrgAdmin,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1683,6 +1800,7 @@ async fn authorization_reads_rows_and_enforces_the_role_ceiling() {
                     project: None,
                     role: Role::TeamAdmin,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1758,6 +1876,7 @@ async fn a_read_only_role_cannot_update_an_org_identity_provider() {
                     email: "viewer@example.test".to_owned(),
                     platform_role: Some(Role::PlatformViewer),
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1810,6 +1929,7 @@ async fn a_read_only_role_cannot_update_an_org_identity_provider() {
                     project: None,
                     role: Role::OrgAdmin,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1968,6 +2088,79 @@ async fn mappings_settings_policy_guard_domains_and_links_are_served_through_the
             .send(&rig.app)
             .await;
         assert_eq!(merged.status(), StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn domain_claims_refuse_a_held_domain_a_full_pending_list_and_an_early_recheck() {
+    bounded(async {
+        let rig = AdminRig::new("admin_domain_refusals").await;
+        rig.bootstrap().await;
+        let browser = rig.admin_browser().await;
+        let domains = "/admin/v1/org-email-domains";
+        let claim = |org: OrgId, domain: String| {
+            browser
+                .write(Method::POST, domains)
+                .json(&json!({"org_id": org.to_string(), "domain": domain}))
+        };
+        let org = rig.base.org;
+        let other = rig
+            .base
+            .tenancy
+            .create_org(
+                &rig.base.root,
+                NewOrg {
+                    name: "other".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let held = claim(org, "held.example".to_owned()).send(&rig.app).await;
+        assert_eq!(held.status(), StatusCode::CREATED);
+        let held = body_json(held).await["id"].as_str().unwrap().to_owned();
+        let taken = claim(other, "held.example".to_owned()).send(&rig.app).await;
+        assert_eq!(taken.status(), StatusCode::CONFLICT);
+        assert_eq!(code(&body_json(taken).await), "domain_already_claimed");
+
+        let checked = browser
+            .write(Method::POST, &format!("{domains}/{held}/verify"))
+            .send(&rig.app)
+            .await;
+        assert_eq!(checked.status(), StatusCode::OK);
+        let again = browser
+            .write(Method::POST, &format!("{domains}/{held}/verify"))
+            .send(&rig.app)
+            .await;
+        assert_eq!(again.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(code(&body_json(again).await), "too_soon");
+
+        for i in 1..MAX_PENDING_CLAIMS_PER_ORG {
+            let opened = claim(org, format!("d{i}.example")).send(&rig.app).await;
+            assert_eq!(opened.status(), StatusCode::CREATED, "claim {i}");
+        }
+        let over = claim(org, "over.example".to_owned()).send(&rig.app).await;
+        assert_eq!(over.status(), StatusCode::CONFLICT);
+        assert_eq!(code(&body_json(over).await), "too_many_pending_claims");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn merging_a_user_into_itself_is_refused_as_merge_not_allowed() {
+    bounded(async {
+        let rig = AdminRig::new("admin_merge_self").await;
+        let user = rig.bootstrap().await;
+        let browser = rig.admin_browser().await;
+
+        let merged = browser
+            .write(Method::POST, "/admin/v1/user-identities/merge")
+            .json(&json!({"from_user": user.to_string(), "into_user": user.to_string()}))
+            .send(&rig.app)
+            .await;
+        assert_eq!(merged.status(), StatusCode::CONFLICT);
+        assert_eq!(code(&body_json(merged).await), "merge_not_allowed");
     })
     .await;
 }

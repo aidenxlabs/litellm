@@ -27,6 +27,7 @@ use litellm_ports::mcp::{
 use litellm_test_suite::live::require;
 use litellm_test_suite::redis::{TestRedis, kill_client};
 use litellm_test_suite::spans::set_thread_default;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use serde_json::json;
 use tracing_subscriber::fmt::MakeWriter;
@@ -400,7 +401,23 @@ async fn claim_returns_previous_owner_and_publishes_nothing() {
     let (a, b) = (instance(), instance());
     let mut heard_a = r.events.subscribe_instance(&a).await.unwrap();
     let mut heard_b = r.events.subscribe_instance(&b).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let channels = [&a, &b].map(|i| format!("{}mcp:{{i:{i}}}:ch", r.t.prefix()));
+    let (t_ref, channels_ref) = (&r.t, &channels);
+    wait::until(
+        "both instance subscriptions to be registered",
+        Duration::from_secs(10),
+        move || async move {
+            let mut conn = t_ref.connection().await.unwrap();
+            let counts: Vec<(String, i64)> = redis::cmd("PUBSUB")
+                .arg("NUMSUB")
+                .arg(channels_ref.as_slice())
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            counts.iter().all(|(_, subscribers)| *subscribers == 1)
+        },
+    )
+    .await;
 
     let first = r.sessions.claim_stream(&s, &a).await.unwrap();
     let second = r.sessions.claim_stream(&s, &b).await.unwrap();
@@ -487,7 +504,23 @@ async fn revoke_published_after_claim_reaches_old_owner_instance() {
     let (old, new) = (instance(), instance());
     r.sessions.claim_stream(&s, &old).await.unwrap();
     let mut heard = r.events.subscribe_instance(&old).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let channel = format!("{}mcp:{{i:{old}}}:ch", r.t.prefix());
+    let (t_ref, channel_ref) = (&r.t, &channel);
+    wait::until(
+        "the instance subscription to be registered",
+        Duration::from_secs(10),
+        move || async move {
+            let mut conn = t_ref.connection().await.unwrap();
+            let counts: Vec<(String, i64)> = redis::cmd("PUBSUB")
+                .arg("NUMSUB")
+                .arg(channel_ref)
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            counts.iter().all(|(_, subscribers)| *subscribers == 1)
+        },
+    )
+    .await;
 
     let claim = r.sessions.claim_stream(&s, &new).await.unwrap();
     let previous = claim.previous_owner.unwrap();
@@ -521,7 +554,23 @@ async fn instance_messages_roundtrip_all_variants_and_stay_on_their_channel() {
     let s = sid();
     let mut heard_a = r.events.subscribe_instance(&a).await.unwrap();
     let mut heard_b = r.events.subscribe_instance(&b).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let channels = [&a, &b].map(|i| format!("{}mcp:{{i:{i}}}:ch", r.t.prefix()));
+    let (t_ref, channels_ref) = (&r.t, &channels);
+    wait::until(
+        "both instance subscriptions to be registered",
+        Duration::from_secs(10),
+        move || async move {
+            let mut conn = t_ref.connection().await.unwrap();
+            let counts: Vec<(String, i64)> = redis::cmd("PUBSUB")
+                .arg("NUMSUB")
+                .arg(channels_ref.as_slice())
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            counts.iter().all(|(_, subscribers)| *subscribers == 1)
+        },
+    )
+    .await;
     let messages = [
         InstanceMsg::NewEvents(s.clone()),
         InstanceMsg::ClientResponse {
@@ -586,7 +635,19 @@ async fn lease_expires_without_decrement_after_instance_death() {
         in_flight(r.sessions.owner_sessions(&rec.owner_fp, 5).await.unwrap()),
         2
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (r_ref, fp_ref) = (&r, &rec.owner_fp);
+    wait::until(
+        "the lease of the dead instance to expire",
+        Duration::from_secs(10),
+        move || async move {
+            r_ref
+                .sessions
+                .owner_sessions(fp_ref, 5)
+                .await
+                .is_ok_and(|owned| owned.first().is_some_and(|o| o.in_flight == 1))
+        },
+    )
+    .await;
     assert_eq!(
         in_flight(r.sessions.owner_sessions(&rec.owner_fp, 5).await.unwrap()),
         1
@@ -895,7 +956,14 @@ async fn ttl_expiry_removes_the_record_and_the_next_read_prunes_the_index() {
     assert!(pttl(&r.t, &org_idx(&r.t, org)).await <= 400);
     assert!(zscore(&r.t, &org_idx(&r.t, org), &s).await.is_some());
 
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let rec_k = rec_key(&r.t, &s);
+    let (t_ref, rec_k_ref) = (&r.t, &rec_k);
+    wait::until(
+        "the 400 ms session record to expire",
+        Duration::from_secs(5),
+        move || async move { !exists(t_ref, rec_k_ref).await },
+    )
+    .await;
     assert!(!exists(&r.t, &rec_key(&r.t, &s)).await);
     assert_eq!(r.sessions.load(&s).await.unwrap(), None);
     assert_eq!(
@@ -931,7 +999,13 @@ async fn tombstone_makes_load_return_none_until_ttl() {
         r.sessions.create(&s, &rec, b"i").await,
         Err(McpStoreError::Fenced)
     );
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    let (t, tomb_key) = (&r.t, &tomb);
+    wait::until(
+        "the tombstone to expire with the 500 ms replay window",
+        Duration::from_millis(800),
+        move || async move { !exists(t, tomb_key).await },
+    )
+    .await;
     assert!(!exists(&r.t, &tomb).await);
     assert_eq!(r.sessions.load(&s).await.unwrap(), None);
 }
@@ -956,7 +1030,13 @@ async fn pending_server_requests_expire_and_name_their_instance() {
         .await
         .unwrap();
     assert_eq!(r.sessions.pending_owner(&s, "other").await.unwrap(), None);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (r_ref, s_ref) = (&r, &s);
+    wait::until(
+        "the 300 ms pending request to expire",
+        Duration::from_secs(5),
+        move || async move { r_ref.sessions.pending_owner(s_ref, "elicit-1").await == Ok(None) },
+    )
+    .await;
     assert_eq!(
         r.sessions.pending_owner(&s, "elicit-1").await.unwrap(),
         None
@@ -1082,7 +1162,7 @@ async fn replay_tails_live_events_until_the_session_ends() {
     let events = r.events.clone();
     let writer_sid = s.clone();
     let writer = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await; // scenario sleep: the events are appended only after the replay has caught up and is tailing live
         events
             .append(&writer_sid, "st-b", &event("foreign-stream"))
             .await
@@ -1195,6 +1275,8 @@ async fn cluster_claim_publish_and_index_steps_do_not_crossslot() {
     else {
         return;
     };
+    // The subscription is held on the first seed node, so that node counts its subscribers.
+    let seed = redis::Client::open(urls[0].as_str()).unwrap();
     let r = cluster_rig("mcp_cluster_claim", urls).await;
     let org = org();
     let s = sid();
@@ -1203,7 +1285,23 @@ async fn cluster_claim_publish_and_index_steps_do_not_crossslot() {
     let (old, new) = (instance(), instance());
     r.sessions.claim_stream(&s, &old).await.unwrap();
     let mut heard = r.events.subscribe_instance(&old).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let channel = format!("{}mcp:{{i:{old}}}:ch", r.t.prefix());
+    let (seed_ref, channel_ref) = (&seed, &channel);
+    wait::until(
+        "the instance subscription to be registered on the seed node",
+        Duration::from_secs(10),
+        move || async move {
+            let mut conn = seed_ref.get_multiplexed_async_connection().await.unwrap();
+            let counts: Vec<(String, i64)> = redis::cmd("PUBSUB")
+                .arg("NUMSUB")
+                .arg(channel_ref)
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            counts.iter().all(|(_, subscribers)| *subscribers == 1)
+        },
+    )
+    .await;
     let claim = r.sessions.claim_stream(&s, &new).await.unwrap();
     r.events
         .publish_instance(

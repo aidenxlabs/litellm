@@ -10,7 +10,6 @@ use std::time::Duration;
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::workspace_root;
 use serde_json::Value;
-use serial_test::serial;
 
 use super::p6_wiring::http;
 use super::startup::startup_steps;
@@ -27,8 +26,8 @@ async fn ready(server: &ServerProcess) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_steps_are_unchanged_by_the_mcp_assembly() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_steps");
     let server = fx.spawn("server_mcp_steps", &mcp_config(&fx), &[]);
     ready(&server).await;
@@ -40,8 +39,8 @@ async fn startup_steps_are_unchanged_by_the_mcp_assembly() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn mcp_routes_exist_on_data_plane_and_all_but_not_admin_resources_on_data_plane() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_roles");
     let data_plane = fx.spawn(
         "server_mcp_roles_data_plane",
@@ -83,8 +82,8 @@ async fn mcp_routes_exist_on_data_plane_and_all_but_not_admin_resources_on_data_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn hostile_host_and_origin_are_refused_before_authentication() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_host");
     let server = fx.spawn("server_mcp_host", &mcp_config(&fx), &[]);
     ready(&server).await;
@@ -107,8 +106,8 @@ async fn hostile_host_and_origin_are_refused_before_authentication() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_drains_the_mcp_gateway_and_exits_within_the_grace() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_mcp_drain");
     let mut server = fx.spawn("server_mcp_drain", &mcp_config(&fx), &[]);
     ready(&server).await;

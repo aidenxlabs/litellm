@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "lease_generation",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "lease_generation"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "dispatched_us",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

@@ -28,7 +28,7 @@ fn actor(caller: Caller, grants: Vec<RoleGrant>) -> Actor {
     }
 }
 
-async fn account(pool: &sqlx::PgPool, kind: &str, id: &str) {
+pub(super) async fn account(pool: &sqlx::PgPool, kind: &str, id: &str) {
     sqlx::query!(
         "INSERT INTO budget_accounts (id, scope_kind, scope_id, period_type, period_start, hard_limit, policy_version)
          VALUES ($1, $2, $3, 'month', date_trunc('month', now() AT TIME ZONE 'UTC')::date, 1.00, 1)",
@@ -95,6 +95,7 @@ async fn a_key_sees_only_its_own_scope_an_external_principal_is_refused_and_a_ro
                 key,
                 scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
                 owner_user: Some(owner),
+                jwt_subject: None,
             },
             vec![RoleGrant {
                 role: Role::OrgAdmin,

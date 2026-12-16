@@ -5,11 +5,13 @@
 //! bodies. The external base is the configured `public_base_url`: a `Host` header never picks an
 //! issuer, a redirect or a metadata URL, and without the configuration every route answers 503.
 //! A browser step needs a gateway login session; an unsafe one also needs the CSRF header or
-//! form field to equal the CSRF cookie. Pages are small server rendered HTML with no script, a
+//! form field to equal the CSRF cookie. The one exception is the upstream redirect to
+//! `/callback` of an aggregate flow, which is cross-site and so is bound to the `SameSite=Lax`
+//! flow handle and the user the flow stores. Pages are small server rendered HTML with no script, a
 //! `default-src 'none'` policy and every dynamic value escaped.
 
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::Router;
 use axum::extract::rejection::PathRejection;
@@ -17,9 +19,10 @@ use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use cookie::{Cookie, SameSite};
-use http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, SET_COOKIE};
+use http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFRESH, SET_COOKIE};
 use http::request::Parts;
 use http::{HeaderValue, StatusCode};
+use litellm_app::auth::AuthError;
 use litellm_app::identity::sessions::SessionFlows;
 use litellm_app::oauth::authorize::{
     AuthorizeFailure, AuthorizeRequest, AuthorizeStep, ResourceAuth, UpstreamResult,
@@ -30,6 +33,7 @@ use litellm_app::oauth::exchange::{ClientAuth, JWT_BEARER, TOKEN_EXCHANGE, basic
 use litellm_app::oauth::grants::IssuedTokens;
 use litellm_app::oauth::token::CodeExchange;
 use litellm_app::oauth::{OAuthError, OAuthFlows};
+use litellm_app::ops::edge::{IpGate, IpVerdict};
 use litellm_app::platform::acting_user;
 use litellm_domain::ids::{McpServerId, TeamId, UserId};
 use litellm_domain::mcp::session::RouteScope;
@@ -40,7 +44,6 @@ use serde_json::Value;
 
 use crate::admin::extract::AdminAuthority;
 use crate::admin::shape;
-use crate::mcp::public::IpLimiter;
 use crate::session::{CookieConfig, PublicEdge, public_context, read_cookies};
 use crate::session::{form_pairs, only};
 
@@ -211,13 +214,20 @@ pub struct ClientRegistrationReply {
 pub struct TokenRequestForm {
     pub grant_type: String,
     pub client_id: Option<String>,
+    #[schema(format = Password)]
     pub client_secret: Option<String>,
+    #[schema(format = Password)]
     pub code: Option<String>,
+    #[schema(format = Password)]
     pub code_verifier: Option<String>,
     pub redirect_uri: Option<String>,
+    #[schema(format = Password)]
     pub refresh_token: Option<String>,
+    #[schema(format = Password)]
     pub device_code: Option<String>,
+    #[schema(format = Password)]
     pub assertion: Option<String>,
+    #[schema(format = Password)]
     pub subject_token: Option<String>,
     pub subject_token_type: Option<String>,
     pub scope: Option<String>,
@@ -228,10 +238,12 @@ pub struct TokenRequestForm {
 /// `issued_token_type` (RFC 8693).
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct TokenReply {
+    #[schema(format = Password)]
     pub access_token: String,
     pub token_type: String,
     pub expires_in: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = Password)]
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -249,10 +261,13 @@ pub struct DeviceAuthorizationForm {
 /// The device authorization response (RFC 8628 section 3.2).
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DeviceAuthorizationReply {
+    #[schema(format = Password)]
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
-    pub verification_uri_complete: String,
+    /// Only when `oauth.device_verification_uri_complete` is on; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_uri_complete: Option<String>,
     pub expires_in: u64,
     pub interval: u64,
 }
@@ -260,12 +275,14 @@ pub struct DeviceAuthorizationReply {
 /// The form of `POST /revoke` (RFC 7009).
 #[derive(utoipa::ToSchema)]
 pub struct TokenRevocationForm {
+    #[schema(format = Password)]
     pub token: String,
 }
 
 /// The form of `POST /introspect` (RFC 7662).
 #[derive(utoipa::ToSchema)]
 pub struct TokenIntrospectionForm {
+    #[schema(format = Password)]
     pub token: String,
 }
 
@@ -329,6 +346,7 @@ pub struct ByokAuthorizeForm {
     pub code_challenge: String,
     pub code_challenge_method: String,
     pub state: Option<String>,
+    #[schema(format = Password)]
     pub api_key: String,
 }
 
@@ -336,10 +354,20 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
+/// The per-address throttles of the authorization server routes, kept in the shared limiter
+/// (an IPv6 address counted with its /64).
+#[derive(Clone)]
+pub struct OAuthGates {
+    /// Every route but dynamic client registration.
+    pub routes: Arc<dyn IpGate>,
+    /// Dynamic client registration (`/register`, `/{server}/register`), a budget of its own.
+    pub register: Arc<dyn IpGate>,
+}
+
 struct OAuthState<S, A> {
     service: Arc<S>,
     sessions: Arc<A>,
-    limiter: Arc<IpLimiter>,
+    gates: OAuthGates,
     edge: PublicEdge,
 }
 
@@ -348,7 +376,7 @@ impl<S, A> Clone for OAuthState<S, A> {
         OAuthState {
             service: Arc::clone(&self.service),
             sessions: Arc::clone(&self.sessions),
-            limiter: Arc::clone(&self.limiter),
+            gates: self.gates.clone(),
             edge: self.edge.clone(),
         }
     }
@@ -357,13 +385,13 @@ impl<S, A> Clone for OAuthState<S, A> {
 pub fn router<S: OAuthFlows, A: SessionFlows>(
     service: Arc<S>,
     sessions: Arc<A>,
-    limiter: Arc<IpLimiter>,
+    gates: OAuthGates,
     edge: PublicEdge,
 ) -> Router {
     let state = OAuthState {
         service,
         sessions,
-        limiter,
+        gates,
         edge,
     };
     Router::new()
@@ -420,10 +448,12 @@ pub fn router<S: OAuthFlows, A: SessionFlows>(
         .route("/{server}/authorize", get(authorize::<S, A>))
         .route("/{server}/token", post(token::<S, A>))
         .route("/{server}/register", post(register::<S, A>))
+        .route_layer(axum::middleware::from_fn(crate::inbound::public_body))
         .with_state(state)
 }
 
-/// Admits the request of the resolved client address or answers `429`.
+/// Admits the request of the resolved client address against the routes' budget or answers
+/// `429` (`503` while the shared counter cannot be read).
 struct Admitted(litellm_app::auth::RequestContext);
 
 impl<S: Send + Sync + 'static, A: Send + Sync + 'static> FromRequestParts<OAuthState<S, A>>
@@ -436,22 +466,61 @@ impl<S: Send + Sync + 'static, A: Send + Sync + 'static> FromRequestParts<OAuthS
         state: &OAuthState<S, A>,
     ) -> Result<Admitted, Response> {
         let ctx = public_context(parts, &state.edge, parts.uri.path()).map_err(|early| *early)?;
-        if state.limiter.admit(ctx.client_ip, Instant::now()) {
-            Ok(Admitted(ctx))
-        } else {
-            Err(slow_down())
-        }
+        admit_address(state.gates.routes.as_ref(), ctx.client_ip)
+            .await
+            .map_err(|refused| *refused)?;
+        Ok(Admitted(ctx))
     }
 }
 
-/// The `429` of a client address over its limit.
-fn slow_down() -> Response {
+/// As [`Admitted`], against the budget of dynamic client registration.
+struct RegisterAdmitted;
+
+impl<S: Send + Sync + 'static, A: Send + Sync + 'static> FromRequestParts<OAuthState<S, A>>
+    for RegisterAdmitted
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &OAuthState<S, A>,
+    ) -> Result<RegisterAdmitted, Response> {
+        let ctx = public_context(parts, &state.edge, parts.uri.path()).map_err(|early| *early)?;
+        admit_address(state.gates.register.as_ref(), ctx.client_ip)
+            .await
+            .map_err(|refused| *refused)?;
+        Ok(RegisterAdmitted)
+    }
+}
+
+/// Counts the request of `ip` in `gate`: the `429` when the address is over its budget, the `503`
+/// when the counter cannot be read (fail closed).
+async fn admit_address(gate: &dyn IpGate, ip: IpAddr) -> Result<(), Box<Response>> {
+    match gate.check(ip).await {
+        IpVerdict::Admit => Ok(()),
+        IpVerdict::Limited { retry_after } => {
+            let mut response = oauth_refusal(StatusCode::TOO_MANY_REQUESTS, "slow_down");
+            let wait = retry_after.map_or(60, |wait| wait.as_secs().max(1));
+            response
+                .headers_mut()
+                .insert(http::header::RETRY_AFTER, HeaderValue::from(wait));
+            Err(Box::new(response))
+        }
+        IpVerdict::Unavailable => Err(Box::new(oauth_refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        ))),
+    }
+}
+
+/// An RFC 6749 error body with `code` and no description.
+fn oauth_refusal(status: StatusCode, code: &str) -> Response {
     no_store(
         (
-            StatusCode::TOO_MANY_REQUESTS,
+            status,
             [(CONTENT_TYPE, "application/json")],
             shape(&OAuthErrorBody {
-                error: "slow_down".to_owned(),
+                error: code.to_owned(),
                 error_description: None,
             })
             .to_string(),
@@ -762,7 +831,7 @@ async fn cli_contract<S: OAuthFlows, A: SessionFlows>(
 
 async fn register<S: OAuthFlows, A: SessionFlows>(
     State(st): State<OAuthState<S, A>>,
-    _admitted: Admitted,
+    _admitted: RegisterAdmitted,
     path: Option<Path<String>>,
     request: Request,
 ) -> Response {
@@ -780,9 +849,10 @@ async fn register<S: OAuthFlows, A: SessionFlows>(
     let (parts, body) = request.into_parts();
     let parsed: Result<Value, _> = match crate::session::read_body(body, BODY_LIMIT).await {
         Ok(bytes) if crate::session::is_json(&parts.headers) => serde_json::from_slice(&bytes),
-        Ok(_) | Err(_) => {
+        Ok(_) => {
             return error_body(&OAuthError::invalid_request("a JSON body is required"));
         }
+        Err(early) => return *early,
     };
     let Ok(doc) = parsed else {
         return error_body(&OAuthError::invalid_request("the body is not JSON"));
@@ -822,23 +892,27 @@ async fn register<S: OAuthFlows, A: SessionFlows>(
     }
 }
 
-/// The user of the login session behind the cookies, and the cookies themselves.
+/// The user of the login session behind the cookies, `None` for a caller without a usable session.
+/// A session store that cannot answer is the `temporarily_unavailable` page, never an anonymous
+/// caller (reaudit S15): the cause is logged once by [`OAuthError::from_cause`].
 async fn session_user<S: OAuthFlows, A: SessionFlows>(
     st: &OAuthState<S, A>,
     parts: &Parts,
     ctx: &litellm_app::auth::RequestContext,
     unsafe_method: bool,
     csrf_field: Option<&str>,
-) -> Option<UserId> {
+) -> Result<Option<UserId>, Box<Response>> {
     let cookies = read_cookies(&parts.headers, &st.edge.cookies);
-    let session = cookies.session.as_ref()?;
+    let Some(session) = cookies.session.as_ref() else {
+        return Ok(None);
+    };
     let header = parts
         .headers
         .get(crate::session::CSRF_HEADER)
         .and_then(|v| v.to_str().ok())
         .or(csrf_field)
         .map(SecretValue::new);
-    let actor = st
+    match st
         .sessions
         .authenticate(
             session,
@@ -848,8 +922,13 @@ async fn session_user<S: OAuthFlows, A: SessionFlows>(
             ctx,
         )
         .await
-        .ok()?;
-    acting_user(&actor)
+    {
+        Ok(actor) => Ok(acting_user(&actor)),
+        Err(error @ (AuthError::NotReady | AuthError::Unavailable | AuthError::Persistence(_))) => {
+            Err(Box::new(error_page(&OAuthError::from_cause(&error))))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 fn flow_cookie(handle: &SecretValue, cfg: &CookieConfig, ttl_secs: i64) -> String {
@@ -903,7 +982,10 @@ async fn authorize<S: OAuthFlows, A: SessionFlows>(
         route: route_of_path(parts.uri.path()),
         team: get("team"),
     };
-    let user = session_user(&st, &parts, &ctx, false, None).await;
+    let user = match session_user(&st, &parts, &ctx, false, None).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
     match st.service.authorize_start(request, user).await {
         Ok(AuthorizeStep::NeedsLogin) => {
             let back = parts
@@ -944,10 +1026,11 @@ async fn flow_page<S: OAuthFlows, A: SessionFlows>(
             console.as_str(),
         ));
     }
-    let (Some(user), Some(handle)) = (
-        session_user(&st, &parts, &ctx, false, None).await,
-        flow_handle(&parts),
-    ) else {
+    let user = match session_user(&st, &parts, &ctx, false, None).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let (Some(user), Some(handle)) = (user, flow_handle(&parts)) else {
         return error_page(&OAuthError::access_denied("sign in again"));
     };
     let view = match st.service.flow_page(&handle, user).await {
@@ -1015,10 +1098,11 @@ async fn connect<S: OAuthFlows, A: SessionFlows>(
         Ok(ok) => ok,
         Err(response) => return response,
     };
-    let (Some(user), Some(handle)) = (
-        session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await,
-        flow_handle(&parts),
-    ) else {
+    let user = match session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let (Some(user), Some(handle)) = (user, flow_handle(&parts)) else {
         return error_page(&OAuthError::access_denied("sign in again"));
     };
     let Some(server) = only(&form, "server").and_then(|raw| raw.parse::<McpServerId>().ok()) else {
@@ -1036,11 +1120,17 @@ async fn callback<S: OAuthFlows, A: SessionFlows>(
     parts: Parts,
 ) -> Response {
     let pairs = form_pairs(parts.uri.query().unwrap_or_default().as_bytes());
-    let (Some(user), Some(state)) = (
-        session_user(&st, &parts, &ctx, false, None).await,
-        only(&pairs, "state"),
-    ) else {
+    let Some(state) = only(&pairs, "state") else {
         return error_page(&OAuthError::access_denied("sign in again"));
+    };
+    // The upstream's redirect here is cross-site, so the `SameSite=Strict` session cookie is
+    // usually absent (ruling 147, D-C3b): the aggregate flow is bound to its `SameSite=Lax` flow
+    // handle and the user stored in the flow, and a session the callback does carry must be that
+    // user's. A session store that cannot answer is still the unavailable page, never an
+    // anonymous callback (reaudit S15).
+    let session = match session_user(&st, &parts, &ctx, false, None).await {
+        Ok(user) => user,
+        Err(page) => return *page,
     };
     let result = match (only(&pairs, "code"), only(&pairs, "error")) {
         (Some(code), None) => UpstreamResult::Code {
@@ -1052,23 +1142,43 @@ async fn callback<S: OAuthFlows, A: SessionFlows>(
     };
     // A state a server draft parked belongs to that draft's creator, whichever flow cookies the
     // browser holds.
-    match st.service.draft_callback(user, result).await {
-        Ok(Some(to)) => return redirect(&to),
-        Ok(None) => {}
-        Err(error) => return error_page(&error),
+    if let Some(user) = session {
+        match st.service.draft_callback(user, result).await {
+            Ok(Some(to)) => return redirect(&to),
+            Ok(None) => {}
+            Err(error) => return error_page(&error),
+        }
     }
     // A browser that holds a connection flow handle is in the aggregate flow; any other callback
-    // continues the bridged authorization that parked this state.
-    let Some(handle) = flow_handle(&parts) else {
-        return match st.service.bridge_callback(user, result).await {
+    // continues the bridged authorization that parked this state, which needs the session.
+    match (flow_handle(&parts), session) {
+        (Some(handle), session) => {
+            match st.service.upstream_callback(&handle, session, result).await {
+                Ok(()) => continue_to_flow(),
+                Err(error) => error_page(&error),
+            }
+        }
+        (None, Some(user)) => match st.service.bridge_callback(user, result).await {
             Ok(to) => redirect(&to),
             Err(error) => error_page(&error),
-        };
-    };
-    match st.service.upstream_callback(&handle, user, result).await {
-        Ok(()) => redirect("/authorize/flow"),
-        Err(error) => error_page(&error),
+        },
+        (None, None) => error_page(&OAuthError::access_denied("sign in again")),
     }
+}
+
+/// The way back to the connection page after an upstream callback. A redirect would keep the
+/// navigation cross-site, so the `SameSite=Strict` session and CSRF cookies the page needs would
+/// still be withheld; a page of this origin that navigates on is a same-site navigation.
+fn continue_to_flow() -> Response {
+    let mut response = page(
+        StatusCode::OK,
+        "Authorization received",
+        "<p>The server is connected. <a href=\"/authorize/flow\">Continue</a></p>",
+    );
+    response
+        .headers_mut()
+        .insert(REFRESH, HeaderValue::from_static("0; url=/authorize/flow"));
+    response
 }
 
 async fn complete<S: OAuthFlows, A: SessionFlows>(
@@ -1080,10 +1190,11 @@ async fn complete<S: OAuthFlows, A: SessionFlows>(
         Ok(ok) => ok,
         Err(response) => return response,
     };
-    let (Some(user), Some(handle)) = (
-        session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await,
-        flow_handle(&parts),
-    ) else {
+    let user = match session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let (Some(user), Some(handle)) = (user, flow_handle(&parts)) else {
         return error_page(&OAuthError::access_denied("sign in again"));
     };
     let team = only(&form, "team").and_then(|raw| raw.parse::<TeamId>().ok());
@@ -1303,7 +1414,11 @@ async fn device_page<S: OAuthFlows, A: SessionFlows>(
     Admitted(ctx): Admitted,
     parts: Parts,
 ) -> Response {
-    let Some(user) = session_user(&st, &parts, &ctx, false, None).await else {
+    let user = match session_user(&st, &parts, &ctx, false, None).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let Some(user) = user else {
         let back = parts
             .uri
             .path_and_query()
@@ -1357,7 +1472,11 @@ async fn device_decide<S: OAuthFlows, A: SessionFlows>(
         Ok(ok) => ok,
         Err(response) => return response,
     };
-    let Some(user) = session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await else {
+    let user = match session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let Some(user) = user else {
         return error_page(&OAuthError::access_denied("sign in again"));
     };
     let Some(typed) = only(&form, "user_code") else {
@@ -1378,7 +1497,7 @@ async fn device_decide<S: OAuthFlows, A: SessionFlows>(
 struct IntrospectState<S, Au> {
     service: Arc<S>,
     auth: Au,
-    limiter: Arc<IpLimiter>,
+    gate: Arc<dyn IpGate>,
     edge: PublicEdge,
 }
 
@@ -1387,7 +1506,7 @@ impl<S, Au: Clone> Clone for IntrospectState<S, Au> {
         IntrospectState {
             service: Arc::clone(&self.service),
             auth: self.auth.clone(),
-            limiter: Arc::clone(&self.limiter),
+            gate: Arc::clone(&self.gate),
             edge: self.edge.clone(),
         }
     }
@@ -1399,7 +1518,7 @@ impl<S, Au: Clone> Clone for IntrospectState<S, Au> {
 pub fn introspect_router<S: OAuthFlows, Au: AdminAuthority>(
     service: Arc<S>,
     auth: Au,
-    limiter: Arc<IpLimiter>,
+    gate: Arc<dyn IpGate>,
     edge: PublicEdge,
 ) -> Router {
     Router::new()
@@ -1407,7 +1526,7 @@ pub fn introspect_router<S: OAuthFlows, Au: AdminAuthority>(
         .with_state(IntrospectState {
             service,
             auth,
-            limiter,
+            gate,
             edge,
         })
 }
@@ -1424,8 +1543,8 @@ async fn introspect<S: OAuthFlows, Au: AdminAuthority>(
         Ok(ctx) => ctx,
         Err(early) => return *early,
     };
-    if !st.limiter.admit(ctx.client_ip, Instant::now()) {
-        return slow_down();
+    if let Err(refused) = admit_address(st.gate.as_ref(), ctx.client_ip).await {
+        return *refused;
     }
     let Ok(caller) = st.auth.authenticate(&parts).await else {
         return error_body(&OAuthError::invalid_client(
@@ -1533,7 +1652,11 @@ async fn byok_page<S: OAuthFlows, A: SessionFlows>(
     if let Err(response) = configured(st.service.as_ref()) {
         return response;
     }
-    let Some(user) = session_user(&st, &parts, &ctx, false, None).await else {
+    let user = match session_user(&st, &parts, &ctx, false, None).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let Some(user) = user else {
         let back = parts
             .uri
             .path_and_query()
@@ -1595,7 +1718,11 @@ async fn byok_submit<S: OAuthFlows, A: SessionFlows>(
         Ok(ok) => ok,
         Err(response) => return response,
     };
-    let Some(user) = session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await else {
+    let user = match session_user(&st, &parts, &ctx, true, only(&form, "csrf")).await {
+        Ok(user) => user,
+        Err(page) => return *page,
+    };
+    let Some(user) = user else {
         return error_page(&OAuthError::access_denied("sign in again"));
     };
     let byok = match byok_request(&form) {

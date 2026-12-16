@@ -246,10 +246,9 @@ async fn ask(
     (group, questions): (&str, &[PredicateQuestion]),
     chunk: String,
 ) -> Result<Vec<Option<f64>>, ModelCallError> {
-    let _permit = gate
-        .acquire()
-        .await
-        .map_err(|_| ModelCallError::Unavailable)?;
+    let _permit = gate.acquire().await.map_err(|e| {
+        litellm_ports::cause::unexpected("decision_model", &e, ModelCallError::Unavailable)
+    })?;
     let reply = models.decide(group, chunk, questions.to_vec()).await?;
     if reply.probabilities.len() == questions.len() {
         Ok(reply.probabilities)

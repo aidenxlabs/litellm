@@ -8,8 +8,8 @@
 
 use bytes::Bytes;
 use litellm_domain::guardrails::input::{
-    Direction, GuardrailInput, ImageRef, InlineImage, Message, Role, ScanScope, TextPath, TextRef,
-    ToolCall, ToolDef, UnscannableRef,
+    Direction, GuardrailInput, ImageRef, InlineFile, InlineImage, Message, Role, ScanScope,
+    TextPath, TextRef, ToolCall, ToolDef, UnscannableRef,
 };
 use litellm_domain::guardrails::verdict::{AppliedEdits, EditError, MAX_EDITED_TEXT_BYTES};
 use litellm_domain::ids::ModelGroupId;
@@ -477,10 +477,11 @@ impl Segment {
         });
     }
 
-    fn attachment(&mut self, path: &str, kind: &str) {
+    fn attachment(&mut self, path: &str, kind: &str, content: Option<InlineFile>) {
         self.unscannable.push(UnscannableRef {
             path: TextPath::new(path),
             kind: kind.to_owned(),
+            content,
         });
     }
 
@@ -699,10 +700,23 @@ fn part_object(seg: &mut Segment, o: &Map<String, Value>, path: &str) {
     }
     match o.get("type").and_then(Value::as_str) {
         Some(kind) if SCANNED_PART_TYPES.contains(&kind) => {}
-        Some(kind) => seg.attachment(path, kind),
+        Some(kind) => seg.attachment(path, kind, inline_file(o)),
         None if matches!(o.get("text"), Some(Value::String(_))) => {}
-        None => seg.attachment(path, "unknown"),
+        None => seg.attachment(path, "unknown", None),
     }
+}
+
+/// The bytes a file part carries inline: a chat `file` part's `file.file_data` or a Responses
+/// `input_file` part's `file_data`, as a base64 `data:` URL. A file id, a URL and a payload that
+/// is not base64 carry none.
+fn inline_file(o: &Map<String, Value>) -> Option<InlineFile> {
+    let data = match o.get("type").and_then(Value::as_str)? {
+        "file" => o.get("file")?.get("file_data")?.as_str()?,
+        "input_file" => o.get("file_data")?.as_str()?,
+        _ => return None,
+    };
+    let (media_type, _, payload) = data_url_meta(data)?;
+    InlineFile::new(media_type, payload?)
 }
 
 fn chat_message(index: usize, message: &Value, path: &str) -> Segment {
@@ -843,7 +857,7 @@ fn anthropic_block(
             {
                 main.text(join(&join(path, "source"), "data"), data);
             } else {
-                main.attachment(path, "document");
+                main.attachment(path, "document", base64_document(source));
             }
         }
         result if result.ends_with("tool_result") => {
@@ -856,10 +870,19 @@ fn anthropic_block(
                 main.text(join(path, "text"), text);
             }
             if !matches!(kind, "text" | "thinking" | "redacted_thinking") {
-                main.attachment(path, kind);
+                main.attachment(path, kind, None);
             }
         }
     }
+}
+
+/// The bytes of an Anthropic `document` whose source is `{"type": "base64", "media_type", "data"}`.
+fn base64_document(source: Option<&Map<String, Value>>) -> Option<InlineFile> {
+    let source = source.filter(|s| s.get("type").and_then(Value::as_str) == Some("base64"))?;
+    InlineFile::new(
+        source.get("media_type")?.as_str()?,
+        source.get("data")?.as_str()?,
+    )
 }
 
 fn anthropic_image(seg: &mut Segment, source: Option<&Value>, path: &str) {

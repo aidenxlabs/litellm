@@ -5,6 +5,9 @@
 # Every call carries the calling user's own ChatGPT access token (refreshed at call time from the
 # refresh token of the user's `/me/provider-connections` device flow); there is no platform key,
 # no client key and no base url override. The backend answers only as a stream.
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, 2026-12-12): the Codex backend has no
+# public reference, so nothing proves an output cap or a free status; output_cap_enforced stays false
+# and proven_zero stays empty (矩阵未核实).
 schema_version = 1
 id = "chatgpt"
 display_name = "ChatGPT"

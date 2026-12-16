@@ -17,21 +17,18 @@
 //! rewritten request. The context caps of `[rag]` refuse a request whose retrieved text exceeds
 //! them; nothing is cut or dropped.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
 use futures_util::future::BoxFuture;
 use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy};
-use litellm_domain::resource::{ResourceRef, TargetRef};
-use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
-use litellm_ports::provider::upstream_model_of;
+use litellm_domain::resource::ResourceRef;
 use litellm_protocol::Extra;
 use litellm_protocol::vector_stores::SearchRequest;
 use serde_json::{Map, Value};
 
 use super::query::{
-    RagQueryLimits, StoresFactory, chunk_texts, count, fenced_all, invalid, last_user_text,
-    refused_run, settings, with_context,
+    RagQueryLimits, StoresFactory, chunk_texts, count, failed_search, fenced_all, invalid,
+    last_user_text, refused_run, search_run, settings, with_context,
 };
 use crate::admission::{AdmissionFailure, AdmissionShape};
 use crate::error::AppError;
@@ -39,7 +36,7 @@ use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::count_tokens::counted_in_rate;
 use crate::inference::{
     AttachedCall, AttachedCarry, AttachedDraft, AttachedFailure, AttachedItem, AttachedPlan,
-    AttachedReject, AttachedRun, AttachedRuntime, Phase, PipelineServices, PricedAs,
+    AttachedReject, AttachedRun, AttachedRuntime, Phase, PipelineServices,
 };
 use crate::plugins::SettlementLog;
 use crate::resources::vector_store_api::VectorStoreResources;
@@ -404,8 +401,8 @@ impl<A: ApiAuthentication + 'static> VectorStorePreCall<A> {
         {
             Ok(found) => found,
             Err(error) => {
-                let sent = !matches!(&error, AppError::Upstream(failure) if !failure.sent);
-                return refuse(sent)(error);
+                let proven_zero = svc.proven_zero(&pricing.deployment, None);
+                return failed_search(item.resource, pricing, &proven_zero, error);
             }
         };
         let chunks = chunk_texts(&found);
@@ -413,26 +410,7 @@ impl<A: ApiAuthentication + 'static> VectorStorePreCall<A> {
         let total_chunks = chunks_before.saturating_add(chunks.len());
         let total_bytes =
             bytes_before.saturating_add(context.as_ref().map_or(0, |(_, bytes)| *bytes));
-        let deployment = pricing.deployment;
-        let mut run = AttachedRun {
-            end: CallEnd::CompletedEstimated,
-            priced_as: Some(PricedAs {
-                provider: deployment.provider.clone(),
-                model: upstream_model_of(&deployment, None).into_owned(),
-                unit_prices: BTreeMap::new(),
-            }),
-            detail: UsageDetail::Service {
-                family: EndpointFamily::VectorStoreSearch,
-                target: TargetRef::VectorStore(pricing.store),
-                deployment: Some(deployment.id),
-                provider: deployment.provider,
-                usage: pricing.usage,
-            },
-            rewrite: None,
-            reject: None,
-            response_headers: Vec::new(),
-            carry: None,
-        };
+        let mut run = search_run(CallEnd::CompletedEstimated, pricing);
         if total_chunks > self.limits.context_max_chunks
             || total_bytes > self.limits.context_max_bytes
         {

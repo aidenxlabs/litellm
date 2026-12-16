@@ -1,5 +1,6 @@
 # DataRobot (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/datarobot (pre-rewrite gateway), no vendor documentation was checked.
 # The reference appends /api/v2/genai/llmgw/chat/completions to a bare host and leaves a dedicated deployment base (api/v2/deployments/...) alone: the default base here carries the gateway path and a deployment declares its own base_url, the chat path is appended to it, never replacing it.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.datarobot.com/en/docs/agentic-ai/genai-code/dr-llm-gateway.html. Conclusion: 无公开证据 (2026-12-11): the page sends max_completion_tokens in its example and refers to the OpenAI documentation for the parameters; the OpenAI page is not DataRobot's statement. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "datarobot"
 display_name = "DataRobot"

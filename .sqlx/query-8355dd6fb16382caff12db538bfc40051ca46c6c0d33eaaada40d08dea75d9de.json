@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "final_state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operation_tombstones",
+            "name": "final_state"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "settled_amount",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operation_tombstones",
+            "name": "settled_amount"
+          }
+        }
       }
     ],
     "parameters": {

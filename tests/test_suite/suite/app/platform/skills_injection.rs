@@ -29,12 +29,12 @@ use litellm_ports::sandbox::{CodeExecRunner, RunnerError};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-const MINE: &str = "litellm_skill_01J00000000000000000000001";
+pub(crate) const MINE: &str = "litellm_skill_01J00000000000000000000001";
 const THEIRS: &str = "litellm_skill_01J00000000000000000000002";
 const MISSING: &str = "litellm_skill_01J00000000000000000000003";
 
 /// Serves the skills of one team; the same id asked by another team has no answer.
-struct Source {
+pub(crate) struct Source {
     team: TeamId,
     skills: BTreeMap<String, SkillBundle>,
     asked: Mutex<Vec<String>>,
@@ -75,7 +75,7 @@ fn bundle(id: &str, content: &str, files: usize) -> SkillBundle {
     }
 }
 
-struct Runner(Arc<Mutex<Vec<CodeExecBody>>>);
+pub(crate) struct Runner(Arc<Mutex<Vec<CodeExecBody>>>);
 
 impl CodeExecRunner for Runner {
     fn execute(
@@ -132,14 +132,14 @@ impl RerunModel for Final {
     }
 }
 
-struct Rig {
-    plugin: SkillsInjectionPlugin<Runner>,
-    source: Arc<Source>,
-    team: TeamId,
-    executions: Arc<Mutex<Vec<CodeExecBody>>>,
+pub(crate) struct Rig {
+    pub(crate) plugin: SkillsInjectionPlugin<Runner>,
+    pub(crate) source: Arc<Source>,
+    pub(crate) team: TeamId,
+    pub(crate) executions: Arc<Mutex<Vec<CodeExecBody>>>,
 }
 
-fn rig() -> Rig {
+pub(crate) fn rig() -> Rig {
     let team = TeamId::new(Ulid::new());
     let source = Arc::new(Source {
         team,
@@ -168,8 +168,9 @@ fn rig() -> Rig {
     }
 }
 
-fn view(team: TeamId, request: Value) -> CallContextView {
+pub(crate) fn view(team: TeamId, request: Value) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
             team_id: Some(team),
@@ -182,7 +183,7 @@ fn view(team: TeamId, request: Value) -> CallContextView {
     }
 }
 
-fn request(skills: &[&str]) -> Value {
+pub(crate) fn request(skills: &[&str]) -> Value {
     json!({
         "model": "claude", "max_tokens": 64, "system": "You are helpful.",
         "container": { "skills": skills.iter().map(|id| json!({ "skill_id": id })).collect::<Vec<_>>() },
@@ -333,4 +334,97 @@ async fn a_response_with_a_code_call_but_no_skill_in_the_request_is_not_executed
 
 pub(crate) fn assembly_source() -> Arc<dyn SkillSource> {
     rig().source
+}
+
+/// The skills plugin and its code execution loop against a real Claude model and a real sandbox
+/// runner (plan P9 Task 26 live table, "真实 Anthropic skill 往返"; design §8.23.4). The gateway is
+/// one the operator runs with `[code_exec] skills = true`, a `[sandbox_client]` runner with a
+/// `code_exec` backend and an Anthropic deployment; the stored skill carries at least one file, so
+/// the plugin offers the code execution tool. A Messages request naming the skill must come back
+/// as the model's final answer after the gateway ran the model's code in the runner, with the file
+/// the code wrote in `litellm_generated_files`. Without the variables the case is skipped and
+/// recorded in `skipped.tsv`; it is a debt in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::time::Duration;
+
+    use litellm_test_suite::live;
+    use serde_json::{Value, json};
+
+    const VARS: [&str; 4] = [
+        "LITELLM_TEST_SKILLS_GATEWAY_URL",
+        "LITELLM_TEST_SKILLS_API_KEY",
+        "LITELLM_TEST_SKILLS_SKILL_ID",
+        "LITELLM_TEST_SKILLS_MODEL",
+    ];
+    const FILE: &str = "roundtrip.txt";
+    const WORD: &str = "roundtrip-ready";
+
+    // The case is a client of an operator's gateway over the public network, like an SDK user; no
+    // gateway egress policy applies to it, so it builds its own client.
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+    #[tokio::test]
+    async fn real_anthropic_skill_roundtrip() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        let url = format!("{}/v1/messages", env[VARS[0]].trim_end_matches('/'));
+        let body = json!({
+            "model": env[VARS[3]],
+            "max_tokens": 1024,
+            "container": { "skills": [{ "skill_id": env[VARS[2]] }] },
+            "messages": [{
+                "role": "user",
+                "content": format!(
+                    "Use the code execution tool to run Python that writes the text {WORD} \
+                     into a file named {FILE} in the working directory, then reply with done."
+                ),
+            }],
+        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .build()
+            .unwrap();
+        let response = client
+            .post(url.as_str())
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", env[VARS[1]]))
+            .body(serde_json::to_vec(&body).unwrap())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.bytes().await.unwrap();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK, "{case}: {reply}");
+        assert_eq!(
+            reply["stop_reason"], "end_turn",
+            "{case}: the loop ended on the model's final answer: {reply}"
+        );
+        let content = reply["content"].as_array().cloned().unwrap_or_default();
+        assert!(
+            content.iter().all(|block| block["type"] != "tool_use"),
+            "{case}: no code call is left for the client to answer: {reply}"
+        );
+        let files = reply["litellm_generated_files"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{case}: no generated files: {reply}"));
+        let written = files
+            .iter()
+            .find(|file| {
+                file["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with(FILE))
+            })
+            .unwrap_or_else(|| panic!("{case}: {FILE} was not handed back: {reply}"));
+        let text = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            written["content_base64"].as_str().unwrap_or_default(),
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8_lossy(&text).contains(WORD),
+            "{case}: the file holds what the code wrote"
+        );
+    }
 }

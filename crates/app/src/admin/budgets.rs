@@ -71,7 +71,8 @@ fn owner_of(kind: ScopeKind, id: &str) -> Result<Option<LimitTarget>, AdminFailu
         | ScopeKind::AgentSession
         | ScopeKind::McpServer
         | ScopeKind::ShadowEvalJob
-        | ScopeKind::EnqueuedTokens => None,
+        | ScopeKind::EnqueuedTokens
+        | ScopeKind::AsyncPendingJobs => None,
     })
 }
 

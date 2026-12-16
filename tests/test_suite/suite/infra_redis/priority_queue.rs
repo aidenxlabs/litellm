@@ -9,6 +9,7 @@ use litellm_domain::router::priority_queue::{QueueLimits, Refusal, score};
 use litellm_infra_redis::{KeySpace, RedisPriorityQueue};
 use litellm_ports::priority_queue::{PriorityQueue, QueueEntry};
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use super::limiter::connect;
@@ -110,7 +111,13 @@ async fn crashed_instance_members_expire_by_ttl() {
         q.enqueue(&blocked, score(0, 2), &l).await.unwrap(),
         Err(Refusal::GroupFull)
     );
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (q_ref, gone_ref) = (&q, &gone);
+    wait::until(
+        "the 200 ms member to expire",
+        Duration::from_secs(5),
+        move || async move { q_ref.rank(gone_ref).await.is_ok_and(|rank| rank.is_none()) },
+    )
+    .await;
     assert_eq!(q.rank(&gone).await.unwrap(), None);
     // The expired entry no longer holds the group's only place.
     assert_eq!(q.enqueue(&blocked, score(0, 2), &l).await.unwrap(), Ok(()));

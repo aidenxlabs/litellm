@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH t AS (\n               INSERT INTO billing_operation_tombstones\n                 (operation_id, request_month, final_state, settled_amount)\n               VALUES ($1, date_trunc('month', now())::date, 'settled', 0.03)\n               RETURNING operation_id)\n             INSERT INTO billing_operation_tombstone_accounts\n               (operation_id, account_id, amount, state, settled_amount)\n             SELECT t.operation_id, a.id, 0.10, 'settled', 0.03\n               FROM t, budget_accounts a\n              WHERE (a.scope_kind = 'agent_session' AND a.scope_id = $2)\n                 OR a.scope_kind = 'team'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa3c2b081d2fd459d263b6250052796ade9e970fc48861a1ffaf9e6d3b0c4f11"
+}

@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "status!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "harness_sessions",
+            "name": "status"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "billed_turns!",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "harness_sessions",
+            "name": "billed_turns"
+          }
+        }
       }
     ],
     "parameters": {

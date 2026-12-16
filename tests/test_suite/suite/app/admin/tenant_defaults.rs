@@ -158,6 +158,7 @@ async fn tenant_defaults_apply_to_a_new_team_and_a_new_user() {
                 email: "d@example.test".to_owned(),
                 platform_role: None,
             },
+            None,
         )
         .await
         .unwrap();
@@ -173,6 +174,7 @@ async fn tenant_defaults_apply_to_a_new_team_and_a_new_user() {
                 email: "s@example.test".to_owned(),
                 platform_role: Some(Role::BillingAdmin),
             },
+            None,
         )
         .await
         .unwrap();
@@ -188,6 +190,7 @@ async fn tenant_defaults_apply_to_a_new_team_and_a_new_user() {
                 email: "b@example.test".to_owned(),
                 platform_role: None,
             }],
+            None,
         )
         .await
         .unwrap();

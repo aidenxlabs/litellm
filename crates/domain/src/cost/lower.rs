@@ -520,13 +520,21 @@ fn billing(
             None => WebSearchUnit::PerQuery,
             Some(_) => return Err(shape(WEB_SEARCH_BILLING_UNIT)),
         },
-        tier_scope: if provider == Some("dashscope") && present(entry, TIERED_PRICING).is_some() {
+        tier_scope: if provider
+            .is_some_and(|provider| WHOLE_CALL_TIER_PROVIDERS.contains(&provider))
+            && present(entry, TIERED_PRICING).is_some()
+        {
             TierScope::WholeCall
         } else {
             TierScope::PerMeter
         },
     })
 }
+
+/// Providers whose tiered prices Python applies to the whole call in the tier the input picks
+/// (`cost_calculator.py:796-801` sends all three to `dashscope/cost_calculator.py`;
+/// [协调方按推荐裁定 2026-12-07：ruling 197]).
+const WHOLE_CALL_TIER_PROVIDERS: [&str; 3] = ["dashscope", "qwen_ai_platform", "qwencloud"];
 
 /// Providers whose web search Python prices with `gemini/cost_calculator.py`, which bills once
 /// per grounded prompt when `web_search_billing_unit` is absent: `gemini`, and `vertex_ai*`

@@ -13,16 +13,20 @@ use litellm_infra_providers_compat::adapter::CompatDeps;
 use litellm_infra_providers_compat::quirks::builtin_registry;
 use litellm_infra_providers_compat::validate::SpecSet;
 use litellm_infra_providers_google::{GoogleDeps, GoogleNativeDeps};
+use litellm_infra_providers_media::{meta_realtime, soniox_realtime};
 use litellm_infra_providers_native::cohere::CohereDeps;
 use litellm_infra_providers_native::ollama::OllamaDeps;
+use litellm_infra_providers_native::ragflow;
 use litellm_infra_providers_native::rest::RestDeps;
 use litellm_infra_providers_openai::OpenAiDeps;
+use litellm_infra_providers_vector::VectorDeps;
 use litellm_infra_tokenizer::builtin_names;
 use litellm_ports::passthrough::{FaultKind, UpstreamFault};
 use litellm_ports::provider::{
     Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, NoBetaPlacements, Provider,
     ProviderId, ProviderPorts, ProviderRegistry,
 };
+use litellm_ports::session::SocketDialer;
 
 use super::wire::{FixedClock, RealCatalog, ScriptedDialer, Ulids, http, loopback};
 
@@ -35,6 +39,7 @@ pub(super) fn compat_deps() -> CompatDeps {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 100,
         ids: Arc::new(litellm_app::UlidGen),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -61,7 +66,7 @@ fn riva_deps() -> litellm_infra_providers_media::riva::RivaDeps {
     litellm_infra_providers_media::riva::RivaDeps {
         resolver: Arc::new(litellm_infra_http::SystemResolver),
         global_policy: loopback(),
-        proxy_required: false,
+        egress: litellm_infra_http::EgressRules::default(),
         prices: Arc::new(RealCatalog),
         clock: Arc::new(FixedClock),
     }
@@ -95,6 +100,41 @@ fn sockets() -> Arc<ScriptedDialer> {
 }
 
 fn every_family(specs: &SpecSet) -> Vec<ProviderPorts> {
+    [
+        native_families(),
+        litellm_infra_providers_compat::all(&compat_deps(), specs).unwrap(),
+    ]
+    .concat()
+}
+
+/// The registry the server assembles (`server::providers::build`): every family crate, the vector
+/// adapters, and the compat adapters with the realtime sessions (xai, Soniox, Meta) and the RAGFlow
+/// vector stores joined to them, in the server's order.
+pub(crate) fn server_registry() -> ProviderRegistry {
+    let sockets: Arc<dyn SocketDialer> = sockets();
+    let compat = ragflow::joined(
+        meta_realtime::joined(
+            soniox_realtime::joined(
+                litellm_infra_providers_openai::realtime::joined(
+                    litellm_infra_providers_compat::all(&compat_deps(), &builtin_specs()).unwrap(),
+                    &sockets,
+                ),
+                &sockets,
+            ),
+            &sockets,
+        ),
+        &rest_deps(),
+    );
+    let vector = litellm_infra_providers_vector::all(VectorDeps {
+        http: http(),
+        global_policy: loopback(),
+        clock: Arc::new(FixedClock),
+    });
+    ProviderRegistry::new([native_families(), vector, compat].concat()).unwrap()
+}
+
+/// Every family crate's adapters but the compat specs.
+fn native_families() -> Vec<ProviderPorts> {
     let deps = compat_deps();
     let google = GoogleDeps {
         http: http(),
@@ -151,7 +191,6 @@ fn every_family(specs: &SpecSet) -> Vec<ProviderPorts> {
         litellm_infra_providers_google::all(google, google_native, Arc::new(NoBetaPlacements)),
         litellm_infra_providers_aws::all(bedrock, Arc::new(NoBetaPlacements)).unwrap(),
         litellm_infra_providers_azure_ai::all(&deps, Arc::new(NoBetaPlacements)).unwrap(),
-        litellm_infra_providers_compat::all(&deps, specs).unwrap(),
     ]
     .concat()
 }
@@ -192,6 +231,7 @@ fn the_family_crates_register_every_native_provider_and_every_compat_spec() {
         litellm_infra_providers_native::gigachat::PROVIDER_ID,
         litellm_infra_providers_media::riva::PROVIDER_ID,
         litellm_infra_providers_anthropic::PROVIDER_ID,
+        litellm_infra_providers_anthropic::text::PROVIDER_ID,
         litellm_infra_providers_openai::OPENAI_ID,
         litellm_infra_providers_openai::AZURE_ID,
         litellm_infra_providers_openai::PG_VECTOR_ID,
@@ -208,6 +248,7 @@ fn the_family_crates_register_every_native_provider_and_every_compat_spec() {
         litellm_infra_providers_aws::S3_VECTORS_ID,
         litellm_infra_providers_azure_ai::PROVIDER_ID,
         litellm_infra_providers_azure_ai::agents::PROVIDER_ID,
+        litellm_infra_providers_azure_ai::bing_grounding::PROVIDER_ID,
     ];
     let compat = specs.iter().map(|spec| spec.spec().id.as_str());
     let expected: BTreeSet<String> = native

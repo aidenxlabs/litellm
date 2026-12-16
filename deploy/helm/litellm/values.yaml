@@ -43,6 +43,11 @@ config:
     id = "k1"
     source = "secret://env/LITELLM_KEK_K1"
 
+    # The image ships the PDF worker at /litellm-pdf-worker: every extraction runs in a child
+    # process that is killed when its time is up.
+    [rag]
+    pdf_worker_path = "/litellm-pdf-worker"
+
 secrets:
   pgUrl:
     existingSecret: ""
@@ -92,13 +97,17 @@ probes:
     timeoutSeconds: 2
     failureThreshold: 30
 
+# The PDF workers run in the gateway container and share its memory limit. Size the limit at
+# least the gateway baseline (1024 MiB) plus rag.pdf_max_concurrent x rag.pdf_worker_memory_mib
+# (defaults 2 x 1024 MiB), so 3Gi with the defaults; raise it with either key. The request equals
+# the limit so the scheduler reserves the worst case.
 resources:
   requests:
     cpu: 500m
-    memory: 512Mi
+    memory: 3Gi
   limits:
     cpu: "2"
-    memory: 1Gi
+    memory: 3Gi
 
 podSecurityContext:
   runAsNonRoot: true

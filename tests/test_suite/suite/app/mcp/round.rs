@@ -8,15 +8,16 @@ use futures_util::StreamExt as _;
 
 use futures_util::future::BoxFuture;
 use litellm_app::auth::{Principal, RequestContext};
+use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::mcp::McpPrincipal;
+use litellm_app::mcp::authz::McpDenied;
 use litellm_app::mcp::bridge::{LoopConfig, RoundFailure, RoundModel};
 use litellm_app::mcp::call::{McpCallError, ToolCallOutcome, ToolCallRequest};
 use litellm_app::mcp::catalog::CatalogTool;
 use litellm_app::mcp::features::FeatureError;
 use litellm_app::mcp::round::{
-    AccessDenied, BridgeMcp, PipelineRoundModel, ToolLoopEntry, ToolLoopReply, ToolLoopService,
-    ToolWire,
+    BridgeMcp, PipelineRoundModel, ToolLoopEntry, ToolLoopReply, ToolLoopService, ToolWire,
 };
 use litellm_domain::ids::RequestId;
 use litellm_domain::mcp::permission::TriState;
@@ -154,6 +155,8 @@ pub(crate) struct ScriptedMcp {
     seen: std::sync::Mutex<Option<Seen>>,
     pub(crate) calls: std::sync::Mutex<Vec<ToolCallRequest>>,
     exhaust: std::sync::Mutex<Option<(sqlx::PgPool, RequestId)>>,
+    /// The refusal `principal` answers with instead of a caller, when set.
+    denied: std::sync::Mutex<Option<McpDenied>>,
 }
 
 impl ScriptedMcp {
@@ -163,6 +166,7 @@ impl ScriptedMcp {
             seen: std::sync::Mutex::new(None),
             calls: std::sync::Mutex::new(Vec::new()),
             exhaust: std::sync::Mutex::new(None),
+            denied: std::sync::Mutex::new(None),
         })
     }
 }
@@ -174,8 +178,11 @@ impl BridgeMcp for ScriptedMcp {
         _ctx: &'a RequestContext,
         headers: http::HeaderMap,
         consumed: std::collections::HashSet<http::HeaderName>,
-    ) -> BoxFuture<'a, Result<McpPrincipal, AccessDenied>> {
+    ) -> BoxFuture<'a, Result<McpPrincipal, McpDenied>> {
         Box::pin(async move {
+            if let Some(denied) = self.denied.lock().unwrap().clone() {
+                return Err(denied);
+            }
             let mut principal = super::features::mcp_principal(TriState::Inherit);
             principal.headers = headers.clone();
             principal.consumed = consumed.clone();
@@ -235,6 +242,7 @@ impl BridgeMcp for ScriptedMcp {
                     cost: litellm_domain::money::Money::ZERO,
                 },
                 diagnostics: None,
+                stopped_by: None,
             })
         })
     }
@@ -335,6 +343,52 @@ async fn gateway_credentials_and_cookies_are_consumed_and_never_forwardable_to_t
     .await;
 }
 
+/// What the loop answers when the MCP side refuses the caller with `denied`; no tool is called.
+async fn refused_loop(case: &str, denied: McpDenied) -> AppError {
+    let rig = stocked(case, Setup::default()).await;
+    let mcp = ScriptedMcp::new("found");
+    *mcp.denied.lock().unwrap() = Some(denied);
+    let service = service(&rig, &mcp);
+    let Err(error) = service
+        .serve(
+            ToolWire::Chat,
+            principal_of(&rig).await,
+            rig.inbound(loop_body(false), &[]),
+        )
+        .await
+    else {
+        panic!("a refused MCP caller runs no loop");
+    };
+    assert!(mcp.calls.lock().unwrap().is_empty());
+    rig.close().await;
+    error
+}
+
+#[tokio::test]
+async fn unavailable_mcp_authorization_data_is_a_server_fault_not_a_client_refusal() {
+    bounded(async {
+        let error = refused_loop("mcp_loop_authz_unavailable", McpDenied::Unavailable).await;
+        assert!(
+            matches!(error, AppError::Internal(_)),
+            "an outage is a 5xx: {error:?}"
+        );
+        assert!(!error.is_client_fault());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unknown_mcp_scope_stays_an_invalid_request() {
+    bounded(async {
+        let error = refused_loop("mcp_loop_authz_unknown_scope", McpDenied::UnknownScope).await;
+        assert!(
+            matches!(error, AppError::InvalidRequest { .. }),
+            "a caller without the scope is a 4xx: {error:?}"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn each_tool_call_is_its_own_operation_and_each_round_a_separate_attempt_sequence() {
     bounded(async {
@@ -370,6 +424,69 @@ async fn each_tool_call_is_its_own_operation_and_each_round_a_separate_attempt_s
             "the response lists each round"
         );
         assert_eq!(rounds["0"]["tool_calls"], 2);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A client that reads nothing while the loop produces more tool events than the bounded backlog
+/// holds: the event that finds it full is refused, the client counts as gone and the loop runs no
+/// further round; the client then finds only what the backlog held, with no closing frame.
+#[tokio::test]
+async fn a_full_client_backlog_refuses_the_next_event_and_stops_the_loop() {
+    use litellm_app::mcp::round::LOOP_BACKLOG;
+    bounded(async {
+        let rig = stocked("mcp_loop_backlog_full", Setup::default()).await;
+        let ids: Vec<String> = (0..LOOP_BACKLOG).map(|n| format!("c{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        rig.stub
+            .answers
+            .lock()
+            .unwrap()
+            .push_back(calling_message(&ids));
+        rig.stub
+            .answers
+            .lock()
+            .unwrap()
+            .push_back(calling_message(&["next-round"]));
+        let mcp = ScriptedMcp::new("found");
+        let reply = service(&rig, &mcp)
+            .serve(
+                ToolWire::Chat,
+                principal_of(&rig).await,
+                rig.inbound(loop_body(true), &[]),
+            )
+            .await
+            .unwrap();
+        let ToolLoopReply::Stream(frames) = reply else {
+            panic!("the loop was streamed");
+        };
+        let tasks = rig.services().tasks.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !tasks.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the loop stops although the client reads nothing");
+        assert_eq!(
+            rig.stub.calls.load(Ordering::SeqCst),
+            1,
+            "no round runs after the refused event"
+        );
+        drained(&rig).await;
+        let delivered: Vec<_> = frames.collect().await;
+        assert!(
+            delivered.len() <= LOOP_BACKLOG + 1,
+            "only the first frame and the backlog reach the client: {}",
+            delivered.len()
+        );
+        assert!(
+            !delivered
+                .iter()
+                .any(|frame| frame.as_ref().ends_with(b"data: [DONE]\n\n")),
+            "a client that fell behind gets no closing frame"
+        );
         rig.close().await;
     })
     .await;
@@ -717,7 +834,11 @@ fn a_responses_input_item_the_loop_cannot_carry_is_refused() {
     use litellm_app::inference::ResponsesEndpoint;
     use litellm_app::mcp::round::LoopWire;
     let body = json!({ "input": [{ "type": "reasoning", "summary": [] }] });
-    assert!(ResponsesEndpoint::messages_of(body.as_object().unwrap()).is_err());
+    assert!(matches!(
+        ResponsesEndpoint::messages_of(body.as_object().unwrap()),
+        Err(litellm_app::error::AppError::InvalidRequest { reason })
+            if reason == "an input item of the request cannot take part in a tool loop"
+    ));
 }
 
 #[test]

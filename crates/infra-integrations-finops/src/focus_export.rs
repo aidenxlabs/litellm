@@ -187,9 +187,13 @@ impl FocusDriver {
                 }
             }
         };
-        auth.token()
-            .await
-            .map_err(|_| DeliveryError::Retryable { retry_after: None })
+        auth.token().await.map_err(|e| {
+            litellm_ports::cause::transient(
+                "focus_export",
+                &e,
+                DeliveryError::Retryable { retry_after: None },
+            )
+        })
     }
 
     async fn put_s3(
@@ -230,7 +234,9 @@ impl FocusDriver {
         signer
             .sign(&mut request, "s3", &region, SystemTime::from(cx.now))
             .await
-            .map_err(|_| permanent("signing_failed"))?;
+            .map_err(|e| {
+                litellm_ports::cause::unexpected("focus_export", &e, permanent("signing_failed"))
+            })?;
         outcome(&call(cx, request).await?, cx.now)
     }
 

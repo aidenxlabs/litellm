@@ -460,3 +460,168 @@ fn counts_make_a_counted_plan_only_when_every_count_is_given_and_ordered() {
         "inconsistent_prefix_token_count"
     );
 }
+
+fn weather_tool() -> Value {
+    json!({"name": "get_weather", "description": "Current weather for a city",
+           "input_schema": {"type": "object", "properties": {"city": {"type": "string"}},
+                            "required": ["city"]}})
+}
+
+/// A tool round trip: the question, two tool calls and their two results, the last one marked.
+fn weather_turns() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 256,
+        "tools": [weather_tool()],
+        "system": [text("You answer weather questions.")],
+        "messages": [
+            {"role": "user", "content": "Weather in Paris and in Rome?"},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}},
+                {"type": "tool_use", "id": "toolu_02", "name": "get_weather", "input": {"city": "Rome"}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_01", "content": "18C, clear",
+                 "is_error": false},
+                {"type": "tool_result", "tool_use_id": "toolu_02", "content": [text("21C, sunny")],
+                 "cache_control": {"type": "ephemeral"}},
+            ]},
+        ],
+    })
+}
+
+#[test]
+fn a_tool_turn_prefix_walks_back_over_tools_system_and_grouped_tool_blocks() {
+    let body = weather_turns();
+
+    let prefix = prompt_prefix(&body, &KEY).unwrap();
+
+    assert_eq!(prefix.ttl_seconds, 300);
+    // tool, system block, question, two tool_use blocks, two tool_result blocks
+    assert_eq!(prefix.lookup.len(), 7);
+    assert_eq!(prefix.lookup.first(), Some(&prefix.fingerprint));
+    let mut unique = prefix.lookup.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 7);
+
+    let plan = cache_plan(&body, &KEY).unwrap();
+    assert_eq!(plan.breakpoints.len(), 1);
+    let boundary = &plan.breakpoints[0];
+    assert_eq!(boundary.fingerprint, prefix.fingerprint);
+    assert_eq!(boundary.lookback_fingerprints, prefix.lookup);
+    assert_eq!(boundary.prefix_body["tools"], json!([weather_tool()]));
+    assert_eq!(
+        boundary.prefix_body["system"],
+        json!([text("You answer weather questions.")])
+    );
+    assert_eq!(
+        boundary.prefix_body["messages"][2]["content"][1],
+        json!({"type": "tool_result", "tool_use_id": "toolu_02", "content": [text("21C, sunny")]})
+    );
+    assert!(!plan.has_thinking());
+}
+
+#[test]
+fn a_tool_turn_the_single_breakpoint_model_cannot_read_has_no_prefix() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 12] = [
+        ("system that is a number", |b| b["system"] = json!(42)),
+        ("system block that is not text", |b| {
+            b["system"] = json!([{"type": "image", "text": "x"}])
+        }),
+        ("system text that is not a string", |b| {
+            b["system"] = json!([{"type": "text", "text": 7}])
+        }),
+        ("tools that are not a list", |b| b["tools"] = weather_tool()),
+        ("tool without a schema", |b| {
+            b["tools"] = json!([{"name": "get_weather"}])
+        }),
+        ("blank text content", |b| {
+            b["messages"][0]["content"] = json!("   ")
+        }),
+        ("numeric content", |b| {
+            b["messages"][0]["content"] = json!(7)
+        }),
+        ("tool_use without input", |b| {
+            b["messages"][1]["content"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("input");
+        }),
+        ("tool_result with numeric content", |b| {
+            b["messages"][2]["content"][0]["content"] = json!(18)
+        }),
+        ("tool_result with a text is_error", |b| {
+            b["messages"][2]["content"][0]["is_error"] = json!("no")
+        }),
+        ("tool_result with an image part", |b| {
+            b["messages"][2]["content"][1]["content"] = json!([{"type": "image", "source": {"type": "url", "url": "https://example.com/map.png"}}])
+        }),
+        ("tool_result with a key the model does not know", |b| {
+            b["messages"][2]["content"][0]["name"] = json!("get_weather")
+        }),
+    ];
+    for (case, edit) in cases {
+        let mut body = weather_turns();
+        edit(&mut body);
+        assert!(prompt_prefix(&body, &KEY).is_none(), "{case}");
+    }
+}
+
+#[test]
+fn a_plan_reads_stop_sequences_and_refuses_a_system_or_content_of_another_shape() {
+    let mut stops = weather_turns();
+    stops["stop_sequences"] = json!(["\n\nHuman:"]);
+    assert_eq!(cache_plan(&stops, &KEY).unwrap().breakpoints.len(), 1);
+
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 3] = [
+        ("non-text stop sequence", |b| {
+            b["stop_sequences"] = json!([7])
+        }),
+        ("system that is a number", |b| b["system"] = json!(42)),
+        ("numeric content", |b| {
+            b["messages"][0]["content"] = json!(7)
+        }),
+    ];
+    for (case, edit) in cases {
+        let mut body = weather_turns();
+        edit(&mut body);
+        assert_eq!(
+            cache_plan(&body, &KEY).unwrap_err(),
+            PlanRefusal::UnsupportedPromptShape,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn every_plan_refusal_has_its_stored_name() {
+    for (refusal, name) in [
+        (
+            PlanRefusal::UnsupportedPromptShape,
+            "unsupported_prompt_shape",
+        ),
+        (PlanRefusal::ConflictingCacheTtl, "conflicting_cache_ttl"),
+        (
+            PlanRefusal::TooManyCacheBreakpoints,
+            "too_many_cache_breakpoints",
+        ),
+        (PlanRefusal::InvalidCacheTtlOrder, "invalid_cache_ttl_order"),
+        (
+            PlanRefusal::UnsupportedThinkingCacheSemantics,
+            "unsupported_thinking_cache_semantics",
+        ),
+        (
+            PlanRefusal::TokenCountUnavailable,
+            "token_count_unavailable",
+        ),
+        (
+            PlanRefusal::InconsistentPrefixTokenCount,
+            "inconsistent_prefix_token_count",
+        ),
+    ] {
+        assert_eq!(refusal.as_str(), name);
+    }
+}

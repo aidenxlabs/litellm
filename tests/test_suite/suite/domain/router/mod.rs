@@ -553,3 +553,53 @@ fn most_restrictive_state_is_a_cooldown_then_a_probe() {
         assert_eq!(b.most_restrictive(a), want, "{b:?} {a:?}");
     }
 }
+
+#[test]
+fn tag_regex_compiled_once_with_size_limit() {
+    use litellm_domain::router::policy::{DeploymentParams, DeploymentTagRouting};
+    use litellm_domain::router::tag_filter::{TagCfg, TagFacts, TagRequest, select};
+
+    // Short, but its compiled program is far past the 1 MiB size limit.
+    let huge = r"\w{1000}\w{1000}\w{1000}".to_owned();
+    let params: DeploymentParams = serde_json::from_value(serde_json::json!({
+        "tag_routing": {"tag_regex": ["curl/.*"]}
+    }))
+    .unwrap();
+    params.validate().unwrap();
+    let patterns = &params.tag_routing.tag_regex;
+    let loaded = patterns.compiled();
+    assert_eq!(loaded.len(), 1);
+    assert!(
+        loaded[0].is_some(),
+        "the load-time check compiled the pattern"
+    );
+
+    // Routing over a clone (as the router builds its facts per request) matches through the
+    // patterns the load compiled and compiles nothing again.
+    let facts = vec![TagFacts {
+        tag_regex: patterns.clone(),
+        ..TagFacts::default()
+    }];
+    let request = TagRequest {
+        requested: vec!["gold".to_owned()],
+        enable_tag_filtering: Some(true),
+        user_agent: Some("curl/8.1".to_owned()),
+        ..TagRequest::default()
+    };
+    assert_eq!(
+        select(&facts, &request, &TagCfg::default()).unwrap(),
+        vec![0]
+    );
+    assert!(std::ptr::eq(loaded, patterns.compiled()));
+    assert!(std::ptr::eq(loaded, facts[0].tag_regex.compiled()));
+
+    let oversized = DeploymentTagRouting {
+        tag_regex: vec![huge.clone()].into(),
+        ..DeploymentTagRouting::default()
+    };
+    assert!(
+        oversized.tag_regex.compiled()[0].is_none(),
+        "the size limit holds for the one compile"
+    );
+    assert_eq!(oversized.tag_regex.first_invalid(), Some(huge.as_str()));
+}

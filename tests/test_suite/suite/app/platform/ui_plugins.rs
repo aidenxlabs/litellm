@@ -953,3 +953,311 @@ async fn the_configured_lifetime_body_cap_and_key_headers_are_honored() {
     let sent = env.upstream.sent.lock().unwrap().remove(0);
     assert!(!format!("{sent:?}").contains("deployment-secret"));
 }
+
+#[tokio::test]
+async fn an_empty_display_name_is_refused_at_write() {
+    let env = env();
+    let mut unnamed = draft("one", None);
+    unnamed.display_name = Some(String::new());
+    match env.service.create(&admin(), unnamed).await {
+        Err(AdminFailure::Validation { fields }) => assert_eq!(fields[0].path, "display_name"),
+        other => panic!("expected a validation failure on display_name, got {other:?}"),
+    }
+    assert!(
+        env.service
+            .list(&admin(), None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_patch_renames_moves_and_rekeys_a_plugin_and_can_clear_its_key() {
+    let env = env();
+    let key = credential(&env, "key-of-two");
+    let created = env
+        .service
+        .create(&admin(), draft("one", None))
+        .await
+        .unwrap();
+    let moved = Url::parse("https://other-plugin.example.com/app").unwrap();
+    let updated = env
+        .service
+        .update(
+            &admin(),
+            created.id,
+            created.version,
+            UiPluginPatch {
+                name: Some("two".to_owned()),
+                url: Some(moved.clone()),
+                credential: Some(Some(key)),
+                ..UiPluginPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.draft.name, "two");
+    assert_eq!(updated.draft.url, moved);
+    assert_eq!(updated.draft.credential, Some(key));
+    let cleared = env
+        .service
+        .update(
+            &admin(),
+            updated.id,
+            updated.version,
+            UiPluginPatch {
+                credential: Some(None),
+                ..UiPluginPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared.draft.credential, None);
+    assert_eq!(cleared.draft.name, "two");
+}
+
+#[tokio::test]
+async fn a_missing_plugin_is_not_found_to_the_administrator_and_a_stale_delete_conflicts() {
+    let env = env();
+    let missing = UiPluginId::new(Ulid::new());
+    assert_eq!(
+        env.service
+            .update(&admin(), missing, 1, UiPluginPatch::default())
+            .await,
+        Err(AdminFailure::NotFound)
+    );
+    assert_eq!(
+        env.service.delete(&admin(), missing, None).await,
+        Err(AdminFailure::NotFound)
+    );
+    let created = env
+        .service
+        .create(&admin(), draft("one", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        env.service
+            .delete(&admin(), created.id, Some(created.version + 1))
+            .await,
+        Err(AdminFailure::VersionConflict)
+    );
+    assert_eq!(env.service.list(&admin(), None, 10).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_caller_who_may_not_read_plugins_finds_no_plugin_by_id() {
+    let env = env();
+    let created = env
+        .service
+        .create(&admin(), draft("one", None))
+        .await
+        .unwrap();
+    let org_admin = actor(Role::OrgAdmin, RoleScope::Org(OrgId::new(Ulid::new())));
+    assert_eq!(
+        env.service.get(&org_admin, created.id).await,
+        Err(AdminFailure::NotFound)
+    );
+    assert_eq!(
+        env.service
+            .get(&admin(), created.id)
+            .await
+            .map(|row| row.id),
+        Ok(created.id)
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_whose_key_cannot_be_opened_is_unavailable_to_verify_and_to_proxy() {
+    let env = env();
+    let key = credential(&env, "key-of-a");
+    env.service
+        .create(&admin(), draft("a", Some(key)))
+        .await
+        .unwrap();
+    let token = env.service.auth_token(&admin(), "a").await.unwrap();
+    env.keys.0.lock().unwrap().remove(&key);
+    assert_eq!(
+        env.service
+            .verify_token("a", &secret("key-of-a"), &token)
+            .await,
+        Err(PluginError::Unavailable)
+    );
+    assert_eq!(
+        env.service.proxy(&admin(), request("a", "x")).await,
+        Err(PluginError::Unavailable)
+    );
+    assert!(
+        env.upstream.sent.lock().unwrap().is_empty(),
+        "nothing is sent without the plugin's key"
+    );
+}
+
+/// A registry whose store fails with `error` on every call, except a lookup by name that finds
+/// `named` when it is set.
+struct BrokenRepo {
+    error: UiPluginStoreError,
+    named: Option<UiPluginRow>,
+}
+
+impl UiPluginRepo for BrokenRepo {
+    async fn get(&self, _id: UiPluginId) -> Result<UiPluginRow, UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn by_name(&self, _name: &str) -> Result<Option<UiPluginRow>, UiPluginStoreError> {
+        match &self.named {
+            Some(row) => Ok(Some(row.clone())),
+            None => Err(self.error.clone()),
+        }
+    }
+
+    async fn list(
+        &self,
+        _after: Option<UiPluginId>,
+        _limit: u32,
+    ) -> Result<Vec<UiPluginRow>, UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn create(
+        &self,
+        _audit: &AuditEntry,
+        _id: UiPluginId,
+        _draft: &litellm_ports::ui_plugins::UiPluginDraft,
+    ) -> Result<UiPluginRow, UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn update(
+        &self,
+        _audit: &AuditEntry,
+        _id: UiPluginId,
+        _expected_version: u64,
+        _draft: &litellm_ports::ui_plugins::UiPluginDraft,
+    ) -> Result<UiPluginRow, UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn delete(
+        &self,
+        _audit: &AuditEntry,
+        _id: UiPluginId,
+        _expected_version: u64,
+    ) -> Result<(), UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn audit_failure(
+        &self,
+        _audit: &AuditEntry,
+        _id: UiPluginId,
+        _reason: &'static str,
+    ) -> Result<(), UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+
+    async fn credential_owner(
+        &self,
+        _id: CredentialId,
+    ) -> Result<Option<Option<OrgId>>, UiPluginStoreError> {
+        Err(self.error.clone())
+    }
+}
+
+type BrokenService = UiPlugins<BrokenRepo, MemKeys, ScriptedUpstream, Ring, TickClock, UlidGen>;
+
+fn broken(
+    error: UiPluginStoreError,
+    named: Option<UiPluginRow>,
+) -> (BrokenService, ScriptedUpstream) {
+    let upstream = ScriptedUpstream::default();
+    let service = UiPlugins::new(
+        (
+            BrokenRepo { error, named },
+            MemKeys::default(),
+            upstream.clone(),
+        ),
+        (Ring, TickClock(Arc::new(AtomicI64::new(START))), UlidGen),
+        UiPluginSettings {
+            console_origin: Some(Url::parse("https://console.example.com").unwrap()),
+            target_check: Arc::new(|url: &Url| url.scheme() == "https"),
+            custom_key_headers: Vec::new(),
+            claim_lifetime_seconds: LIFETIME,
+            max_body_bytes: BODY_CAP,
+        },
+    );
+    (service, upstream)
+}
+
+#[tokio::test]
+async fn a_failing_registry_store_is_persistence_to_the_administrator_and_unavailable_to_plugins() {
+    let (service, upstream) = broken(UiPluginStoreError::Db("connection reset".to_owned()), None);
+    assert_eq!(
+        service
+            .create(&admin(), draft("one", Some(CredentialId::new(Ulid::new()))))
+            .await,
+        Err(AdminFailure::Persistence),
+        "the credential check reads the store"
+    );
+    assert_eq!(
+        service
+            .update(
+                &admin(),
+                UiPluginId::new(Ulid::new()),
+                1,
+                UiPluginPatch::default()
+            )
+            .await,
+        Err(AdminFailure::Persistence)
+    );
+    assert_eq!(service.public_list().await, Err(PluginError::Unavailable));
+    assert_eq!(
+        service.auth_token(&admin(), "one").await,
+        Err(PluginError::Unavailable)
+    );
+    assert_eq!(
+        service.verify_token("one", &secret("key"), "token").await,
+        Err(PluginError::Unavailable),
+        "a store failure is not an unknown plugin"
+    );
+    assert!(upstream.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_credential_the_store_refuses_is_a_validation_failure_on_the_credential() {
+    let (service, _) = broken(UiPluginStoreError::Invalid, None);
+    match service
+        .create(&admin(), draft("one", Some(CredentialId::new(Ulid::new()))))
+        .await
+    {
+        Err(AdminFailure::Validation { fields }) => {
+            assert_eq!(fields[0].path, "credential_id");
+            assert_eq!(fields[0].reason, "a value the store refuses");
+        }
+        other => panic!("expected a validation failure on credential_id, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_failure_the_registry_cannot_audit_is_still_a_bad_gateway() {
+    let row = UiPluginRow {
+        id: UiPluginId::new(Ulid::new()),
+        version: 1,
+        draft: draft("one", None),
+    };
+    let (service, upstream) = broken(
+        UiPluginStoreError::Db("audit table locked".to_owned()),
+        Some(row),
+    );
+    *upstream.next.lock().unwrap() = Some(Err(UpstreamFault::Failed));
+    assert_eq!(
+        service.proxy(&admin(), request("one", "x")).await,
+        Err(PluginError::BadGateway)
+    );
+    assert_eq!(
+        upstream.sent.lock().unwrap().len(),
+        1,
+        "the request was sent once"
+    );
+}

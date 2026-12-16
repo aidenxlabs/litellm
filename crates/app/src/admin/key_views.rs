@@ -1,40 +1,40 @@
 //! Listing, reading and editing keys (design §8.11.3; plan P10 Task 13). Reads and edits judge
 //! each key by the target its own rows give; a list applies the caller's visible scope in SQL.
 //! An edit never widens a key: names, models, tags and the object-permission lists only. Putting
-//! a policy or a prompt on a key is the licensed `scoped_*` feature, checked like at issue.
+//! a policy or a prompt on a key is the licensed `scoped_*` feature, and requiring body parameters
+//! the licensed `enforced_params` feature, checked like at issue.
 
 use litellm_domain::admin::visible_scope;
+use litellm_domain::admission::enforced_params::validate_enforced_params;
 use litellm_domain::admission::tags::{check_key_tags, validate_tag_name};
 use litellm_domain::authz::{
     Action, AdminResource, Decision, Role, authorize, may_manage_member, role_ceiling_allows,
 };
 use litellm_domain::ids::{ApiKeyId, EventId};
+use litellm_domain::keys::KeyNamePattern;
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::platform::limits::{
-    MAX_ALLOWED_AGENTS, MAX_ALLOWED_SEARCH_TOOLS, MAX_BOUND_POLICIES, MAX_BOUND_PROMPTS,
+    MAX_ALLOWED_AGENTS, MAX_ALLOWED_SEARCH_TOOLS, MAX_ALLOWED_VECTOR_STORES, MAX_BOUND_POLICIES,
+    MAX_BOUND_PROMPTS,
 };
 use litellm_domain::platform::policy::wire::valid_policy_name;
 use litellm_domain::platform::prompt::template::valid_name as valid_prompt_name;
 use litellm_domain::platform::search::valid_name as valid_search_tool_name;
 use litellm_ports::clock::{Clock, IdGen};
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger, RequiredPolicy};
-use litellm_ports::keys::{KeyAdminRepo, KeyError, KeyOwner, KeyRepo, KeyWrite};
+use litellm_ports::idempotency::{IdempotencyKey, IdempotencyRepo, RequiredPolicy};
+use litellm_ports::keys::{
+    KeyAdminRepo, KeyCeiling, KeyError, KeyOwner, KeyRepo, KeyWrite, StoredKey,
+};
 pub use litellm_ports::keys::{KeyListFilter, KeyPatch, KeyRow};
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 
 use super::failure::AdminFailure;
-use super::idempotent::{principal_id, request_digest, resolve};
+use super::idempotent::{principal_id, recorded, request_digest, resolve};
+use super::keys::{check_mint_ceiling, check_name_pattern};
 use super::tenancy::audit_entry;
 use crate::license::{Gate, GatedObject, LicenseError};
-
-/// What starting a bulk edit found.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BulkStart {
-    Run(IdempotencyKey),
-    Replay(serde_json::Value),
-}
 
 pub struct KeyViews<A, R, T, C, G, L, I> {
     admin: A,
@@ -44,6 +44,7 @@ pub struct KeyViews<A, R, T, C, G, L, I> {
     clock: C,
     ids: G,
     gate: Gate<L, G>,
+    name_pattern: Option<KeyNamePattern>,
 }
 
 fn invalid(why: &str) -> KeyError {
@@ -53,7 +54,7 @@ fn invalid(why: &str) -> KeyError {
 impl<A, R, T, C, G, L, I> KeyViews<A, R, T, C, G, L, I>
 where
     A: KeyAdminRepo,
-    I: IdempotencyLedger,
+    I: IdempotencyRepo,
     R: KeyRepo,
     T: TenancyRepo,
     C: Clock,
@@ -77,18 +78,35 @@ where
             clock,
             ids,
             gate,
+            name_pattern: None,
         }
     }
 
-    /// Starts a bulk edit under the caller's idempotency key: `Fresh` to run it, `Replay` with
-    /// the original reply of a finished one; the same key with another request is a mismatch and one
-    /// still running is `IdempotencyInProgress`.
-    pub async fn bulk_begin(
+    /// Requires a rename to fit `pattern` (`[keys] name_pattern`); a name an edit leaves as it is
+    /// is not checked again, so a key named before the pattern was set stays editable.
+    pub fn with_name_pattern(mut self, pattern: Option<KeyNamePattern>) -> Self {
+        self.name_pattern = pattern;
+        self
+    }
+
+    /// Runs a bulk edit under the caller's idempotency key (design §8.11, [`recorded`]): `work`
+    /// edits the keys item by item, each in its own transaction at the version the caller read, and
+    /// its reply becomes the record. A live record of the same request answers its reply without
+    /// running `work`; the same key with another request is a mismatch. A request that dies before
+    /// its record commits leaves none: the retry runs again and finds every item it applied at a
+    /// newer version, so nothing applies twice. A replay is authorized as of now: every key the
+    /// stored reply shows as edited must still be the caller's to edit (as [`Self::update`] judges
+    /// it), or the replay is 403, so a caller who lost the right cannot read the result back.
+    pub async fn bulk_run<F>(
         &self,
         actor: &Actor,
         idem_key: &str,
         request: &serde_json::Value,
-    ) -> Result<BulkStart, AdminFailure> {
+        work: F,
+    ) -> Result<serde_json::Value, AdminFailure>
+    where
+        F: std::future::Future<Output = serde_json::Value> + Send,
+    {
         let key = resolve(RequiredPolicy::Required, Some(idem_key))?
             .ok_or(AdminFailure::IdempotencyKeyRequired)?;
         let record = IdempotencyKey {
@@ -96,41 +114,68 @@ where
             key,
             request_sha256: request_digest("keys-bulk-update", None, request),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a bulk edit failed");
-                Err(AdminFailure::Persistence)
-            }
-            Ok(IdemOutcome::Fresh) => Ok(BulkStart::Run(record)),
-            Ok(IdemOutcome::Mismatch) => Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => Err(AdminFailure::IdempotencyInProgress),
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => Ok(BulkStart::Replay(body)),
-            Ok(IdemOutcome::Replay { body: None, .. }) => Err(AdminFailure::Persistence),
+        let (reply, replayed) = recorded(&self.idempotency, &record, async {
+            Ok::<_, AdminFailure>(work.await)
+        })
+        .await?;
+        if replayed {
+            self.still_editable(actor, &reply).await?;
         }
+        Ok(reply)
     }
 
-    /// Stores the reply of a finished bulk edit so a replay returns it.
-    pub async fn bulk_complete(
+    /// The keys a recorded bulk reply shows as edited (`ok: true`) are all still the caller's to
+    /// edit. An id that does not parse cannot be judged, so it refuses.
+    async fn still_editable(
         &self,
-        record: &IdempotencyKey,
+        actor: &Actor,
         reply: &serde_json::Value,
     ) -> Result<(), AdminFailure> {
-        self.idempotency
-            .complete(record, 200, reply)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "the idempotency record of a bulk edit was not completed");
-                AdminFailure::Persistence
-            })
+        let results = reply
+            .get("results")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let applied = results
+            .iter()
+            .filter(|result| result.get("ok") == Some(&serde_json::Value::Bool(true)));
+        for result in applied {
+            let id = result
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| raw.parse::<ApiKeyId>().ok())
+                .ok_or(AdminFailure::Forbidden)?;
+            self.editable(actor, id)
+                .await
+                .map_err(|error| match error {
+                    KeyError::Forbidden => AdminFailure::Forbidden,
+                    other => {
+                        tracing::error!(error = %other, "re-authorizing a replayed key edit failed");
+                        AdminFailure::Persistence
+                    }
+                })?;
+        }
+        Ok(())
     }
 
-    /// Hands the key back when the request did no work.
-    pub async fn bulk_abandon(&self, record: &IdempotencyKey) {
-        if let Err(error) = self.idempotency.abandon(record).await {
-            tracing::error!(%error, "an idempotency record could not be released");
+    /// The stored key `id` if the caller may edit it: `keys:write` at the key and over its owner.
+    /// A missing key is refused like one out of reach (D3).
+    async fn editable(&self, actor: &Actor, id: ApiKeyId) -> Result<StoredKey, KeyError> {
+        let stored = self.keys.load(id).await.map_err(|e| match e {
+            KeyError::NotFound => KeyError::Forbidden,
+            other => other,
+        })?;
+        match authorize(
+            &actor.subject,
+            &Action::Write(AdminResource::Keys),
+            &stored.target,
+        ) {
+            Decision::Allow => {}
+            Decision::Deny(_) => return Err(KeyError::Forbidden),
         }
+        self.check_owner(actor, &stored.owner, &stored.target)
+            .await?;
+        Ok(stored)
     }
 
     /// The keys the caller may see (`keys:read` over its visible scope), after the key `after`.
@@ -146,9 +191,9 @@ where
     }
 
     /// One key, if the caller may read it; a missing key and one the caller cannot see are the
-    /// same `NotFound` (D3).
+    /// same `NotFound` (D3); a store failure passes through (ruling 146 C3).
     pub async fn get(&self, actor: &Actor, id: ApiKeyId) -> Result<KeyRow, KeyError> {
-        let stored = self.keys.load(id).await.map_err(|_| KeyError::NotFound)?;
+        let stored = self.keys.load(id).await?;
         match authorize(
             &actor.subject,
             &Action::Read(AdminResource::Keys),
@@ -169,21 +214,24 @@ where
         patch: KeyPatch,
     ) -> Result<u64, KeyError> {
         validate(&patch)?;
-        let stored = self.keys.load(id).await.map_err(|e| match e {
-            KeyError::NotFound => KeyError::Forbidden,
-            other => other,
-        })?;
-        match authorize(
-            &actor.subject,
-            &Action::Write(AdminResource::Keys),
-            &stored.target,
-        ) {
-            Decision::Allow => {}
-            Decision::Deny(_) => return Err(KeyError::Forbidden),
-        }
-        self.check_owner(actor, &stored.owner, &stored.target)
-            .await?;
+        let stored = self.editable(actor, id).await?;
         let team = stored.target.team.ok_or(KeyError::Forbidden)?;
+        if let litellm_domain::authz::Caller::Key { key, .. } = &actor.subject.caller {
+            // An edit by a key never takes a key past the mint ceiling: what the patch sets must lie
+            // inside the calling key, and the key must be in the caller's own team and project.
+            let own = self.keys.ceiling(*key).await.map_err(|e| match e {
+                KeyError::NotFound => KeyError::Forbidden,
+                other => other,
+            })?;
+            let edited = edited(&own, team, stored.target.project, &patch);
+            check_mint_ceiling(&actor.subject.caller, Some(&own), &edited)?;
+        }
+        if let (Some(pattern), Some(name)) = (self.name_pattern.as_ref(), patch.name.as_deref()) {
+            let current = self.admin.get_key(id).await?;
+            if current.name.as_deref() != Some(name) {
+                check_name_pattern(Some(pattern), name)?;
+            }
+        }
         if patch.disable_global_guardrails.is_some() {
             // Opting a key out of the global guardrails is guardrail governance, not key upkeep:
             // it needs the right to write teams of the key's organization, which the key's own
@@ -220,6 +268,7 @@ where
         for (feature, names) in [
             (FeatureId::ScopedPolicies, patch.policies.as_ref()),
             (FeatureId::ScopedPrompts, patch.allowed_prompts.as_ref()),
+            (FeatureId::EnforcedParams, patch.enforced_params.as_ref()),
         ] {
             let Some(names) = names.filter(|n| !n.is_empty()) else {
                 continue;
@@ -320,11 +369,16 @@ where
                     true
                 } else {
                     let org = target.org.ok_or(KeyError::Forbidden)?;
-                    let held = self
-                        .tenancy
-                        .member_grants(*user, org)
-                        .await
-                        .map_err(|_| KeyError::Forbidden)?;
+                    let held =
+                        self.tenancy
+                            .member_grants(*user, org)
+                            .await
+                            .map_err(|e| match e {
+                                litellm_ports::tenancy::TenancyError::NotFound => {
+                                    KeyError::Forbidden
+                                }
+                                other => KeyError::from(other),
+                            })?;
                     may_manage_member(&actor.subject.grants, &held, target)
                 }
             }
@@ -345,6 +399,49 @@ where
             Err(KeyError::Forbidden)
         }
     }
+}
+
+/// The key a key caller's edit could yield, for the mint ceiling: the caller's own ceiling with the
+/// edited key's place and every field the patch sets, so only what the patch changes is judged.
+fn edited(
+    own: &KeyCeiling,
+    team: litellm_domain::ids::TeamId,
+    project: Option<litellm_domain::ids::ProjectId>,
+    patch: &KeyPatch,
+) -> KeyCeiling {
+    let mut edited = own.clone();
+    edited.team = team;
+    edited.project = project;
+    if let Some(models) = &patch.allowed_models {
+        edited.allowed_models.clone_from(models);
+    }
+    if let Some(prompts) = &patch.allowed_prompts {
+        edited.allowed_prompts.clone_from(prompts);
+    }
+    if let Some(tools) = &patch.allowed_search_tools {
+        edited.allowed_search_tools.clone_from(tools);
+    }
+    if let Some(policies) = &patch.policies {
+        edited.policies.clone_from(policies);
+    }
+    if let Some(params) = &patch.enforced_params {
+        edited.enforced_params.clone_from(params);
+    }
+    if let Some(routes) = &patch.allowed_passthrough_routes {
+        edited.allowed_passthrough_routes.clone_from(routes);
+    }
+    if let Some(routes) = &patch.denied_passthrough_routes {
+        edited.denied_passthrough_routes.clone_from(routes);
+    }
+    if let Some(agents) = &patch.allowed_agents {
+        edited.allowed_agents.clone_from(agents);
+    }
+    if let Some(stores) = &patch.allowed_vector_stores {
+        edited.allowed_vector_stores = stores
+            .as_ref()
+            .map(|ids| ids.iter().map(ToString::to_string).collect());
+    }
+    edited
 }
 
 fn validate(patch: &KeyPatch) -> Result<(), KeyError> {
@@ -384,11 +481,24 @@ fn validate(patch: &KeyPatch) -> Result<(), KeyError> {
         return Err(invalid("`allowed_agents` holds too many agents"));
     }
     if patch
+        .allowed_vector_stores
+        .iter()
+        .flatten()
+        .any(|stores| stores.len() > MAX_ALLOWED_VECTOR_STORES)
+    {
+        return Err(invalid(
+            "`allowed_vector_stores` holds too many vector stores",
+        ));
+    }
+    if patch
         .policies
         .as_ref()
         .is_some_and(|p| p.len() > MAX_BOUND_POLICIES || p.iter().any(|n| !valid_policy_name(n)))
     {
         return Err(invalid("`policies` holds too many or invalid policy names"));
+    }
+    if let Some(params) = &patch.enforced_params {
+        validate_enforced_params(params).map_err(|e| KeyError::Validation(e.to_string()))?;
     }
     Ok(())
 }
@@ -417,27 +527,21 @@ pub trait KeyViewFlows: Send + Sync + 'static {
         patch: KeyPatch,
     ) -> impl std::future::Future<Output = Result<u64, KeyError>> + Send;
 
-    fn bulk_begin(
+    fn bulk_run<F>(
         &self,
         actor: &Actor,
         idem_key: &str,
         request: &serde_json::Value,
-    ) -> impl std::future::Future<Output = Result<BulkStart, AdminFailure>> + Send;
-
-    fn bulk_complete(
-        &self,
-        record: &IdempotencyKey,
-        reply: &serde_json::Value,
-    ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
-
-    fn bulk_abandon(&self, record: &IdempotencyKey)
-    -> impl std::future::Future<Output = ()> + Send;
+        work: F,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, AdminFailure>> + Send
+    where
+        F: std::future::Future<Output = serde_json::Value> + Send;
 }
 
 impl<A, R, T, C, G, L, I> KeyViewFlows for KeyViews<A, R, T, C, G, L, I>
 where
     A: KeyAdminRepo + 'static,
-    I: IdempotencyLedger + 'static,
+    I: IdempotencyRepo + 'static,
     R: KeyRepo + 'static,
     T: TenancyRepo + 'static,
     C: Clock + 'static,
@@ -468,24 +572,16 @@ where
         KeyViews::update(self, actor, id, expected_version, patch).await
     }
 
-    async fn bulk_begin(
+    async fn bulk_run<F>(
         &self,
         actor: &Actor,
         idem_key: &str,
         request: &serde_json::Value,
-    ) -> Result<BulkStart, AdminFailure> {
-        KeyViews::bulk_begin(self, actor, idem_key, request).await
-    }
-
-    async fn bulk_complete(
-        &self,
-        record: &IdempotencyKey,
-        reply: &serde_json::Value,
-    ) -> Result<(), AdminFailure> {
-        KeyViews::bulk_complete(self, record, reply).await
-    }
-
-    async fn bulk_abandon(&self, record: &IdempotencyKey) {
-        KeyViews::bulk_abandon(self, record).await
+        work: F,
+    ) -> Result<serde_json::Value, AdminFailure>
+    where
+        F: std::future::Future<Output = serde_json::Value> + Send,
+    {
+        KeyViews::bulk_run(self, actor, idem_key, request, work).await
     }
 }

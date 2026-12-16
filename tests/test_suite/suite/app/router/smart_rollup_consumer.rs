@@ -28,7 +28,7 @@ fn u(n: u64) -> Ulid {
     Ulid::from_parts(n, u128::from(n))
 }
 
-fn usage_event() -> UsageEvent {
+pub(super) fn usage_event() -> UsageEvent {
     UsageEvent {
         event_id: EventId::new(u(1)),
         operation_id: OperationId::new(u(2)),
@@ -86,7 +86,7 @@ fn usage_event() -> UsageEvent {
     }
 }
 
-fn wrapped(usage: UsageEvent) -> IntegrationEvent {
+pub(super) fn wrapped(usage: UsageEvent) -> IntegrationEvent {
     IntegrationEvent {
         schema_version: 1,
         seq: 1,
@@ -101,8 +101,8 @@ fn wrapped(usage: UsageEvent) -> IntegrationEvent {
 }
 
 #[derive(Clone, Default)]
-struct Recording {
-    applied: Arc<Mutex<Vec<RollupTurn>>>,
+pub(super) struct Recording {
+    pub(super) applied: Arc<Mutex<Vec<RollupTurn>>>,
     fail: bool,
 }
 

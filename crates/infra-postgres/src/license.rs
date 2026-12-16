@@ -12,18 +12,19 @@ use jiff::Timestamp;
 use litellm_domain::ids::{EventId, LicenseId};
 use litellm_domain::license::clock::{is_rollback, startup_high_water, t_eval};
 use litellm_domain::license::limits::{
-    LimitCounter, LimitOutcome, Limits, UsageAfter, counter_cap, counters_for, limit_outcome,
+    LimitCounter, LimitOutcome, Limits, UsageAfter, core_cap, counters_for, limit_outcome,
     over_limit,
 };
+use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 use litellm_domain::state::license::LicenseState;
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
 use litellm_ports::idempotency::{IdempotencyKey, RETENTION};
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::license::{
-    ClockReading, FeatureAlert, GatedWrite, LicenseAlert, LicenseImport, LicenseInputs,
-    LicenseRepo, LicenseRepoError, LimitContext, LimitRejected, NewLicenseRow, NewSrlRow,
-    RecordOutcome, SrlImport, StateRecord, StoredLicense, UsageDrift,
+    ClockReading, FeatureAlert, GatedWrite, LICENSE_ACTIVATED, LICENSE_SUPERSEDED, LicenseAlert,
+    LicenseImport, LicenseInputs, LicenseRepo, LicenseRepoError, LimitContext, LimitRejected,
+    NewLicenseRow, NewSrlRow, RecordOutcome, SrlImport, StateRecord, StoredLicense, UsageDrift,
 };
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry, TenancyError};
 use serde_json::{Value, json};
@@ -40,6 +41,8 @@ use crate::tenancy::{Audited, persistence, write_audit_details};
 /// The core `license_usage` counters recounted by [`LicenseRepo::reconcile_usage`], in the
 /// order their rows are locked.
 const CORE_COUNTERS: [&str; 4] = ["idp_users", "orgs", "teams", "users"];
+/// The prefix of the per-capability auto router counters, recounted with the core ones.
+const AUTO_ROUTER_PREFIX: &str = "auto_router:";
 
 #[derive(Clone)]
 pub struct PgLicenseRepo {
@@ -62,7 +65,60 @@ impl PgLicenseRepo {
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: lease.job.0.to_owned(),
+            jwt_subject: None,
         }
+    }
+
+    /// Audits that the effective license changed (§8.17.6, §8.17.12), in the transaction of the
+    /// state record: `license.activated` for the license that became effective and
+    /// `license.superseded` for the one it replaced. A license that stops being effective
+    /// without a successor is covered by `license.removed` or `license.state_changed`.
+    async fn audit_handover(
+        &self,
+        conn: &mut PgConnection,
+        lease: &LeaderLease,
+        before: Option<LicenseId>,
+        rec: &StateRecord,
+    ) -> Result<(), LicenseRepoError> {
+        let Some(after) = rec.effective else {
+            return Ok(());
+        };
+        let t_eval = rec.t_eval.to_string();
+        let replaced = before.map(|id| id.to_string());
+        let activated = json!({
+            "license_id": after.to_string(),
+            "replaces": replaced,
+            "t_eval": t_eval,
+        });
+        write_audit_details(
+            conn,
+            &self.system_audit(lease),
+            license_target(LICENSE_ACTIVATED, after.to_string()),
+            &activated,
+        )
+        .await
+        .map_err(db)?;
+        if let Some(before) = before {
+            let superseded = json!({
+                "license_id": before.to_string(),
+                "superseded_by": after.to_string(),
+                "t_eval": t_eval,
+            });
+            write_audit_details(
+                conn,
+                &self.system_audit(lease),
+                license_target(LICENSE_SUPERSEDED, before.to_string()),
+                &superseded,
+            )
+            .await
+            .map_err(db)?;
+        }
+        tracing::info!(
+            license_id = %after,
+            replaces = replaced.as_deref().unwrap_or("none"),
+            "effective license changed"
+        );
+        Ok(())
     }
 
     /// Audits a rejected import in its own transaction (the import itself rolled back).
@@ -318,6 +374,39 @@ async fn count_usage(
     ])
 }
 
+/// Recounts the `auto_router:<capability>` counters `names`: the live router profiles whose
+/// configuration claims the capability (§8.17.9, ruling 175), judged by the same
+/// `licensed_capabilities` the profile writes count with. An unreadable profile fails the
+/// recount instead of being skipped.
+async fn count_capabilities(
+    conn: &mut PgConnection,
+    names: &[String],
+) -> Result<Vec<(String, u64)>, LicenseRepoError> {
+    let rows = sqlx::query!("SELECT kind, config FROM router_profiles WHERE deleted_at IS NULL")
+        .fetch_all(conn)
+        .await
+        .map_err(db)?;
+    let mut held: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for row in rows {
+        let kind: RouterKind = row
+            .kind
+            .parse()
+            .map_err(|_| db("a stored router profile kind is unreadable"))?;
+        let config = RouterProfileConfig::from_stored(kind, row.config)
+            .map_err(|_| db("a stored router profile config is unreadable"))?;
+        for capability in config.licensed_capabilities() {
+            *held.entry(capability).or_default() += 1;
+        }
+    }
+    Ok(names
+        .iter()
+        .map(|name| {
+            let capability = name.strip_prefix(AUTO_ROUTER_PREFIX).unwrap_or(name);
+            (name.clone(), held.get(capability).copied().unwrap_or(0))
+        })
+        .collect())
+}
+
 /// How one entity write moves the usage counters (§8.17.9).
 pub(crate) enum UsageChange<'a> {
     /// The entity is created: every counter of the point grows by one.
@@ -344,18 +433,9 @@ impl UsageChange<'_> {
         }
     }
 
-    fn auto_router_entitled(&self) -> bool {
-        matches!(self, UsageChange::Add(ctx, _) if ctx.auto_router_entitled)
-    }
-
     fn outcome(&self, after: &UsageAfter) -> LimitOutcome {
         match self {
-            UsageChange::Add(ctx, _) => limit_outcome(
-                &ctx.point,
-                after,
-                ctx.limits.as_ref(),
-                ctx.auto_router_entitled,
-            ),
+            UsageChange::Add(ctx, _) => limit_outcome(&ctx.point, after, ctx.limits.as_ref()),
             UsageChange::Release { .. } => LimitOutcome::Allow,
         }
     }
@@ -382,10 +462,10 @@ pub(crate) async fn adjust_usage(
     let stored = lock_usage(conn, &names).await?;
     let usage = moved(&stored, &counters, matches!(change, UsageChange::Add(..)))?;
     let after = usage_after(&usage)?;
-    let (limits, entitled) = (change.limits(), change.auto_router_entitled());
+    let limits = change.limits();
     match change.outcome(&after) {
         LimitOutcome::Reject { counter } => {
-            let (value, limit) = value_and_cap(&usage, &counter, limits, entitled)?;
+            let (value, limit) = value_and_cap(&usage, &counter, limits)?;
             Err(TenancyError::LicenseLimit(LimitRejected {
                 counter: counter.name(),
                 value,
@@ -394,7 +474,7 @@ pub(crate) async fn adjust_usage(
         }
         LimitOutcome::AllowOverLimit { counter } => {
             store_usage(conn, &usage, &counters).await?;
-            let (value, limit) = value_and_cap(&usage, &counter, limits, entitled)?;
+            let (value, limit) = value_and_cap(&usage, &counter, limits)?;
             enter_over_limit(conn, &change, &counter, (value, limit)).await
         }
         LimitOutcome::Allow => {
@@ -405,6 +485,32 @@ pub(crate) async fn adjust_usage(
             }
         }
     }
+}
+
+/// Moves the `auto_router:<capability>` counters of a router profile write inside its
+/// transaction (§8.17.9, ruling 175a): each of `released` one down (never below zero), then each
+/// of `claimed` one up. The rows are locked in name order like every other usage change; a
+/// missing row fails the write. Nothing is judged here: the `auto_router` license gate decides
+/// before the write whether a profile may claim a capability.
+pub(crate) async fn move_capability_counters(
+    conn: &mut PgConnection,
+    claimed: &[LimitCounter],
+    released: &[LimitCounter],
+) -> Result<(), TenancyError> {
+    if claimed.is_empty() && released.is_empty() {
+        return Ok(());
+    }
+    let counters: Vec<LimitCounter> = released.iter().chain(claimed).cloned().collect();
+    let names: Vec<String> = counters
+        .iter()
+        .map(LimitCounter::name)
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    let stored = lock_usage(conn, &names).await?;
+    let freed = moved(&stored, released, false)?;
+    let usage = moved(&freed, claimed, true)?;
+    store_usage(conn, &usage, &counters).await
 }
 
 async fn lock_usage(
@@ -461,13 +567,6 @@ fn usage_after(usage: &BTreeMap<String, u64>) -> Result<UsageAfter, TenancyError
         orgs: usage_value(usage, "orgs")?,
         teams: usage_value(usage, "teams")?,
         idp_users: usage_value(usage, "idp_users")?,
-        auto_router: usage
-            .iter()
-            .filter_map(|(name, value)| {
-                name.strip_prefix("auto_router:")
-                    .map(|capability| (capability.to_owned(), *value))
-            })
-            .collect(),
     })
 }
 
@@ -475,10 +574,9 @@ fn value_and_cap(
     usage: &BTreeMap<String, u64>,
     counter: &LimitCounter,
     limits: Option<&Limits>,
-    auto_router_entitled: bool,
 ) -> Result<(u64, u64), TenancyError> {
     let name = counter.name();
-    let cap = counter_cap(counter, limits, auto_router_entitled)
+    let cap = core_cap(counter, limits)
         .ok_or_else(|| persistence(format!("license counter `{name}` has no limit")))?;
     Ok((usage_value(usage, &name)?, cap))
 }
@@ -970,11 +1068,16 @@ impl LicenseRepo for PgLicenseRepo {
     ) -> Result<RecordOutcome, LicenseRepoError> {
         let mut tx = self.jobs.begin().await.map_err(db)?;
         fence(&mut tx, lease).await.map_err(fenced)?;
-        let stored = sqlx::query_scalar!("SELECT state FROM license_state WHERE id = 1 FOR UPDATE")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        let stored = parse_state(&stored)?;
+        let row = sqlx::query!(
+            "SELECT state, effective_license_id FROM license_state WHERE id = 1 FOR UPDATE"
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let stored = parse_state(&row.state)?;
+        let stored_effective = row
+            .effective_license_id
+            .map(|id| LicenseId::new(from_uuid(id)));
         if stored != rec.from {
             tracing::debug!(
                 stored = stored.name(),
@@ -984,8 +1087,9 @@ impl LicenseRepo for PgLicenseRepo {
             return Ok(RecordOutcome::Stale);
         }
         let transition = stored != rec.to;
+        let handover = stored_effective != rec.effective;
         let effective = rec.effective.map(|id| id.to_string());
-        if transition {
+        if transition || handover {
             sqlx::query!(
                 "UPDATE license_state
                     SET state = $1, effective_license_id = $2,
@@ -998,6 +1102,12 @@ impl LicenseRepo for PgLicenseRepo {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        }
+        if handover {
+            self.audit_handover(&mut tx, lease, stored_effective, rec)
+                .await?;
+        }
+        if transition {
             let details = json!({
                 "from": stored.name(),
                 "to": rec.to.name(),
@@ -1039,7 +1149,7 @@ impl LicenseRepo for PgLicenseRepo {
             None => false,
         };
         tx.commit().await.map_err(db)?;
-        Ok(if transition || alerted {
+        Ok(if transition || handover || alerted {
             RecordOutcome::Written
         } else {
             RecordOutcome::Unchanged
@@ -1084,7 +1194,6 @@ impl LicenseRepo for PgLicenseRepo {
             orgs: value("orgs")?,
             teams: value("teams")?,
             idp_users: 0,
-            auto_router: BTreeMap::new(),
         };
         if over_limit(&after, limits) {
             return Ok(false);
@@ -1108,8 +1217,10 @@ impl LicenseRepo for PgLicenseRepo {
         let clock = read_clock(&mut tx).await?;
         let names = CORE_COUNTERS.map(str::to_owned);
         let stored = sqlx::query!(
-            "SELECT name, value FROM license_usage WHERE name = ANY($1) ORDER BY name FOR UPDATE",
-            names.as_slice()
+            "SELECT name, value FROM license_usage
+              WHERE name = ANY($1) OR starts_with(name, $2) ORDER BY name FOR UPDATE",
+            names.as_slice(),
+            AUTO_ROUTER_PREFIX
         )
         .fetch_all(&mut *tx)
         .await
@@ -1117,16 +1228,26 @@ impl LicenseRepo for PgLicenseRepo {
         .into_iter()
         .map(|r| Ok((r.name, to_u64(r.value, "license_usage.value")?)))
         .collect::<Result<BTreeMap<String, u64>, LicenseRepoError>>()?;
-        let recounted = count_usage(&mut tx)
+        let capabilities: Vec<String> = stored
+            .keys()
+            .filter(|name| name.starts_with(AUTO_ROUTER_PREFIX))
+            .cloned()
+            .collect();
+        let mut actuals: Vec<(String, u64)> = count_usage(&mut tx)
             .await?
+            .into_iter()
+            .map(|(counter, actual)| (counter.to_owned(), actual))
+            .collect();
+        actuals.extend(count_capabilities(&mut tx, &capabilities).await?);
+        let recounted = actuals
             .into_iter()
             .map(|(counter, actual)| {
                 let stored = stored
-                    .get(counter)
+                    .get(&counter)
                     .copied()
                     .ok_or_else(|| db(format!("license_usage row `{counter}` is missing")))?;
                 Ok(UsageDrift {
-                    counter: counter.to_owned(),
+                    counter,
                     stored,
                     actual,
                 })

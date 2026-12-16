@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "alpha_delta",
-        "type_info": "Float8"
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "adaptive_router_cells",
+            "name": "alpha_delta"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "beta_delta",
-        "type_info": "Float8"
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "adaptive_router_cells",
+            "name": "beta_delta"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "total_samples",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "adaptive_router_cells",
+            "name": "total_samples"
+          }
+        }
       }
     ],
     "parameters": {

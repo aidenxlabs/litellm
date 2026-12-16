@@ -1,4 +1,5 @@
 # Firecrawl search (plan P5 Task 41 and 42). Evidence: https://docs.firecrawl.dev/api-reference/endpoint/search (scrapeOptions are not declared) (read 2026-11-21, doc, not recorded, through a summary). Only the request and response fields the page shows are declared, the mapper refuses any other field before it is sent. One query is one flat billed unit, so no field that raises the vendor's own price per call is passed (the cheapest tier is fixed, deeper options are not declared and the result count is capped) and there is no chat protocol. A status that proves the request did not run is not documented, so nothing settles at zero on a status alone.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): the spec declares no chat, responses, messages or text completion protocol, so the output cap cells do not apply; its services are bounded by their declared units and [cost_bound] keeps the safe values (the other cells are 矩阵未核实, no source was read for them). Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "firecrawl"
 display_name = "Firecrawl"

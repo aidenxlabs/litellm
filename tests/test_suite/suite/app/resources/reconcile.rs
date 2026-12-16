@@ -1,16 +1,22 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use litellm_app::resources::{Deleters, ResourcesConfig};
+use litellm_app::resources::{Deleters, ManagedResourceReconcile, ResourcesConfig};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::UserId;
 use litellm_domain::managed::ManagedId;
 use litellm_domain::state::managed_resource::{BindingState, MinBindings, ResourceState};
+use litellm_infra_postgres::pools::PgPools;
 use litellm_ports::provider::ProviderResourceRef;
 use litellm_ports::resources::{LostCopyEnd, ResourceRepo};
+use litellm_ports::telemetry::LoopName;
+use litellm_test_suite::pg::test_pool_sizes;
+use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
-use super::{LEAK, World, service_of, world, world_with};
-use crate::support::{bounded, capture_logs};
+use super::{LEAK, World, service_of, service_over, world, world_with};
+use crate::infra_postgres::billing::pools_config;
+use crate::support::{RecordedLoops, bounded, capture_logs};
 
 async fn backdate_bindings(w: &World, id: &str, attempts: i32) {
     sqlx::query!(
@@ -887,6 +893,52 @@ async fn a_lost_copy_attempt_is_claimed_once_and_a_superseded_attempt_cannot_end
                 .unwrap()
         );
         assert_eq!(lost_state(&w, id).await.state, "deleted");
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_reconcile_loop_reports_each_pass_and_an_unreadable_store_as_a_failure() {
+    bounded(async {
+        let w = world("res_reconcile_loop_reports", 1).await;
+        let cfg = ResourcesConfig {
+            reconcile_interval: Duration::from_millis(20),
+            ..ResourcesConfig::default()
+        };
+        let loops = Arc::new(RecordedLoops::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(ManagedResourceReconcile::run(
+            Arc::new(service_of(&w.rig, Deleters::default(), cfg)),
+            Arc::clone(&loops) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+            stop.clone(),
+        ));
+        loops
+            .reported(LoopName::ManagedResourceReconcile, 2, 0)
+            .await;
+        stop.cancel();
+        task.await.unwrap();
+        assert_eq!(loops.failures_of(LoopName::ManagedResourceReconcile), 0);
+
+        // A pass whose store cannot be read is a failed pass (§8.9).
+        let closed = PgPools::connect(&pools_config(&w.rig.stack.fx.h.db, test_pool_sizes()))
+            .await
+            .unwrap();
+        let service = Arc::new(service_over(&w.rig, &closed, Deleters::default(), cfg));
+        closed.close().await.unwrap();
+        let failing = Arc::new(RecordedLoops::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(ManagedResourceReconcile::run(
+            service,
+            Arc::clone(&failing) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+            stop.clone(),
+        ));
+        failing
+            .reported(LoopName::ManagedResourceReconcile, 0, 2)
+            .await;
+        stop.cancel();
+        task.await.unwrap();
+        assert_eq!(failing.successes_of(LoopName::ManagedResourceReconcile), 0);
         w.close().await;
     })
     .await;

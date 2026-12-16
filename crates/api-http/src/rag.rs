@@ -128,6 +128,7 @@ async fn ingest_document<A: ApiAuthentication + 'static>(
         let headers = parts.headers.clone();
         let finished = if is_multipart(&headers) {
             // The document is read as it arrives and is never held whole by this route.
+            crate::inbound::lift_size_limit(parts);
             let stream: BodyStream = body
                 .into_data_stream()
                 .map(|chunk| chunk.map_err(|_| BodyError::Read))

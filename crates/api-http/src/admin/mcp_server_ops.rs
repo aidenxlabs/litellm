@@ -162,6 +162,7 @@ impl From<OpenApiSpecError> for AdminError {
                 "no_source",
                 "the spec has no address to refresh from",
             ),
+            OpenApiSpecError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             OpenApiSpecError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -685,6 +686,7 @@ pub(super) struct SpecBody {
 async fn create_spec<Au: AdminAuthority, S: OpenApiSpecFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
@@ -707,7 +709,7 @@ async fn create_spec<Au: AdminAuthority, S: OpenApiSpecFlows>(
     };
     let spec = st
         .service
-        .create(&caller.actor, owner, body.name, source)
+        .create(&caller.actor, owner, body.name, source, idem.0.as_deref())
         .await?;
     Ok(created(&spec_json(&spec)))
 }
@@ -830,6 +832,12 @@ impl From<DraftOAuthError> for AdminError {
                  authorization to",
             ),
             DraftOAuthError::Upstream(fault) => upstream_error(fault),
+            DraftOAuthError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
+            DraftOAuthError::IdempotencyInProgress => AdminError::new(
+                StatusCode::CONFLICT,
+                "idempotency_in_progress",
+                "a registration with this idempotency key is pending or its outcome is unknown",
+            ),
         }
     }
 }
@@ -935,10 +943,13 @@ async fn open_definition<S: ServerOpsFlows>(
     definition_from_value(&contents.body)
 }
 
+/// Registers a client for a draft; with `Idempotency-Key` under a pending record (ruling 150): a
+/// retry of the finished registration answers the stored client, a pending one 409.
 async fn register_draft_client<Au: AdminAuthority, S: ServerOpsFlows, O: DraftOAuthFlows>(
     State(st): State<Group<Au, DraftRoutes<S, O>>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
@@ -956,6 +967,7 @@ async fn register_draft_client<Au: AdminAuthority, S: ServerOpsFlows, O: DraftOA
                 token_endpoint_auth_method: body.token_endpoint_auth_method,
                 application_type: body.application_type,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(created(&shape(&McpDraftClientView {
@@ -997,11 +1009,13 @@ async fn authorize_draft<Au: AdminAuthority, S: ServerOpsFlows, O: DraftOAuthFlo
 
 /// Registers a client at the upstream authorization server of a saved server and stores it as the
 /// server's client. The write permission on the server's owner scope decides; a server that has a
-/// client already answers 409.
+/// client already answers 409. With `Idempotency-Key` the registration runs under a pending record
+/// (ruling 150).
 async fn register_server_client<Au: AdminAuthority, S: ServerOpsFlows, O: DraftOAuthFlows>(
     State(st): State<Group<Au, DraftRoutes<S, O>>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = request.into_parts();
@@ -1020,6 +1034,7 @@ async fn register_server_client<Au: AdminAuthority, S: ServerOpsFlows, O: DraftO
                 token_endpoint_auth_method: body.token_endpoint_auth_method,
                 application_type: body.application_type,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(created(&shape(&McpDraftClientView {

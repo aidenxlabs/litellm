@@ -117,7 +117,7 @@ fn make_writable(path: &Path) {
     }
     let mode = if meta.is_dir() { 0o700 } else { 0o600 };
     if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
-        tracing::debug!(error = %e, "could not reset permissions");
+        tracing::warn!(error = %e, dir_kind = "code_sandbox", "could not reset permissions");
     }
     if meta.is_dir()
         && let Ok(entries) = std::fs::read_dir(path)
@@ -182,7 +182,11 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
     let mut chunk = vec![0u8; 16 * 1024];
     loop {
         match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => return (out, false),
+            Ok(0) => return (out, false),
+            Err(error) => {
+                tracing::warn!(error = %error, "could not read the interpreter output");
+                return (out, false);
+            }
             Ok(read) => {
                 out.extend_from_slice(chunk.get(..read).unwrap_or_default());
                 if out.len() > cap {
@@ -336,13 +340,16 @@ impl CodeSandbox for LocalCodeSandbox {
             if made.is_err() {
                 make_writable(&dir);
                 if let Err(e) = std::fs::remove_dir_all(&dir) {
-                    tracing::debug!(error = %e, "could not clean up a failed code sandbox");
+                    tracing::warn!(error = %e, dir_kind = "code_sandbox",
+                        "could not clean up a failed code sandbox");
                 }
             }
             made
         })
         .await
-        .map_err(|_| CodeSandboxError::Unavailable)??;
+        .map_err(|e| {
+            crate::cause::unexpected("code_sandbox", &e, CodeSandboxError::Unavailable)
+        })??;
         Ok(SandboxHandle {
             id: target
                 .file_name()
@@ -417,7 +424,7 @@ impl CodeSandbox for LocalCodeSandbox {
             terminate_group(pgid, KILL_GRACE).await;
         }
         if timed_out && child.wait().await.is_err() {
-            tracing::debug!("could not reap the interpreter");
+            tracing::warn!("could not reap the interpreter");
         }
         writer.abort();
         let (out, out_cut) = out_task.await.unwrap_or_default();
@@ -479,7 +486,7 @@ impl CodeSandbox for LocalCodeSandbox {
             std::fs::remove_dir_all(&target)
         })
         .await
-        .map_err(|_| CodeSandboxError::Unavailable)?
+        .map_err(|e| crate::cause::unexpected("code_sandbox", &e, CodeSandboxError::Unavailable))?
         .map_err(|_| CodeSandboxError::Unavailable)?;
         Ok(true)
     }

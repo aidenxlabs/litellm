@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use litellm_domain::admin::VisibleScope;
 use litellm_domain::ids::{AccessGroupId, GrantId, ModelGroupId, OrgId, ProjectId, TeamId, UserId};
 use litellm_ports::config::Grantee;
+use litellm_ports::idempotency::IdempotencyKey;
 use litellm_ports::tenancy::{
     AccessGroupMember, AccessGroupRow, AuditEntry, ConflictKind, GrantAdminRepo, GrantFilter,
     GrantRow, MemberSet, TenancyError,
@@ -20,7 +21,8 @@ use crate::admin_tenancy::{
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::tenancy::{
-    Audited, blocked_by, bump_owner, commit, org_id, persistence, record, write_error,
+    Audited, blocked_by, bump_owner, commit, create_slot, finish_slot, org_id, persistence, record,
+    write_error,
 };
 
 /// Grants and access groups through the admin pool.
@@ -194,8 +196,12 @@ impl GrantAdminRepo for PgGrantAdminRepo {
         owner_org: Option<OrgId>,
         name: &str,
         description: Option<&str>,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<AccessGroupId, TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         sqlx::query!(
             "INSERT INTO access_groups (id, owner_org, name, description) VALUES ($1, $2, $3, $4)",
             to_uuid(id.ulid()),
@@ -218,7 +224,9 @@ impl GrantAdminRepo for PgGrantAdminRepo {
             },
         )
         .await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn get_access_group(&self, id: AccessGroupId) -> Result<AccessGroupRow, TenancyError> {

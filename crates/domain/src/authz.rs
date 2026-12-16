@@ -76,6 +76,9 @@ pub enum Caller {
         key: ApiKeyId,
         owner_user: Option<UserId>,
         scopes: BTreeSet<KeyScope>,
+        /// The JWT subject a `jwt_key_mappings` row mapped to this key (§8.21.8); `None` when
+        /// the key itself was presented.
+        jwt_subject: Option<JwtSubject>,
     },
     /// The master key in break-glass use (D29): no user and no key scopes; its grants decide.
     MasterKey,
@@ -86,6 +89,25 @@ pub enum Caller {
         method: AuthMethod,
         scopes: BTreeSet<KeyScope>,
     },
+}
+
+impl Caller {
+    /// The JWT subject acting through a mapped key (§8.21.8); none for every other caller.
+    pub fn jwt_subject(&self) -> Option<&JwtSubject> {
+        match self {
+            Caller::Key { jwt_subject, .. } => jwt_subject.as_ref(),
+            Caller::Session { .. } | Caller::MasterKey | Caller::External { .. } => None,
+        }
+    }
+}
+
+/// The verified subject of a JWT that a `jwt_key_mappings` row of `provider` mapped to a key
+/// (§8.21.8): the key is the principal (limits, billing and scopes are the key's), the subject is
+/// who acts through it, recorded in the request trace and in every audit row the call writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JwtSubject {
+    pub provider: IdentityProviderId,
+    pub subject: String,
 }
 
 /// How an API caller authenticated (§8.21.8, D2).
@@ -265,6 +287,10 @@ pub enum Action {
     /// Replays outside log records into the integration events (`POST /v1/rust_control_plane/logs`,
     /// design §8.19.5): platform_admin only, the same rule as [`Action::ImportBilling`].
     IngestExternalLogs,
+    /// Sets a body limit above the route default of the upload table (an upload route's
+    /// `file_bytes`, a passthrough endpoint's `body_limit_bytes`; design §8.18.2 l.3922):
+    /// platform_admin only, the same rule as [`Action::ImportBilling`].
+    RaiseBodyLimit,
     /// Credits a budget account (`billing:adjust`).
     AdjustBudget,
     /// Erases request logs (`request_logs:erase`): P and O, design §8.11.8.
@@ -519,6 +545,7 @@ fn self_service_allows(
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -553,6 +580,7 @@ fn required_scope(action: &Action) -> KeyScope {
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -822,6 +850,7 @@ fn within_owner_ceiling(action: &Action, target: &Target) -> bool {
         | Action::McpReviewSubmission
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -871,6 +900,7 @@ fn org_admin_provider_allows(action: &Action, target: &Target) -> bool {
             | Action::McpRevokeUserCredential
             | Action::ImportBilling
             | Action::IngestExternalLogs
+            | Action::RaiseBodyLimit
             | Action::AdjustBudget
             | Action::EraseRequestLogs
             | Action::RunHealthCheck
@@ -928,6 +958,7 @@ fn org_admin_allows(action: &Action) -> bool {
         | Action::McpSubmit
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::ManageOwnMcpCredential => false,
     }
 }
@@ -999,6 +1030,7 @@ fn team_admin_allows(action: &Action) -> bool {
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -1040,6 +1072,7 @@ fn project_admin_allows(action: &Action) -> bool {
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -1090,6 +1123,7 @@ fn member_allows(action: &Action) -> bool {
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck
@@ -1135,6 +1169,7 @@ fn viewer_allows(action: &Action) -> bool {
         | Action::McpRevokeUserCredential
         | Action::ImportBilling
         | Action::IngestExternalLogs
+        | Action::RaiseBodyLimit
         | Action::AdjustBudget
         | Action::EraseRequestLogs
         | Action::RunHealthCheck

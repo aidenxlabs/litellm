@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use litellm_app::UlidGen;
@@ -18,10 +19,12 @@ use litellm_app::admission::{
 };
 use litellm_app::auth::{AuthConfig, KeyAdmission, Principal};
 use litellm_app::end_users::EndUserCache;
+use litellm_app::error::AppError;
+use litellm_app::inference::{CallAdmission, SettlementSubmitter, settle_with_retries};
 use litellm_app::license::RuntimeGate;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::scopes::AllowedModels;
-use litellm_domain::authz::{AuthMethod, Caller, KeyScope};
+use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleScope};
 use litellm_domain::billing::{
     AttachedRole, BillingEvent, ChargePolicy, OperationRole, SettlementBasis, SettlementContract,
     Slot, UsageOrigin,
@@ -53,44 +56,50 @@ use litellm_infra_redis::limiter::keys::ScopeKeys;
 use litellm_infra_redis::{
     KeySpace, RedisClient, RedisConfig, RedisLimiter, RedisMode, RedisStatus,
 };
+use litellm_infra_telemetry::metrics::MetricsRegistry;
 use litellm_ports::billing::{
-    AdmitEffect, BillingError, BillingRepo, OperationKey, SettleEffect, SettleItem, SettleOutcome,
+    self as ledger, AdmitEffect, BillingError, BillingRepo, OperationKey, SettleEffect, SettleItem,
+    SettleOutcome,
 };
 use litellm_ports::config::ConfigScope;
 use litellm_ports::keys::Issued;
 use litellm_ports::limits::{ConcurrencyLimiter, LimitKind};
 use litellm_ports::responses::{NewResponseRow, ResponseRecord, SealedBytes};
-use litellm_ports::tenancy::LimitTarget;
+use litellm_ports::telemetry::ServiceMetrics;
+use litellm_ports::tenancy::{LimitTarget, NewMembership};
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::pg::{terminate_own_backends, test_pool_sizes};
 use litellm_test_suite::redis::{TestRedis, kill_client, unlink_case_keys};
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use ulid::Ulid;
 
 use super::super::auth::{Running, start};
 use super::super::keys::{Fx, body, fixture, request};
+use super::super::tenancy::{at, session};
 use crate::infra_postgres::billing::{
     activate_embedded_catalog, counted, money, monthly, statement_counts,
 };
 use crate::support::license_kit::LicenseKit;
-use crate::support::{LogBuf, bounded, capture_logs, logged_times, wait_for_lock_waiters};
+use crate::support::{
+    LogBuf, RecordedLoops, bounded, capture_logs, logged_times, wait_for_lock_waiters,
+};
 
 /// Upper bound of one test operation.
 const BOUND: &str = "0.05";
 /// The configuration deadline of the test authenticator (`AuthConfig::default`).
 const DEADLINE: Duration = Duration::from_secs(120);
 
-pub(in crate::app) type Service = AdmissionService<
-    PgBillingRepo,
-    RedisLimiter,
-    PgEndUserRepo,
-    super::super::keys::TestClock,
-    UlidGen,
->;
+pub(in crate::app) type Service = ServiceOver<PgBillingRepo>;
+
+/// The admission service of a stack over the ledger `B`.
+pub(in crate::app) type ServiceOver<B> =
+    AdmissionService<B, RedisLimiter, PgEndUserRepo, super::super::keys::TestClock, UlidGen>;
 
 /// Which Redis the admission limiter talks to.
 #[derive(Clone)]
@@ -132,6 +141,12 @@ pub(crate) struct Setup {
     /// Whether a license grants `priority_reservation` (a real signed license is imported).
     pub(crate) licensed: bool,
     pub(crate) mcp: McpSetup,
+    /// The `/v1/messages` classifier and summary models of the inference rig's pipeline
+    /// (`app::inference::rig`); the admission stack itself does not read it.
+    pub(crate) messages_polyfill: litellm_app::inference::MessagesPolyfillConfig,
+    /// The `[inference] request_tag_mappings` of the inference rig's pipeline
+    /// (`app::inference::rig`); the admission stack itself does not read it.
+    pub(crate) tag_mappings: litellm_domain::admission::tag_mapping::RequestTagMappings,
 }
 
 /// The limits of the one global MCP server every stack carries.
@@ -166,6 +181,12 @@ impl Default for Setup {
             tags: Vec::new(),
             licensed: true,
             mcp: McpSetup::default(),
+            messages_polyfill: litellm_app::inference::MessagesPolyfillConfig {
+                classifier_model: Some(crate::app::inference::rig::SAFEGUARD_CLASSIFIER.to_owned()),
+                summary_model: Some(crate::app::inference::rig::CONTEXT_SUMMARY.to_owned()),
+                summary_max_tokens: litellm_app::inference::DEFAULT_SUMMARY_MAX_TOKENS,
+            },
+            tag_mappings: litellm_domain::admission::tag_mapping::RequestTagMappings::default(),
         }
     }
 }
@@ -457,6 +478,7 @@ impl Stack {
                 platform_deployment_threshold: 1_000,
                 refresh: Duration::from_millis(100),
             },
+            Arc::new(RecordedLoops::default()),
             shutdown.clone(),
         );
         tokio::spawn(refresh);
@@ -522,6 +544,14 @@ impl Stack {
     /// A ledger whose pools give up acquiring after one second, so a closed database shows within
     /// the case.
     pub(in crate::app) async fn quick_repo(&self) -> (PgPools, PgBillingRepo) {
+        self.quick_repo_leasing(Duration::from_secs(600)).await
+    }
+
+    /// [`Stack::quick_repo`] granting leases of `lease_ttl`.
+    pub(in crate::app) async fn quick_repo_leasing(
+        &self,
+        lease_ttl: Duration,
+    ) -> (PgPools, PgBillingRepo) {
         let quick = PgPools::connect(&PoolsConfig {
             url: SecretValue::new(self.fx.h.db.url()),
             read_replica_url: None,
@@ -537,7 +567,7 @@ impl Stack {
         let repo = PgBillingRepo::new(
             &quick,
             BillingConfig {
-                lease_ttl: Duration::from_secs(600),
+                lease_ttl,
                 accrual_lookback_days: 7,
             },
             Arc::new(UlidGen),
@@ -545,8 +575,11 @@ impl Stack {
         (quick, repo)
     }
 
-    /// Another service over `repo`.
-    pub(in crate::app) fn service_on(&self, repo: &PgBillingRepo) -> Service {
+    /// Another service over `repo` (the real ledger, or [`FaultyLedger`] over it).
+    pub(in crate::app) fn service_on<B: BillingRepo + Clone + 'static>(
+        &self,
+        repo: &B,
+    ) -> ServiceOver<B> {
         service_over(
             repo,
             &self.limiter,
@@ -966,8 +999,8 @@ impl Stack {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn service_over(
-    repo: &PgBillingRepo,
+fn service_over<B: BillingRepo + Clone + 'static>(
+    repo: &B,
     limiter: &Arc<RedisLimiter>,
     end_users: &Arc<EndUserCache<PgEndUserRepo>>,
     backlog: &BacklogGuard,
@@ -975,7 +1008,7 @@ fn service_over(
     fx: &Fx,
     gate: &Arc<dyn RuntimeGate>,
     cfg: AdmissionConfig,
-) -> Service {
+) -> ServiceOver<B> {
     let (_, live) = watch::channel(1_u32);
     AdmissionService::new(
         AdmissionParts {
@@ -992,6 +1025,305 @@ fn service_over(
         },
         cfg,
     )
+}
+
+/// The real ledger with switchable failures at its boundary (PostgreSQL that does not answer, or
+/// answers late): settlements fail with `Persistence` while `settle_down` is set; a dispatch
+/// reports `CommitUnconfirmed` after committing while `dispatch_ack_lost` is set (the
+/// acknowledgement of its `COMMIT` lost), or without writing anything while `dispatch_unsent` is
+/// set; the hand-off of an asynchronous job is refused as an invalid batch, without writing
+/// anything, while `accept_refused` is set. Everything else is the real ledger.
+#[derive(Clone)]
+pub(in crate::app) struct FaultyLedger {
+    inner: PgBillingRepo,
+    pub(in crate::app) settle_down: Arc<AtomicBool>,
+    pub(in crate::app) dispatch_ack_lost: Arc<AtomicBool>,
+    pub(in crate::app) dispatch_unsent: Arc<AtomicBool>,
+    pub(in crate::app) accept_refused: Arc<AtomicBool>,
+}
+
+impl FaultyLedger {
+    /// `inner` with every failure switched off.
+    pub(in crate::app) fn over(inner: PgBillingRepo) -> FaultyLedger {
+        FaultyLedger {
+            inner,
+            settle_down: Arc::new(AtomicBool::new(false)),
+            dispatch_ack_lost: Arc::new(AtomicBool::new(false)),
+            dispatch_unsent: Arc::new(AtomicBool::new(false)),
+            accept_refused: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl BillingRepo for FaultyLedger {
+    fn lease_ttl(&self) -> Duration {
+        self.inner.lease_ttl()
+    }
+
+    async fn admit(
+        &self,
+        b: ledger::AdmissionBatch,
+    ) -> Result<ledger::Admitted, ledger::AdmitError> {
+        self.inner.admit(b).await
+    }
+
+    async fn dispatch(
+        &self,
+        ops: &[OperationId],
+        owner: InstanceId,
+        routed: &[ledger::RoutedOp],
+    ) -> Result<ledger::Dispatched, BillingError> {
+        if self.dispatch_unsent.load(Ordering::SeqCst) {
+            return Err(BillingError::CommitUnconfirmed("injected".to_owned()));
+        }
+        let dispatched = self.inner.dispatch(ops, owner, routed).await?;
+        if self.dispatch_ack_lost.load(Ordering::SeqCst) {
+            return Err(BillingError::CommitUnconfirmed("injected".to_owned()));
+        }
+        Ok(dispatched)
+    }
+
+    async fn dispatch_read_back(
+        &self,
+        ops: &[OperationId],
+        owner: InstanceId,
+    ) -> Result<Option<ledger::Dispatched>, BillingError> {
+        self.inner.dispatch_read_back(ops, owner).await
+    }
+
+    async fn settle_and_arm(
+        &self,
+        settlement: ledger::SettlementBatch,
+        next: ledger::AdmissionBatch,
+        owner: InstanceId,
+    ) -> Result<ledger::ArmedTurn, ledger::AdmitError> {
+        if self.settle_down.load(Ordering::SeqCst) {
+            return Err(ledger::AdmitError::Persistence("injected".to_owned()));
+        }
+        self.inner.settle_and_arm(settlement, next, owner).await
+    }
+
+    async fn settle(&self, b: ledger::SettlementBatch) -> Result<ledger::Settled, BillingError> {
+        if self.settle_down.load(Ordering::SeqCst) {
+            return Err(BillingError::Persistence("injected".to_owned()));
+        }
+        self.inner.settle(b).await
+    }
+
+    async fn rebound(
+        &self,
+        op: OperationId,
+        new_bound: UpperBound,
+        lease: Option<ledger::Lease>,
+    ) -> Result<(), ledger::AdmitError> {
+        self.inner.rebound(op, new_bound, lease).await
+    }
+
+    async fn continue_async_job(
+        &self,
+        op: OperationId,
+        job: litellm_domain::managed::ManagedId,
+        phase: UpperBound,
+        deadline_at: jiff::Timestamp,
+        first_poll_in: Duration,
+    ) -> Result<u64, ledger::AdmitError> {
+        self.inner
+            .continue_async_job(op, job, phase, deadline_at, first_poll_in)
+            .await
+    }
+
+    async fn accept_async(
+        &self,
+        op: OperationId,
+        job: litellm_ports::async_jobs::NewAsyncJob,
+        lease: ledger::Lease,
+    ) -> Result<litellm_domain::managed::ManagedId, BillingError> {
+        if self.accept_refused.load(Ordering::SeqCst) {
+            return Err(BillingError::InvalidBatch("injected"));
+        }
+        self.inner.accept_async(op, job, lease).await
+    }
+
+    async fn record_provider_job(
+        &self,
+        op: OperationId,
+        lease: ledger::Lease,
+        sealed: SealedBytes,
+    ) -> Result<(), BillingError> {
+        self.inner.record_provider_job(op, lease, sealed).await
+    }
+
+    async fn accept_stopped_run(
+        &self,
+        op: OperationId,
+        run: litellm_ports::async_jobs::StreamedRun,
+        abandon_at: jiff::Timestamp,
+        observed_usage: Option<serde_json::Value>,
+        lease: ledger::Lease,
+    ) -> Result<litellm_domain::managed::ManagedId, BillingError> {
+        self.inner
+            .accept_stopped_run(op, run, abandon_at, observed_usage, lease)
+            .await
+    }
+
+    async fn suspend_async_job(
+        &self,
+        op: OperationId,
+        job: litellm_domain::managed::ManagedId,
+        poll_generation: u64,
+        cause: ledger::Suspension,
+    ) -> Result<(), BillingError> {
+        self.inner
+            .suspend_async_job(op, job, poll_generation, cause)
+            .await
+    }
+
+    async fn apply_effects(&self, effects: Vec<SettleEffect>) -> Result<(), BillingError> {
+        self.inner.apply_effects(effects).await
+    }
+
+    async fn abort_before_dispatch(
+        &self,
+        ops: &[OperationId],
+    ) -> Result<ledger::Settled, BillingError> {
+        self.inner.abort_before_dispatch(ops).await
+    }
+
+    async fn accrue(&self, a: ledger::Accrual) -> Result<ledger::Settled, BillingError> {
+        self.inner.accrue(a).await
+    }
+
+    async fn submit_evidence(
+        &self,
+        op: OperationId,
+        basis: SettlementBasis,
+        detail: UsageDetail,
+        cost: CostBreakdown,
+        evidence: serde_json::Value,
+        settle_at_reservation: Option<ledger::ReservationReason>,
+    ) -> Result<SettleOutcome, BillingError> {
+        self.inner
+            .submit_evidence(op, basis, detail, cost, evidence, settle_at_reservation)
+            .await
+    }
+
+    async fn take_over(
+        &self,
+        op: OperationId,
+        owner: InstanceId,
+        judged: &litellm_ports::billing_ops::WorkerFacts,
+    ) -> Result<ledger::Lease, BillingError> {
+        self.inner.take_over(op, owner, judged).await
+    }
+
+    async fn resolve(
+        &self,
+        op: OperationId,
+        lease: ledger::Lease,
+        verified: Money,
+        evidence: serde_json::Value,
+        actor: litellm_domain::ids::UserId,
+    ) -> Result<SettleOutcome, BillingError> {
+        self.inner
+            .resolve(op, lease, verified, evidence, actor)
+            .await
+    }
+
+    async fn resolve_not_executed(
+        &self,
+        op: OperationId,
+        lease: ledger::Lease,
+        evidence: serde_json::Value,
+        actor: litellm_domain::ids::UserId,
+    ) -> Result<SettleOutcome, BillingError> {
+        self.inner
+            .resolve_not_executed(op, lease, evidence, actor)
+            .await
+    }
+
+    async fn adjust_budget(
+        &self,
+        account: litellm_domain::limits::account::AccountKey,
+        amount: Money,
+        reason: String,
+        actor: litellm_domain::ids::UserId,
+        idem: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<ledger::AdjustOutcome, BillingError> {
+        self.inner
+            .adjust_budget(account, amount, reason, actor, idem)
+            .await
+    }
+
+    async fn contract_pauses(&self) -> Result<BTreeSet<DeploymentId>, BillingError> {
+        self.inner.contract_pauses().await
+    }
+
+    async fn clear_contract_pause(
+        &self,
+        deployment: DeploymentId,
+        actor: litellm_domain::ids::UserId,
+        idem: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<(), BillingError> {
+        self.inner
+            .clear_contract_pause(deployment, actor, idem)
+            .await
+    }
+
+    async fn operation_scope(
+        &self,
+        op: OperationId,
+    ) -> Result<ledger::OperationScope, BillingError> {
+        self.inner.operation_scope(op).await
+    }
+
+    async fn renew(
+        &self,
+        ops: &[OperationId],
+        lease: ledger::Lease,
+    ) -> Result<jiff::Timestamp, BillingError> {
+        self.inner.renew(ops, lease).await
+    }
+
+    async fn claim_expired(
+        &self,
+        limit: u32,
+        skip_dispatched: bool,
+        retry_after: Duration,
+    ) -> Result<Vec<ledger::ExpiredOp>, BillingError> {
+        self.inner
+            .claim_expired(limit, skip_dispatched, retry_after)
+            .await
+    }
+
+    async fn expire(
+        &self,
+        op: OperationId,
+        observed_generation: u64,
+        owner: InstanceId,
+    ) -> Result<ledger::ExpireOutcome, BillingError> {
+        self.inner.expire(op, observed_generation, owner).await
+    }
+
+    async fn backlog(
+        &self,
+        org_threshold: u64,
+        platform_threshold: u64,
+    ) -> Result<ledger::BacklogSnapshot, BillingError> {
+        self.inner.backlog(org_threshold, platform_threshold).await
+    }
+
+    async fn alert(&self, alert: ledger::AdmissionAlert) -> Result<(), BillingError> {
+        self.inner.alert(alert).await
+    }
+
+    async fn archive_batch(
+        &self,
+        lease: &litellm_ports::jobs::LeaderLease,
+        older_than: Duration,
+        limit: u32,
+    ) -> Result<u64, BillingError> {
+        self.inner.archive_batch(lease, older_than, limit).await
+    }
 }
 
 /// A principal whose own facts were changed by `change` (a cached principal that has gone stale,
@@ -1014,8 +1346,8 @@ fn logged(logs: &LogBuf) -> String {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn call_shape_happy_path() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_happy",
@@ -1096,8 +1428,8 @@ async fn call_shape_happy_path() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn budget_rejection_compensates_redis() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_budget",
@@ -1140,8 +1472,8 @@ async fn budget_rejection_compensates_redis() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn failed_admission_releases_redis_permits() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut s = Stack::open(
             "adm_end_user_redis",
@@ -1197,8 +1529,8 @@ async fn failed_admission_releases_redis_permits() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn persistence_unavailable_never_dispatches() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_pg_down",
@@ -1246,8 +1578,8 @@ async fn persistence_unavailable_never_dispatches() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn redis_flush_does_not_change_financial_truth() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_flush",
@@ -1288,8 +1620,8 @@ async fn redis_flush_does_not_change_financial_truth() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn long_stream_survives_redis_connection_loss() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_long_stream",
@@ -1358,8 +1690,8 @@ async fn long_stream_survives_redis_connection_loss() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn count_tokens_counts_rpm_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_count_tokens",
@@ -1383,7 +1715,16 @@ async fn count_tokens_counts_rpm_only() {
         assert_eq!(s.operations().await, 0);
         let settled = s.service.settle(t, Vec::new(), 1_200).await.unwrap();
         assert!(settled.items.is_empty());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stack = &s;
+        wait::holds_for(
+            "the count_tokens settlement leaving rpm only and no operation",
+            Duration::from_millis(200),
+            move || async move {
+                stack.counters(&stack.team_scope()).await == (1, 0, 0)
+                    && stack.operations().await == 0
+            },
+        )
+        .await;
         assert_eq!(s.counters(&s.team_scope()).await, (1, 0, 0));
         assert_eq!(s.operations().await, 0);
         s.close().await;
@@ -1392,8 +1733,8 @@ async fn count_tokens_counts_rpm_only() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn attached_and_fan_out_ops_share_transactions() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_fan_out",
@@ -1474,8 +1815,8 @@ async fn attached_and_fan_out_ops_share_transactions() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn model_not_allowed_and_blocked_are_rejected_before_redis() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_model_blocked",
@@ -1515,8 +1856,8 @@ async fn model_not_allowed_and_blocked_are_rejected_before_redis() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rejected_principal_creates_no_end_user() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_rejected_end_user", Setup::default()).await;
         let p = s.principal().await;
@@ -1559,8 +1900,8 @@ async fn rejected_principal_creates_no_end_user() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn backlog_blocked_is_503_before_pg() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_backlog",
@@ -1621,7 +1962,13 @@ async fn backlog_blocked_is_503_before_pg() {
             assert!(Instant::now() < deadline, "no uncertain_backlog alert");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let stack = &s;
+        wait::holds_for(
+            "a single uncertain_backlog alert",
+            Duration::from_millis(300),
+            move || async move { stack.outbox("uncertain_backlog").await == 1 },
+        )
+        .await;
         assert_eq!(s.outbox("uncertain_backlog").await, 1, "one per hour");
         s.close().await;
     })
@@ -1629,8 +1976,8 @@ async fn backlog_blocked_is_503_before_pg() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn ticket_drop_cleans_permits() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     bounded(async {
         let s = Stack::open(
             "adm_ticket_drop",
@@ -1670,8 +2017,8 @@ async fn ticket_drop_cleans_permits() {
 /// Task 19 carry: `authorize(Inference)` on the principal is a second layer behind the scope
 /// check of `authenticate_key`.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn inference_scope_is_authorized_again() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_inference_scope",
@@ -1709,8 +2056,8 @@ async fn inference_scope_is_authorized_again() {
 /// E-T20-1 through the pipeline: the cap, auto-creation disabled and a deleted organization
 /// reach their own failures; none of them counts anything in Redis.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn an_end_user_on_the_organization_blocked_list_is_refused_at_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut s = Stack::open(
             "adm_end_user_blocked_list",
@@ -1750,8 +2097,8 @@ async fn an_end_user_on_the_organization_blocked_list_is_refused_at_admission() 
 /// A.3.2 `blocked_user_list` [ENT] is core (§8.20.11, §8.17.4 table A): without any license the
 /// organization's blocked list still refuses the listed end user at admission.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn without_a_license_an_end_user_on_the_blocked_list_is_still_refused_at_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut s = Stack::open(
             "adm_end_user_blocked_unlicensed",
@@ -1784,8 +2131,8 @@ async fn without_a_license_an_end_user_on_the_blocked_list_is_still_refused_at_a
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn end_user_failures_map_explicitly_through_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut s = Stack::open(
             "adm_end_user_errors",
@@ -1833,12 +2180,58 @@ async fn end_user_failures_map_explicitly_through_admission() {
     .await;
 }
 
+#[tokio::test]
+async fn a_team_that_requires_an_end_user_refuses_an_inference_request_without_one() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let mut s = Stack::open(
+            "adm_end_user_required",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let mut tx = s.fx.h.pool.begin().await.unwrap();
+        sqlx::query!(
+            "UPDATE teams SET end_user_required = true, version = version + 1 WHERE id = $1",
+            to_uuid(s.fx.team.ulid())
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        bump(&mut tx, &ConfigScope::Org(s.org())).await.unwrap();
+        tx.commit().await.unwrap();
+        s.running.caught_up(&s.fx).await;
+        let p = s.principal().await;
+        let failure = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap_err();
+        assert_eq!(failure, AdmissionFailure::EndUserRequired);
+        assert_eq!(failure.code(), "end_user_required");
+        assert!(matches!(
+            failure.to_domain(),
+            Some(DomainError::InvalidRequest { .. })
+        ));
+        assert_eq!(s.counters(&s.team_scope()).await, (0, 0, 0));
+        assert_eq!(s.operations().await, 0);
+        s.service
+            .admit(&p, AdmissionShape::CALL, s.plan(Some("u-1")))
+            .await
+            .unwrap();
+        s.close().await;
+    })
+    .await;
+}
+
 /// D34: with Redis unreachable a `fail_open` limiter counts in this instance and alerts once
 /// (WARN `ratelimit_degraded` + one `ops` outbox event per hour); `fail_closed` refuses; a
 /// concurrency permit is refused either way.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn redis_outage_fails_closed_or_degrades_with_an_alert() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_redis_outage",
@@ -1916,8 +2309,8 @@ async fn redis_outage_fails_closed_or_degrades_with_an_alert() {
 /// Task 15/19 carry: the admission re-checks the team inside its first statement, so a request
 /// that waited on a cascade's team lock never attaches an operation to the deleted team.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn admission_rechecks_team_liveness() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_team_liveness",
@@ -1968,8 +2361,8 @@ async fn admission_rechecks_team_liveness() {
 /// E-T9p-1 ②, R-7: a principal without a key (`key` and `facts.key` absent, an external caller)
 /// is still held to its team's limits, at the gate precheck and at admission.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn keyless_principal_is_held_to_team_rate_limit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_keyless_team_rpm", Setup::default()).await;
         let p = s.principal().await;
@@ -2013,8 +2406,8 @@ async fn keyless_principal_is_held_to_team_rate_limit() {
 /// E-T18-1: the 429 fields P3 writes (`limit_is_zero`, `retry_after`, `reset_at` = rejection
 /// time + `retry_after`, the headers and the v3 message).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn zero_limit_and_reset_at_are_reported() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_rate_fields", Setup::default()).await;
         let p = s.principal().await;
@@ -2090,8 +2483,8 @@ async fn zero_limit_and_reset_at_are_reported() {
 /// E-T18-1: the group and PTU capacities of the snapshot drive the PTU share (400) and the
 /// priority share (D-P1) through `AdmissionService`.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn ptu_and_priority_shares_are_enforced_by_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_shares",
@@ -2146,8 +2539,8 @@ async fn ptu_and_priority_shares_are_enforced_by_admission() {
 /// D-T3 through the service: the request's `max_tokens` clamped to the context capacity (N2),
 /// else the group default, else the context capacity, else unboundable.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn output_cap_follows_the_d_t3_chain() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_output_cap",
@@ -2182,8 +2575,8 @@ async fn output_cap_follows_the_d_t3_chain() {
 /// refused under every scope, with no hard budget at all; a call whose output alone is unbounded
 /// is still admitted when no scope has a hard budget.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_missing_required_price_is_refused_without_a_hard_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_price_required", Setup::default()).await;
         let p = s.principal().await;
@@ -2217,8 +2610,8 @@ async fn a_missing_required_price_is_refused_without_a_hard_budget() {
 /// admission under every scope: with no budget, with a soft budget only and with a hard budget.
 /// Nothing is reserved, so it can never be settled at 0.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_missing_price_is_refused_under_no_soft_or_hard_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let soft = Budget {
         hard_limit: None,
         soft_limit: Some(money("10.00")),
@@ -2264,8 +2657,8 @@ async fn a_missing_price_is_refused_under_no_soft_or_hard_budget() {
 /// read, is never settled at that zero reservation: it becomes uncertain and waits for a manual
 /// resolution. A fully priced report on a zero reservation still settles at its cost (here 0).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_zero_reservation_never_settles_an_unpriced_meter_at_zero() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_zero_reserved_unpriced", Setup::default()).await;
         let p = s.principal().await;
@@ -2306,11 +2699,62 @@ async fn a_zero_reservation_never_settles_an_unpriced_meter_at_zero() {
     .await;
 }
 
+/// Audit B4: an operation admitted at zero whose bound a `pre_call` step raised (`rebound`) holds
+/// a reservation, so it is no longer zero-reserved: its settlement at the reservation (usage that
+/// could not all be read) settles at what it holds instead of turning uncertain, and adds nothing
+/// to the uncertain backlog.
+#[tokio::test]
+async fn a_zero_reservation_raised_by_rebound_settles_at_its_new_reservation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_zero_reserved_rebound", Setup::default()).await;
+        let p = s.principal().await;
+        let mut plan = s.plan(None);
+        plan.unboundable = Some(Unboundable {
+            unit: "output_text",
+            reason: "output_cap_not_enforced",
+        });
+        plan.ops[0].bound.amount = Money::ZERO;
+        let key = plan.ops[0].key;
+        let mut raised = plan.ops[0].bound.clone();
+        raised.amount = Money::new(Decimal::new(40, 2));
+        let mut ticket = s
+            .service
+            .admit(&p, AdmissionShape::CALL, plan)
+            .await
+            .unwrap();
+        s.service
+            .rebound(&p, &mut ticket, &key, raised)
+            .await
+            .unwrap();
+        s.service.dispatch(&mut ticket, &[key]).await.unwrap();
+        let op = ticket.operation(&key).unwrap();
+        let mut item = s.item(op, "0.10");
+        item.settle_at_reservation = Some(ledger::ReservationReason::UnreadableUsage);
+        s.service.settle(ticket, vec![item], 0).await.unwrap();
+        assert_eq!(s.state(op).await, "settled", "not uncertain");
+        let settled = sqlx::query_scalar!(
+            "SELECT settled_amount FROM billing_operations WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&s.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            settled,
+            Some(Decimal::new(40, 2)),
+            "the raised reservation, not the readable 0.10"
+        );
+        s.close().await;
+    })
+    .await;
+}
+
 /// E-T11-1: once the lease keeper reports the lease lost, a reserved attached operation of the
 /// request is never dispatched (fail closed, no dispatch transaction).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lost_lease_never_dispatches_reserved_attached_op() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_lease_lost",
@@ -2374,8 +2818,8 @@ async fn op_tags(s: &Stack) -> Vec<Vec<String>> {
 /// `allowed_tags`, must be a registered tag of the organization, and `!tag` is exempt and never
 /// charged; a refused tag writes nothing to Redis or PostgreSQL.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn request_tags_must_be_allowed_and_registered() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_tag_trust",
@@ -2441,8 +2885,8 @@ async fn request_tags_must_be_allowed_and_registered() {
 /// Review M1: a key's default tag is attached whatever the request carries, so leaving the tag
 /// out cannot bypass the tag's hard budget.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn no_tag_cannot_bypass_the_default_tag_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_default_tag",
@@ -2475,8 +2919,8 @@ async fn no_tag_cannot_bypass_the_default_tag_budget() {
 /// Review M2: the key's end-user sources override the team's, so a body `user` cannot pick an
 /// identity when the key reads only the header.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn key_end_user_sources_override_the_team() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_key_sources",
@@ -2511,8 +2955,8 @@ async fn key_end_user_sources_override_the_team() {
 /// Review M2 / D14: without a team class the key's class decides the share; a `low` key is held
 /// to its own small share where the default class would still be admitted.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn low_class_key_cannot_use_the_default_share() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_key_class",
@@ -2564,8 +3008,8 @@ async fn low_class_key_cannot_use_the_default_share() {
 /// Review M3: an admission cancelled while PostgreSQL works (a client gone) compensates its
 /// Redis counts and gives back its permits at once.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cancelled_admission_compensates_redis() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     bounded(async {
         let s = Stack::open(
             "adm_cancelled",
@@ -2609,8 +3053,8 @@ async fn cancelled_admission_compensates_redis() {
 /// Review M4 (E-T21-8): a permit is renewed from the Redis admission on, so it outlives its TTL
 /// before the first dispatch.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn permits_are_renewed_from_admission() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_renew_before_dispatch",
@@ -2627,7 +3071,19 @@ async fn permits_are_renewed_from_admission() {
             .admit(&p, AdmissionShape::CALL, s.plan(None))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // The permit TTL configured above is 1 s.
+        let ttl_end_ms = jiff::Timestamp::now().as_millisecond() as f64 + 1_000.0;
+        let stack = &s;
+        wait::until(
+            "the permit to outlive its original TTL",
+            Duration::from_secs(10),
+            move || async move {
+                let permits = stack.permits(&stack.team_scope()).await;
+                let now_ms = jiff::Timestamp::now().as_millisecond() as f64;
+                now_ms > ttl_end_ms && permits.len() == 1 && permits[0].1 > now_ms
+            },
+        )
+        .await;
         let permits = s.permits(&s.team_scope()).await;
         assert_eq!(permits.len(), 1, "{permits:?}");
         let now_ms = jiff::Timestamp::now().as_millisecond() as f64;
@@ -2642,8 +3098,8 @@ async fn permits_are_renewed_from_admission() {
 /// Review S6: a ticket dropped after dispatch keeps its counts (the upstream was called), gives
 /// back its permits and leaves the dispatched operation to recovery.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn ticket_drop_after_dispatch_releases_permits_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_drop_dispatched",
@@ -2674,8 +3130,8 @@ async fn ticket_drop_after_dispatch_releases_permits_only() {
 /// D-H1/D-H2: a 429 names the dimension that rejected it — tokens, the UTC day's tokens, or the
 /// concurrency limit — with the limit of that dimension in its message.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rate_limits_name_the_rejecting_dimension() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_rate_dimensions", Setup::default()).await;
         let p = s.principal().await;
@@ -2727,11 +3183,87 @@ async fn rate_limits_name_the_rejecting_dimension() {
     .await;
 }
 
+/// A playground key is the owner's own key in the team (§8.11.3): it carries no limit of its own
+/// and is refused by the team's budget and the team's rate limits like any other key there.
+#[tokio::test]
+async fn playground_key_obeys_budgets_and_rate_limits() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_playground_budget",
+            Setup {
+                team_policy: Some(policy(
+                    Some(monthly("0.01")),
+                    Some(rates(Some(100), Some(1_000_000), Some(5))),
+                )),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let playground =
+            s.fx.keys
+                .issue_playground(&s.fx.member, s.fx.team, None)
+                .await
+                .unwrap();
+        let p = s.running.auth(&playground.secret).await.unwrap();
+        assert_eq!(p.key, Some(playground.key));
+        let failure = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure,
+            AdmissionFailure::BudgetExceeded {
+                scope: s.team_scope()
+            }
+        );
+        assert_eq!(s.operations().await, 0);
+        s.close().await;
+
+        let s = Stack::open(
+            "adm_playground_rates",
+            Setup {
+                team_policy: Some(policy(None, Some(rates(None, None, Some(1))))),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let playground =
+            s.fx.keys
+                .issue_playground(&s.fx.member, s.fx.team, None)
+                .await
+                .unwrap();
+        let p = s.running.auth(&playground.secret).await.unwrap();
+        let held = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap();
+        let failure = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap_err();
+        let AdmissionFailure::RateLimited(r) = &failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(
+            (&r.scope, r.kind),
+            (&s.team_scope(), LimitKind::Concurrency)
+        );
+        s.service.abandon(held).await;
+        assert_eq!(s.counters(&s.team_scope()).await, (0, 0, 0));
+        s.close().await;
+    })
+    .await;
+}
+
 /// The limiter refuses a token cost it cannot count exactly (above `RATE_LIMIT_MAX`, D12): a
 /// caller defect, never a 429 or a silent admission.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn token_cost_beyond_the_limiter_range_is_an_invalid_plan() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_token_range",
@@ -2762,8 +3294,8 @@ async fn token_cost_beyond_the_limiter_range_is_an_invalid_plan() {
 /// A Redis command error (here a counter key of the wrong type) is not an outage: the request is
 /// refused 503 `ratelimit_unavailable` even with `fail_open`, never judged by local counters.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn redis_command_error_refuses_the_request() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_redis_command_error",
@@ -2806,8 +3338,8 @@ async fn redis_command_error_refuses_the_request() {
 /// on it; without pressure it is not enforced, and an unanswered question (no deployment, or
 /// Redis gone with `fail_open`) enforces it.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn upstream_pressure_limits_fail_closed_when_unknown() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_upstream_pressure",
@@ -2888,10 +3420,11 @@ async fn upstream_pressure_limits_fail_closed_when_unknown() {
 
 /// §8.2 step 10: once a request is admitted on Redis, failures of the limiter side afterwards —
 /// compensation, token settlement, permit release — are logged and never change the outcome;
-/// what they leave behind is bounded by the windows and the permit TTL.
+/// what they leave behind is bounded by the windows and the permit TTL. A failed compensation and
+/// a failed release each raise one paced `rate_limit_compensation_failed` ops alert (ruling 216).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn limiter_failures_after_admission_are_logged_not_returned() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_limiter_after",
@@ -2903,7 +3436,10 @@ async fn limiter_failures_after_admission_are_logged_not_returned() {
         .await;
         let (logs, _guard) = capture_logs();
         let p = s.principal().await;
-        let gone = s.service_without_redis(&s.repo, false);
+        let metrics = Arc::new(MetricsRegistry::new(BTreeSet::new()).unwrap());
+        let gone = s
+            .service_without_redis(&s.repo, false)
+            .with_refusal_metrics(Arc::clone(&metrics) as Arc<dyn ServiceMetrics>);
         // Never dispatched: the compensation fails, the counts and the permit stay.
         let t = s
             .service
@@ -2946,6 +3482,95 @@ async fn limiter_failures_after_admission_are_logged_not_returned() {
         assert_eq!(s.state(op).await, "settled");
         // Every count and permit is still held on Redis.
         assert_eq!(s.counters(&s.key_scope()).await, (3, 3_600, 3));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let steps = loop {
+            let steps = sqlx::query_scalar!(
+                r#"SELECT metadata->'detail'->>'step' AS "step!" FROM event_outbox
+                   WHERE kind = 'ops' AND org_id IS NULL
+                     AND metadata->>'alert_type' = 'rate_limit_compensation_failed'
+                     AND metadata->>'level' = 'medium'
+                   ORDER BY 1"#
+            )
+            .fetch_all(&s.fx.h.pool)
+            .await
+            .unwrap();
+            if steps.len() >= 2 || Instant::now() > deadline {
+                break steps;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(steps, ["compensate", "release"]);
+        // Every failure is counted, paced alerts or not (ruling 225).
+        let counted = |text: &str| {
+            text.contains(r#"litellm_ratelimit_compensation_failures_total{step="compensate"} 1"#)
+                && text
+                    .contains(r#"litellm_ratelimit_compensation_failures_total{step="release"} 2"#)
+        };
+        while !counted(&metrics.render()) && Instant::now() <= deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(counted(&metrics.render()), "{}", metrics.render());
+        s.close().await;
+    })
+    .await;
+}
+
+/// Ruling 225: a limiter call that fails after admitting a scope it then cannot roll back is
+/// refused as before, logs `ratelimit_rollback_failed` at ERROR and raises
+/// `rate_limit_compensation_failed` (step `compensate`).
+#[tokio::test]
+async fn a_failed_rollback_on_the_error_path_is_refused_and_raises_the_compensation_alert() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_rollback_failed",
+            Setup {
+                key_policy: Some(policy(None, Some(rates(Some(10), Some(100_000), Some(5))))),
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let (logs, _guard) = capture_logs();
+        let p = s.principal().await;
+        // The team's counter and permit set are of the wrong type: its admission and the release
+        // of its permit both fail while the key's scope is admitted.
+        let team = s.keys(&s.team_scope());
+        let mut conn = s.redis.connection().await.unwrap();
+        for key in [&team.rpm, &team.conc] {
+            redis::cmd("SET")
+                .arg(key)
+                .arg("not a hash")
+                .query_async::<()>(&mut conn)
+                .await
+                .unwrap();
+        }
+        let refused = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused, AdmissionFailure::RateLimiterUnavailable);
+        logged_times(&logs, "ratelimit_rollback_failed", 1).await;
+        logged_times(&logs, "ratelimit_compensation_incomplete", 1).await;
+        assert_eq!(s.counters(&s.key_scope()).await, (0, 0, 0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let steps = loop {
+            let steps = sqlx::query_scalar!(
+                r#"SELECT metadata->'detail'->>'step' AS "step!" FROM event_outbox
+                   WHERE kind = 'ops' AND org_id IS NULL
+                     AND metadata->>'alert_type' = 'rate_limit_compensation_failed'
+                   ORDER BY 1"#
+            )
+            .fetch_all(&s.fx.h.pool)
+            .await
+            .unwrap();
+            if !steps.is_empty() || Instant::now() > deadline {
+                break steps;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(steps, ["compensate"]);
         s.close().await;
     })
     .await;
@@ -2955,8 +3580,8 @@ async fn limiter_failures_after_admission_are_logged_not_returned() {
 /// was not admitted is a caller defect, and a second dispatch of the same request (a later
 /// fan-out part) replaces the lease keeper.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn ticket_accessors_and_dispatch_contract() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_ticket_contract", Setup::default()).await;
         let p = s.principal().await;
@@ -3003,8 +3628,8 @@ async fn ticket_accessors_and_dispatch_contract() {
 
 /// A snapshot not confirmed within `config_sync.deadline` admits nothing (503 `not_ready`).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn stale_snapshot_is_not_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_stale_snapshot", Setup::default()).await;
         let p = s.principal().await;
@@ -3030,8 +3655,8 @@ async fn stale_snapshot_is_not_ready() {
 /// Maintenance mode refuses every admission with `Maintenance` before an operation exists, while
 /// the lightweight gate stays open and a ticket admitted before the switch still settles.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn maintenance_refuses_admission_and_still_settles_work_in_flight() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open("adm_maintenance", Setup::default()).await;
         let p = s.principal().await;
@@ -3078,8 +3703,8 @@ async fn maintenance_refuses_admission_and_still_settles_work_in_flight() {
 /// D6: a later attempt of a request (no attempt 0 in its batch) is admitted under its root's
 /// period anchor, so a retry never moves the budget period.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn retry_attempt_takes_the_root_period_anchor() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_retry_anchor",
@@ -3135,8 +3760,8 @@ async fn retry_attempt_takes_the_root_period_anchor() {
 /// E-T21-8: a permit that disappeared from Redis before its renewal (expired or flushed) is
 /// reported by the renewal, which keeps running; it never cancels the call.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn renewal_reports_a_vanished_permit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_permit_vanished",
@@ -3171,8 +3796,8 @@ async fn renewal_reports_a_vanished_permit() {
 /// A ticket dropped where no runtime can run its cleanup (a defect of the caller) is logged as
 /// an ERROR with its token; its counts and permit are then bounded by the window and the TTL.
 #[test]
-#[serial_test::serial(pg_heavy)]
 fn ticket_dropped_outside_a_runtime_is_logged() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -3209,8 +3834,8 @@ fn ticket_dropped_outside_a_runtime_is_logged() {
 /// D34: the degraded alert's `ops` outbox write runs off the request path; when PostgreSQL is
 /// unreachable it is logged and the gate's answer does not change.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn degraded_alert_write_failure_is_logged() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_degraded_alert_fail",
@@ -3273,8 +3898,8 @@ async fn permits_become(s: &Stack, scope: &LimitScope, want: usize) {
 /// budget, the successor's call that would exceed it is refused (402) and its admitted calls
 /// count on the lineage's `rl:{key:<root>}`.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn rotation_keeps_the_key_budget_and_counters_of_its_lineage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_key_lineage",
@@ -3343,8 +3968,8 @@ async fn rotation_keeps_the_key_budget_and_counters_of_its_lineage() {
 /// each operation on its own generation, settles both and cancels the unrun attachment in the
 /// same transaction (still 5/2), so no reservation is left to refuse the next call (no false 402).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cache_hit_settles_beside_dispatched_attachments_and_releases_the_rest() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_mixed_batch",
@@ -3415,8 +4040,8 @@ async fn cache_hit_settles_beside_dispatched_attachments_and_releases_the_rest()
 /// E-FR-1 ⑤: a settlement PostgreSQL does not confirm hands the ticket and the items back; the
 /// permit stays held and the lease keeper keeps running until the retry commits.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn unconfirmed_settlement_keeps_the_ticket_for_a_retry() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_settle_retry",
@@ -3495,8 +4120,8 @@ async fn unconfirmed_settlement_keeps_the_ticket_for_a_retry() {
 /// carries authoritative evidence through `submit_evidence`; an outcome without evidence stays
 /// uncertain for a manual resolution and is reported as such.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn settlement_after_a_lost_lease_goes_through_evidence() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_settle_lease_lost",
@@ -3558,6 +4183,310 @@ async fn settlement_after_a_lost_lease_goes_through_evidence() {
     .await;
 }
 
+/// How long the ledger stays closed in the outage tests: longer than the three retries the
+/// settlement used to give up after (100 + 200 + 300 ms).
+const OUTAGE: Duration = Duration::from_secs(2);
+
+/// The team account's settled and reserved amounts.
+async fn team_account(s: &Stack) -> (Decimal, Decimal) {
+    let team = sqlx::query!(
+        "SELECT settled, reserved FROM budget_accounts WHERE scope_kind = 'team' AND scope_id = $1",
+        s.fx.team.to_string()
+    )
+    .fetch_one(&s.fx.h.pool)
+    .await
+    .unwrap();
+    (team.settled, team.reserved)
+}
+
+/// Ruling 145 (X1): the settlement of a dispatched call outlasts a PostgreSQL outage longer than
+/// the old retry window with its ticket and items, even with `settle_retries` = 0, and settles
+/// once under its lease when PostgreSQL is back.
+#[tokio::test]
+async fn a_dispatched_settlement_outlasting_a_pg_outage_settles_once_when_pg_returns() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_settle_outage",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let (quick, repo) = s.quick_repo().await;
+        let service = s.service_on(&repo);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = service.admit(&p, AdmissionShape::CALL, plan).await.unwrap();
+        service.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        let item = s.item(op, "0.01");
+        let (closed, _) = s.fx.h.db.close_to_new_connections().await.unwrap();
+        let settling =
+            tokio::spawn(async move { settle_with_retries(&service, 0, t, vec![item], 700).await });
+        tokio::time::sleep(OUTAGE).await; // scenario sleep: the ledger stays closed for the outage window the settlement must outlast
+        assert!(
+            !settling.is_finished(),
+            "the settlement is still retrying after the old window"
+        );
+        closed.reopen().await.unwrap();
+        let settled = settling.await.unwrap().unwrap();
+        assert_eq!(settled.items.len(), 1);
+        assert!(matches!(
+            settled.items[0].outcome,
+            SettleOutcome::Applied { amount, .. } if amount == money("0.01")
+        ));
+        assert_eq!(s.state(op).await, "settled");
+        assert_eq!(s.basis(op).await.as_deref(), Some("authoritative"));
+        assert_eq!(
+            team_account(&s).await,
+            (Decimal::new(1, 2), Decimal::ZERO),
+            "settled exactly once"
+        );
+        permits_become(&s, &s.team_scope(), 0).await;
+        quick.close().await.unwrap();
+        s.close().await;
+    })
+    .await;
+}
+
+/// Ruling 145 (X1): a dispatched call whose lease was taken over while PostgreSQL was down
+/// submits its measured usage as evidence once PostgreSQL is back (`submit_evidence`): the
+/// uncertain operation settles authoritatively, once, with the late-settlement evidence.
+#[tokio::test]
+async fn a_lost_lease_settlement_submits_its_usage_as_evidence_once_after_a_pg_outage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_settle_outage_lost",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let (quick, repo) = s.quick_repo().await;
+        let service = s.service_on(&repo);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = service.admit(&p, AdmissionShape::CALL, plan).await.unwrap();
+        service.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        s.recover_request(key.request_id).await;
+        assert_eq!(s.state(op).await, "uncertain");
+        let item = s.item(op, "0.02");
+        let (closed, _) = s.fx.h.db.close_to_new_connections().await.unwrap();
+        let settling =
+            tokio::spawn(async move { settle_with_retries(&service, 0, t, vec![item], 700).await });
+        tokio::time::sleep(OUTAGE).await; // scenario sleep: the ledger stays closed for the outage window the settlement must outlast
+        assert!(
+            !settling.is_finished(),
+            "the usage is still held after the old window"
+        );
+        closed.reopen().await.unwrap();
+        let settled = settling.await.unwrap().unwrap();
+        assert_eq!(settled.items.len(), 1);
+        assert!(matches!(
+            settled.items[0].outcome,
+            SettleOutcome::Applied { amount, .. } if amount == money("0.02")
+        ));
+        assert_eq!(s.state(op).await, "settled");
+        let row = sqlx::query!(
+            "SELECT settlement_basis, evidence FROM billing_operations WHERE id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&s.fx.h.pool)
+        .await
+        .unwrap();
+        assert_eq!(row.settlement_basis.as_deref(), Some("authoritative"));
+        assert_eq!(
+            row.evidence,
+            Some(serde_json::json!({"source": "settlement_after_lease_lost"}))
+        );
+        assert_eq!(
+            team_account(&s).await,
+            (Decimal::new(2, 2), Decimal::ZERO),
+            "settled exactly once"
+        );
+        permits_become(&s, &s.team_scope(), 0).await;
+        quick.close().await.unwrap();
+        s.close().await;
+    })
+    .await;
+}
+
+/// Ruling 148: PostgreSQL that stays down past the lease TTL ends the request's wait at that
+/// deadline with `settlement_unavailable`; the ticket and its usage go to the background submitter
+/// on the task tracker, which settles the operation once, under its lease, when PostgreSQL is back.
+#[tokio::test]
+async fn a_settlement_unconfirmed_past_the_lease_ttl_answers_unavailable_then_settles_once_later() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_settle_past_ttl",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let lease_ttl = Duration::from_secs(3);
+        let (quick, repo) = s.quick_repo_leasing(lease_ttl).await;
+        let tasks = TaskTracker::new();
+        let submitter = Arc::new(SettlementSubmitter::new(
+            tasks.clone(),
+            CancellationToken::new(),
+        ));
+        let admission: Arc<dyn CallAdmission> = Arc::new(
+            s.service_on(&repo)
+                .with_background_settlement(Arc::clone(&submitter)),
+        );
+        submitter.serve(&admission);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = admission
+            .admit(&p, AdmissionShape::CALL, plan)
+            .await
+            .unwrap();
+        admission.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        let item = s.item(op, "0.01");
+        let (closed, _) = s.fx.h.db.close_to_new_connections().await.unwrap();
+        let started = Instant::now();
+        let answered = settle_with_retries(&*admission, 0, t, vec![item], 700).await;
+        let waited = started.elapsed();
+        assert!(
+            matches!(answered, Err(AppError::SettlementUnavailable)),
+            "{answered:?}"
+        );
+        assert!(
+            waited >= lease_ttl,
+            "the request waits one lease TTL: {waited:?}"
+        );
+        assert!(
+            waited < lease_ttl + Duration::from_secs(8),
+            "and no longer than one more attempt: {waited:?}"
+        );
+        assert_eq!(tasks.len(), 1, "the background submitter holds the ticket");
+        closed.reopen().await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while s.state(op).await != "settled" {
+            assert!(
+                Instant::now() < deadline,
+                "the background settlement never landed"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tasks.close();
+        tokio::time::timeout(Duration::from_secs(5), tasks.wait())
+            .await
+            .unwrap();
+        assert_eq!(s.basis(op).await.as_deref(), Some("authoritative"));
+        assert_eq!(
+            team_account(&s).await,
+            (Decimal::new(1, 2), Decimal::ZERO),
+            "settled exactly once"
+        );
+        permits_become(&s, &s.team_scope(), 0).await;
+        drop(admission);
+        quick.close().await.unwrap();
+        s.close().await;
+    })
+    .await;
+}
+
+/// Re-audit 2026-12-07 X7 (§8.7): a dispatch whose `COMMIT` was applied but not acknowledged
+/// reads the operation back by id, finds it dispatched under this instance and goes on under that
+/// lease: the call settles under it, and nothing is left to become uncertain.
+#[tokio::test]
+async fn a_dispatch_with_a_lost_commit_acknowledgement_reads_back_and_goes_on_under_its_lease() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_dispatch_ack_lost",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let faulty = FaultyLedger::over(s.repo.clone());
+        faulty.dispatch_ack_lost.store(true, Ordering::SeqCst);
+        let service = s.service_on(&faulty);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = service.admit(&p, AdmissionShape::CALL, plan).await.unwrap();
+        service.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        assert!(t.is_dispatched(&key));
+        assert!(t.lease().is_some());
+        assert_eq!(s.state(op).await, "dispatched");
+        let settled = service
+            .settle(t, vec![s.item(op, "0.01")], 700)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                settled.items[0].outcome,
+                SettleOutcome::Applied { amount, .. } if amount == money("0.01")
+            ),
+            "settled under the lease read back: {settled:?}"
+        );
+        assert_eq!(s.state(op).await, "settled");
+        assert_eq!(s.basis(op).await.as_deref(), Some("authoritative"));
+        assert_eq!(team_account(&s).await, (Decimal::new(1, 2), Decimal::ZERO));
+        permits_become(&s, &s.team_scope(), 0).await;
+        s.close().await;
+    })
+    .await;
+}
+
+/// Re-audit 2026-12-07 X7 (§8.7): a dispatch reported as not confirmed whose `COMMIT` never
+/// happened reads the operation back still reserved: the dispatch is refused
+/// (`persistence_unavailable`), the ticket holds no lease, and abandoning it cancels the
+/// reservation at once instead of leaving it to recovery.
+#[tokio::test]
+async fn a_dispatch_whose_commit_never_happened_is_refused_and_its_reservation_released() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_dispatch_unsent",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let faulty = FaultyLedger::over(s.repo.clone());
+        faulty.dispatch_unsent.store(true, Ordering::SeqCst);
+        let service = s.service_on(&faulty);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = service.admit(&p, AdmissionShape::CALL, plan).await.unwrap();
+        let refused = service.dispatch(&mut t, &[key]).await;
+        assert!(
+            matches!(refused, Err(AdmissionFailure::PersistenceUnavailable)),
+            "{refused:?}"
+        );
+        let op = t.operation(&key).unwrap();
+        assert!(!t.is_dispatched(&key));
+        assert!(t.lease().is_none());
+        assert_eq!(s.state(op).await, "reserved");
+        service.abandon(t).await;
+        assert_eq!(s.state(op).await, "cancelled");
+        assert_eq!(team_account(&s).await, (Decimal::ZERO, Decimal::ZERO));
+        permits_become(&s, &s.team_scope(), 0).await;
+        s.close().await;
+    })
+    .await;
+}
+
 fn terminal_response(s: &Stack) -> ResponseRecord {
     let now = jiff::Timestamp::now();
     ResponseRecord {
@@ -3603,8 +4532,8 @@ async fn response_saved(s: &Stack, op: OperationId) -> bool {
 /// attached effects follow in a single transaction after the last of them: the response is saved
 /// once, with the settlement evidence, and the operation carries the saved flag.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lease_lost_settlement_applies_effects_once_after_items() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_effects_lease_lost",
@@ -3654,8 +4583,8 @@ async fn lease_lost_settlement_applies_effects_once_after_items() {
 /// stays uncertain for lack of evidence; the budget is not released and the operation is not
 /// settled.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lease_lost_with_uncertain_item_persists_terminal_without_settling() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_effects_uncertain",
@@ -3713,8 +4642,8 @@ async fn lease_lost_with_uncertain_item_persists_terminal_without_settling() {
 /// Plan Task 6: a settlement PostgreSQL did not confirm hands the ticket back with the effects
 /// still attached: the response is not saved by the failed attempt and is saved by the retry.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn settle_retry_keeps_attached_effects() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_effects_retry",
@@ -3791,8 +4720,8 @@ async fn settle_retry_keeps_attached_effects() {
 /// An admission effect refusal reaches the caller as the failure of its own name and the Redis
 /// counts of the request are compensated like any refused admission.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn refused_parent_is_a_named_failure_and_compensates_the_limiter() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_effects_refused",
@@ -3867,8 +4796,8 @@ fn queued_response(s: &Stack) -> NewResponseRow {
 /// edited limit at the lineage's `limit_version`: the shared account keeps the edited copy and
 /// refuses what it cannot hold.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn state_changes_never_revert_a_lineage_limit_edit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_lineage_limit",
@@ -3999,8 +4928,8 @@ impl Stack {
 /// An abandon the ledger cannot confirm is logged and leaves the reservation to recovery, but the
 /// request's limiter counts and permit are still given back.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn abandon_with_the_ledger_down_still_gives_the_limiter_back() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_abandon_ledger_down",
@@ -4064,8 +4993,8 @@ async fn abandon_with_the_ledger_down_still_gives_the_limiter_back() {
 /// A settlement the ledger refuses as a caller defect is not retried: the error carries the
 /// refusal, the ticket is finished (its permit is released) and the operation is unchanged.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn refused_settlement_finishes_the_ticket_without_a_retry() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_settle_refused",
@@ -4122,8 +5051,8 @@ impl litellm_ports::alerting::SettlementObserver for CountingObserver {
 /// The settlement observer sees an unconfirmed write as a failure and the retry that commits as a
 /// success, so the sidecar can count consecutive failures (design §8.22.2, D37).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn settlement_observer_sees_failures_and_the_success_that_ends_them() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let s = Stack::open(
             "adm_settle_observer",
@@ -4188,6 +5117,142 @@ async fn settlement_observer_sees_failures_and_the_success_that_ends_them() {
         service.settle(ticket, items, 700).await.unwrap();
         assert_eq!(counts(&observer), (1, 1));
         quick.close().await.unwrap();
+        s.close().await;
+    })
+    .await;
+}
+
+/// Design A.3.14 `general_settings.apply_user_budget_to_team_keys`: a user's own budget in a team
+/// is the limit policy of the user's membership there, always enforced beside the key, team and
+/// organization limits. Once the member's spend leaves too little of that membership budget, the
+/// member's team key is refused (402) naming the membership scope while the team budget still has
+/// room, and another member of the same team, whose membership sets no budget, is still admitted.
+#[tokio::test]
+async fn an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_peers() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open(
+            "adm_membership_budget",
+            Setup {
+                team_policy: Some(team_limits()),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let user = s.fx.h.user("capped@example.test", None).await;
+        let membership =
+            s.fx.h
+                .tenancy
+                .add_membership(
+                    &s.fx.h.root,
+                    NewMembership {
+                        user,
+                        org: s.fx.org,
+                        team: Some(s.fx.team),
+                        project: None,
+                        role: Role::Member,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        let capped = policy(Some(monthly("0.08")), None);
+        assert_eq!(
+            s.fx.h
+                .tenancy
+                .set_limit_policy(
+                    &s.fx.h.root,
+                    LimitTarget::Membership(membership),
+                    Some(capped.clone()),
+                    1,
+                )
+                .await,
+            Ok(2)
+        );
+        let actor = session(user, at(Role::Member, RoleScope::Team(s.fx.team)));
+        let issued =
+            s.fx.keys
+                .create(
+                    &actor,
+                    request(s.fx.team, OwnerRef::User(user)),
+                    "k-capped",
+                    &body("k-capped"),
+                )
+                .await
+                .unwrap();
+        let member_scope = LimitScope::owner(ScopeKind::Membership, membership.to_string());
+        let p = s.running.auth(&issued.secret).await.unwrap();
+        assert_eq!(p.membership, Some(membership));
+        let facts = p.facts.membership.as_ref().unwrap();
+        assert_eq!(facts.scope, member_scope);
+        assert_eq!(facts.policy, Some(capped));
+        assert!(
+            p.facts.key.as_ref().unwrap().policy.is_none(),
+            "the key itself sets no budget"
+        );
+
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = s
+            .service
+            .admit(&p, AdmissionShape::CALL, plan)
+            .await
+            .unwrap();
+        s.service.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        s.service
+            .settle(t, vec![s.item(op, "0.05")], 700)
+            .await
+            .unwrap();
+
+        // 0.05 settled + a 0.05 bound exceeds the membership's 0.08; the team's 10.00 does not.
+        let failure = s
+            .service
+            .admit(&p, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure,
+            AdmissionFailure::BudgetExceeded {
+                scope: member_scope.clone()
+            }
+        );
+        assert_eq!(
+            failure.to_domain(),
+            Some(DomainError::BudgetExceeded {
+                scope: member_scope.clone()
+            })
+        );
+        assert!(!failure.unavailable(), "402, not 503");
+        // What is left of the membership budget is still usable.
+        let mut small = s.plan(None);
+        small.ops[0].bound.amount = money("0.01");
+        let t = s
+            .service
+            .admit(&p, AdmissionShape::CALL, small)
+            .await
+            .unwrap();
+        s.service.abandon(t).await;
+
+        // The stack's own key belongs to another member of the same team without a membership
+        // budget: the same call is admitted for it.
+        let peer = s.principal().await;
+        assert_ne!(peer.membership, Some(membership));
+        assert!(
+            peer.facts
+                .membership
+                .as_ref()
+                .is_some_and(|m| m.policy.is_none()),
+            "{:?}",
+            peer.facts.membership
+        );
+        let t = s
+            .service
+            .admit(&peer, AdmissionShape::CALL, s.plan(None))
+            .await
+            .unwrap();
+        assert_eq!(t.operations().len(), 1);
+        s.service.abandon(t).await;
         s.close().await;
     })
     .await;

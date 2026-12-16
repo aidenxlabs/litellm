@@ -13,6 +13,10 @@
 //! client has `end_sequence`. Token counts are read when the answer carries both and are an
 //! estimate otherwise. Streaming is not offered. A GPU or async variant of the service is a
 //! different base the deployment names.
+//!
+//! Cost bound evidence (read 2026-12-11): https://docs.nlpcloud.com/#generation answered 403 again,
+//! no vendor statement that `max_length` is enforced was reachable: the cap stays not enforced
+//! (matrix unverified).
 
 use std::sync::Arc;
 

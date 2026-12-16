@@ -85,7 +85,7 @@ async fn dispatched(l: &Ledger) -> (OperationId, Lease) {
     let op = l.repo.admit(batch).await.unwrap().ops[0].id;
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -900,6 +900,7 @@ async fn late_evidence_finishes_a_timed_out_job() {
                 item.usage_detail,
                 item.cost,
                 json!({"source": "late_poll"}),
+                None,
             )
             .await
             .unwrap();

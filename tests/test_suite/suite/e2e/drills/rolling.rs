@@ -12,11 +12,10 @@ use std::time::{Duration, Instant};
 use litellm_test_suite::http_fixture::LocalHttp;
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::sql_checks::backlog;
-use serial_test::serial;
 
 use super::support::{chat, ledger_totals};
 use crate::server::p3_wiring::{DEFAULT_UPSTREAM_MODEL, Gateway, Upstream};
-use crate::server::{STARTUP, set};
+use crate::server::{STARTUP, case_secret_ref, set};
 
 /// `[server] shutdown_grace` of the test fixture.
 const GRACE: Duration = Duration::from_secs(5);
@@ -29,7 +28,11 @@ fn with_drain_token(config: &mut toml::Table) {
     set(
         config,
         "server.drain_token",
-        toml::Value::String(DRAIN_TOKEN.to_owned()),
+        toml::Value::String(case_secret_ref(
+            "e2e_drills_rolling",
+            "drain_token",
+            DRAIN_TOKEN,
+        )),
     );
 }
 
@@ -90,8 +93,8 @@ async fn roll(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_drains_ordinary_calls_within_the_grace() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(UPSTREAM_DELAY).await;
     let mut gateway = Gateway::open_configured(
         "e2e_drills_rolling",
@@ -143,8 +146,8 @@ async fn rolling_restart_drains_ordinary_calls_within_the_grace() {
 /// (`gateway_shutdown`) with `partial_evidence`; there is no hand-over to another instance. The
 /// other instance serves the final state.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_fails_a_background_response_that_outlasts_the_grace() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     // The upstream sends its first chunk and holds the stream open: the response is mid-run, with
     // output the gateway has forwarded, when the grace ends (design §8.18.4.1).
     let upstream = crate::server::p4_wiring::StallingUpstream::start().await;
@@ -234,8 +237,8 @@ async fn rolling_restart_fails_a_background_response_that_outlasts_the_grace() {
 /// operation is left reserved or dispatched. The `/v1/realtime` route itself has no local
 /// upstream, so it stays a live case.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rolling_restart_ends_a_websocket_session_and_leaves_no_open_operation() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 

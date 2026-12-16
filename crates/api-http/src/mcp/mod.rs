@@ -31,6 +31,7 @@ use rmcp::transport::streamable_http_server::SessionManager;
 use rmcp::transport::streamable_http_server::session::SessionStore;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tower::{Layer, Service};
 
 use crate::client_ip::TrustedProxies;
@@ -48,6 +49,10 @@ pub struct Authenticated {
     /// The client address the request was authorized for, which authorization depends on for
     /// internal-only servers.
     pub client_ip: std::net::IpAddr,
+    /// The `WWW-Authenticate` challenge of the route (its protected resource metadata), the one
+    /// the 401 of the connection carries; a tool call whose upstream refused a token the client
+    /// brings answers with it too (design §8.10.19, ruling 226).
+    pub challenge: http::HeaderValue,
 }
 
 /// Everything the MCP routes take from the bootstrap configuration.
@@ -81,6 +86,10 @@ pub struct McpHttpConfig {
     /// Serves `resources/subscribe`, `resources/unsubscribe` and `logging/setLevel`; without it those
     /// methods are not served and their capabilities are not advertised.
     pub sessions: Option<Arc<dyn litellm_app::mcp::features::SessionFlows>>,
+    /// The tracker of the calls shutdown waits for within its grace: a REST tool call runs on it,
+    /// so neither a client that leaves nor the handler being dropped cuts its settlement (design,
+    /// shared services: 管道在 `TaskTracker` 的任务内运行并结算 … 关停时在宽限期内 join 这些任务).
+    pub calls: TaskTracker,
 }
 
 /// What every protocol service of the gateway shares: the message limit, the shutdown, and rmcp's

@@ -17,7 +17,6 @@ use litellm_infra_tokenizer::builtin_names;
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{DeploymentView, PriceLookup, Provider, ProviderId};
-use serial_test::serial;
 use ulid::Ulid;
 use url::Url;
 
@@ -86,6 +85,7 @@ fn capabilities_tokenizer_is_some_for_a_spec_that_names_one() {
             clock: Arc::new(Now),
             estimate_margin_permille: 100,
             ids: Arc::new(litellm_app::UlidGen),
+            max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
         },
         Arc::new(valid),
     )
@@ -120,6 +120,7 @@ fn capabilities_tokenizer_is_some_for_a_spec_that_names_one() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -127,8 +128,8 @@ fn capabilities_tokenizer_is_some_for_a_spec_that_names_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn tokenizers_section_takes_a_dir_and_rejects_unknown_keys() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_tokenizers_section");
     let mut valid = fx.config();
     set(

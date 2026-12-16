@@ -28,12 +28,13 @@ use litellm_domain::ids::{
 use litellm_domain::license::limits::{LimitCounter, Limits};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
-use litellm_ports::idempotency::{IdempotencyKey, RETENTION};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey, RETENTION};
 use litellm_ports::identity::{
-    ClaimRow, CredentialRef, DirectoryRows, DomainError, DomainRepo, IdentityAlerts, IdentityRepo,
-    IdentityRepoError, JwtKeyMappingPatch, JwtKeyMappingRow, MappedKey, MappingRow, MergeError,
-    MergeParty, MergeReport, MergeRequest, NewClaim, NewProvider, OrgIdentityRow, PendingClaim,
-    ProviderMode, ProviderPatch, ProviderRow, UserIdentityRepo, UserIdentityRow, VerifyActor,
+    ClaimRow, CredentialRef, DirectoryRows, DomainClaimError, DomainRepo, IdentityAlerts,
+    IdentityRepo, IdentityRepoError, JwtKeyMappingPatch, JwtKeyMappingRow, MappedKey, MappingRow,
+    MergeError, MergeParty, MergeReport, MergeRequest, NewClaim, NewProvider, OrgIdentityRow,
+    PendingClaim, ProviderMode, ProviderPatch, ProviderRow, UserIdentityRepo, UserIdentityRow,
+    VerifyActor,
 };
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
@@ -42,6 +43,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::jobs::fence;
 use crate::license::{UsageChange, adjust_usage};
@@ -1242,27 +1244,27 @@ async fn service_account_grants(
     )])
 }
 
-fn domain_db(e: impl std::fmt::Display) -> DomainError {
-    DomainError::Persistence(e.to_string())
+fn domain_db(e: impl std::fmt::Display) -> DomainClaimError {
+    DomainClaimError::Persistence(e.to_string())
 }
 
-fn domain_fenced(e: JobError) -> DomainError {
+fn domain_fenced(e: JobError) -> DomainClaimError {
     match e {
-        fenced @ JobError::Fenced { .. } => DomainError::Fenced(fenced),
+        fenced @ JobError::Fenced { .. } => DomainClaimError::Fenced(fenced),
         other => domain_db(other),
     }
 }
 
-fn claim_status(name: &str) -> Result<ClaimStatus, DomainError> {
+fn claim_status(name: &str) -> Result<ClaimStatus, DomainClaimError> {
     name.parse()
         .map_err(|_| domain_db("unreadable org_email_domains status"))
 }
 
-fn claim_time(us: Option<i64>) -> Result<Option<Timestamp>, DomainError> {
+fn claim_time(us: Option<i64>) -> Result<Option<Timestamp>, DomainClaimError> {
     us.map(ts_from_micros).transpose().map_err(domain_db)
 }
 
-async fn bump_claim_org(conn: &mut PgConnection, org: Uuid) -> Result<(), DomainError> {
+async fn bump_claim_org(conn: &mut PgConnection, org: Uuid) -> Result<(), DomainClaimError> {
     bump(conn, &ConfigScope::Org(org_id(org)))
         .await
         .map(drop)
@@ -1275,7 +1277,7 @@ async fn audit_claim(
     action: &str,
     (id, org): (Uuid, Uuid),
     details: &Value,
-) -> Result<(), DomainError> {
+) -> Result<(), DomainClaimError> {
     let what = Audited {
         action,
         target_kind: "org_email_domain",
@@ -1311,6 +1313,7 @@ impl PgDomainRepo {
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: lease.job.0.to_owned(),
+            jwt_subject: None,
         }
     }
 
@@ -1318,7 +1321,7 @@ impl PgDomainRepo {
         &self,
         id: Option<Uuid>,
         org: Option<Uuid>,
-    ) -> Result<Vec<ClaimRow>, DomainError> {
+    ) -> Result<Vec<ClaimRow>, DomainClaimError> {
         sqlx::query!(
             r#"SELECT id, domain, org_id, status, requested_by_user_id, challenge_token, verified_by,
                       (extract(epoch from verified_at) * 1000000)::bigint AS verified_us,
@@ -1359,8 +1362,19 @@ impl DomainRepo for PgDomainRepo {
         &self,
         audit: &AuditEntry,
         claim: &NewClaim,
-    ) -> Result<EmailDomainClaimId, DomainError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<EmailDomainClaimId>, DomainClaimError> {
         let mut tx = self.admin.begin().await.map_err(domain_db)?;
+        match claim_create(&mut tx, idem).await.map_err(domain_db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(first) => {
+                return first
+                    .parse::<EmailDomainClaimId>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| domain_db("unreadable idempotent domain claim id"));
+            }
+        }
         let org = to_uuid(claim.org.ulid());
         sqlx::query_scalar!(
             "SELECT id FROM organizations WHERE id = $1 AND deleted_at IS NULL
@@ -1370,7 +1384,7 @@ impl DomainRepo for PgDomainRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(domain_db)?
-        .ok_or(DomainError::NotFound)?;
+        .ok_or(DomainClaimError::NotFound)?;
         let pending = sqlx::query_scalar!(
             r#"SELECT count(*) AS "n!" FROM org_email_domains
                 WHERE org_id = $1 AND status = 'pending'"#,
@@ -1380,7 +1394,7 @@ impl DomainRepo for PgDomainRepo {
         .await
         .map_err(domain_db)?;
         if !may_open_claim(u32::try_from(pending).unwrap_or(u32::MAX)) {
-            return Err(DomainError::TooManyPending);
+            return Err(DomainClaimError::TooManyPending);
         }
         let inserted = sqlx::query!(
             "INSERT INTO org_email_domains
@@ -1396,33 +1410,36 @@ impl DomainRepo for PgDomainRepo {
         .execute(&mut *tx)
         .await
         .map_err(|e| match e.as_database_error() {
-            Some(d) if d.code().as_deref() == Some("23505") => DomainError::AlreadyClaimed,
-            Some(d) if d.code().as_deref() == Some("23514") => DomainError::Invalid,
+            Some(d) if d.code().as_deref() == Some("23505") => DomainClaimError::AlreadyClaimed,
+            Some(d) if d.code().as_deref() == Some("23514") => DomainClaimError::Invalid,
             _ => domain_db(e),
         })?;
         if inserted.rows_affected() == 0 {
-            return Err(DomainError::NotFound);
+            return Err(DomainClaimError::NotFound);
         }
         let details = json!({ "domain": claim.domain, "org": claim.org.to_string() });
         let ids = (to_uuid(claim.id.ulid()), to_uuid(claim.org.ulid()));
         audit_claim(&mut tx, audit, "email_domain.claim", ids, &details).await?;
+        finish_create(&mut tx, idem, &claim.id.to_string())
+            .await
+            .map_err(domain_db)?;
         tx.commit().await.map_err(domain_db)?;
-        Ok(claim.id)
+        Ok(Guarded::New(claim.id))
     }
 
-    async fn get(&self, id: EmailDomainClaimId) -> Result<ClaimRow, DomainError> {
+    async fn get(&self, id: EmailDomainClaimId) -> Result<ClaimRow, DomainClaimError> {
         self.select(Some(to_uuid(id.ulid())), None)
             .await?
             .into_iter()
             .next()
-            .ok_or(DomainError::NotFound)
+            .ok_or(DomainClaimError::NotFound)
     }
 
-    async fn list(&self, org: Option<OrgId>) -> Result<Vec<ClaimRow>, DomainError> {
+    async fn list(&self, org: Option<OrgId>) -> Result<Vec<ClaimRow>, DomainClaimError> {
         self.select(None, opt_uuid(org, |o| o.ulid())).await
     }
 
-    async fn pending(&self, limit: u32) -> Result<Vec<PendingClaim>, DomainError> {
+    async fn pending(&self, limit: u32) -> Result<Vec<PendingClaim>, DomainClaimError> {
         Ok(sqlx::query!(
             "SELECT id, org_id, domain, challenge_token FROM org_email_domains
               WHERE status = 'pending'
@@ -1446,7 +1463,7 @@ impl DomainRepo for PgDomainRepo {
         &self,
         actor: VerifyActor<'_>,
         id: EmailDomainClaimId,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         let (pool, verified_by, audit) = match actor {
             VerifyActor::Lease(lease) => (&self.jobs, "dns".to_owned(), self.system_audit(lease)),
             VerifyActor::Dns(audit) => (&self.admin, "dns".to_owned(), audit.clone()),
@@ -1473,7 +1490,7 @@ impl DomainRepo for PgDomainRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(domain_db)?
-        .ok_or(DomainError::NotFound)?;
+        .ok_or(DomainClaimError::NotFound)?;
         bump_claim_org(&mut tx, row.org_id).await?;
         let details = json!({ "domain": row.domain, "verified_by": verified_by });
         audit_claim(
@@ -1491,7 +1508,7 @@ impl DomainRepo for PgDomainRepo {
         &self,
         lease: &LeaderLease,
         id: EmailDomainClaimId,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         let mut tx = self.jobs.begin().await.map_err(domain_db)?;
         fence(&mut tx, lease).await.map_err(domain_fenced)?;
         sqlx::query!(
@@ -1505,7 +1522,7 @@ impl DomainRepo for PgDomainRepo {
         tx.commit().await.map_err(domain_db)
     }
 
-    async fn expire_pending(&self, lease: &LeaderLease) -> Result<u64, DomainError> {
+    async fn expire_pending(&self, lease: &LeaderLease) -> Result<u64, DomainClaimError> {
         let mut tx = self.jobs.begin().await.map_err(domain_db)?;
         fence(&mut tx, lease).await.map_err(domain_fenced)?;
         let expired: Vec<_> = sqlx::query!(
@@ -1546,7 +1563,7 @@ impl DomainRepo for PgDomainRepo {
         u64::try_from(expired.len()).map_err(domain_db)
     }
 
-    async fn reserve_check(&self, id: EmailDomainClaimId) -> Result<bool, DomainError> {
+    async fn reserve_check(&self, id: EmailDomainClaimId) -> Result<bool, DomainClaimError> {
         let mut tx = self.admin.begin().await.map_err(domain_db)?;
         let claim = to_uuid(id.ulid());
         let Some(row) = sqlx::query!(
@@ -1582,7 +1599,7 @@ impl DomainRepo for PgDomainRepo {
         audit: &AuditEntry,
         id: EmailDomainClaimId,
         judged: ClaimStatus,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         let mut tx = self.admin.begin().await.map_err(domain_db)?;
         let claim = to_uuid(id.ulid());
         let row = sqlx::query!(
@@ -1594,7 +1611,7 @@ impl DomainRepo for PgDomainRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(domain_db)?
-        .ok_or(DomainError::StatusChanged)?;
+        .ok_or(DomainClaimError::StatusChanged)?;
         bump_claim_org(&mut tx, row.org_id).await?;
         let details = json!({ "domain": row.domain });
         audit_claim(
@@ -1630,11 +1647,15 @@ impl PgUserIdentityRepo {
         }
     }
 
+    /// The links matching the given columns with an id above `after`, at most `limit`, in id
+    /// order (the keyset of the list, ruling 144 C1).
     async fn select(
         &self,
         id: Option<Uuid>,
         user: Option<Uuid>,
         org: Option<Uuid>,
+        after: Option<Uuid>,
+        limit: u32,
     ) -> Result<Vec<UserIdentityRow>, IdentityRepoError> {
         let rows = sqlx::query!(
             r#"SELECT i.id, i.user_id, i.provider_id, p.owner_org, i.subject, i.channel, i.linked_by,
@@ -1643,10 +1664,14 @@ impl PgUserIdentityRepo {
                  FROM user_identities i JOIN identity_providers p ON p.id = i.provider_id
                 WHERE ($1::uuid IS NULL OR i.id = $1) AND ($2::uuid IS NULL OR i.user_id = $2)
                   AND ($3::uuid IS NULL OR p.owner_org = $3)
-                ORDER BY i.linked_at, i.id"#,
+                  AND ($4::uuid IS NULL OR i.id > $4)
+                ORDER BY i.id
+                LIMIT $5"#,
             id,
             user,
-            org
+            org,
+            after,
+            i64::from(limit)
         )
         .fetch_all(&self.pool)
         .await
@@ -1698,17 +1723,21 @@ impl UserIdentityRepo for PgUserIdentityRepo {
         &self,
         user: Option<UserId>,
         org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        limit: u32,
     ) -> Result<Vec<UserIdentityRow>, IdentityRepoError> {
         self.select(
             None,
             opt_uuid(user, |u| u.ulid()),
             opt_uuid(org, |o| o.ulid()),
+            opt_uuid(after, |i| i.ulid()),
+            limit,
         )
         .await
     }
 
     async fn get(&self, id: UserIdentityId) -> Result<UserIdentityRow, IdentityRepoError> {
-        self.select(Some(to_uuid(id.ulid())), None, None)
+        self.select(Some(to_uuid(id.ulid())), None, None, None, 1)
             .await?
             .into_iter()
             .next()

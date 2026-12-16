@@ -6,77 +6,162 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "name"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "kind"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "enabled",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "enabled"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "mode",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "mode"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "config",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "config"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "credential_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "credential_id"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "aux_credential_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "aux_credential_id"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "max_role",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "max_role"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "role_sync",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "role_sync"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "jit_enabled",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "jit_enabled"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "created_by_role",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "created_by_role"
+          }
+        }
       },
       {
         "ordinal": 13,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "identity_providers",
+            "name": "version"
+          }
+        }
       },
       {
         "ordinal": 14,
         "name": "jwks_refreshed_us?",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

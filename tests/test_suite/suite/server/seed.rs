@@ -7,7 +7,6 @@ use litellm_infra_postgres::revision::read_all;
 use litellm_ports::config::RevisionVector;
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::server::{ServerProcess, run};
-use serial_test::serial;
 
 use super::{Fixture, STARTUP, instance_id, set};
 
@@ -101,8 +100,8 @@ async fn wait_applied(pool: &sqlx::PgPool, instances: [InstanceId; 2]) -> Revisi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn concurrent_instances_import_seed_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_once");
     let pool = fx.db.pool().await.unwrap();
 
@@ -190,8 +189,8 @@ async fn concurrent_instances_import_seed_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn invalid_seed_refuses_to_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_invalid_start");
     let mut config = fx.config();
     set(
@@ -236,8 +235,8 @@ fn check_seed(case: &str, config: &str, seed: &str) -> (Option<i32>, String, Str
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_validates_seed_offline() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_check");
     let config = toml::to_string(&fx.config()).unwrap();
 
@@ -284,8 +283,8 @@ async fn check_config_validates_seed_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn secret_in_seed_never_reaches_startup_output() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_secret_start");
     let mut config = fx.config();
     let text =
@@ -302,8 +301,8 @@ async fn secret_in_seed_never_reaches_startup_output() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn pre_existing_name_refuses_to_start_with_a_conflict() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_conflict");
     let pool = fx.db.pool().await.unwrap();
     sqlx::query!(
@@ -346,8 +345,8 @@ const UNDECLARED_VIDEO_SEED: &str = "[[model_groups]]\nname = \"video-main\"\n[[
 /// `check-config --seed` refuses a video deployment that does not declare how a failed job is
 /// billed with exit 2 (user ruling 76), and passes once it declares it.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn check_config_refuses_seed_video_deployment_without_failed_job_billing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_check_video");
     let config = toml::to_string(&fx.config()).unwrap();
     let (code, _, stderr) = check_seed(
@@ -367,8 +366,8 @@ async fn check_config_refuses_seed_video_deployment_without_failed_job_billing()
 /// Startup refuses a seed video deployment without `failed_job_billing` at the bootstrap step,
 /// exit 2, before anything is imported (user ruling 76).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn seed_video_deployment_without_failed_job_billing_refuses_to_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_seed_video_start");
     let mut config = fx.config();
     set(

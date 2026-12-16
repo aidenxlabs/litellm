@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use litellm_infra_cloud_auth::CloudAuthError;
 use litellm_infra_cloud_auth::device_flow::{
     CopilotExchangeError, CopilotTokenExchange, DeviceFlow, DeviceFlowError, OauthTokenExchange,
     PollOutcome,
 };
 use litellm_infra_cloud_auth::token_http::TokenEgress;
-use litellm_infra_http::{Egress, UrlPolicy};
+use litellm_infra_http::{TargetScope, UrlPolicy};
 use litellm_ports::credentials::{
     OauthExchangeError, OauthExchangeRequest, OauthExchanger, OauthFlow,
 };
@@ -29,7 +30,7 @@ const GITHUB_TOKEN: &str = "gho_refresh_token_0123456789";
 const BODY_MARKER: &str = "BODYMARKER-9f8e7d6c";
 
 fn local() -> TokenEgress {
-    TokenEgress::new(clients(), loopback(), Egress::Direct)
+    TokenEgress::new(clients(), TargetScope::Platform(loopback()))
 }
 
 fn url(server: &RecordingServer, path: &str) -> Url {
@@ -74,7 +75,7 @@ fn pending() -> Reply {
 struct Sleeps(Mutex<Vec<Duration>>);
 
 impl Sleeps {
-    async fn sleep(&self, wait: Duration) {
+    async fn record(&self, wait: Duration) {
         self.0.lock().unwrap().push(wait);
     }
 
@@ -128,7 +129,7 @@ async fn device_flow_polling_honours_interval_and_slow_down() {
     let sleeps = Sleeps::default();
 
     let granted = flow
-        .await_grant(&challenge, |wait| sleeps.sleep(wait))
+        .await_grant(&challenge, |wait| sleeps.record(wait))
         .await
         .unwrap();
 
@@ -161,7 +162,7 @@ async fn device_flow_stops_at_expiry() {
     let sleeps = Sleeps::default();
 
     let outcome = flow
-        .await_grant(&challenge, |wait| sleeps.sleep(wait))
+        .await_grant(&challenge, |wait| sleeps.record(wait))
         .await;
 
     assert!(matches!(outcome, Err(DeviceFlowError::Expired)));
@@ -272,14 +273,29 @@ async fn verification_uri_goes_through_url_policy() {
             }),
         ));
 
-        assert!(flow(&server).start().await.is_err(), "{refused}");
+        assert_eq!(
+            flow(&server).start().await.err(),
+            Some(CloudAuthError::Token(
+                "the verification uri is refused by the url policy".to_owned()
+            )),
+            "{refused}"
+        );
     }
 }
 
 #[tokio::test]
 async fn a_device_flow_cannot_be_aimed_at_a_private_endpoint() {
-    let public = TokenEgress::new(clients(), UrlPolicy::public_only(), Egress::Direct);
-    for endpoint in ["https://127.0.0.1/device", "http://login.acme.test/device"] {
+    let public = TokenEgress::new(clients(), TargetScope::Platform(UrlPolicy::public_only()));
+    for (endpoint, reason) in [
+        (
+            "https://127.0.0.1/device",
+            "the token endpoint is refused by the url policy",
+        ),
+        (
+            "http://login.acme.test/device",
+            "the token endpoint must use https",
+        ),
+    ] {
         let built = DeviceFlow::new(
             public.clone(),
             Url::parse(endpoint).unwrap(),
@@ -287,7 +303,11 @@ async fn a_device_flow_cannot_be_aimed_at_a_private_endpoint() {
             "c".to_owned(),
             Vec::new(),
         );
-        assert!(built.is_err(), "{endpoint}");
+        assert_eq!(
+            built.err(),
+            Some(CloudAuthError::Token(reason.to_owned())),
+            "{endpoint}"
+        );
     }
 }
 
@@ -511,4 +531,132 @@ async fn an_access_token_lifetime_the_provider_names_is_capped_at_a_day() {
     let expires_at = exchange.expires_at.unwrap();
     assert!(expires_at <= jiff::Timestamp::now() + Duration::from_secs(86_401));
     assert!(expires_at >= before + Duration::from_secs(86_399));
+}
+
+#[tokio::test]
+async fn a_device_start_without_a_usable_challenge_fails_without_echoing_the_answer() {
+    for (reply, reason) in [
+        (
+            Reply::json(503, &json!({ "echo": BODY_MARKER })),
+            "the device endpoint answered 503",
+        ),
+        (
+            Reply::json(
+                200,
+                &json!({
+                    "device_code": "",
+                    "user_code": USER_CODE,
+                    "verification_uri": "https://login.acme.test/device",
+                }),
+            ),
+            "the device endpoint answered with an empty code",
+        ),
+        (
+            Reply::json(
+                200,
+                &json!({
+                    "device_code": DEVICE_CODE,
+                    "user_code": "",
+                    "verification_uri": "https://login.acme.test/device",
+                }),
+            ),
+            "the device endpoint answered with an empty code",
+        ),
+    ] {
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(reply);
+
+        assert_eq!(
+            flow(&server).start().await.err(),
+            Some(CloudAuthError::Token(reason.to_owned()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_denied_or_expired_answer_ends_the_wait_for_a_grant() {
+    for (error, expected) in [
+        ("access_denied", DeviceFlowError::Denied),
+        ("expired_token", DeviceFlowError::Expired),
+    ] {
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(started(5, 600));
+        server.queue(pending());
+        server.queue(Reply::json(400, &json!({ "error": error })));
+        let flow = flow(&server);
+        let challenge = flow.start().await.unwrap();
+        let sleeps = Sleeps::default();
+
+        let outcome = flow
+            .await_grant(&challenge, |wait| sleeps.record(wait))
+            .await;
+
+        assert_eq!(outcome.err(), Some(expected), "{error}");
+        assert_eq!(sleeps.seen(), secs(&[5, 5]), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_copilot_answer_without_a_token_is_a_failure_not_a_rejection() {
+    for (reply, reason) in [
+        (
+            Reply::bytes("text/html", BODY_MARKER.as_bytes()),
+            "the token endpoint did not answer with a token",
+        ),
+        (
+            Reply::json(200, &json!({ "token": "", "expires_at": 1_900_000_000 })),
+            "the token endpoint answered with an empty token",
+        ),
+    ] {
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(reply);
+
+        let outcome = copilot(&server)
+            .exchange(&SecretValue::new(GITHUB_TOKEN))
+            .await;
+
+        let Err(CopilotExchangeError::Failed(error)) = outcome else {
+            panic!("{reason}: not a failure");
+        };
+        assert_eq!(error, CloudAuthError::Token(reason.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_answered_with_a_server_error_and_no_error_code_is_unavailable() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(503, &json!({ "detail": BODY_MARKER })));
+    let exchanger = exchanger(&server);
+
+    let error = exchanger
+        .exchange(&request(&server, OauthFlow::Standard))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        OauthExchangeError::Unavailable("the token endpoint answered 503".to_owned())
+    );
+    let shown = format!("{exchanger:?}");
+    assert!(
+        !shown.contains("127.0.0.1") && !shown.contains("rt-old"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_copilot_exchange_that_fails_is_unavailable_and_keeps_the_stored_token() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(502, &json!({ "message": BODY_MARKER })));
+
+    let error = exchanger(&server)
+        .exchange(&request(&server, OauthFlow::GithubCopilot))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        OauthExchangeError::Unavailable("token: the token endpoint answered 502".to_owned()),
+        "only invalid_grant-like rejections revoke the connection"
+    );
 }

@@ -1,6 +1,8 @@
 //! Heroku (https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions),
 //! ModelScope and SambaNova take a message's content as a string: a list of text parts becomes one string, a
-//! list with any other part (an image) is sent as it is. The specs share this hook.
+//! list with any other part (an image) is sent as it is. The specs share this hook. It covers
+//! embeddings too, which pass unchanged: SambaNova serves them ([协调方按推荐裁定 2026-12-07：
+//! ruling 189]), the other two specs do not declare them.
 
 use litellm_ports::provider::{Protocol, ProtocolSet};
 use litellm_protocol::chat::{self, Content, ContentPart};
@@ -25,7 +27,9 @@ impl CompatQuirks for FlatText {
     }
 
     fn protocols(&self) -> ProtocolSet {
-        ProtocolSet::EMPTY.with(Protocol::Chat)
+        ProtocolSet::EMPTY
+            .with(Protocol::Chat)
+            .with(Protocol::Embeddings)
     }
 
     fn rewrite_request(

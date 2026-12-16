@@ -1,5 +1,6 @@
 # EU JEV (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/eu_jev/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), no vendor documentation was read, so the cost bound is the catalog context window in and the questions out.
 # The path is the base class default; a deployment base ending in /v1 is read as the server root.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): the spec declares no chat, responses, messages or text completion protocol, so the output cap cells do not apply; its services are bounded by their declared units and [cost_bound] keeps the safe values (the other cells are 矩阵未核实, no source was read for them). Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "eu_jev"
 display_name = "EU JEV"

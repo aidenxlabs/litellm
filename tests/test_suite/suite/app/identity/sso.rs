@@ -996,7 +996,7 @@ const ENTRA_TENANT: &str = "LITELLM_TEST_ENTRA_TENANT_ID";
 const ENTRA_CLIENT: &str = "LITELLM_TEST_ENTRA_CLIENT_ID";
 const ENTRA_SECRET: &str = "LITELLM_TEST_ENTRA_CLIENT_SECRET";
 const ENTRA_MIN_GROUPS: &str = "LITELLM_TEST_ENTRA_EXPECT_MIN_GROUPS";
-const NETWORK: &str = "LITELLM_TEST_NETWORK";
+const NETWORK: &str = litellm_test_suite::live::NETWORK;
 
 fn entra_row_and_config(
     tenant: &str,
@@ -2166,9 +2166,13 @@ async fn a_tenant_pinned_microsoft_login_enrolls_the_person_as_a_verified_subjec
         );
 
         // The generic platform provider passes the same claims through and enrolls nobody.
-        s.login(&entra_user("sub-generic", "generic@example.test", Some("human-oid")))
-            .await
-            .unwrap();
+        s.login(&entra_user(
+            "sub-generic",
+            "generic@example.test",
+            Some("human-oid"),
+        ))
+        .await
+        .unwrap();
         assert!(
             !enrolled("human-oid").await,
             "only a tenant-pinned Microsoft provider enrolls"
@@ -2213,6 +2217,216 @@ async fn a_tenant_pinned_microsoft_login_enrolls_the_person_as_a_verified_subjec
             owner,
             Some(to_uuid(first.ulid())),
             "the first account keeps the object id"
+        );
+    })
+    .await;
+}
+
+/// The OIDC client accepts a `tid` that differs from the pinned tenant only in letter case, but
+/// enrollment records a subject only under the exact pinned tenant: such a login succeeds and
+/// enrolls nobody.
+#[tokio::test]
+async fn a_microsoft_login_whose_tenant_differs_from_the_pin_in_case_enrolls_nobody() {
+    use litellm_infra_postgres::agent_identities::PgAgentIdentityRepo;
+    bounded(async {
+        let s = SsoRig::new("sso_verified_subject_case").await;
+        let repo = PgAgentIdentityRepo::admin(&s.rig.fx.h.pools);
+        let s = SsoRig {
+            sso: s.sso.with_verified_subjects(Arc::new(repo)),
+            ..s
+        };
+        let microsoft = s
+            .rig
+            .provider(
+                Some(s.rig.org()),
+                ProviderKind::Oidc,
+                oidc_config(json!({
+                    "template": {"microsoft": {"tenant_id": ENROLL_TENANT}},
+                    "issuer": ENROLL_ISSUER,
+                    "client_id": CLIENT_ID,
+                    "email_trust": "tenant_pinned",
+                })),
+                Role::OrgAdmin,
+            )
+            .await;
+        s.rig.verify_domain("example.test", s.rig.org()).await;
+        let _license: LicenseId = s.rig.grant(&["org_idp"], json!({})).await;
+        let mut user = entra_user("sub-upper", "upper@example.test", Some("upper-oid"));
+        user.extra
+            .insert("tid".to_owned(), json!(ENROLL_TENANT.to_uppercase()));
+
+        let (session, _) = s.login_at(microsoft, &user).await.unwrap();
+
+        assert!(s.rig.authenticate(&session).await.is_ok());
+        assert_eq!(
+            sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM verified_subjects"#)
+                .fetch_one(&s.rig.fx.h.pool)
+                .await
+                .unwrap(),
+            0,
+            "a tenant that is not the exact pin enrolls nobody"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_login_past_the_licensed_user_count_is_refused_as_a_license_limit() {
+    bounded(async {
+        let s = SsoRig::new("sso_oidc_license_limit").await;
+        // An org IdP login is a controlled JIT, a hard limit point; a platform OIDC login past
+        // the limit is let in and recorded as an overage.
+        let org_provider = s
+            .rig
+            .provider(
+                Some(s.rig.org()),
+                ProviderKind::Oidc,
+                oidc_config(json!({"client_id": CLIENT_ID})),
+                Role::OrgAdmin,
+            )
+            .await;
+        s.rig.verify_domain("example.test", s.rig.org()).await;
+        let counted = s.rig.usage("users").await;
+        s.rig
+            .grant(&["org_idp"], json!({"max_users": counted}))
+            .await;
+        let users = s.rig.users().await;
+
+        assert_eq!(
+            s.login_at(org_provider, &alice()).await.map(|_| ()),
+            Err(SsoError::LicenseLimit)
+        );
+        assert_eq!(s.rig.users().await, users, "no user was created");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_corrupt_parked_login_or_an_unreadable_user_store_makes_the_callback_unavailable() {
+    use litellm_ports::sessions::{FlowKind, FlowStore};
+
+    bounded(async {
+        let s = SsoRig::new("sso_oidc_unavailable").await;
+        let flows = RedisFlowStore::new(
+            connect(&s.rig._redis).await,
+            KeySpace::new(s.rig._redis.prefix()),
+        );
+        flows
+            .put(
+                FlowKind::Oidc,
+                "corrupt-state",
+                b"not a parked login",
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            s.sso
+                .oidc_callback(
+                    "corrupt-state",
+                    SecretValue::new("code"),
+                    &SecretValue::new("binding"),
+                    &ctx(),
+                )
+                .await
+                .map(|_| ()),
+            Err(SsoError::Unavailable)
+        );
+
+        let started = s.start().await;
+        let back = s.idp.authorize(&started.authorize_url, &alice()).unwrap();
+        s.rig.fx.h.pools.close().await.unwrap();
+        assert_eq!(
+            s.sso
+                .oidc_callback(
+                    &FakeIdp::state_of(&back).unwrap(),
+                    SecretValue::new(FakeIdp::code_of(&back).unwrap()),
+                    &started.binding,
+                    &ctx(),
+                )
+                .await
+                .map(|_| ()),
+            Err(SsoError::Unavailable),
+            "the user the provider vouched for cannot be looked up"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_saml_login_starts_despite_an_ending_idp_certificate_but_not_with_unusable_metadata_or_at_an_oidc_provider()
+ {
+    use crate::support::capture_logs;
+    use crate::support::saml_idp::soon_key;
+
+    bounded(async {
+        let s = SamlRig::new("sso_saml_start_metadata").await;
+        let ending = s
+            .rig
+            .provider(
+                None,
+                ProviderKind::Saml,
+                saml_config(&[rsa_key(), soon_key()], json!({})),
+                Role::OrgAdmin,
+            )
+            .await;
+        let unusable = s
+            .rig
+            .provider(
+                None,
+                ProviderKind::Saml,
+                saml_config(&[], json!({"idp_metadata_xml": "<not-metadata/>"})),
+                Role::OrgAdmin,
+            )
+            .await;
+        let oidc = s
+            .rig
+            .provider(
+                None,
+                ProviderKind::Oidc,
+                oidc_config(json!({})),
+                Role::OrgAdmin,
+            )
+            .await;
+        let (logs, _guard) = capture_logs();
+
+        let started = s.sso.saml_start(ending, None, &ctx()).await;
+        assert!(started.is_ok(), "{:?}", started.map(|_| ()));
+        assert!(
+            logs.text().contains("saml_idp_certificate_ending"),
+            "{}",
+            logs.text()
+        );
+        let refused = s.sso.saml_start(unusable, None, &ctx()).await;
+        assert!(
+            matches!(refused, Err(SsoError::Saml(_))),
+            "{:?}",
+            refused.map(|_| ())
+        );
+        assert_eq!(
+            s.sso.saml_start(oidc, None, &ctx()).await.map(|_| ()),
+            Err(SsoError::UnknownProvider)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_assertion_the_replay_cache_cannot_remember_for_its_whole_life_is_refused() {
+    bounded(async {
+        let s = SamlRig::new("sso_saml_replay_window_clock").await;
+        // The business clock runs eight days ahead of the replay cache's: an assertion that ends
+        // five minutes from now by the first ends past the cache's seven days by the second.
+        s.rig
+            .fx
+            .clock
+            .advance(jiff::SignedDuration::from_hours(24 * 8));
+        let (id, spec, binding) = s.solicited(None).await;
+
+        let refused = s.post(&s.sso, &spec, Some(&id), Some(&binding)).await;
+        assert_eq!(
+            refusal(refused.unwrap_err()),
+            SamlRejection::Clock("assertion_lifetime_exceeds_replay_window")
         );
     })
     .await;

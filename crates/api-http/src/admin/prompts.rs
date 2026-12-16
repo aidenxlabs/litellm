@@ -151,11 +151,6 @@ impl From<PromptError> for AdminError {
                 "source_not_authored",
                 "only an inline or dotprompt prompt takes its versions from the API",
             ),
-            PromptError::SourceKindNotSupported => AdminError::new(
-                StatusCode::BAD_REQUEST,
-                "source_kind_not_supported",
-                "this kind of source is not available",
-            ),
             PromptError::InvalidSource(reason) => AdminError::bad_request(&reason.to_string()),
             PromptError::CredentialUnavailable => AdminError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,

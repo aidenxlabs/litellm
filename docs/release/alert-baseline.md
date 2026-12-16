@@ -21,11 +21,15 @@ Every rule alerts when the compared value is above its threshold. `threshold_nor
 | `price_missing_events` | billing | `litellm_price_missing_total` | startup | 10 | 5 | 15m | medium |
 | `admission_p99` | billing | `litellm_admission_seconds` | startup | 0.05 | 0.025 | 5m | medium |
 | `lock_wait_p99` | billing | `litellm_lock_wait_seconds` | startup | 0.1 | 0.05 | 5m | medium |
+| `rate_limit_compensation_failures` | billing | `litellm_ratelimit_compensation_failures_total` | on_first_event | 0 | 0 | 1h | medium |
 | `config_snapshot_age` | config_propagation | `litellm_config_snapshot_age_seconds` | startup | 90 | 45 | 5m | high |
 | `config_notify_latency` | config_propagation | `litellm_config_notify_latency_seconds` | startup | 5 | 2.5 | 5m | medium |
 | `config_listen_reconnects` | config_propagation | `litellm_config_listen_reconnects_total` | startup | 4 | 2 | 15m | medium |
+| `config_entries_isolated` | config_propagation | `litellm_config_entry_isolated_total` | on_first_event | 0 | 0 | 15m | medium |
+| `cel_expressions_refused` | config_propagation | `litellm_cel_expressions_refused` | on_first_event | 0 | 0 | 1h | high |
 | `job_failures` | background_jobs | `litellm_job_failures_total` | startup | 4 | 2 | 15m | high |
 | `background_loop_failures` | background_jobs | `litellm_background_loop_failures_total` | on_first_event | 4 | 2 | 15m | high |
+| `background_loop_success_age` | background_jobs | `litellm_background_loop_last_success_timestamp_seconds` | on_first_event | 900 | 450 | 5m | medium |
 | `job_success_age` | background_jobs | `litellm_job_last_success_timestamp_seconds` | startup | 900 | 450 | 5m | medium |
 | `outbox_depth` | outbox_destinations | `litellm_outbox_depth` | startup | 150000 | 75000 | 5m | high |
 | `event_log_backlog` | outbox_destinations | `litellm_event_log_backlog` | startup | 150000 | 75000 | 5m | high |
@@ -35,6 +39,7 @@ Every rule alerts when the compared value is above its threshold. `threshold_nor
 | `request_log_dropped` | outbox_destinations | `litellm_request_log_dropped_total` | on_first_event | 10 | 5 | 15m | medium |
 | `request_controls_rejected` | authz_mcp | `litellm_request_control_rejected_total` | on_first_event | 100 | 50 | 5m | medium |
 | `continuity_provenance_invalid` | authz_mcp | `litellm_continuity_provenance_invalid_total` | on_first_event | 4 | 2 | 15m | high |
+| `mcp_upstream_faults` | authz_mcp | `litellm_mcp_upstream_faults_total` | on_first_event | 0 | 0 | 1h | high |
 
 ## Categories and the first response
 

@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_test_suite::server::{ServerProcess, free_port};
-use serial_test::serial;
+use litellm_test_suite::SupportError;
+use litellm_test_suite::server::{ServerGroup, ServerProcess, free_port};
+use litellm_test_suite::wait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
@@ -18,8 +19,8 @@ pub(super) fn startup_steps(server: &ServerProcess) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_steps_follow_section_8_12_order() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_steps");
     let server = fx.spawn("server_steps", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -48,8 +49,8 @@ fn logged_at(line: &serde_json::Value) -> SystemTime {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ready_only_after_startup_completes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_ready_order");
     let server = fx.spawn("server_ready_order", &fx.config(), &[]);
     let deadline = Instant::now() + STARTUP;
@@ -72,8 +73,8 @@ async fn ready_only_after_startup_completes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn schema_mismatch_refuses_to_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_schema_mismatch");
     let pool = fx.db.pool().await.unwrap();
     sqlx::query!("UPDATE schema_meta SET schema_sha256 = repeat('0', 64)")
@@ -96,8 +97,8 @@ async fn schema_mismatch_refuses_to_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn redis_unreachable_still_becomes_ready_with_degraded_check() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_redis_down");
     let mut config = fx.config();
     let closed = free_port().unwrap();
@@ -122,8 +123,8 @@ async fn redis_unreachable_still_becomes_ready_with_degraded_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sync_replicated_durability_on_single_node_is_never_ready() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_sync_replicated");
     let mut config = fx.config();
     unset(&mut config, "postgres.durability");
@@ -143,15 +144,24 @@ async fn sync_replicated_durability_on_single_node_is_never_ready() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     // Several probe rounds later it is still not ready.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let probed = &server;
+    wait::holds_for(
+        "the single node staying not ready",
+        Duration::from_secs(3),
+        move || async move {
+            let (status, body) = readiness(probed).await;
+            status == 503 && body["checks"]["postgres"] == "sync_replication_unavailable"
+        },
+    )
+    .await;
     let (status, body) = readiness(&server).await;
     assert_eq!(status, 503);
     assert_eq!(body["checks"]["postgres"], "sync_replication_unavailable");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn instance_without_active_kek_refuses_to_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_kek_missing");
     let pool = fx.db.pool().await.unwrap();
     sqlx::query!("INSERT INTO kek_state (id, active_kek_id, phase) VALUES (1, 'k2', 'idle')")
@@ -183,8 +193,8 @@ async fn leader_of(pool: &sqlx::PgPool, job: &str) -> Option<(sqlx::types::Uuid,
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_flips_health_then_exits_cleanly() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_sigterm");
     let first = fx.spawn("server_sigterm_a", &fx.config(), &[]);
     let second = fx.spawn("server_sigterm_b", &fx.config(), &[]);
@@ -244,8 +254,8 @@ async fn sigterm_flips_health_then_exits_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn header_read_timeout_closes_slow_connections() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_header_timeout");
     let mut config = fx.config();
     set(
@@ -285,7 +295,7 @@ async fn header_read_timeout_closes_slow_connections() {
     .unwrap();
     let driver = tokio::spawn(connection);
     for pause in [Duration::ZERO, Duration::from_millis(1500)] {
-        tokio::time::sleep(pause).await;
+        tokio::time::sleep(pause).await; // scenario sleep: the connection idles past header_read_timeout (1 s) before its second request
         let request = http::Request::get(format!("{}/health/live", server.base_url()))
             .body(axum::body::Body::empty())
             .unwrap();
@@ -309,8 +319,8 @@ async fn time_until_closed(port: u16, sent: &[u8]) -> Duration {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn http2_prior_knowledge_is_served() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_h2c");
     let server = fx.spawn("server_h2c", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
@@ -334,8 +344,8 @@ async fn http2_prior_knowledge_is_served() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_during_startup_stops_the_remaining_steps() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_sigterm_startup");
     // Accepts TCP (kernel backlog) but never answers: the postgres step hangs.
     let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -360,7 +370,7 @@ async fn sigterm_during_startup_stops_the_remaining_steps() {
         .wait_for_log(|line| is_step(line, "secrets_kek"), STARTUP)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await; // scenario sleep: SIGTERM arrives while the postgres step hangs on the silent listener, which logs nothing until it ends
     server.sigterm().unwrap();
     let status = server.wait_exit(Duration::from_secs(5)).await.unwrap();
     assert_eq!(status.code(), Some(0), "{}", server.output_text());
@@ -391,8 +401,8 @@ async fn failed_startup(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn startup_failures_map_to_exit_codes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_exit_codes");
     let closed = format!(
         "postgres://litellm@127.0.0.1:{}/closed",
@@ -500,8 +510,8 @@ async fn startup_failures_map_to_exit_codes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn malformed_resolved_connection_urls_exit_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_resolved_urls");
     let bad_pg = fx.secret_file(
         "pg_url_malformed",
@@ -544,4 +554,245 @@ async fn malformed_resolved_connection_urls_exit_2() {
             "{name}: value leaked: {output}"
         );
     }
+}
+
+/// What a dropped `ServerProcess` does to its child (`ServerProcess::stop`): `SIGTERM`, the
+/// shutdown steps, a clean exit; a second stop answers the same exit at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_server_runs_its_shutdown_steps_and_exits_cleanly() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_stop_graceful");
+    let mut server = fx.spawn("server_stop_graceful", &fx.config(), &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let status = server.stop(STARTUP).unwrap();
+    assert_eq!(status.code(), Some(0), "{}", server.output_text());
+    server
+        .wait_for_log(|line| line["message"] == "shutdown_complete", STARTUP)
+        .await
+        .unwrap();
+    assert_eq!(server.stop(STARTUP).unwrap().code(), Some(0));
+}
+
+/// A provider spec as an operator appends it (`providers.spec_dirs`, design §7.4.6).
+const APPENDED_SPEC: &str = r#"
+schema_version = 1
+id = "acme_ai"
+family = "compat_config"
+trust = "unverified"
+
+[endpoint]
+base_url = "https://api.acme.test/v1"
+
+[auth]
+kind = "header"
+header = "Authorization"
+format = "Bearer {key}"
+
+[protocols.chat]
+stream = true
+stream_usage = "stream_options"
+
+[params.chat]
+output_cap = "max_tokens"
+supported = ["max_tokens", "stream", "stream_options"]
+
+[usage]
+source = "upstream"
+mapping = "openai_chat"
+
+[settlement]
+proven_zero = [400]
+
+[cost_bound]
+input = "context_window"
+output_cap_enforced = true
+default_output_cap = "catalog"
+image_input = "unbounded"
+tool_schema_overhead = "context_window"
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spec_appended_while_running_is_read_at_the_next_reload_and_reported() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_spec_dirs_reload");
+    let dir = std::fs::canonicalize(
+        litellm_test_suite::dist_dir("server_spec_dirs_reload_specs").unwrap(),
+    )
+    .unwrap();
+    let mut config = fx.config();
+    set(
+        &mut config,
+        "providers.spec_dirs",
+        toml::Value::Array(vec![dir.to_str().unwrap().into()]),
+    );
+    let server = fx.spawn("server_spec_dirs_reload", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let changed = |line: &serde_json::Value| {
+        str_field(line, "event") == Some("appended_provider_specs_changed")
+    };
+    assert!(
+        !server.log_lines().iter().any(changed),
+        "an empty directory reports nothing"
+    );
+
+    std::fs::write(dir.join("acme.toml"), APPENDED_SPEC).unwrap();
+    // The directories are read every 10 s.
+    let line = server
+        .wait_for_log(changed, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(line["level"], "WARN", "{line}");
+    let loaded = str_field(&line, "loaded").unwrap();
+    assert!(loaded.contains("acme_ai"), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_beta_header_refresh_source_registers_its_leader_job() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_beta_headers_job");
+    let mut config = fx.config();
+    set(
+        &mut config,
+        "catalog.beta_headers.refresh_url",
+        "https://beta-headers.example.com/beta.json".into(),
+    );
+    set(
+        &mut config,
+        "catalog.beta_headers.poll_interval",
+        "1s".into(),
+    );
+    let server = fx.spawn("server_beta_headers_job", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let pool = fx.db.pool().await.unwrap();
+    // Without a schedule the job looks at its row and fetches nothing, but it runs.
+    wait::until(
+        "the beta header refresh job to run",
+        Duration::from_secs(60),
+        || {
+            let pool = pool.clone();
+            async move {
+                let jobs: Vec<String> = sqlx::query_scalar!("SELECT job_name FROM job_runs")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                jobs.iter().any(|job| job == "beta_headers_refresh")
+            }
+        },
+    )
+    .await;
+    pool.close().await;
+}
+
+/// A readiness wait reports a child that has exited at its next poll, far within `STARTUP`.
+const EXIT_REPORTED_WITHIN: Duration = Duration::from_secs(30);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_ready_fails_at_once_with_the_exit_status_and_output_of_a_server_that_exited() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_exit_before_ready");
+    let mut config = fx.config();
+    set(
+        &mut config,
+        "server.no_such_key",
+        toml::Value::Boolean(true),
+    );
+    let server = fx.spawn("server_exit_before_ready", &config, &[]);
+    let started = Instant::now();
+    let error = server.wait_ready(STARTUP).await.unwrap_err();
+    assert!(started.elapsed() < EXIT_REPORTED_WITHIN, "{error}");
+    let SupportError::Command(message) = error else {
+        panic!("not the error of an exited server: {error}");
+    };
+    assert!(message.contains("exited with exit status: 2"), "{message}");
+    assert!(
+        message.contains(r#""error_kind":"config_invalid""#),
+        "{message}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_all_ready_fails_at_once_when_a_member_cannot_bind_its_port() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_group_bind_failed");
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut config = fx.config();
+    set(
+        &mut config,
+        "server.listen",
+        toml::Value::String(format!("127.0.0.1:{port}")),
+    );
+    let group = ServerGroup::start(
+        "server_group_bind_failed",
+        2,
+        &toml::to_string(&config).unwrap(),
+        &[],
+        &[],
+    )
+    .unwrap();
+    let started = Instant::now();
+    let error = group.wait_all_ready(STARTUP).await.unwrap_err();
+    assert!(started.elapsed() < EXIT_REPORTED_WITHIN, "{error}");
+    let SupportError::Command(message) = error else {
+        panic!("not the error of an exited server: {error}");
+    };
+    assert!(message.contains("exited with exit status: 1"), "{message}");
+    assert!(
+        message.contains(r#""error_kind":"bind_failed","step":"http_listen""#),
+        "{message}"
+    );
+    drop(taken);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn port_0_listeners_get_kernel_picked_ports_that_the_log_and_the_default_base_url_report() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_port_zero");
+    let server = fx.spawn("server_port_zero", &fx.config(), &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let written: toml::Table =
+        toml::from_str(&std::fs::read_to_string(server.config_path()).unwrap()).unwrap();
+    assert_eq!(written["server"]["listen"].as_str(), Some("127.0.0.1:0"));
+    assert_eq!(
+        written["telemetry"]["metrics"]["listen"].as_str(),
+        Some("127.0.0.1:0")
+    );
+    let (port, metrics_port) = (server.port(), server.metrics_port());
+    assert!(
+        port != 0 && metrics_port != 0 && port != metrics_port,
+        "{port} {metrics_port}"
+    );
+    let bound = format!("127.0.0.1:{port}");
+    let http = server
+        .wait_for_log(|line| line["message"] == "http_listening", STARTUP)
+        .await
+        .unwrap();
+    assert_eq!(str_field(&http, "addr"), Some(bound.as_str()), "{http}");
+    // Without server.public_base_url, callbacks and links use the bound port, never port 0.
+    let unset = server
+        .wait_for_log(
+            |line| {
+                line["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("public_base_url_unset"))
+            },
+            STARTUP,
+        )
+        .await
+        .unwrap();
+    assert_eq!(str_field(&unset, "listen"), Some(bound.as_str()), "{unset}");
+    let metrics = server
+        .wait_for_log(|line| line["message"] == "metrics_listening", STARTUP)
+        .await
+        .unwrap();
+    assert_eq!(
+        str_field(&metrics, "addr"),
+        Some(format!("127.0.0.1:{metrics_port}").as_str()),
+        "{metrics}"
+    );
+    assert_eq!(server.get("/health/live").await.unwrap().0, 200);
+    assert_eq!(
+        server.get_metrics("/health/live", &[]).await.unwrap().0,
+        200
+    );
 }

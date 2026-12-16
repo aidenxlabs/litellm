@@ -161,7 +161,7 @@ impl Env {
 
     async fn global(&self, name: &str) -> StoredSearchTool {
         self.svc
-            .create(&self.platform, request(None, name, "brave"))
+            .create(&self.platform, request(None, name, "brave"), None)
             .await
             .unwrap()
     }
@@ -171,6 +171,7 @@ impl Env {
             .create(
                 &self.admin_a,
                 request(Some(self.org_a()), name, "perplexity"),
+                None,
             )
             .await
             .unwrap()
@@ -227,12 +228,16 @@ async fn only_a_platform_admin_registers_a_global_tool_and_an_org_admin_only_its
         let env = env("search_register_rights").await;
         let denied = env
             .svc
-            .create(&env.admin_a, request(None, "web", "brave"))
+            .create(&env.admin_a, request(None, "web", "brave"), None)
             .await;
         assert_eq!(denied.unwrap_err(), SearchToolError::Forbidden);
         let foreign = env
             .svc
-            .create(&env.admin_a, request(Some(env.org_b()), "web", "brave"))
+            .create(
+                &env.admin_a,
+                request(Some(env.org_b()), "web", "brave"),
+                None,
+            )
             .await;
         assert_eq!(foreign.unwrap_err(), SearchToolError::Forbidden);
         let own = env.private_a("web").await;
@@ -250,19 +255,27 @@ async fn an_unserved_provider_and_secret_settings_are_refused_and_store_nothing(
         let env = env("search_refusals").await;
         let unknown = env
             .svc
-            .create(&env.platform, request(None, "web", "bing-but-not-served"))
+            .create(
+                &env.platform,
+                request(None, "web", "bing-but-not-served"),
+                None,
+            )
             .await;
         assert_eq!(unknown.unwrap_err(), SearchToolError::UnknownProvider);
         let mut secret = request(None, "web", "brave");
         secret.params = params_of(json!({"api_key": "sk-live"}));
-        let refused = env.svc.create(&env.platform, secret).await.unwrap_err();
+        let refused = env
+            .svc
+            .create(&env.platform, secret, None)
+            .await
+            .unwrap_err();
         assert!(matches!(
             refused,
             SearchToolError::InvalidParams(ParamsInvalid::SecretKey(_))
         ));
         let bad_name = env
             .svc
-            .create(&env.platform, request(None, "a/b", "brave"))
+            .create(&env.platform, request(None, "a/b", "brave"), None)
             .await;
         assert_eq!(bad_name.unwrap_err(), SearchToolError::InvalidName);
         assert_eq!(env.tool_rows().await, 0);
@@ -303,6 +316,7 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
                 .create(
                     &env.admin_a,
                     with(Some(env.org_a()), "perplexity", org_b_key),
+                    None,
                 )
                 .await,
         );
@@ -311,12 +325,13 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
                 .create(
                     &env.admin_a,
                     with(Some(env.org_a()), "perplexity", platform_key),
+                    None,
                 )
                 .await,
         );
         refused(
             env.svc
-                .create(&env.platform, with(None, "brave", org_a_key))
+                .create(&env.platform, with(None, "brave", org_a_key), None)
                 .await,
         );
         refused(
@@ -324,6 +339,7 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
                 .create(
                     &env.admin_a,
                     with(Some(env.org_a()), "perplexity", personal),
+                    None,
                 )
                 .await,
         );
@@ -332,6 +348,7 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
                 .create(
                     &env.admin_a,
                     with(Some(env.org_a()), "perplexity", wrong_kind),
+                    None,
                 )
                 .await,
         );
@@ -340,6 +357,7 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
                 .create(
                     &env.admin_a,
                     with(Some(env.org_a()), "perplexity", brave_only),
+                    None,
                 )
                 .await,
         );
@@ -350,13 +368,14 @@ async fn a_credential_must_belong_to_the_tools_owner_and_allow_its_provider() {
             .create(
                 &env.admin_a,
                 with(Some(env.org_a()), "perplexity", org_a_key),
+                None,
             )
             .await
             .unwrap();
         assert_eq!(ok.credential, Some(org_a_key));
         let ok_global = env
             .svc
-            .create(&env.platform, with(None, "brave", platform_key))
+            .create(&env.platform, with(None, "brave", platform_key), None)
             .await
             .unwrap();
         assert_eq!(ok_global.credential, Some(platform_key));
@@ -393,18 +412,83 @@ async fn a_name_is_unique_per_owner_and_an_org_may_reuse_a_global_name() {
             .create(
                 &env.admin_a,
                 request(Some(env.org_a()), "web", "perplexity"),
+                None,
             )
             .await;
         assert_eq!(again.unwrap_err(), SearchToolError::Duplicate);
         let global_again = env
             .svc
-            .create(&env.platform, request(None, "web", "brave"))
+            .create(&env.platform, request(None, "web", "brave"), None)
             .await;
         assert_eq!(global_again.unwrap_err(), SearchToolError::Duplicate);
         env.svc
-            .create(&env.admin_b, request(Some(env.org_b()), "web", "brave"))
+            .create(
+                &env.admin_b,
+                request(Some(env.org_b()), "web", "brave"),
+                None,
+            )
             .await
             .unwrap();
+        env.close().await;
+    })
+    .await;
+}
+
+/// A retried search tool create and grant under their `Idempotency-Key` answer what the first
+/// attempt wrote and write nothing; another request under a used key is refused (design §8.11,
+/// ruling 145 C2).
+#[tokio::test]
+async fn search_tool_creates_replay_under_the_same_key_and_refuse_another_body() {
+    bounded(async {
+        let env = env("search_creates_idempotent").await;
+        let first = env
+            .svc
+            .create(&env.platform, request(None, "web", "brave"), Some("tl-1"))
+            .await
+            .unwrap();
+        let replay = env
+            .svc
+            .create(&env.platform, request(None, "web", "brave"), Some("tl-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first tool");
+        assert_eq!(
+            env.svc
+                .create(&env.platform, request(None, "news", "brave"), Some("tl-1"))
+                .await
+                .unwrap_err(),
+            SearchToolError::IdempotencyMismatch
+        );
+        assert_eq!(env.svc.list(&env.platform).await.unwrap().len(), 1);
+
+        let to_a = Grantee::Org(env.org_a());
+        let grant = env
+            .svc
+            .grant(&env.platform, first.id, to_a, Some("tg-1"))
+            .await
+            .unwrap();
+        let again = env
+            .svc
+            .grant(&env.platform, first.id, to_a, Some("tg-1"))
+            .await
+            .unwrap();
+        assert_eq!(again, grant, "the retry answers the first grant");
+        assert_eq!(
+            env.svc
+                .grant(
+                    &env.platform,
+                    first.id,
+                    Grantee::Org(env.org_b()),
+                    Some("tg-1")
+                )
+                .await
+                .unwrap_err(),
+            SearchToolError::IdempotencyMismatch
+        );
+        assert_eq!(
+            env.svc.grants(&env.platform, first.id).await.unwrap().len(),
+            1
+        );
         env.close().await;
     })
     .await;
@@ -423,7 +507,7 @@ async fn an_org_private_tool_shadows_a_granted_global_tool_of_the_same_name() {
             .unwrap();
         assert_eq!(before.id, private.id, "no grant: only the private tool");
         env.svc
-            .grant(&env.platform, global.id, Grantee::Org(env.org_a()))
+            .grant(&env.platform, global.id, Grantee::Org(env.org_a()), None)
             .await
             .unwrap();
         let granted = env
@@ -498,7 +582,7 @@ async fn a_tool_of_another_org_or_an_ungranted_global_tool_is_not_found() {
         );
         assert_eq!(
             env.svc
-                .grant(&env.platform, private.id, Grantee::Org(env.org_b()))
+                .grant(&env.platform, private.id, Grantee::Org(env.org_b()), None)
                 .await
                 .unwrap_err(),
             SearchToolError::NotFound,
@@ -510,7 +594,7 @@ async fn a_tool_of_another_org_or_an_ungranted_global_tool_is_not_found() {
             "an ungranted global tool is hidden from an org admin"
         );
         env.svc
-            .grant(&env.platform, global.id, Grantee::Org(env.org_b()))
+            .grant(&env.platform, global.id, Grantee::Org(env.org_b()), None)
             .await
             .unwrap();
         assert_eq!(
@@ -549,7 +633,7 @@ async fn an_org_admin_list_and_read_agree_on_granted_global_tools() {
         let granted = env.global("shared").await;
         let ungranted = env.global("hidden").await;
         env.svc
-            .grant(&env.platform, granted.id, Grantee::Org(env.org_a()))
+            .grant(&env.platform, granted.id, Grantee::Org(env.org_a()), None)
             .await
             .unwrap();
         for (who, reader, expected) in [
@@ -642,7 +726,7 @@ async fn writes_bump_the_config_revision_of_their_scope_and_delete_drops_the_gra
         let b_mid = env.revision(Some(env.org_b())).await;
         let grant = env
             .svc
-            .grant(&env.platform, global.id, Grantee::Org(env.org_b()))
+            .grant(&env.platform, global.id, Grantee::Org(env.org_b()), None)
             .await
             .unwrap();
         assert!(
@@ -767,6 +851,7 @@ async fn fallbacks_of_the_same_owner_are_kept_in_order_on_create_and_update() {
                     request(Some(env.org_a()), "main", "perplexity"),
                     &["second", "first"],
                 ),
+                None,
             )
             .await
             .unwrap();
@@ -798,6 +883,7 @@ async fn fallbacks_naming_an_unknown_tool_or_another_orgs_tool_are_refused_and_n
             .create(
                 &env.admin_b,
                 request(Some(env.org_b()), "theirs", "perplexity"),
+                None,
             )
             .await
             .unwrap();
@@ -808,6 +894,7 @@ async fn fallbacks_naming_an_unknown_tool_or_another_orgs_tool_are_refused_and_n
                 .create(
                     &env.admin_a,
                     with_fallbacks(request(Some(env.org_a()), "main", "perplexity"), &fallbacks),
+                    None,
                 )
                 .await;
             assert_eq!(
@@ -843,7 +930,7 @@ async fn a_self_reference_a_repeated_name_or_a_list_over_the_limit_is_refused_an
             (create(&["not a name"]), FallbacksInvalid::InvalidName),
         ];
         for (request, expected) in cases {
-            let refused = env.svc.create(&env.admin_a, request).await;
+            let refused = env.svc.create(&env.admin_a, request, None).await;
             assert_eq!(
                 refused.unwrap_err(),
                 SearchToolError::InvalidFallbacks(expected)
@@ -895,6 +982,7 @@ async fn an_update_that_closes_a_cycle_through_other_tools_is_refused() {
             .create(
                 &env.admin_a,
                 with_fallbacks(request(Some(env.org_a()), "b", "perplexity"), &["a"]),
+                None,
             )
             .await
             .unwrap();
@@ -902,6 +990,7 @@ async fn an_update_that_closes_a_cycle_through_other_tools_is_refused() {
             .create(
                 &env.admin_a,
                 with_fallbacks(request(Some(env.org_a()), "c", "perplexity"), &["b"]),
+                None,
             )
             .await
             .unwrap();
@@ -952,7 +1041,11 @@ async fn a_member_lists_only_its_teams_tools_with_callable_fields_and_writes_not
         let ungranted = env.global("ungranted").await;
         let elsewhere = env
             .svc
-            .create(&env.admin_b, request(Some(env.org_b()), "b-web", "brave"))
+            .create(
+                &env.admin_b,
+                request(Some(env.org_b()), "b-web", "brave"),
+                None,
+            )
             .await
             .unwrap();
         let sibling = Ulid::new();
@@ -971,7 +1064,7 @@ async fn a_member_lists_only_its_teams_tools_with_callable_fields_and_writes_not
             (&to_other_org, Grantee::Org(env.org_b())),
         ] {
             env.svc
-                .grant(&env.platform, tool.id, grantee)
+                .grant(&env.platform, tool.id, grantee, None)
                 .await
                 .unwrap();
         }
@@ -1018,7 +1111,7 @@ async fn a_member_lists_only_its_teams_tools_with_callable_fields_and_writes_not
         for caller in [&member, &team_admin] {
             assert_eq!(
                 env.svc
-                    .create(caller, request(Some(env.org_a()), "mine", "brave"))
+                    .create(caller, request(Some(env.org_a()), "mine", "brave"), None)
                     .await
                     .unwrap_err(),
                 SearchToolError::Forbidden

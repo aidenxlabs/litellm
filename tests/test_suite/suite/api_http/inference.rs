@@ -33,7 +33,7 @@ use litellm_app::jobs::runs::{
     InteractionsBackground, InteractionsService,
 };
 use litellm_app::mcp::round::ToolLoopEntry;
-use litellm_app::ops::edge::{EventLogGate, EventLogThrottle, SharedStatus};
+use litellm_app::ops::edge::{IpCounter, IpGate, IpThrottle, SharedStatus};
 use litellm_app::ops::{Readiness, ReadinessConfig, ReadinessHandle, ReadinessWriter};
 use litellm_app::pricing::versions::{PriceBook, StoredPriceBook};
 use litellm_app::{SystemClock, UlidGen};
@@ -46,7 +46,7 @@ use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::models::PgDiscoveryRepo;
 use litellm_infra_redis::{KeySpace, RedisClient, RedisConfig, RedisLimiter, RedisMode};
-use litellm_ports::limits::{AuthFailureScope, RateLimiter};
+use litellm_ports::limits::{AuthFailureScope, IpBucket, RateLimiter};
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::spans::SpanCapture;
 use litellm_test_suite::tenant::GroupPolicy;
@@ -86,13 +86,13 @@ pub(super) struct Site {
     pub(super) drain: Arc<DrainState>,
     pub(super) readiness: ReadinessHandle,
     pub(super) readiness_writer: ReadinessWriter,
-    gate: Arc<dyn EventLogGate>,
+    gate: Arc<dyn IpGate>,
     shared: Arc<SharedStatus>,
 }
 
 pub(super) fn edge(
     rig: &Rig,
-    gate: Arc<dyn EventLogGate>,
+    gate: Arc<dyn IpGate>,
     shared: Arc<SharedStatus>,
     drain: Arc<DrainState>,
     drain_token: Option<&str>,
@@ -127,13 +127,14 @@ pub(super) fn edge(
     }
 }
 
-fn throttle(redis: &TestRedis, client: RedisClient, per_minute: u64) -> Arc<dyn EventLogGate> {
-    Arc::new(EventLogThrottle::new(
+fn throttle(redis: &TestRedis, client: RedisClient, per_minute: u64) -> Arc<dyn IpGate> {
+    Arc::new(IpThrottle::new(
         Arc::new(RedisLimiter::new(
             client,
             KeySpace::new(redis.prefix()),
             Duration::from_secs(30),
         )),
+        IpCounter::EventLogging,
         per_minute,
     ))
 }
@@ -193,8 +194,11 @@ fn with_runs(rig: &Rig, app: Router) -> Router {
 impl Site {
     pub(super) async fn open(case: &str, setup: Setup, event_log_per_minute: u64) -> Site {
         let rig = Rig::open(case, setup).await;
-        let gate: Arc<dyn EventLogGate> =
-            Arc::new(EventLogThrottle::new(rig.limiter(), event_log_per_minute));
+        let gate: Arc<dyn IpGate> = Arc::new(IpThrottle::new(
+            rig.limiter(),
+            IpCounter::EventLogging,
+            event_log_per_minute,
+        ));
         let (readiness_writer, readiness) = Readiness::new(
             ReadinessConfig {
                 config_deadline: Duration::from_secs(120),
@@ -711,7 +715,7 @@ async fn event_logging_saturation_does_not_throttle_authentication() {
             send(&site.app, limited).await.0,
             StatusCode::TOO_MANY_REQUESTS
         );
-        let auth_failures = AuthFailureScope::Ip(PEER.ip());
+        let auth_failures = AuthFailureScope::Ip(IpBucket::of(PEER.ip()));
         assert_eq!(
             site.rig
                 .limiter()
@@ -825,6 +829,7 @@ async fn payload_limit_holds_behind_the_outer_body_limit() {
                 data_plane_cors_origins: Vec::new(),
                 admin_cors_origins: Vec::new(),
                 body_limit_exemption: litellm_api_http::inbound::BodyLimitExemption::none(),
+                body_timeouts: super::design_timeouts(),
             },
             Plane::DataPlane,
         );

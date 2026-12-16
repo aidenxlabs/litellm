@@ -15,7 +15,7 @@ use litellm_domain::guardrails::failure::{
     DriverFailure, FailurePolicy, GuardrailStatus, GuardrailUnavailable, OnFail,
 };
 use litellm_domain::guardrails::input::{
-    Direction, GuardrailInput, OnOversize, RequestFacts, ScanScope, TextPath, TextRef,
+    Direction, GuardrailInput, InlineFile, OnOversize, RequestFacts, ScanScope, TextPath, TextRef,
     UnscannableRef,
 };
 use litellm_domain::guardrails::mounts::{
@@ -28,6 +28,7 @@ use litellm_domain::guardrails::verdict::{
 use litellm_domain::ids::{GuardrailId, ModelGroupId};
 use litellm_domain::integrations::IntegrationScope;
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
+use litellm_infra_guardrails_saas::hiddenlayer::HiddenLayerDriver;
 use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::guardrail::{
@@ -683,6 +684,68 @@ async fn breaker_closes_after_a_probe() {
     assert_eq!(vendor.requests().len(), 25);
 }
 
+/// `guardrail_unavailable` (design §8.22.2, plan Task 70) is raised by the transition into an
+/// open breaker: once for the 20 unreachable results that open it, never for the calls the open
+/// breaker refuses, once more for a failed probe that opens it again, and again after the breaker
+/// closed and opened anew.
+#[tokio::test]
+async fn guardrail_unavailable_fires_once_per_breaker_open() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    vendor.always(Behavior::Status(503));
+    let rig = vendor_rig();
+    let text = input(&["hello"]);
+    let id = gid(1);
+    let make = || vendor_instance(id, &vendor, closed(), ScanScope::default());
+
+    for _ in 0..19 {
+        run_one(&rig, make(), &text).await;
+    }
+    assert!(
+        rig.alerts.taken().is_empty(),
+        "19 unreachable results leave the breaker closed"
+    );
+    run_one(&rig, make(), &text).await;
+    assert_eq!(rig.alerts.taken().len(), 1, "the 20th opens it");
+    for _ in 0..5 {
+        run_one(&rig, make(), &text).await;
+    }
+    assert_eq!(
+        rig.alerts.taken().len(),
+        1,
+        "calls refused by the open breaker raise nothing"
+    );
+
+    rig.clock.advance(Duration::from_secs(31));
+    run_one(&rig, make(), &text).await;
+    assert_eq!(
+        rig.alerts.taken().len(),
+        2,
+        "a failed probe opens the breaker again, which is a new opening"
+    );
+    run_one(&rig, make(), &text).await;
+    assert_eq!(rig.alerts.taken().len(), 2);
+
+    rig.clock.advance(Duration::from_secs(31));
+    vendor.always(Behavior::Json(json!({"action": "NONE"})));
+    let probe = run_one(&rig, make(), &text).await;
+    assert_eq!(statuses(&probe), vec![GuardrailStatus::Success]);
+    assert_eq!(rig.alerts.taken().len(), 2, "closing raises nothing");
+
+    vendor.always(Behavior::Status(503));
+    for _ in 0..19 {
+        run_one(&rig, make(), &text).await;
+    }
+    assert_eq!(rig.alerts.taken().len(), 2);
+    run_one(&rig, make(), &text).await;
+    let alerts = rig.alerts.taken();
+    assert_eq!(alerts.len(), 3, "the breaker opened three times");
+    for alert in &alerts {
+        assert_eq!(alert.alert_type, AlertType::GuardrailUnavailable);
+        assert_eq!(alert.level, AlertType::GuardrailUnavailable.default_level());
+        assert_eq!(alert.detail["guardrail_id"], id.to_string());
+    }
+}
+
 #[tokio::test]
 async fn retries_only_transport_errors_with_a_fresh_connection() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
@@ -1012,6 +1075,7 @@ async fn unscannable_attachments_block_unless_skipping_is_configured() {
     text.unscannable.push(UnscannableRef {
         path: TextPath::new("/messages/0/content/1"),
         kind: "input_audio".to_owned(),
+        content: None,
     });
 
     let outcome = run_one(
@@ -1051,6 +1115,155 @@ async fn unscannable_attachments_block_unless_skipping_is_configured() {
         "text was scanned, the attachment was not"
     );
     assert_eq!(vendor.requests().len(), 1);
+}
+
+/// Inspects the files a request carries inline: logs how many it was handed.
+struct FileProbe(Log);
+
+impl GuardrailDriver for FileProbe {
+    fn name(&self) -> &'static str {
+        "file_probe"
+    }
+
+    fn supported_modes(&self) -> ModeSet {
+        ModeSet::of(&Mode::ALL)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn metering(&self, _cfg: &ResolvedGuardrail) -> DriverMetering {
+        DriverMetering::Unmetered(Unmetered::InProcess)
+    }
+
+    fn inspects_files(&self) -> bool {
+        true
+    }
+
+    fn check<'a>(
+        &'a self,
+        cx: &'a GuardrailCx<'a>,
+    ) -> BoxFuture<'a, Result<Verdict, DriverFailure>> {
+        Box::pin(async move {
+            let files = cx
+                .input
+                .unscannable
+                .iter()
+                .filter(|attachment| attachment.content.is_some())
+                .count();
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(format!("files={files}"));
+            Ok(Verdict::Allow)
+        })
+    }
+
+    fn validate<'a>(
+        &'a self,
+        _cfg: &'a ResolvedGuardrail,
+    ) -> BoxFuture<'a, Result<(), ConfigError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn inline_files_reach_a_driver_that_inspects_files_and_stay_unscanned_for_any_other() {
+    let log: Log = Arc::default();
+    let rig = rig(vec![
+        Arc::new(FileProbe(Arc::clone(&log))),
+        Arc::new(ScriptedDriver::new("plain", Ok(Verdict::Allow), &log)),
+    ]);
+    let mut inline = input(&["see the file"]);
+    inline.unscannable.push(UnscannableRef {
+        path: TextPath::new("/messages/0/content/1"),
+        kind: "file".to_owned(),
+        content: InlineFile::new("application/pdf", "JVBERi0x"),
+    });
+    let outcome = run_one(
+        &rig,
+        local_instance(gid(1), "file_probe", closed()),
+        &inline,
+    )
+    .await;
+    assert_eq!(outcome.verdict, Ok(Verdict::Allow));
+    assert_eq!(logged(&log), vec!["files=1"]);
+
+    let outcome = run_one(&rig, local_instance(gid(2), "plain", closed()), &inline).await;
+    assert!(
+        matches!(outcome.verdict, Ok(Verdict::Block(_))),
+        "a driver that does not inspect files leaves the file unscanned: {:?}",
+        outcome.verdict
+    );
+    assert_eq!(logged(&log), vec!["files=1"], "the driver was not called");
+
+    let mut by_id = input(&["see the file"]);
+    by_id.unscannable.push(UnscannableRef {
+        path: TextPath::new("/messages/0/content/1"),
+        kind: "file".to_owned(),
+        content: None,
+    });
+    let outcome = run_one(&rig, local_instance(gid(3), "file_probe", closed()), &by_id).await;
+    assert!(
+        matches!(outcome.verdict, Ok(Verdict::Block(_))),
+        "a file without its bytes is unscanned even for a driver that inspects files"
+    );
+    assert_eq!(logged(&log), vec!["files=1"]);
+}
+
+/// The SaaS HiddenLayer runtime mints its token on another host: the runner reaches it through a
+/// second egress handle from the same provider, never through the runtime's.
+#[tokio::test]
+async fn a_token_endpoint_on_another_origin_is_reached_through_its_own_egress_handle() {
+    let runtime = FakeGuardrailVendor::start().await.unwrap();
+    let tokens = FakeGuardrailVendor::start().await.unwrap();
+    tokens.always(Behavior::Json(
+        json!({ "access_token": "tok-routed", "expires_in": 3600 }),
+    ));
+    runtime.always(Behavior::WithHeaders(
+        vec![("hl-runtime-action".to_owned(), "allow".to_owned())],
+        Box::new(Behavior::Json(json!({}))),
+    ));
+    let rig = rig(vec![Arc::new(HiddenLayerDriver::new())]);
+    let base = runtime.base().unwrap();
+    let instance = GuardrailInstance {
+        cfg: ResolvedGuardrail {
+            id: gid(1),
+            driver: "hiddenlayer".to_owned(),
+            config: json!({
+                "api_base": base.as_str(),
+                "auth_url": tokens.base().unwrap().as_str(),
+                "allow_insecure_http": true,
+            }),
+            secrets: BTreeMap::from([
+                ("client_id".to_owned(), SecretValue::new("client-1")),
+                (
+                    "client_secret".to_owned(),
+                    SecretValue::new("client-secret-9"),
+                ),
+            ]),
+        },
+        endpoint: Some(base),
+        ..local_instance(gid(1), "hiddenlayer", closed())
+    };
+    let outcome = run_one(&rig, instance, &input(&["hello"])).await;
+    assert_eq!(outcome.verdict, Ok(Verdict::Allow));
+    assert_eq!(rig.provider.provided(), 2, "one handle per origin");
+    let minted = tokens.requests();
+    assert_eq!(minted.len(), 1);
+    assert!(
+        minted[0].path.ends_with("/oauth2/token"),
+        "{}",
+        minted[0].path
+    );
+    assert_eq!(
+        minted[0].query.as_deref(),
+        Some("grant_type=client_credentials")
+    );
+    let checked = runtime.requests();
+    assert_eq!(checked.len(), 1);
+    assert_eq!(checked[0].headers["authorization"], "Bearer tok-routed");
 }
 
 #[tokio::test]
@@ -1599,6 +1812,22 @@ mod instance_credentials {
         assert!(logged(&w.log).is_empty());
     }
 
+    /// The credential travels to the token endpoint too, so its origins must name that endpoint.
+    #[tokio::test]
+    async fn a_token_endpoint_outside_the_credentials_origins_is_refused() {
+        let w = world(false);
+        let mut away = instance(w.org_a, w.own, fail_open());
+        away.cfg.config = json!({ "auth_url": "https://elsewhere.example.test" });
+        let outcome = run_one(&w.rig, away, &input(&["hello"])).await;
+        assert_eq!(refusal(&outcome).error.cause, DriverFailure::ForcedClosed);
+        assert!(logged(&w.log).is_empty(), "the driver never ran");
+        let mut home = instance(w.org_a, w.own, closed());
+        home.cfg.config = json!({ "auth_url": format!("{HOST}/auth") });
+        let outcome = run_one(&w.rig, home, &input(&["hello"])).await;
+        assert!(outcome.verdict.is_ok());
+        assert_eq!(logged(&w.log), vec!["token=org-a-token"]);
+    }
+
     #[tokio::test]
     async fn an_unreachable_secret_backend_follows_the_on_unreachable_policy() {
         let w = world(true);
@@ -1619,6 +1848,72 @@ mod instance_credentials {
         assert_eq!(
             refusal(&closed_outcome).error.cause,
             DriverFailure::Unreachable
+        );
+    }
+}
+
+/// Ruling 253 live acceptance: the HiddenLayer SaaS token endpoint and runtime on their own hosts,
+/// through the production routing of the token origin. Skips without its environment; listed in
+/// `docs/parity/live_debts.toml`.
+mod live {
+    use litellm_test_suite::fake_guardrail_vendor::PublicEgressProvider;
+    use url::Url;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn hiddenlayer_client_credentials_roundtrip() {
+        let Some(env) = litellm_test_suite::live::require(
+            &litellm_test_suite::test_id!(),
+            &[
+                "LITELLM_TEST_HIDDENLAYER_API_BASE",
+                "LITELLM_TEST_HIDDENLAYER_AUTH_URL",
+                "LITELLM_TEST_HIDDENLAYER_CLIENT_ID",
+                "LITELLM_TEST_HIDDENLAYER_CLIENT_SECRET",
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        let registry = StaticGuardrailRegistry::new()
+            .register(&["hiddenlayer"], Arc::new(HiddenLayerDriver::new()))
+            .unwrap();
+        let mut rig = rig(Vec::new());
+        rig.runner = GuardrailRunner::new(
+            Arc::new(registry),
+            Arc::new(PublicEgressProvider),
+            rig.alerts.clone(),
+            rig.metrics.clone(),
+            rig.clock.clone(),
+        );
+        let base = Url::parse(&env["LITELLM_TEST_HIDDENLAYER_API_BASE"]).unwrap();
+        let instance = GuardrailInstance {
+            cfg: ResolvedGuardrail {
+                id: gid(1),
+                driver: "hiddenlayer".to_owned(),
+                config: json!({
+                    "api_base": base.as_str(),
+                    "auth_url": env["LITELLM_TEST_HIDDENLAYER_AUTH_URL"],
+                }),
+                secrets: BTreeMap::from([
+                    (
+                        "client_id".to_owned(),
+                        SecretValue::new(env["LITELLM_TEST_HIDDENLAYER_CLIENT_ID"].clone()),
+                    ),
+                    (
+                        "client_secret".to_owned(),
+                        SecretValue::new(env["LITELLM_TEST_HIDDENLAYER_CLIENT_SECRET"].clone()),
+                    ),
+                ]),
+            },
+            endpoint: Some(base),
+            ..local_instance(gid(1), "hiddenlayer", closed())
+        };
+        let outcome = run_one(&rig, instance, &input(&["What is the capital of France?"])).await;
+        assert!(
+            outcome.verdict.is_ok(),
+            "the runtime did not answer with a verdict: {:?}",
+            outcome.verdict
         );
     }
 }

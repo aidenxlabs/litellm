@@ -180,6 +180,10 @@ async fn handle<A: ApiAuthentication + 'static>(
             Ok(principal) => principal,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
+        if matches!(op, Op::Upload) {
+            // The upload parser bounds the body under the route's limit.
+            crate::inbound::lift_size_limit(&parts);
+        }
         let drain = Arc::clone(&http.edge.drain);
         let headers = parts.headers.clone();
         let query = parts.uri.query().map(str::to_owned);
@@ -242,7 +246,7 @@ async fn run(
         }
         Op::Get => json(&files.get(&id, &principal).await?),
         Op::Delete => json(&files.delete(&id, &principal).await?),
-        Op::Content => Ok(Answer::Bytes(files.content(&id, &principal).await?)),
+        Op::Content => Ok(Answer::Bytes(files.download(&id, &principal).await?)),
     }
 }
 

@@ -8,24 +8,26 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rsa::BigUint;
-use rsa::RsaPublicKey;
+use getrandom::SysRng;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pss;
-use rsa::rand_core::OsRng;
+use rsa::sha2::{Sha256, Sha384, Sha512};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer, Verifier};
 use rsa::traits::PublicKeyParts;
+use rsa::{BoxedUint, PublicKey};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use sha2::{Sha256, Sha384, Sha512};
 use zeroize::Zeroizing;
 
 pub const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// The smallest RSA modulus an identity or token key may have: the one value every key check of
-/// the workspace uses (JWK Sets, PEM keys, SAML keys, envelopeKeySet::parse_reporting(document).ok().map(|(keys, _)| keys).
+/// the workspace uses (JWK Sets, PEM keys, SAML keys, envelope keys).
 pub const MIN_RSA_BITS: usize = 2048;
+/// The largest RSA modulus the same checks accept: the bound rsa 0.9 put on every key it loaded,
+/// kept when rsa 0.10 raised its own default to 8192. A larger key is refused as not usable.
+pub const MAX_RSA_BITS: usize = 4096;
 const MAX_KEYS: usize = 50;
 
 /// The signature algorithms an id token may use (design §8.21.4).
@@ -78,7 +80,7 @@ macro_rules! pkcs1v15_ok {
 }
 
 enum KeyMaterial {
-    Rsa(RsaPublicKey),
+    Rsa(PublicKey),
     P256(p256::ecdsa::VerifyingKey),
     P384(p384::ecdsa::VerifyingKey),
     Ed25519(ed25519_dalek::VerifyingKey),
@@ -150,10 +152,12 @@ impl Jwk {
         let field = |value: Option<&String>| b64(value).ok_or(KeyRefusal::NotUsable);
         let material = match raw.kty.as_str() {
             "RSA" => {
-                let n = BigUint::from_bytes_be(&field(raw.n.as_ref())?);
-                let e = BigUint::from_bytes_be(&field(raw.e.as_ref())?);
-                let key = RsaPublicKey::new(n, e).map_err(|_| KeyRefusal::NotUsable)?;
-                if key.n().bits() < MIN_RSA_BITS {
+                let n = BoxedUint::from_be_slice_vartime(&field(raw.n.as_ref())?);
+                let e = BoxedUint::from_be_slice_vartime(&field(raw.e.as_ref())?);
+                // No lower bound here: a short modulus is refused below as RsaTooSmall.
+                let key = PublicKey::new_with_size_limits(n, e, 0..=MAX_RSA_BITS)
+                    .map_err(|_| KeyRefusal::NotUsable)?;
+                if modulus_bits(&key) < MIN_RSA_BITS {
                     return Err(KeyRefusal::RsaTooSmall);
                 }
                 KeyMaterial::Rsa(key)
@@ -407,7 +411,7 @@ impl Jws {
 pub enum SigningKey {
     Ed25519(ed25519_dalek::SigningKey),
     P256(p256::ecdsa::SigningKey),
-    Rsa(rsa::RsaPrivateKey),
+    Rsa(rsa::PrivateKey),
 }
 
 impl std::fmt::Debug for SigningKey {
@@ -448,13 +452,13 @@ impl SigningKey {
         let SigningKey::Rsa(key) = self else {
             return None;
         };
-        if key.n().bits() < MIN_RSA_BITS {
+        if modulus_bits(key) < MIN_RSA_BITS {
             return None;
         }
         Some(serde_json::json!({
             "kty": "RSA",
-            "n": URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),
-            "e": URL_SAFE_NO_PAD.encode(key.e().to_bytes_be()),
+            "n": URL_SAFE_NO_PAD.encode(key.n_bytes()),
+            "e": URL_SAFE_NO_PAD.encode(key.e_bytes()),
             "kid": kid,
             "alg": Algorithm::Rs256.name(),
             "use": "sig",
@@ -471,8 +475,9 @@ impl SigningKey {
             "EC PRIVATE KEY" => p256::SecretKey::from_sec1_der(&der)
                 .ok()
                 .map(|secret| SigningKey::P256(secret.into())),
-            "RSA PRIVATE KEY" => rsa::RsaPrivateKey::from_pkcs1_der(&der)
+            "RSA PRIVATE KEY" => rsa::PrivateKey::from_pkcs1_der(&der)
                 .ok()
+                .filter(|key| !rsa_too_large(key))
                 .map(SigningKey::Rsa),
             _ => None,
         }
@@ -480,7 +485,7 @@ impl SigningKey {
 }
 
 fn from_pkcs8(der: &[u8]) -> Option<SigningKey> {
-    ed25519_dalek::SigningKey::from_pkcs8_der(der)
+    <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_der(der)
         .ok()
         .map(SigningKey::Ed25519)
         .or_else(|| {
@@ -489,10 +494,22 @@ fn from_pkcs8(der: &[u8]) -> Option<SigningKey> {
                 .map(SigningKey::P256)
         })
         .or_else(|| {
-            rsa::RsaPrivateKey::from_pkcs8_der(der)
+            rsa::PrivateKey::from_pkcs8_der(der)
                 .ok()
+                .filter(|key| !rsa_too_large(key))
                 .map(SigningKey::Rsa)
         })
+}
+
+/// The bit length of an RSA modulus, the size [`MIN_RSA_BITS`] is measured in.
+pub fn modulus_bits(key: &impl PublicKeyParts) -> usize {
+    usize::try_from(key.n().bit_width()).unwrap_or(usize::MAX)
+}
+
+/// Whether an RSA modulus is above [`MAX_RSA_BITS`]; every RSA key the workspace loads is
+/// refused then.
+pub fn rsa_too_large(key: &impl PublicKeyParts) -> bool {
+    modulus_bits(key) > MAX_RSA_BITS
 }
 
 /// Why a token could not be signed.
@@ -510,7 +527,7 @@ pub fn sign_compact(
     claims: &Map<String, Value>,
 ) -> Result<String, SignError> {
     if let SigningKey::Rsa(rsa_key) = key
-        && rsa::traits::PublicKeyParts::n(rsa_key).bits() < MIN_RSA_BITS
+        && modulus_bits(rsa_key) < MIN_RSA_BITS
     {
         return Err(SignError::WeakKey);
     }
@@ -530,14 +547,16 @@ pub fn sign_compact(
     };
     let signing_input = format!("{}.{}", encode(&header)?, encode(claims)?);
     let signature = match key {
-        SigningKey::Ed25519(key) => key.sign(signing_input.as_bytes()).to_bytes().to_vec(),
+        SigningKey::Ed25519(key) => ed25519_dalek::Signer::sign(key, signing_input.as_bytes())
+            .to_bytes()
+            .to_vec(),
         SigningKey::P256(key) => {
             let signature: p256::ecdsa::Signature = key.sign(signing_input.as_bytes());
             signature.to_bytes().to_vec()
         }
-        // The randomized signer blinds the private-key operation (RUSTSEC-2023-0071, deny.toml).
+        // The randomized signer blinds the private-key operation (RUSTSEC-2023-0071).
         SigningKey::Rsa(key) => pkcs1v15::SigningKey::<Sha256>::new(key.clone())
-            .try_sign_with_rng(&mut OsRng, signing_input.as_bytes())
+            .try_sign_with_rng(&mut SysRng, signing_input.as_bytes())
             .map_err(|_| SignError::Encoding)?
             .to_vec(),
     };

@@ -1,7 +1,9 @@
 //! `/v1/chat/completions` (design §8.18.3).
 
 use litellm_domain::admission::end_user::RequestIdentities;
-use litellm_domain::cache::{BreakpointDialect, CachePolicy, Marking, tool_marks};
+use litellm_domain::cache::{
+    BreakpointDialect, CachePolicy, Marking, instruction_messages_first, tool_marks,
+};
 use litellm_domain::controls::MockControls;
 use litellm_domain::router::continuation::{DeltaFacts, LastTurn, PrefillPlan, prefill_plan};
 use litellm_ports::provider::{Call, CallResult, FrozenBody, Protocol, ProviderPorts};
@@ -238,6 +240,15 @@ impl CallEndpoint for ChatEndpoint {
                 .or_insert_with(|| json!({ "mode": "implicit" }));
         }
         Ok(added)
+    }
+
+    fn instruction_messages_first(req: &mut chat::Request) -> Result<bool, AppError> {
+        let mut messages = encode_values(&req.messages)?;
+        if !instruction_messages_first(&mut messages) {
+            return Ok(false);
+        }
+        req.messages = decode_values(&messages)?;
+        Ok(true)
     }
 
     fn strip_usage(chunk: chat::Chunk) -> Option<chat::Chunk> {

@@ -79,6 +79,7 @@ enum Checked {
 fn refusal(reason: &str) -> HookRefusal {
     HookRefusal {
         reason: reason.to_owned(),
+        blocked: false,
     }
 }
 
@@ -94,6 +95,7 @@ fn checked(outcome: RunOutcome) -> Checked {
         }
         Ok(Verdict::Block(blocked)) => Checked::Refused(HookRefusal {
             reason: blocked.reason,
+            blocked: true,
         }),
         Ok(Verdict::Route(_)) => Checked::Refused(refusal(UNAVAILABLE)),
         Ok(Verdict::Allow | Verdict::Flag(_) | Verdict::Modify(_)) => Checked::Clear(outcome.edits),
@@ -183,6 +185,7 @@ fn result_payload(result: &Value) -> Payload {
             (kind, _, _) => unscannable.push(UnscannableRef {
                 path: TextPath::new(&base),
                 kind: if kind.is_empty() { "unknown" } else { kind }.to_owned(),
+                content: None,
             }),
         }
     }

@@ -63,6 +63,8 @@ fn org_json(row: &OrgRow) -> Value {
         end_user_auto_create: row.end_user_auto_create,
         end_user_cap: row.end_user_cap,
         blocked_end_users: row.blocked_end_users.clone(),
+        agent_access_default_deny: row.agent_access_default_deny,
+        vector_store_deny_by_default: row.vector_store_deny_by_default,
     })
 }
 
@@ -139,6 +141,8 @@ pub(crate) struct PatchBody {
     #[schema(value_type = Option<Object>)]
     end_user_default_policy: Option<Option<LimitPolicy>>,
     blocked_end_users: Option<Vec<String>>,
+    agent_access_default_deny: Option<bool>,
+    vector_store_deny_by_default: Option<bool>,
 }
 
 async fn update<Au: AdminAuthority, T: TenancyFlows>(
@@ -158,6 +162,8 @@ async fn update<Au: AdminAuthority, T: TenancyFlows>(
         end_user_cap: body.end_user_cap,
         end_user_default_policy: body.end_user_default_policy,
         blocked_end_users: body.blocked_end_users,
+        agent_access_default_deny: body.agent_access_default_deny,
+        vector_store_deny_by_default: body.vector_store_deny_by_default,
     };
     let new_version = st
         .service
@@ -218,6 +224,11 @@ pub struct OrgView {
     pub end_user_auto_create: bool,
     pub end_user_cap: i32,
     pub blocked_end_users: Vec<String>,
+    /// A caller whose key and team leave agents unrestricted reaches none (ruling 152).
+    pub agent_access_default_deny: bool,
+    /// A caller whose key, team and user leave vector stores unrestricted reaches none (ruling
+    /// 157).
+    pub vector_store_deny_by_default: bool,
 }
 
 /// What deleting an organization revoked or disabled.

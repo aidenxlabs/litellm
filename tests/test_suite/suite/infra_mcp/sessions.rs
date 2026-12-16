@@ -1,7 +1,7 @@
 //! rmcp `SessionStore` and `EventStore` adapters over the shared Redis under the case prefix
 //! (plan P7 Task 15).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 
 use futures_util::StreamExt;
+use litellm_api_http::refusal_codes;
 use litellm_domain::ids::InstanceId;
 use litellm_domain::mcp::ServerEvent;
 use litellm_domain::mcp::event_id::{self, EventId, SessionTag};
@@ -31,6 +32,7 @@ use litellm_ports::mcp::{
 use litellm_test_suite::live::require;
 use litellm_test_suite::redis::{TestRedis, kill_client};
 use litellm_test_suite::spans::set_thread_default;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -444,6 +446,8 @@ struct Faults {
     replay_mid: AtomicBool,
     publish_down: AtomicBool,
     epoch_check_stalled: AtomicBool,
+    /// Epoch checks that entered the stall, so a test can wait for a pump to be inside one.
+    stalled_epoch_checks: AtomicUsize,
 }
 
 struct FaultSessions {
@@ -486,6 +490,9 @@ impl McpSessionStore for FaultSessions {
 
     async fn stream_epoch(&self, sid: &SessionId) -> Result<Option<u64>, McpStoreError> {
         if self.faults.epoch_check_stalled.load(Ordering::SeqCst) {
+            self.faults
+                .stalled_epoch_checks
+                .fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(EPOCH_CHECK_STALL).await;
         }
         self.inner.stream_epoch(sid).await
@@ -1177,7 +1184,10 @@ async fn foreign_event_scenario(mesh: &Mesh) {
     let stolen = get(&a, &attacker, "alice", Some(&id)).await;
     assert_eq!(stolen.status(), 404);
     let (_, _, body) = sorted_body(stolen).await;
-    assert_eq!(body, br#"{"error":"foreign_session"}"#);
+    assert_eq!(
+        body,
+        refusal_body(refusal_codes::FOREIGN_SESSION).as_bytes()
+    );
 }
 
 #[tokio::test]
@@ -1279,6 +1289,10 @@ async fn elicitation_response_on_other_instance_is_forwarded() {
     )
     .await;
     assert_eq!(gone.status(), 404);
+    assert_eq!(
+        gone.text().await.unwrap(),
+        refusal_body(refusal_codes::PENDING_REQUEST_GONE)
+    );
     let answered = post(
         &b,
         Some(&sid),
@@ -1394,6 +1408,11 @@ async fn replay_store_failure_is_503_or_error_event_never_empty_200() {
     m.faults.replay_open.store(true, Ordering::SeqCst);
     let refused = get(&a, &sid, "alice", Some(&ids[0])).await;
     assert_eq!(refused.status(), 503);
+    assert_eq!(refused.headers()["retry-after"], "1");
+    assert_eq!(
+        refused.text().await.unwrap(),
+        r#"{"error":"session_store_unavailable"}"#
+    );
     m.faults.replay_open.store(false, Ordering::SeqCst);
 
     m.faults.replay_mid.store(true, Ordering::SeqCst);
@@ -1419,9 +1438,9 @@ async fn per_owner_session_cap_evicts_oldest_idle_or_429() {
         )
         .await;
     let first = open_session(&a).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await; // scenario sleep: spaces the last-use stamps so the first session is strictly the oldest idle one
     let second = open_session(&a).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await; // scenario sleep: spaces the last-use stamps so the second session is older than the third
     let third = open_session(&a).await;
     let evicted = post(&a, Some(&first), "alice", &call_body(2, "whoami")).await;
     assert_eq!(evicted.status(), 404);
@@ -1441,6 +1460,10 @@ async fn per_owner_session_cap_evicts_oldest_idle_or_429() {
     let refused = post(&a, None, "alice", &initialize_body()).await;
     assert_eq!(refused.status(), 429);
     assert!(refused.headers().get("mcp-session-id").is_none());
+    assert_eq!(
+        refused.text().await.unwrap(),
+        refusal_body(refusal_codes::TOO_MANY_SESSIONS)
+    );
     for lease in &leases {
         m.sessions.release_in_flight(lease).await.unwrap();
     }
@@ -1693,7 +1716,12 @@ async fn taking_over_the_stream_waits_for_the_previous_pump_to_release_the_sessi
     let mut first = Events::new(get(&a, &sid, "alice", None).await);
     assert_eq!(first.next().await.unwrap().id.as_deref(), Some("0"));
     m.faults.epoch_check_stalled.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait::until(
+        "the first pump to enter a stalled epoch check",
+        Duration::from_secs(5),
+        || std::future::ready(m.faults.stalled_epoch_checks.load(Ordering::SeqCst) >= 1),
+    )
+    .await;
     let mut taken = Events::new(get(&a, &sid, "alice", None).await);
     m.faults.epoch_check_stalled.store(false, Ordering::SeqCst);
     let primed = taken
@@ -1718,9 +1746,14 @@ async fn taking_the_stream_back_after_a_revoke_waits_for_the_revoked_pump() {
     let mut on_a = Events::new(get(&a, &sid, "alice", None).await);
     assert_eq!(on_a.next().await.unwrap().id.as_deref(), Some("0"));
     m.faults.epoch_check_stalled.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait::until(
+        "the pump on A to enter a stalled epoch check",
+        Duration::from_secs(5),
+        || std::future::ready(m.faults.stalled_epoch_checks.load(Ordering::SeqCst) >= 1),
+    )
+    .await;
     let on_b = Events::new(get(&b, &sid, "alice", None).await);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await; // scenario sleep: keeps the epoch checks stalled while B holds the revoked stream, inside the 800 ms stall of A's pump
     m.faults.epoch_check_stalled.store(false, Ordering::SeqCst);
     drop(on_b);
     let mut back = Events::new(get(&a, &sid, "alice", None).await);
@@ -1799,7 +1832,13 @@ async fn every_request_refreshes_the_session_ttl() {
             .await
             .unwrap()
     };
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Aged well past the refresh margin the last assertion needs (more than 1 s below 60 s).
+    wait::until(
+        "the session record aging",
+        Duration::from_secs(10),
+        || async { pttl().await < 58_500 },
+    )
+    .await;
     let aged = pttl().await;
     assert!(aged < 59_000, "{aged}");
     let mut served = call(&a, &sid, 2, "whoami").await;
@@ -1826,6 +1865,10 @@ async fn resume_without_event_stream_accept_is_406() {
         .await
         .unwrap();
     assert_eq!(refused.status(), 406);
+    assert_eq!(
+        refused.text().await.unwrap(),
+        refusal_body(refusal_codes::NOT_ACCEPTABLE)
+    );
 }
 
 #[tokio::test]
@@ -1928,6 +1971,10 @@ async fn batch_containing_initialize_is_refused() {
     let response = post(&a, None, "alice", &json!([initialize_body()])).await;
     assert_eq!(response.status(), 400);
     assert!(response.headers().get("mcp-session-id").is_none());
+    assert_eq!(
+        response.text().await.unwrap(),
+        refusal_body(refusal_codes::BATCH_INITIALIZE_NOT_ALLOWED)
+    );
     let owner = owner_fingerprint(Some("alice"), None, &RouteScope::Aggregate, None).unwrap();
     assert!(
         m.sessions
@@ -1935,6 +1982,91 @@ async fn batch_containing_initialize_is_refused() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+type BodyFrame = Result<hyper::body::Frame<bytes::Bytes>, std::io::Error>;
+type FrameBody =
+    http_body_util::StreamBody<futures_util::stream::Iter<std::vec::IntoIter<BodyFrame>>>;
+type LayerResponse = http::Response<litellm_infra_mcp::ownership::ResponseBody>;
+
+/// The ownership layer alone, in front of an inner service that never runs for a refusal, and
+/// without the identity middleware that `Mesh::node` puts in front of it.
+fn bare_ownership_service(
+    node: &Node,
+) -> impl tower::Service<
+    http::Request<FrameBody>,
+    Response = LayerResponse,
+    Error = std::convert::Infallible,
+> {
+    let inner = tower::service_fn(
+        |_: http::Request<http_body_util::Full<bytes::Bytes>>| async {
+            let empty = http_body_util::Empty::<bytes::Bytes>::new();
+            let response: LayerResponse =
+                http::Response::new(http_body_util::BodyExt::boxed(empty));
+            Ok::<_, std::convert::Infallible>(response)
+        },
+    );
+    OwnershipLayer::new(
+        node.manager.clone(),
+        OwnershipConfig {
+            max_body_bytes: 1 << 20,
+            sse_keep_alive: None,
+        },
+    )
+    .layer(inner)
+}
+
+fn mcp_post(frames: Vec<BodyFrame>) -> http::Request<FrameBody> {
+    let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
+    http::Request::builder()
+        .method(http::Method::POST)
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .body(body)
+        .unwrap()
+}
+
+/// The JSON body of a session refusal with the registered `code` (ruling 144 C10).
+fn refusal_body(code: &str) -> String {
+    format!(r#"{{"error":"{code}"}}"#)
+}
+
+async fn refusal_of(response: LayerResponse) -> (u16, String) {
+    let status = response.status().as_u16();
+    let bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn request_without_a_session_origin_is_refused_as_missing_identity() {
+    let m = mesh("mcp_mesh_no_origin").await;
+    let a = m.node("A", NodeCfg::default()).await;
+    let body = hyper::body::Frame::data(bytes::Bytes::from(initialize_body().to_string()));
+    let response = tower::ServiceExt::oneshot(bare_ownership_service(&a), mcp_post(vec![Ok(body)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal_of(response).await,
+        (500, refusal_body(refusal_codes::MISSING_IDENTITY))
+    );
+}
+
+#[tokio::test]
+async fn post_body_that_fails_mid_read_is_refused_as_unreadable_body() {
+    let m = mesh("mcp_mesh_unreadable").await;
+    let a = m.node("A", NodeCfg::default()).await;
+    let mut request = mcp_post(vec![Err(std::io::Error::other("connection reset"))]);
+    request.extensions_mut().insert(origin_of("alice"));
+    let response = tower::ServiceExt::oneshot(bare_ownership_service(&a), request)
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal_of(response).await,
+        (400, r#"{"error":"unreadable_body"}"#.to_owned())
     );
 }
 

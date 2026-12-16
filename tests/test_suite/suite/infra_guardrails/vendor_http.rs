@@ -132,15 +132,24 @@ async fn bodies_over_one_mebibyte_and_broken_bodies_are_errors() {
         "{{\"action\":\"NONE\",\"pad\":\"{}\"}}",
         "x".repeat(MAX_RESPONSE_BYTES)
     );
-    for (name, behavior) in [
-        ("oversized", Behavior::Raw(oversized.into_bytes())),
-        ("not json", Behavior::Raw(b"<html>".to_vec())),
-        ("empty", Behavior::Raw(Vec::new())),
-        ("truncated", Behavior::Truncated),
+    // A body cut off mid-stream is transport trouble (§8.20.4), the rest are errors.
+    for (name, behavior, failure) in [
+        (
+            "oversized",
+            Behavior::Raw(oversized.into_bytes()),
+            DriverFailure::Error,
+        ),
+        (
+            "not json",
+            Behavior::Raw(b"<html>".to_vec()),
+            DriverFailure::Error,
+        ),
+        ("empty", Behavior::Raw(Vec::new()), DriverFailure::Error),
+        ("truncated", Behavior::Truncated, DriverFailure::Unreachable),
     ] {
         vendor.always(behavior);
         let answer = call(&vendor, &json!({})).await;
-        assert!(answer.is_err(), "{name} must not be an answer: {answer:?}");
+        assert_eq!(answer, Err(failure), "{name} must not be an answer");
     }
 }
 

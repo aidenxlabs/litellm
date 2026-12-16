@@ -1971,3 +1971,80 @@ git commit -am "chore(phase0): fix findings from phase 0 gate run" -m "Describe 
 - 无。"不在计划内"的各节在路线图中均归其他阶段，或属跨阶段约束与总述，本计划不承担交付。
 
 结论：双向无未处理项；`~/.claude/hooks/check-plan-traceability.sh` 的 C3、C4 对本计划通过。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，审计 F8，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` F8 关闭：`xtask deps` 放行的 `cache-semantic -> redis` 边写回设计 §5.2 infra 依赖规则（声明为正当复用，不是债）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §5.2 infra 依赖规则：额外有向边清单 | 文档回写：`infra-cache-semantic` → `infra-redis`（复用 `RedisClient`、`KeySpace`、`Script`、`RedisError`），只此方向 | 无代码改动；`xtask/src/deps.rs` `infra_edge_allowed` 已有该边，`xtask deps` 门覆盖 |
+
+**双向审查结论**（2026-12-08）：正向——规则表的每条额外边现都在设计 §5.2 出现；反向——本行无代码改动。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 215，domain-state-ssot lane）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| §6.5 ruling 215：`DomainError` 只保留八个准入变体（Forbidden、BudgetExceeded、RateLimited、ModelNotAllowed、InvalidRequest、EndUserCapacityExceeded、PreviousResponseNotCompleted、Unboundable），删除 13 个从未构造的变体 | Task 19（`crates/domain/src/error.rs`）；测试 `domain::authz::every_domain_error_variant_has_a_distinct_message` | 已写未编译 |
+| §6.5 ruling 215：`ports::identity` 的邮箱域名声明错误改名 `DomainClaimError`，与 domain 的 `DomainError` 不再同名 | Task 19（`crates/ports/src/identity.rs`；调用方 `app/src/identity/domains.rs`、`infra-postgres/src/identity.rs`、测试 `tests/test_suite/suite/app/identity/faults.rs` 只改名） | 已写未编译 |
+| §6.6 ruling 215：插件 failure_mode 折叠只有一个实现 `domain::state::plugin::fold`（FailOpen 继续；FailClosed 按故障 503/504/500 拒绝），`app::plugins` 删除本地副本改为调用 | Task 11（`crates/domain/src/state/plugin.rs`、`crates/app/src/plugins/mod.rs`）；测试 `domain::state_key::{a_fail_open_plugin_fault_continues_whatever_the_fault, a_fail_closed_plugin_fault_refuses_with_the_status_and_code_of_the_fault, a_plugin_may_reject_only_with_a_status_from_400_to_599}` | 已写未编译 |
+| §6.6 ruling 215：请求、deployment 管理、MCP 会话三个状态机只作文档，删除其迁移函数（`McpSessionState` 名称保留供存储使用） | Task 12、Task 13（删除 `domain/src/state/{request,deployment}.rs`，`mcp_session.rs` 只留状态）；对应表测试一并删除 | 已写未编译 |
+| §6.6 ruling 215：会话与回合状态机驱动 Realtime 计费窗口（窗口在 Armed 时为零证据，结算后重新武装）；WS Responses 只驱动会话机 | Task 18（`crates/app/src/session/{mod,engine,ws_responses}.rs`、`crates/domain/src/state/session.rs`）；测试 `app::session::realtime::{the_window_after_a_settled_turn_opens_armed_and_a_quiet_disconnect_settles_it_at_zero, a_window_with_only_transcription_activity_is_not_proven_zero_at_a_client_disconnect}`、`domain::state_lifecycle::a_turn_window_opens_armed` | 已写未编译 |
+| §8.20.6 `UsageEvent` 的 `blocked_by_guardrail`、`aborted_by_plugin` 标记 | 已由 ruling 222 裁定，见下节 | 已写未编译 |
+
+### 双向审查结论（ruling 215 补行）
+
+**核对范围**：设计 §6.5 ruling 215 段、§6.6 末尾四段 ruling 215；本计划 Task 11、12、13、18、19。**正向**：DomainError 收窄、端口错误改名、插件折叠、文档化状态机、会话与回合接线各有一行。**反向**：改动文件（domain `error.rs`、`state/{plugin,session,mcp_session,mod}.rs`、`guardrails/block.rs`、`router/health.rs`；app `plugins/mod.rs`、`session/{mod,engine,ws_responses}.rs`、`identity/domains.rs`；ports `identity.rs`、`tenancy.rs` 文档；infra-postgres `identity.rs` 改名；测试文件）都追溯到上表。**不匹配清单**：`blocked_by_guardrail` 标记无载体，已写入设计待用户裁定，不立任务。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 222，domain-state-ssot lane）
+
+| 设计条目 | 计划任务 | 状态 |
+|---|---|---|
+| §8.20.6 ruling 222：请求日志记录的结局列 `request_logs.outcome` 增加 `blocked_by_guardrail`、`aborted_by_plugin` 两个值（闭集，CHECK 约束，`scripts/schema.sql` 先改） | Task 11（`scripts/schema.sql`、`crates/domain/src/request_log/outcome.rs` 的 `Outcome`）；测试 `infra_postgres::request_log_schema`（十二个领域值均被接受）、`domain::request_log` 往返 | 已写未编译 |
+| §8.20.6 ruling 222：判据 `PluginStop::of(before_call, guardrail_block)`，只有调用上游之前的护栏拦截记 `blocked_by_guardrail`，其余插件中止记 `aborted_by_plugin`；`classify_outcome` 先看客户端取消，再看插件中止，最后看状态码 | Task 11（`outcome.rs`）；测试 `domain::request_log::{only_a_guardrail_block_before_the_call_is_blocked_by_guardrail, a_plugin_stop_names_the_outcome_whatever_the_status_unless_the_client_left}` | 已写未编译 |
+| §8.20.6 ruling 222：生产写入路径（推理管线 pre/during/post/流式、附加护栏、MCP 工具调用）经 `RequestLogContext::note_plugin_stop` / `set_plugin_stop` 记录结局 | Task 11（`app/src/request_log/hook.rs`、`app/src/inference/{pipeline,stream,attempt,fanout,attached}.rs`、`app/src/guardrails/{binder,mcp_hooks}.rs`、`app/src/mcp/{call,mod}.rs`）；测试 `app::inference::success::{a_guardrail_block_before_the_call_is_logged_as_blocked_by_guardrail, a_guardrail_block_of_the_answer_is_logged_as_aborted_by_plugin, a_plugin_that_refuses_before_the_call_is_logged_as_aborted_by_plugin, a_plugin_that_rejects_the_answer_is_logged_as_aborted_by_plugin}`、`app::mcp::call::tool_policy::{a_guardrail_block_of_a_tool_call_never_sent_is_recorded_403_tool_refused_blocked_by_guardrail, a_guardrail_that_could_not_check_or_refused_the_result_is_recorded_as_aborted_by_plugin}` | 已写未编译 |
+| §8.26.2 结局列表增加两个值 | 同上（设计文本已同步） | 已写未编译 |
+| §6.6 ruling 222：失败关闭的插件故障码 `plugin_unavailable`、`plugin_timeout`、`plugin_invalid_status` 登记在拒绝码登记表，每个拒绝测试断言码 | Task 11（`crates/api-http/src/refusal_codes.rs`、`domain/src/state/plugin.rs` 文档）；测试 `app::plugins`（503/504/500 断言码）、`api_http::error::a_fail_closed_plugin_fault_reaches_the_client_with_its_registered_code_and_status` | 已写未编译 |
+| §8.18.5.2 ruling 222：上游连接失败时 `abort_start` 在所有出口结算窗口 0、释放会话许可、上报路由（不再因结算项缺失提前返回） | Task 18（`crates/app/src/session/engine.rs`）；测试 `app::session::limits::a_connect_failure_releases_the_concurrency_permit_and_finishes_both_tickets`、既有 `app::session::realtime::connect_failure_settles_the_armed_window_as_not_invoked` | 已写未编译 |
+| §6.6 plugin-code 缺口裁定：`plugin_unavailable`、`plugin_timeout`、`plugin_invalid_status`、`plugin_aborted` 列入 `RESERVED_CODES`；网关自己的拒绝为 `PluginRejection::Failed`（折算的 `FaultRefusal`）与 `PluginRejection::Unfinished`（转 `AppError::PluginAborted`），不再按 code 字符串识别 | Task 11（`crates/api-http/src/error.rs`、`crates/app/src/plugins/mod.rs`、`crates/app/src/{error,inference/pipeline,inference/stream}.rs`）；测试 `api_http::error::{a_plugin_cannot_pose_as_the_gateway_or_flood_the_body, every_gateway_code_is_reserved_against_plugins, every_variant_has_a_mapping, a_fail_closed_plugin_fault_reaches_the_client_with_its_registered_code_and_status}`、`app::plugins`（故障断言改为 `Failed`，`aborted_during_check_rejects_with_the_real_plugin_id` 断言 `Unfinished`） | 已写未编译 |
+| §6.6 ruling 227：`RESERVED_CODES`、`plugin_text`、`plugin_code` 只在 `litellm_domain::state::plugin` 一处实现，api-http 错误体与 app 流内错误帧都调用它（删除 api-http 副本与 app 的 `plugin_text`）；流中途插件拒绝的网关码显示为 `plugin_rejected`；`xtask` 的 `RESERVED_CODES_FILE` 指向新文件 | Task 11（`crates/domain/src/state/plugin.rs`、`crates/api-http/src/{error,refusal_codes}.rs`、`crates/app/src/{error,inference/stream}.rs`、`xtask/src/refusal_codes.rs`）；测试 `app::inference::stream::{a_mid_stream_plugin_rejection_with_a_gateway_code_is_framed_as_plugin_rejected, error_endings_follow_the_class_of_the_failure}`、`api_http::error::every_gateway_code_is_reserved_against_plugins`（domain 列表）、`api_http::{guardrail_errors, platform_errors}`、`xtask::strict_scan` | 已写未编译 |
+
+### 双向审查结论（ruling 222 补行）
+
+**核对范围**：设计 §8.20.6 ruling 222 段、§8.26.2 结局列表、§6.6 插件故障码段、§8.18.5.2 连接失败；本计划 Task 11、Task 18。**正向**：结局列（DDL + 领域枚举）、判据、生产写入路径、§8.26.2 列表、三个故障码登记、abort_start 修复、plugin-code 缺口裁定、ruling 227 各有一行。**反向**：改动文件（`scripts/schema.sql`；domain `request_log/{outcome,mod}.rs`、`state/plugin.rs`；app `request_log/hook.rs`、`inference/{pipeline,stream,attempt,fanout,attached}.rs`、`guardrails/{binder,mcp_hooks}.rs`、`mcp/{call,mod}.rs`、`session/engine.rs`；api-http `refusal_codes.rs`；测试文件）都追溯到上表某行，无超范围改动。**不匹配**：无。`abort_start` 的结算项缺失分支在现行公共路径上不可达（arm 拒绝空计划，NotInvoked 结算不会失败），测试钉住的是连接失败出口的许可释放与两张票据都正常结束。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：audit-p0p1p2 D1（§2 第 4 项），docs-ledger-sync lane）
+
+| 设计条目 | P0 负责的内容 | 任务 |
+|---|---|---|
+| §2 目标 / 非目标 / 反目标（父行） | 只负责 §2.4 零 Python 的仓库与 hook 两行；其余目标由后续阶段承接（路线图对照表） | Task 1、Task 3 |
+| §4 总体架构（父行） | 只交付 §4.2 管道依赖的 domain 状态与 id 类型；分层与运行形态由 P1 起承接 | Task 8、Task 11 |
+| §4.2 一次推理请求的生命周期 | 请求状态机（`domain::state` 的请求、插件结果折算）供管道各步使用；管道编排本身在 P2 Task 21 与 P3 | Task 11 |
+| §5 Workspace 与分层（父行） | §5.1 清理与 workspace 骨架、§5.2 依赖白名单检查 | Task 1、Task 2、Task 4 |
+| §6 领域模型（父行） | §6.1 限额与预算周期、§6.2 授权判定、§6.4 用量与成本、§6.5 DomainError、§6.6 状态机的 domain 实现 | Task 8 至 Task 19 |
+| §8 关键模块设计（父行） | 只交付各模块的 domain 纯规则（§8.2 计数、§8.3 cooldown、§8.7 账本迁移、§8.8 价格、§8.17.10 授权状态、§8.18 状态、§8.22.2 阈值）；模块实现由 P1 起承接 | Task 9、10、12、13、15、17、18 |
+| §8.1 认证 | `domain::authz` 的基础判定原语；认证链、key 解析与缓存在 P2 Task 19 | Task 19 |
+| §8.7 Spend 账本（可靠计费） | `domain::billing`：operation 迁移表、fencing、结算依据矩阵；账本表与事务在 P2 Task 7、8、10 | Task 13 |
+| §8.9 可观测性 | `util::secret` 与 `util::redaction` 的脱敏原语（日志不出现秘密的前提）；日志与指标管道在 P1 Task 24 与 P8 | Task 6 |
+| §8.15 Responses 状态存储 | `ids::ResponseId`（`resp_` 前缀）与 Response 状态机；存储实现在 P4 | Task 8、Task 12 |
+| §8.17 授权机制（父行，已有 §8.17.10 行） | 只负责 §8.17.10 授权状态机；其余（导入、验证、执行点、FeatureId）在 P6 | Task 12 |
+| §8.18 端点族与管道形态（父行，已有 §8.18.1 行） | §8.18.1 TargetRef 与结算依据、§8.18.5 至 §8.18.7 异步作业与托管资源状态机；端点族实现在 P3、P4 | Task 8、Task 12、Task 13 |
+| §8.22 告警（父行，已有 §8.22.2 行） | 只负责 §8.22.2 预算告警阈值的 domain 判定；告警投递在 P8 | Task 9 |
+| §9 数据模型（`scripts/schema.sql` 概要） | 不写 DDL；只按 §9 `budget_accounts` 的可用额度公式实现 domain 预算判定。schema 由 P1 Task 5 起承接（不在计划内的部分） | Task 9 |
+
+### 双向审查结论（audit-p0p1p2 D1 补行）
+
+**核对范围**：audit-p0p1p2 §2 第 4 项列出的 phase0 缺行（§4.2、§8.1、§8.7、§8.9、§8.15、§8.17、§8.18、§8.22、§9 与 ##§2/§4/§5/§6/§8 父行）。**正向**：每节一行，任务取自本计划正文对该节的引用（如 Task 9 的"§9（budget_accounts 可用额度公式）"、Task 8 与 12 的 §8.15）。**反向**：所列任务均为既有任务，未新增任务或超范围内容。**不匹配清单**：无；§9 的 DDL 部分不在本计划内（P1）。
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 248，审计 G4-07 方案 A，lane gap-test-config）
+
+测试夹具与 `xtask` 不再从环境变量读取设置（全局规则 15、裁定 40）。设计回写见 §11 "入口"下的"测试配置"条与 §11 "实现期回写（ruling 248，release-gate 的运行设置）"；P0 建立了唯一测试入口与 `tests/test_suite`。本计划正文中写作环境变量的历史步骤不回改，以本节为准。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §11 测试配置：唯一来源 `tests/test_suite/test-env.toml`（git 忽略），模板 `test-env.example.toml`；文件不存在 = 原"未设置"语义；解析失败、未知键、非法 `[live]` 名失败关闭且不回显值 | `xtask::db::{TestSettings, TEST_SETTINGS_PATH}` 唯一解析器；`litellm_test_suite::env::{settings, settings_path, run_settings_path}` 唯一入口；`.gitignore`；删除 `tests/test_suite/environment.toml`（其 `[drills]` 并入） | 用例 `harness::settings::{an_absent_settings_file_is_local_mode_with_nothing_set, every_key_of_the_settings_file_is_read, the_committed_template_parses_to_the_defaults, the_machine_settings_file_is_not_committed, an_unknown_key_fails_closed_naming_the_line, a_refused_value_is_never_shown, a_live_name_that_is_not_an_upper_case_setting_name_fails_closed, an_unreadable_settings_file_is_an_error_not_unset, the_settings_path_is_the_machine_file_outside_a_strict_run}` |
+| §5 配置不走环境变量（全局规则 15）：`tests`、`xtask` 的环境读取按文件与调用逐条放行，不含任何设置 | `xtask::strict_scan::ENV_ALLOWLIST` 改为 `(文件, 调用, 理由)` 22 条，删除设置读取文件与两条过期条目（`cli/chat.rs`、`cli/updown.rs`） | 用例 `xtask::strict_scan::{an_allowlisted_file_may_make_only_its_listed_reads, every_allowlist_entry_names_a_call_and_a_reason, the_repository_reads_no_setting_from_the_environment}` |
+
+**双向审查结论**：核对范围为 ruling 248、审计 G4-07 与本 lane 的全部提交（P0 范围：唯一测试入口的配置来源）。正向：测试配置的来源、缺省语义、失败关闭、live 门控、本地服务、xtask 三处、发布门禁运行设置与守卫各有一行。反向：本 lane 改动的文件（`xtask/src/{db,lib,main,license_keys,ttfb_probe,release,strict_scan}.rs`、`tests/test_suite/src/{env,live,lib,console,sdk,keycloak}.rs`、`tests/test_suite/bin/bench_hot_account.rs`、suite 中的门控与 xtask 用例、新用例文件 `suite/harness/settings.rs`、模板与文档）都追溯到上表。不匹配清单：无。不在本 lane 内：其他 lane 与集成线在合入前仍用环境变量方式运行；node、vitest、Playwright 子进程经清空后的环境接收 harness 每次生成的 base URL、key 与种子（被测环境，不是设置，见设计 §11 边界），未改。

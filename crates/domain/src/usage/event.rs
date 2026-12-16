@@ -85,7 +85,9 @@ pub struct UsageEvent {
 }
 
 /// The request-level logging controls that survive the policy and licence checks (§8.19.5,
-/// §8.19.8): the destinations the request is left out of, and the content it masks.
+/// §8.19.8): the destinations the request is left out of, the content it masks, the spend
+/// metadata it asked its spend events to keep (A.3.13.3) and the trace naming it gives the
+/// tenant's spans (A.3.13 `litellm.trace.*`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventControls {
@@ -97,6 +99,37 @@ pub struct EventControls {
     pub mask_input: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mask_output: bool,
+    /// The request's `litellm.spend_metadata` with every secret in it masked; it is kept with the
+    /// spend events and handed to their destinations, and never takes part in an authorization or
+    /// billing decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spend_metadata: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "EventTrace::is_empty")]
+    pub trace: EventTrace,
+}
+
+/// The trace naming a request asks for (A.3.13 `litellm.trace.{name, user_id, version, release,
+/// metadata}`): it reaches the spans synthesized for the tenant's destinations and the
+/// integration events, never the gateway's own telemetry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EventTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl EventTrace {
+    pub fn is_empty(&self) -> bool {
+        *self == EventTrace::default()
+    }
 }
 
 impl EventControls {

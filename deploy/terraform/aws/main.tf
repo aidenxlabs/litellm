@@ -47,6 +47,11 @@ locals {
       "[[kek]]",
       "id = \"k1\"",
       "source = \"secret://env/LITELLM_KEK_K1\"",
+      "",
+      "# The image ships the PDF worker at /litellm-pdf-worker: every extraction runs in a child",
+      "# process that is killed when its time is up.",
+      "[rag]",
+      "pdf_worker_path = \"/litellm-pdf-worker\"",
     ],
     var.master_key_secret_arn == null ? [] : [
       "",

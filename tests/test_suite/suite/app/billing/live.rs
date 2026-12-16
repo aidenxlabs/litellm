@@ -38,8 +38,8 @@ fn endpoint(url: &str) -> (String, Option<u16>) {
 // Multi-threaded, and the hook runs on a blocking thread: the keeper and the recovery loop keep
 // running on the runtime while the failover happens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial(pg_heavy)]
 async fn pg_failover_long_stream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = require(
         "app::billing::live::pg_failover_long_stream",
         &[ADMIN_VAR, CMD_VAR, CASE_ADMIN_VAR],
@@ -71,6 +71,7 @@ async fn pg_failover_long_stream() {
             .dispatch(
                 &[done.id],
                 litellm_domain::ids::InstanceId::new(ulid::Ulid::new()),
+                &[],
             )
             .await
             .unwrap()
@@ -95,6 +96,7 @@ async fn pg_failover_long_stream() {
             .dispatch(
                 &[stream.id],
                 litellm_domain::ids::InstanceId::new(ulid::Ulid::new()),
+                &[],
             )
             .await
             .unwrap()
@@ -113,7 +115,7 @@ async fn pg_failover_long_stream() {
         .unwrap()
         .unwrap();
         assert!(status.success(), "failover hook: {status}");
-        tokio::time::sleep(TTL).await;
+        tokio::time::sleep(TTL).await; // scenario sleep: one full lease TTL after the failover in which recovery may take the stream over; either outcome is asserted below
         recovery.stop().await;
         let generation = lease_row(&l, stream.id).await.0;
         // A take-over is seen by the keeper at its next renewal, at most one interval later.
@@ -158,6 +160,7 @@ async fn pg_failover_long_stream() {
                             llm_detail(&l, deployment, usage.clone()),
                             cost.clone(),
                             serde_json::json!({ "source": "after failover" }),
+                            None,
                         )
                         .await
                         .unwrap();

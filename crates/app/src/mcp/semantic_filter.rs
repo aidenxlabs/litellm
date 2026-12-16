@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
 use litellm_domain::admission::models::Resolution;
-use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy};
+use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy, PartialReason};
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable, UpperBound, price_upper_bound};
 use litellm_domain::ids::{DeploymentId, ModelGroupId, OrgId};
@@ -47,7 +47,7 @@ use crate::inference::{
 };
 use crate::plugins::SettlementLog;
 use crate::router::group_deployments;
-use crate::subcall::{SubCallError, SubCallRunner, UnbookedEmbed};
+use crate::subcall::{SubCallError, SubCallRunner, UnbookedEmbed, UnbookedFailure};
 use litellm_ports::clock::IdGen;
 use litellm_ports::mcp::McpSettingsRepo;
 
@@ -104,10 +104,18 @@ pub struct Embedded {
     pub priced_as: PricedAs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbedFailure {
     /// The input is longer than the embedding model's context.
     ContextOverflow,
+    /// The embedding was sent to `deployment` and its upstream failed before any answer (user
+    /// ruling 254): the operation settles on `tokens`, the input the texts can come to by the rule
+    /// it was admitted on (a token is never shorter than a byte), priced as `priced_as`.
+    Unanswered {
+        deployment: DeploymentId,
+        priced_as: PricedAs,
+        tokens: u64,
+    },
     Unavailable,
 }
 
@@ -380,14 +388,41 @@ fn run_of(
     rewrite: Option<Value>,
 ) -> AttachedRun {
     let Some((deployment, priced_as)) = spent.served else {
-        return AttachedRun {
-            end: match failure {
-                Some(EmbedFailure::ContextOverflow) => CallEnd::ErrorBeforeCommit {
-                    no_charge_declared: true,
+        return match failure {
+            Some(EmbedFailure::Unanswered {
+                deployment,
+                priced_as,
+                tokens,
+            }) => AttachedRun {
+                end: CallEnd::Partial {
+                    reason: PartialReason::UpstreamFailedBeforeAnswer,
                 },
-                _ => CallEnd::NoEvidence,
+                detail: UsageDetail::Llm {
+                    requested_group: group,
+                    served_group: group,
+                    deployment,
+                    provider: priced_as.provider.clone(),
+                    captured_model: None,
+                    usage: Usage {
+                        input_uncached: tokens,
+                        requests: 1,
+                        ..Usage::estimated()
+                    },
+                    cache_hit: false,
+                },
+                priced_as: Some(priced_as),
+                rewrite,
+                ..AttachedRun::not_invoked(resource)
             },
-            ..AttachedRun::not_invoked(resource)
+            failure => AttachedRun {
+                end: match failure {
+                    Some(EmbedFailure::ContextOverflow) => CallEnd::ErrorBeforeCommit {
+                        no_charge_declared: true,
+                    },
+                    _ => CallEnd::NoEvidence,
+                },
+                ..AttachedRun::not_invoked(resource)
+            },
         };
     };
     AttachedRun {
@@ -693,6 +728,10 @@ impl<A: ApiAuthentication + 'static> ToolEmbedder for UnbookedEmbedder<A> {
         texts: Vec<String>,
     ) -> BoxFuture<'a, Result<Embedded, EmbedFailure>> {
         Box::pin(async move {
+            let bytes = texts
+                .iter()
+                .map(String::len)
+                .fold(0_usize, usize::saturating_add);
             let embedded = self
                 .runner
                 .embed_unbooked(UnbookedEmbed {
@@ -703,7 +742,7 @@ impl<A: ApiAuthentication + 'static> ToolEmbedder for UnbookedEmbedder<A> {
                     cancel: call.cancel.clone(),
                 })
                 .await
-                .map_err(failure_of)?;
+                .map_err(|failure| failure_of(failure, bytes))?;
             Ok(Embedded {
                 vectors: embedded.reply.vectors,
                 tokens: embedded.reply.tokens_in,
@@ -718,13 +757,30 @@ impl<A: ApiAuthentication + 'static> ToolEmbedder for UnbookedEmbedder<A> {
     }
 }
 
-fn failure_of(error: SubCallError) -> EmbedFailure {
-    match error {
-        SubCallError::Upstream(upstream) if upstream.class == UpstreamErrorClass::ContextWindow => {
+/// What became of an embedding of `bytes` bytes of text that failed: an overflow of the model's
+/// context, a failure before any answer (it settles on its estimate, user ruling 254), or
+/// unavailable.
+fn failure_of(failure: UnbookedFailure, bytes: usize) -> EmbedFailure {
+    match (failure.error, failure.end, failure.served) {
+        (SubCallError::Upstream(upstream), _, _)
+            if upstream.class == UpstreamErrorClass::ContextWindow =>
+        {
             EmbedFailure::ContextOverflow
         }
-        other => {
-            tracing::warn!(event = "mcp_semantic_filter_embedding_failed", error = %other);
+        (error, CallEnd::Partial { .. }, Some(served)) => {
+            tracing::warn!(event = "mcp_semantic_filter_embedding_failed", %error);
+            EmbedFailure::Unanswered {
+                deployment: served.deployment,
+                priced_as: PricedAs {
+                    provider: served.provider,
+                    model: served.model,
+                    unit_prices: Default::default(),
+                },
+                tokens: u64::try_from(bytes).unwrap_or(u64::MAX),
+            }
+        }
+        (error, _, _) => {
+            tracing::warn!(event = "mcp_semantic_filter_embedding_failed", %error);
             EmbedFailure::Unavailable
         }
     }

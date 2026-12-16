@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "outcome!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "shadow_eval_attempts",
+            "name": "outcome"
+          }
+        }
       }
     ],
     "parameters": {

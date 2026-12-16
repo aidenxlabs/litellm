@@ -70,6 +70,7 @@ async fn org_admin(rig: &AdminRig, org: OrgId, email: &str) -> Browser {
                 project: None,
                 role: Role::OrgAdmin,
             },
+            None,
         )
         .await
         .unwrap();
@@ -205,6 +206,39 @@ async fn scim_group_links_crud_and_scope() {
         );
         let anonymous = Req::get(&owned_links).send(&rig.app).await;
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}
+
+/// A retried link create under its `Idempotency-Key` answers the first link with 201 instead of
+/// the `duplicate` 409 and writes nothing; another body under the key is 422 (design §8.11).
+#[tokio::test]
+async fn scim_group_link_create_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let rig = AdminRig::new("admin_scim_links_idempotent").await;
+        rig.base.grant(&["scim", "org_idp"]).await;
+        rig.bootstrap().await;
+        let base = &rig.base;
+        let platform = scim_provider(&rig, None, "platform-directory").await;
+        let links = format!("/admin/v1/identity-providers/{platform}/scim-group-links");
+        let post = |group: &str| {
+            rig.key(Method::POST, &links)
+                .header("idempotency-key", "link-1")
+                .json(&json!({"external_group": group, "team_id": base.team.to_string()}))
+                .send(&rig.app)
+        };
+        let first = post("Engineering").await;
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first = body_json(first).await;
+        let replay = post("Engineering").await;
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        assert_eq!(body_json(replay).await, first);
+        let other = post("Design").await;
+        assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&body_json(other).await), "idempotency_mismatch");
+        let listed = body_json(rig.key(Method::GET, &links).send(&rig.app).await).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(audit_rows(&rig, "scim.group_link.create").await, 1);
     })
     .await;
 }

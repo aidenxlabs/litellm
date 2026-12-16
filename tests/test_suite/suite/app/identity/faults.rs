@@ -8,7 +8,7 @@ use litellm_domain::authz::RoleGrant;
 use litellm_domain::identity::login::ClaimStatus;
 use litellm_domain::ids::{EmailDomainClaimId, IdentityProviderId, OrgId, UserId};
 use litellm_ports::identity::{
-    AppliedPlan, ClaimRow, DomainError, DomainRepo, IdentityRepoError, LocalCredential,
+    AppliedPlan, ClaimRow, DomainClaimError, DomainRepo, IdentityRepoError, LocalCredential,
     LoginApplied, LoginLookup, LoginRepo, LoginRepoError, NewClaim, PendingClaim, SessionSubject,
     VerifyActor,
 };
@@ -154,8 +154,8 @@ pub(super) struct DomainSwitches {
     pub(super) verify_before_revoke: AtomicBool,
 }
 
-fn domain_injected() -> DomainError {
-    DomainError::Persistence("injected".to_owned())
+fn domain_injected() -> DomainClaimError {
+    DomainClaimError::Persistence("injected".to_owned())
 }
 
 pub(super) struct FlakyDomain<R> {
@@ -174,25 +174,26 @@ impl<R: DomainRepo> DomainRepo for FlakyDomain<R> {
         &self,
         audit: &AuditEntry,
         claim: &NewClaim,
-    ) -> Result<EmailDomainClaimId, DomainError> {
+        idem: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<litellm_ports::idempotency::Guarded<EmailDomainClaimId>, DomainClaimError> {
         if self.switches.claim_invalid.load(Ordering::SeqCst) {
-            return Err(DomainError::Invalid);
+            return Err(DomainClaimError::Invalid);
         }
-        self.inner.claim(audit, claim).await
+        self.inner.claim(audit, claim, idem).await
     }
 
-    async fn get(&self, id: EmailDomainClaimId) -> Result<ClaimRow, DomainError> {
+    async fn get(&self, id: EmailDomainClaimId) -> Result<ClaimRow, DomainClaimError> {
         if self.switches.get.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
         self.inner.get(id).await
     }
 
-    async fn list(&self, org: Option<OrgId>) -> Result<Vec<ClaimRow>, DomainError> {
+    async fn list(&self, org: Option<OrgId>) -> Result<Vec<ClaimRow>, DomainClaimError> {
         self.inner.list(org).await
     }
 
-    async fn pending(&self, limit: u32) -> Result<Vec<PendingClaim>, DomainError> {
+    async fn pending(&self, limit: u32) -> Result<Vec<PendingClaim>, DomainClaimError> {
         if self.switches.pending.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
@@ -203,12 +204,12 @@ impl<R: DomainRepo> DomainRepo for FlakyDomain<R> {
         &self,
         actor: VerifyActor<'_>,
         id: EmailDomainClaimId,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         if self.switches.mark_verified.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
         if self.switches.mark_verified_vanished.load(Ordering::SeqCst) {
-            return Err(DomainError::NotFound);
+            return Err(DomainClaimError::NotFound);
         }
         self.inner.mark_verified(actor, id).await
     }
@@ -217,21 +218,21 @@ impl<R: DomainRepo> DomainRepo for FlakyDomain<R> {
         &self,
         lease: &LeaderLease,
         id: EmailDomainClaimId,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         if self.switches.mark_checked.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
         self.inner.mark_checked(lease, id).await
     }
 
-    async fn expire_pending(&self, lease: &LeaderLease) -> Result<u64, DomainError> {
+    async fn expire_pending(&self, lease: &LeaderLease) -> Result<u64, DomainClaimError> {
         if self.switches.expire_pending.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
         self.inner.expire_pending(lease).await
     }
 
-    async fn reserve_check(&self, id: EmailDomainClaimId) -> Result<bool, DomainError> {
+    async fn reserve_check(&self, id: EmailDomainClaimId) -> Result<bool, DomainClaimError> {
         if self.switches.reserve_check.load(Ordering::SeqCst) {
             return Err(domain_injected());
         }
@@ -243,7 +244,7 @@ impl<R: DomainRepo> DomainRepo for FlakyDomain<R> {
         audit: &AuditEntry,
         id: EmailDomainClaimId,
         judged: ClaimStatus,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), DomainClaimError> {
         if self.switches.verify_before_revoke.load(Ordering::SeqCst) {
             self.inner
                 .mark_verified(VerifyActor::Manual(audit), id)

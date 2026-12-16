@@ -26,7 +26,7 @@
 - **Secret 纪律**：key 明文（`sk-…`）只存在于签发调用的返回值与调用方内存，类型为 `util::secret::SecretValue`（`Debug`/`Display` 打码、`ZeroizeOnDrop`）；绝不进入日志、span 字段、错误文本、`audit_log`、`event_outbox`、`idempotency_keys`、`Debug` 输出。master key 同样。认证失败日志只记 key 前缀（`sk-<prefix8>`）与来源 IP。
 - **共享 PG/Redis 安全**：只使用名称匹配 `^litellm_rust_[0-9a-f]{8}_(dev|tpl|t_[0-9a-z]{26})$` 的库；连接只经 `LITELLM_TEST_PG_ADMIN_URL`；Redis 键一律带 `lgwtest:<wstag>:` 前缀，只用 Redis 7.0 已有命令；**绝不终止其他库的后端**——测试中的 `pg_terminate_backend` 必须同时以 `datname = current_database()` 与本用例连接的 `application_name` 过滤（`support::pg::terminate_own_backends`，Task 1）；Redis 只 `CLIENT KILL ID <本用例连接 id>`，禁止 `FLUSHALL`、`CLIENT PAUSE`、`DEBUG`、`CONFIG SET`、`SHUTDOWN`（它们影响共享实例上的其他使用者）。"Redis 清空"类用例只删除本用例前缀下的键（`SCAN MATCH lgwtest:<wstag>:<case>:*` + `UNLINK`）。
 - **测试 PG 连接预算**：沿用 P1 PF15（`TestDb::pool()` 2 条、`test_pool_sizes()` 约 6 条）。以下用例组加 `#[serial_test::serial(pg_heavy)]`：`infra_postgres::billing::concurrency::*`、`app::billing::recovery::*`、`app::billing::crash::*`、`app::jobs_p2::*`、`bench::*`、`app::admission::e2e::*`。
-- **编译纪律**：迭代期只用 `cargo check --profile release-fast -p <crate>`；每任务红、绿各一次过滤测试；同一时刻只有一个编译（与其他 worktree 共用 `lockf -k` 锁，沿用 P1 流程裁定）；阶段末一次全量 clippy + build + test。
+- **编译纪律**：迭代期只用 `cargo check --profile release-fast -p <crate>`；每任务红、绿各一次过滤测试；编译锁前缀 `lockf` 已废止（2026-11-29 用户裁定）；全机只有一个由协调者分配的编译槽，写完代码报 READY FOR SLOT、收到 GO 后才运行任何 cargo 命令（2026-12-01 用户裁定），先写完代码再统一编译，报错一次读完统一修复；阶段末一次全量 clippy + build + test。
 - **提交**：`<type>(<scope>): <subject>` + 空行 + 正文 + 空行 + `Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>`；subject 小写开头；只在本地 `feature/rust-rewrite` 提交，不 push。
 - `enterprise/` 代码不得阅读或移植；不得引入 Python（`xtask zero-python`）。
 
@@ -703,12 +703,12 @@ settle(b):
 - Consumes: Task 8（`PgBillingRepo`、`AdmissionBatch`）；Task 7 夹具；P1 `PgPools`
 - Produces（CLI，不是库 API）：`bench_hot_account --pg-url <pooler url> --direct-url <url> --calibration <toml> --instances 2 --pool-admission 32 --hot-rate <req/s|step> --background-rate 500 --warmup 120s --window 600s --runs 3 --out <dir>`；`--calibration` 文件为 adr_007 §3 四个原语的 p50/p99（运营方以 sockperf/memtier/pgbench 测得，见 ENVIRONMENT.md）；`--smoke` 只运行 5 s、20 req/s，报告标 `environment = "non_conforming"`
 - 行为（adr_007 §4/§5 的 PG 部分）：数据集 = 1000 组织 × 5 team × 4 key，全部组织与 team、10% key 有 hard 预算（额度足够大永不拒绝）；1 个热点组织；开环到达（tokio 按到达时刻 spawn，不等待前一个完成；在途数超过 `instances × pool_admission × 4` 记为 dropped 并使本次运行失败，对应 k6 `dropped_iterations`）；每个请求 `admit → dispatch → sleep(50ms | 185ms 各半) → settle(Authoritative, 128 output tokens)`；`--instances 2` 用两个独立 `PgPools` 模拟两个网关实例；记录每请求 `admit 开始 → settle 提交` 时延、每事务 span 的 `db.statements` 与锁持有时间（S3 返回到 COMMIT 返回）；阶梯：热点组织从 50 req/s 起每 120 s 加 25 req/s，直到"完成率 < 0.99 或错误率 > 0.01%"，报告最后通过的 `Θ_hot`；`Θ_max = 1/(H_adm + H_set)`，`H_adm = 2p + C`、`H_set = 3p + C`（p50）；输出 `report.toml`（原始样本 nearest-rank 分位数、`Θ_hot`、`Θ_max`、效率、150 req/s 档的完成率与错误率、观测到的最大语句数、校准值、环境标记、git SHA）
-- [ ] **Step 1: 写失败测试**（`suite/bench.rs`，`#[serial_test::serial(pg_heavy)]`）：
+- [x] **Step 1: 写失败测试**（`suite/bench.rs`，`#[serial_test::serial(pg_heavy)]`）：
   - `bench::hot_account_driver_smoke`：以 `env!("CARGO_BIN_EXE_bench_hot_account")` 对用例库运行 `--smoke`（校准文件取 adr_007 §3 包络 p50：R 0.25、r 0.30、p 0.40、C 1.50 ms）→ 退出码 0；`report.toml` 中 `environment = "non_conforming"`、`theta_max_rps = 200`（`1/((2×0.4+1.5)+(3×0.4+1.5)) = 1/5.0ms`）、`max_statements.admit = 5`、`max_statements_after_lock.admit = 1`、`max_statements.settle = 5`、`max_statements_after_lock.settle = 2`、`completed > 0`、`dropped = 0`。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite bench::` → FAIL。
-- [ ] **Step 3: 实现**。
-- [ ] **Step 4: 运行确认通过** → passed。
-- [ ] **Step 5: Commit**：`test(bench): add the hot-account billing driver for the g3 measurement`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite bench::` → FAIL。
+- [x] **Step 3: 实现**。
+- [x] **Step 4: 运行确认通过** → passed。
+- [x] **Step 5: Commit**：`test(bench): add the hot-account billing driver for the g3 measurement`。
 - [ ] **Step 6（live，adr_007 §2 环境，D2/D31）**：`cargo build --profile release-fast -p litellm-test-suite --bins`；`cargo run --profile release-fast -p xtask -- db-reset dev`（数据库须为 owned 名，驱动每次运行经 `LITELLM_TEST_PG_ADMIN_URL` 以 `xtask::db::reset` 重建；PgBouncer 指向该库，`max_prepared_statements > 0`）；运营方按 adr_007 §3 校准并写 `calibration.toml`，并填写 `attestation.toml`（adr_007 §2 拓扑事实：各主机角色的数量/vCPU/内存/实例类型、网络同 AZ/子网/带宽、网关 tokio 线程与构建 profile、PgBouncer 版本与 `pool_mode`/`default_pool_size`/`max_client_conn`/`max_prepared_statements`、PG 版本、`pg_test_fsync` 结果、`synchronous_commit`/`synchronous_standby_names` 等 §2 全部 PG 设置、Redis 版本与集群拓扑；每个字段必填，缺字段则驱动拒绝运行）；两次调用均带 `--environment-attestation attestation.toml`（无此参数一律 `environment = "non_conforming"`；有此参数时仅当校准值在 §3 包络内才标 `conforming`，证明内容原样写入 `report.toml`）：`bench_hot_account --pg-url <pgbouncer> --direct-url <direct> --calibration calibration.toml --environment-attestation attestation.toml --instances 2 --pool-admission 32 --background-rate 500 --warmup 120s --window 600s --runs 3 --hot-rate 150 --out dist/bench/g3-150`，再以 `--hot-rate step --out dist/bench/g3-step` 跑阶梯；负载后重新校准，前后取大者超出包络则该次运行无效（§3），修环境后重跑；以 `--runs 3` 在新状态（`xtask db-reset` + 数据集）上运行，热点组织 150 req/s（流式/非流式各半）+ 其余组织 500 req/s/实例，再跑阶梯。按 adr_007 §7：任一次运行在 150 req/s 档完成率 < 0.99 或错误率 > 0.01% 时——效率 `Θ_hot/Θ_max < 0.7` → 定位锁内耗时（语句数、池等待、锁顺序）并修复后重测；`≥ 0.7` → 停止 P2 中修改准入/结算事务体的任务（Task 10–12），提交 §15 账户分片评审材料（报告 + 原始样本），评审结论回写设计后继续。结果写入 `docs/bench/2026-p2-g3-hot-account.md`（提交：`docs(bench): record the p2 g3 hot-account measurement`）。环境未提供时向用户报告并暂停 Task 10–12（D2），不得以本地结果代替。**[协调方按推荐裁定 2026-12-06：ruling 127]** live 欠账 id：`bench::hot_account_measurement_is_recorded_on_a_conforming_environment`（`docs/parity/live_debts.toml`，G14，lane closure-tests），release gate 的 live-debt 阶段据此拦截。
 
 ---
@@ -733,7 +733,7 @@ settle(b):
   - `adjust_budget(&self, account: AccountKey, amount: Money, reason: String, actor: UserId) -> Result<(), BillingError>`（锁账户、`adjustments += amount`、写 `budget_adjustments`、`policy_version` 不变、`admin_audit` outbox；§8.11.3"调整写入审计，并递增策略版本"→ 账户 `policy_version` 在本阶段解释为限额副本版本，调整另记 `updated_at`；见审查结论第 7 条）
   - `app::billing::{settlement_basis_for(end: CallEnd) -> SettlementBasis /*= domain classify*/, Billing::settle_partial(&self, op, e: PartialEvidence, admitted_prompt: u64, …)}`（M1）
   - `app::billing::Billing::{resolve_as(&self, actor: &Subject, op: OperationId, verified: Money, evidence: serde_json::Value), resolve_not_executed_as(&self, actor: &Subject, op: OperationId, evidence: serde_json::Value)} -> Result<SettleOutcome, BillingError>`：先以 domain `authorize(actor, &Action::ResolveBilling, &target)`（Target 由 operation 行的 org/team 构造）判定，`Deny` → `BillingError::Forbidden`；通过后 `take_over` → `resolve`（R10，§8.7.1 `billing:resolve`；HTTP 端点在 P10）
-  - 契约超额（§8.2，R8）：domain `cost::bound::exceeds(bound: &UpperBound, usage: &Usage) -> Vec<Meter>`（Task 4 文件内补入，本任务实现与测试）；结算照实记账（不截断到上界），S4 同一语句写 `event_outbox(kind = 'contract_overage', dedup_key = 'contract_overage:<deployment>:<operation>')` 与 `deployment_contract_pauses` 行；`BillingRepo::{contract_pauses(&self) -> Result<BTreeSet<DeploymentId>, BillingError>, clear_contract_pause(&self, deployment: DeploymentId, actor: UserId) -> Result<(), BillingError>}`（清除写 `audit_log` 与 `admin_audit` outbox）
+  - 契约超额（§8.2，R8）：domain `cost::bound::exceeds(bound: &UpperBound, usage: &Usage) -> Vec<Meter>`（Task 4 文件内补入，本任务实现与测试）；结算照实记账（不截断到上界），S4 同一语句写 `event_outbox(kind = 'contract_overage', dedup_key = 'contract_overage:<deployment>:<operation>')` 与 `deployment_contract_pauses` 行；`BillingRepo::{contract_pauses(&self) -> Result<BTreeSet<DeploymentId>, BillingError>, clear_contract_pause(&self, deployment: DeploymentId, actor: UserId) -> Result<(), BillingError>}`（清除写 `audit_log` 与 `admin_audit` outbox）。**[用户裁定 261，2026-12-12，实现期回写]** 暂停只对 `charge_policy = Billable` 的 operation 写入，`MeteredOnly` 超界只记账、写 outbox 证据并告警（`metadata.alert_type = contract_overage`）
 - [x] **Step 1: 写失败测试**：
   - `transitions::rebound_increases_reservation_or_fails_unchanged`：bound 0.10 → rebound 0.30 成功（账户 `reserved` +0.20）；剩余不足时 rebound → `BudgetExceeded`，`reserved` 与 operation 不变。
   - `transitions::cache_hit_settles_zero_proven`：reserved → `CacheHitSettle` → settled、basis `proven_zero`、`settled_amount = 0`、预占释放、`spend_events.cost = 0`。
@@ -752,7 +752,7 @@ settle(b):
   - `app::billing::settlement_matrix_four_outcomes`（§11，与 Task 11 的崩溃用例共同组成该行）：由 `CallEnd` 驱动——提交点前 429 与 529（overloaded）各一例、契约声明不计费 → 均 ProvenZero/0（R10）；Claude Code 取消流（`Partial{ClientCancelled}`，`observed_input = Some(1200)`、`forwarded_output = 300`、factor 1.2）→ PartialEvidence，`spend_events.detail.usage.input_uncached = 1200`、`output_text = 360`、`evidence` 含三字段；`CompletedEstimated` → ContractEstimated 且 `usage_source = estimated`（M7 断言）；`NoEvidence` → uncertain 且只有这一种保留预占。
   - `app::billing::partial_without_reported_input_uses_admitted_prompt`（M1）：`observed_input = None`、准入 prompt 计数 900 → `input_uncached = 900`。
   - `app::billing::resolve_requires_billing_resolve_permission`（R10）：`billing_admin` 与 `platform_admin` → 成功；`org_admin`、`member` → `Forbidden`，operation 仍 uncertain、无 `billing_resolutions` 行。
-  - `transitions::contract_overage_is_recorded_alerted_and_pauses_deployment`（R8）：bound 的 `output_text` 上界 256、上游报告 400 → 按 400 照实结算（`spend_events` 金额含超出部分）、outbox 一行 `contract_overage`、`deployment_contract_pauses` 有该 deployment，span `billing.settle_txn` 仍为 5/2；同一 op 重放不重复；`clear_contract_pause` 后行消失。
+  - `transitions::contract_overage_is_recorded_alerted_and_pauses_deployment`（R8）：bound 的 `output_text` 上界 256、上游报告 400 → 按 400 照实结算（`spend_events` 金额含超出部分）、outbox 一行 `contract_overage`、`deployment_contract_pauses` 有该 deployment，span `billing.settle_txn` 仍为 5/2；同一 op 重放不重复；`clear_contract_pause` 后行消失。**[用户裁定 261 回写]** 另断言行的 `metadata` 带 `alert_type = contract_overage`、`charge_policy = billable`、`paused = true`；对照用例 `transitions::metered_only_contract_overage_is_recorded_and_alerted_without_pausing_the_deployment`（`MeteredOnly` 照实结算、outbox 一行且 `paused = false`、无暂停行、span 为 4/0）。
   - `app::billing::budget_adjustment_raises_available`：hard 1.00、settled 1.00 → 准入 402；`adjust_budget(+0.50)` 后 bound 0.40 准入成功；`budget_adjustments` 一行、`audit` outbox 一行，`spend_events` 不变。
   - `concurrency::long_input_fallback_and_unknown_cost_cannot_bypass_budget`（§11）：剩余 1.00；op A bound 0.90 → uncertain（保留）；fallback attempt B bound 0.20 → `BudgetExceeded`；rebound 使上界变大超出 → 402。
 - [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite -- infra_postgres::billing::transitions app::billing` → FAIL。
@@ -779,7 +779,7 @@ settle(b):
   - `app::admission::backlog::BacklogGuard::{spawn(repo, cfg: BacklogConfig { org_deployment_threshold: u64 /*100*/, platform_deployment_threshold: u64 /*1000*/, refresh: Duration /*10s*/ }, shutdown) -> BacklogGuard, check(&self, org: OrgId, deployment: DeploymentId, hard_budget: bool) -> Result<(), BacklogBlocked>}`，`BacklogBlocked { Org, Platform, ContractPaused }`（同一 10 s 刷新另加载 `contract_pauses()`；带硬预算作用域的准入命中暂停集合 → `ContractPaused`（503 `deployment_contract_paused`），无硬预算作用域的准入不受影响，R8）
   - 配置校验：`billing::validate(cfg) -> Result<(), ConfigError::LeaseTtlNotAboveRto>`（`lease_ttl > pg_failover_rto`，D7）
   - `billing_probe` CLI：`--db-url <url> --stop-after reserved|dispatched|upstream-complete --fixture <json>`；打印 `READY <operation_id>` 后 `sleep` 直至被杀
-- [ ] **Step 1: 写失败测试**（`#[serial_test::serial(pg_heavy)]`；测试配置 `lease_ttl = 3s`、`pg_failover_rto = 1s`、恢复间隔 200 ms）：
+- [x] **Step 1: 写失败测试**（`#[serial_test::serial(pg_heavy)]`；测试配置 `lease_ttl = 3s`、`pg_failover_rto = 1s`、恢复间隔 200 ms）：
   - `crash::kill_after_reserved_commit_cancels_safely`：probe 停在 reserved → SIGKILL → 恢复（宽限只针对 dispatched）→ operation `cancelled`、预占释放、无 `spend_events`；"未发送"可证（从未 dispatched）。
   - `crash::kill_after_dispatched_commit_keeps_uncertain_reservation`：停在 dispatched → SIGKILL → 过 TTL 且过宽限 → `uncertain`、预占保留、`billing_backlog = 1`、`lease_generation = 2`；恢复从不重放上游（probe 退出后无第二次 dispatch 记录：operation 的 `dispatched_at` 未变）。
   - `crash::kill_after_upstream_completion_keeps_uncertain_reservation`：probe 在"上游完成、结算前"（`--stop-after upstream-complete`，已观测用量写入 probe 的 stdout 证据行）被杀 → `uncertain`；随后以证据 `submit_evidence(Authoritative)` → settled，账户只转换一次。
@@ -795,10 +795,10 @@ settle(b):
   - `app::admission::backlog_blocks_only_the_offending_org_on_that_deployment`：org A 在 deployment D 上 101 个 uncertain（阈值 100）→ `check(A, D, false)` 拒绝；`check(B, D, false)`、`check(A, D2, false)` 通过。
   - `app::admission::platform_threshold_blocks_deployment_for_all`：platform 阈值 150，A、B 各 80 → `check(C, D, false)` 拒绝。
   - `app::billing::live::pg_failover_long_stream`（live，D11）：`LITELLM_TEST_PG_FAILOVER_*` 缺失时按 P1 D2 记 skipped；存在时对真实主备执行故障切换脚本，断言在途 operation 以原 generation 结算或经 `submit_evidence` 结算、已确认终态不丢。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite -- app::billing::recovery app::billing::crash app::admission::backlog` → FAIL。
-- [ ] **Step 3: 实现**；`xtask sqlx-prepare`。
-- [ ] **Step 4: 运行确认通过** → passed（live 用例在 `local` 模式记 skipped）。
-- [ ] **Step 5: Commit**：`feat(app): add billing leases, recovery, backlog isolation and crash-point coverage`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite -- app::billing::recovery app::billing::crash app::admission::backlog` → FAIL。
+- [x] **Step 3: 实现**；`xtask sqlx-prepare`。
+- [x] **Step 4: 运行确认通过** → passed（live 用例在 `local` 模式记 skipped）。
+- [x] **Step 5: Commit**：`feat(app): add billing leases, recovery, backlog isolation and crash-point coverage`。
 
 ---
 
@@ -1212,7 +1212,7 @@ CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialize
   - `app::admission::AdmissionService<B: BillingRepo, L: RateLimiter + ConcurrencyLimiter, E: EndUserRepo, C: Clock, G: IdGen>::{gate(&self, p: &Principal, shape: AdmissionShape) -> Result<(), AdmissionFailure> /*1a：key 与 team 的 rpm 与并发，precheck_only*/, admit(&self, p: &Principal, shape: AdmissionShape, plan: CallPlan) -> Result<Ticket, AdmissionFailure> /*3 + 5*/, dispatch(&self, t: &mut Ticket, keys: &[OperationKey]) -> Result<(), AdmissionFailure> /*6，启动 LeaseKeeper 与许可续约*/, settle(&self, t: Ticket, items: Vec<SettleItem>, actual_tokens: u64) -> Result<Settled, BillingError> /*8 + 10*/, abandon(&self, t: Ticket) /*未 dispatch 的退出路径：abort_before_dispatch + 补偿*/}`
   - `app::admission::Ticket`：持有 `ScopeGrant`、request token、`LeaseKeeperHandle`、已准入 operation；`Drop` 时若未经 `settle`/`abandon` 结束，`tokio::spawn` 一个清理任务（释放许可与限流补偿；不改变 PG 财务状态——未结算的 dispatched 由恢复处理），并记 ERROR `ticket_dropped_without_finish`
 - 编排顺序（固定）：`snapshot.is_admissible(clock.now(), deadline)`（P1 签名 `is_admissible(&self, now: jiff::Timestamp, deadline: Duration) -> bool`，R6）→ key/project/team/membership/org/tag 的 blocked/expired 与模型权限检查（`admission_scopes` 中不涉及 end_user 的部分，re-review #4：先于 EndUser 解析，被拒请求不会创建 EndUser 行）→ EndUser 解析（`EndUserCache::resolve`，未知身份经独立的 `resolve_end_user` 事务取得真实 id，D15/R1；此步失败时尚未取得任何 Redis 许可）→ end_user 作用域的 blocked 检查与其预算/限流作用域并入 → `BacklogGuard::check` → Redis `admit`（Redis 不可用：限流作用域按配置 `fail_open` 走 `LocalLimiter`，并在此记 WARN `ratelimit_degraded` 并写 `ops` 事件（D34，本任务负责，Task 17 回写），并发 fail_closed → `ConcurrencyUnavailable`）→ PG `admit`（失败时以 `RateLimiter::compensate(grants, token)` 并行补偿 Redis；降级路径以 `LocalLimiter::compensate`）→ 返回 `Ticket`；`settle` 先 PG 结算（提交确认后才可发最终成功，§4.2 第 9 步由 P3 调用方执行），再以 pipeline 异步执行限流结算与许可释放（失败只告警，依赖 TTL）
-- [ ] **Step 1: 写失败测试**（`e2e` 组 `#[serial_test::serial(pg_heavy)]`）：
+- [x] **Step 1: 写失败测试**（`e2e` 组 `#[serial_test::serial(pg_heavy)]`）：
   - `admission::e2e::call_shape_happy_path`：签发 key（Task 16）→ `authenticate`（Task 19）→ `gate` → `admit` → `dispatch` → `settle(Authoritative)` → 账户、事件、rollup、outbox 各一次；Redis 许可 ZSET 为空、rpm 计数 1、tpm 计数 = 实际 tokens（结算差额已回调）。
   - `admission::e2e::budget_rejection_compensates_redis`：PG 402 → 各作用域 rpm/tpm 计数与许可恢复原值；无 operation。
   - `admission::e2e::failed_admission_releases_redis_permits`（§11 EndUser 行）：`EndUserCapacityExceeded` 发生在 Redis 之前 → 各作用域计数与许可均未变化；end_user 作用域 hard 0 的 PG 拒绝发生在 Redis 之后 → 许可释放、计数回滚。
@@ -1226,10 +1226,10 @@ CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialize
   - `admission::e2e::backlog_blocked_is_503_before_pg`：BacklogGuard 阻断 → 无 PG 写入。
   - `admission::e2e::ticket_drop_cleans_permits`：`admit` 后丢弃 Ticket → 1 s 内许可释放，日志 ERROR `ticket_dropped_without_finish`。
   - `app::admission::live::redis_replica_switch_long_stream`（live，D11）：`LITELLM_TEST_REDIS_CLUSTER_URLS` 与 `LITELLM_TEST_REDIS_FAILOVER_CMD` 缺失时记 skipped；存在时在长流期间执行主从切换，断言同上。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite app::admission` → FAIL。
-- [ ] **Step 3: 实现**。
-- [ ] **Step 4: 运行确认通过** → passed（live 在 `local` 记 skipped）。
-- [ ] **Step 5: Commit**：`feat(app): orchestrate the call-shape gate, admission, dispatch and settlement`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite app::admission` → FAIL。
+- [x] **Step 3: 实现**。
+- [x] **Step 4: 运行确认通过** → passed（live 在 `local` 记 skipped）。
+- [x] **Step 5: Commit**：`feat(app): orchestrate the call-shape gate, admission, dispatch and settlement`。
 
 ---
 
@@ -1309,14 +1309,14 @@ CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialize
 
 **Files:** 无新增；只在验证失败时修改相应源文件（提交正文说明原因）。
 
-- [ ] **Step 1: 格式与静态检查**：`cargo fmt --all -- --check && cargo clippy --profile release-fast --workspace --all-targets -- -D warnings` → 退出码 0（报错一次读完、统一修复后只再跑一次）。
-- [ ] **Step 2: SQL 离线元数据**：`cargo run --profile release-fast -p xtask -- sqlx-prepare --check` → 退出码 0。
-- [ ] **Step 3: 全量构建**：`cargo build --profile release-fast --all-features` → 无 warning。
-- [ ] **Step 4: 全量测试（核心退出）**：`cargo test --profile release-fast --test test_suite` → 全部 passed、0 failed、0 ignored；`dist/test_suite/skipped.tsv` 只含 live 组（`pg_failover_long_stream`、`redis_replica_switch_long_stream`、P1 遗留 live 组），逐条列入提交正文。
-- [ ] **Step 5: 覆盖率**：`cargo llvm-cov --profile release-fast -p litellm-test-suite --test test_suite --summary-only`：`crates/domain/src` 100%；`crates/app/src/admission`、`crates/app/src/billing` 100%（§11）；`crates/app/src` 其余 ≥ 90%。
+- [x] **Step 1: 格式与静态检查**：`cargo fmt --all -- --check && cargo clippy --profile release-fast --workspace --all-targets -- -D warnings` → 退出码 0（报错一次读完、统一修复后只再跑一次）。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：`c8b82b89f1b`（fmt）与 `42888b46758`（clippy `-D warnings`）为 merge-1207 后的修复提交，独立退出码日志未存档，RC 门禁重跑时再记录）
+- [x] **Step 2: SQL 离线元数据**：`cargo run --profile release-fast -p xtask -- sqlx-prepare --check` → 退出码 0。（2026-12-11 closeout-gates 核对：main ead4c24124d 上 `cargo run --profile release-fast -p xtask -- sqlx-prepare --check` rc 0（重建 dev 库后 `cargo sqlx prepare --check` 通过）；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
+- [x] **Step 3: 全量构建**：`cargo build --profile release-fast --all-features` → 无 warning。（2026-12-08 docs-ledger-sync 按审计 DONE-NOT-TICKED 勾选：run3（`8bef26d63c3`，2026-12-08 release-fast 全量，`verify-1207-run3.log`：编译通过，13923 passed / 15 failed） 在同一 profile 下全量构建通过）
+- [x] **Step 4: 全量测试（核心退出）**：`cargo test --profile release-fast --test test_suite` → 全部 passed、0 failed、0 ignored；`dist/test_suite/skipped.tsv` 只含 live 组（`pg_failover_long_stream`、`redis_replica_switch_long_stream`、P1 遗留 live 组），逐条列入提交正文。（2026-12-12 verify-1212 核对：源码 7a40235647c（main 0f9f8967169 加 verify-1212 小修 a–c），`cargo test --profile release-fast --target-dir target --test test_suite --no-fail-fast`（test-env.toml，无环境变量，load<10 起跑）15678 passed、0 failed、0 ignored，2026-12-12 10:59-13:35；日志 `.superpowers/resume-2026-12-03/verify-1212/suite1.log`；`skipped1.tsv` 435 行全部为 `missing:`（live 凭证、录制样本、外部工具），均为 `docs/parity/live_debts.toml` 或 `live-acceptance-register.md` 登记项（唯一漏登的 `http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream_oauth` 已于 5ed5d904c94 补登 G9），逐条列入提交正文）（2026-12-11 closeout-gates 核对：未勾：三次全量（`LITELLM_TEST_NETWORK=1 LITELLM_TEST_BROWSER=1`，release-fast，0 ignored）：run1（ead4c24124d）15311 passed / 2 failed，run2（0ab2e7df6c0）15261 / 52，run3（e32ae0929e0）15277 / 36；两个持续失败为测试缺陷，已修（5cea674cea5 `sdk::stream_anthropic_parses_events` 的 deployment 用了目录无价的 `claude-sonnet-4-20250514`；9a97ee45add `sdk::stream_post_commit_error_anthropic` 的截断点在提交点前），其余失败全部为负载超时（`test body exceeded 45s`、PoolTimedOut；run3 期间另一项目在本机编译），逐条单独重跑全部通过；**没有一次全量做到 0 failed**。`dist/test_suite/skipped.tsv`（run3，副本 `.superpowers/resume-2026-12-03/closeout-1211-skipped.tsv`）429 行：385 行在 `docs/parity/live_debts.toml`，44 行是 `e2e::recorded::*` 与 `app::bridge::recorded_b1_b5::*` 的录制回放单元（adr_010，U3 录制环境），全部是 live 或录制依赖，console 与 SDK 半段无一 skip；证据见 `.superpowers/resume-2026-12-03/integrator-1208.md` "Closeout gates 2026-12-11" 段）
+- [x] **Step 5: 覆盖率**：`cargo llvm-cov --profile release-fast -p litellm-test-suite --test test_suite --summary-only`：`crates/domain/src` 100%；`crates/app/src/admission`、`crates/app/src/billing` 100%（§11）；`crates/app/src` 其余 ≥ 90%。（2026-12-11 核对：按 205f 采集法 + ruling 239 例外，`xtask coverage-gate --summary tests/test_suite/fixtures/xtask/llvm_cov_summary.json --exceptions docs/parity/coverage_exceptions.toml` rc 0（夹具 af8f6e3900b，采集 tip 11be934c8ca，此后 crates/domain、crates/app 无改动）：domain 33000/33096 加 96 行例外 = 100%，app/admission、app/billing 带例外 100%，app 其余逐文件 ≥ 90%（合计 95.75%）；命令按 ruling 205a/205b/205d/205f/238 偏离计划字面）
 - [ ] **Step 6: G3 结论核对（D2）**：`docs/bench/2026-p2-g3-hot-account.md` 存在且 `environment = "adr_007"`、3 次运行均记录；结论为"通过"或"已发起 §15 评审且结论已回写设计"。不满足 → P2 核心退出不成立，向用户报告。**[协调方按推荐裁定 2026-12-06：ruling 127]** live 欠账 id：`bench::hot_account_measurement_is_recorded_on_a_conforming_environment`（同 Step 6 of Task 9，lane closure-tests）。
 - [ ] **Step 7: live 验收（D31）**：环境到位时 `LITELLM_TEST_MODE=release cargo test --profile release-fast --test test_suite -- app::billing::live app::admission::live` → passed；否则保持"实现中"并在提交正文列出缺失变量。
-- [ ] **Step 8: 门禁**：`cargo run --quiet --profile release-fast -p xtask -- zero-python && cargo run --quiet --profile release-fast -p xtask -- deps` → 均退出码 0。
+- [x] **Step 8: 门禁**：`cargo run --quiet --profile release-fast -p xtask -- zero-python && cargo run --quiet --profile release-fast -p xtask -- deps` → 均退出码 0。（2026-12-11 核对：main 44c1140e9a5 上用已构建的 `target/release-fast/xtask` 运行 `zero-python`、`deps` 均 rc 0）
 - [ ] **Step 9: Commit（仅当 Step 1–8 引起修改时）**：`chore(p2): fix findings from p2 gate run`（正文写明本任务的全量编译次数）。
 
 ---
@@ -1365,6 +1365,7 @@ CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialize
 | §8.2 作用域统一（project、model_group、agent_session、mcp_server、enqueued_tokens、priority_reservation、enforce、count_cache_read） | 作用域与原语 | 2、5、17、18 | agent_session 来源 P9；mcp_server P7；enqueued_tokens 接入 P4 |
 | §8.2 锁顺序 ①–④ 与新周期账户 upsert 顺序 | D3、D4；② `org_end_user_quota` 在独立事务中（D15/R1），不与账户锁同事务 | 8、20 | ④ free_quota_counters P5 |
 | §8.2 超出目录契约的上游用量：如实记账、告警、暂停该 deployment 的硬预算准入 | `cost::bound::exceeds`、`deployment_contract_pauses`、`BacklogGuard` 暂停集合（R8） | 7、10、11、21 | 清除暂停的 HTTP P10 |
+| §8.2 R8 合同暂停按 `charge_policy` 区分（用户裁定 261，2026-12-12，实现期回写） | `infra_postgres::billing::settle::overage` 一处判定：`Billable` 照旧写 `deployment_contract_pauses`；`MeteredOnly`（订阅覆盖、`guardrail_cost_in_spend = false`）不写暂停；两者都照实记账、写 `contract_overage` outbox 证据（`metadata.alert_type = contract_overage`、`charge_policy`、`paused`），经告警路由成为运维告警 `contract_overage`（`AlertType` 第 53 项） | 10（结算 S4）、lane gap-r8-metered | `infra_postgres::billing::transitions::metered_only_contract_overage_is_recorded_and_alerted_without_pausing_the_deployment`、`infra_postgres::billing::transitions::contract_overage_is_recorded_alerted_and_pauses_deployment`（对照）、`app::inference::subscription_coverage::a_covered_call_beyond_its_bound_alerts_and_pauses_no_admission`、`app::inference::subscription_coverage::an_uncovered_call_beyond_its_bound_still_pauses_its_deployment`（对照） |
 | §8.2 硬预算原子检查、批量预占、rebound、402/429/503、重复准入、配置更新锁账户 | | 8、10、14、21 | — |
 | §8.2 每 attempt 新 operation、周期固定、未知费用占用 | | 8、10、11 | — |
 | §8.2 软预算告警 outbox 去重 | | 10 | 投递 P8 |
@@ -1627,3 +1628,193 @@ CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialize
 | §3 约束（静态检查）与 §6.4 | N7：`xtask strict-scan` 新增 `RetypedRefusalReason` 规则：`crates/` 生产代码中 `"price_missing"`/`"price_required"`/`"bound_required"` 字面量在 `REFUSAL_REASON_ALLOWLIST`（定义文件、告警种类、结算证据键）外即违规 | 用例 `xtask::strict_scan::a_refusal_reason_literal_in_crates_outside_the_allowlist_is_rejected`、`every_refusal_reason_allowlist_entry_names_a_reason`、`xtask::strict_scan::crates_are_scanned_only_for_star_projections_env_reads_and_refusal_reasons`（原名 `crates_are_scanned_only_for_star_projections_and_refusal_reasons`，env-read lane 改名）、`the_real_repository_has_zero_violations` |
 
 **双向审查结论**（2026-12-06）：正向——§6.4 原因码 SSOT 与静态检查各一行；反向——本节两行都回指上列设计条目，无超范围项。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 145，settle-durability lane）
+
+复审 `reaudit-2026-12-07-concurrency.md` X1、X7 在本计划交付面上关闭（分支 `feature/settle-durability`）。设计已回写（§8.2 E-FR-1 ⑤ 之后、§8.7 "提交结果不明"段之后、§8.12 `[inference] settle_retries`）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.2 E-FR-1 ⑤ `SettleError::Retry` 保留 ticket（ruling 145 C1：以租约为界重试） | X1：`app::inference::settle_with_retries` 为唯一结算重试循环；持有 dispatched operation 的 ticket 按 `app::billing::ledger_retry_pause`（100 ms 翻倍，上限 5 s）重试到账本应答，未 dispatch 的 ticket 仍按 `settle_retries` 放弃；`mcp/call.rs` 与 `resources/misc.rs` 私有循环删除改调它 | 用例 `app::admission::e2e::a_dispatched_settlement_outlasting_a_pg_outage_settles_once_when_pg_returns` |
+| §8.7 租约丢失后以 `submit_evidence` 提交（D:2038、D7） | X1：租约在 PG 故障期间被接管时，重试循环最终经 `AdmissionService::settle` 的 `StaleGeneration` 分支提交实测用量为证据，只结算一次 | 用例 `app::admission::e2e::a_lost_lease_settlement_submits_its_usage_as_evidence_once_after_a_pg_outage` |
+| §8.7 "提交结果不明时先按 operation_id 查询权威状态"（X7） | X7：`BillingError::CommitUnconfirmed`（`PgBillingRepo::dispatch` 的 `COMMIT` 失败）；新 port 方法 `BillingRepo::dispatch_read_back`（单语句 `FOR SHARE`）；`AdmissionService::dispatch` → `read_back_dispatch`：已 dispatched 则沿用租约，仍 reserved 则 `persistence_unavailable` 并可立即 abandon | 用例 `app::admission::e2e::a_dispatch_with_a_lost_commit_acknowledgement_reads_back_and_goes_on_under_its_lease`、`app::admission::e2e::a_dispatch_whose_commit_never_happened_is_refused_and_its_reservation_released`、`app::admission::billing_errors_map_explicitly`（新增 `CommitUnconfirmed` 行） |
+| §11 测试约束（真实 PG，替身只在边界） | 测试账本 `LedgerDown`（原 `jobs_p3.rs`）移入 `admission::e2e` 为 `FaultyLedger`，加两种 dispatch 故障；`Stack::service_on`/`service_over` 对账本泛型 | 既有用例 `app::jobs_p3::a_probe_whose_operation_cannot_be_settled_is_not_repeated` 回归 |
+
+### 双向审查结论（ruling 145 补行）
+
+| §8.2 ruling 148（修订 ruling 145 C1）：请求内重试以一个 `lease_ttl` 为界，之后交给后台提交器 | `app::inference::SettlementSubmitter`（inference `TaskTracker` + shutdown token，`Weak` 引用准入）；`CallAdmission::settle_later`、`AdmissionService::{with_background_settlement, settle_later}`、`Ticket::lease_ttl`；`settle_with_retries` 拆为共用循环 `retry_settlement` 与 `settle_unbounded`；`server::startup::inference` 接线（`edge.shutdown` 提前创建） | 用例 `app::admission::e2e::a_settlement_unconfirmed_past_the_lease_ttl_answers_unavailable_then_settles_once_later`、`app::billing::ledger_retry_pause_doubles_from_100_ms_and_is_capped_at_5_s` |
+
+**核对范围**：本节五行与设计 §8.2 ruling 145、ruling 148 条目、§8.7 X7 条目。**正向**：X1 的重试界限与证据提交、ruling 148 的请求内上限与后台提交、X7 的读回各有交付与用例。**反向**：改动文件（`app/inference/{settle,services,mod}.rs`、`app/billing/lease.rs`、`app/admission/mod.rs`、`app/mcp/call.rs`、`app/resources/misc.rs`、`ports/billing.rs`、`infra-postgres/billing/mod.rs`、`server/startup.rs`、测试）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-07：ruling 145 C2，idempotency lane）
+
+复审 `reaudit-2026-12-07-concurrency.md` X2 在本计划交付面（账本与幂等记录，D28）上关闭（分支 `feature/idempotency`）。设计 §8.11"幂等"条后已回写 ruling 145 C2 段。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.11 幂等："记录与业务写入在同一事务内完成"（D28） | X2：删除 `IdempotencyLedger`（`begin`/`complete`/`abandon`）；`infra-postgres::idempotency::{claim_create, finish_create, CreateSlot}` 供创建类仓储在自己的事务内认领与完成；`IdempotencyRepo::record` 在一个事务内认领并完成已执行工作的应答 | 用例 `app::admin::idempotency::{create_slot_crash_between_write_and_record_leaves_neither_row_nor_key, recorded_work_replays_its_reply_without_running_again, recorded_work_that_dies_before_its_record_leaves_no_claimed_key, recorded_same_key_with_another_request_is_refused_without_running}` |
+| §8.7.1 / R8 合同暂停解除（`BillingRepo::clear_contract_pause`） | X2：增加 `idem: Option<&IdempotencyKey>`，认领、删除暂停、审计、完成在同一账本事务内；`HealthAdmin` 不再持有幂等账簿 | 既有 `app::admin::health_admin::clear_contract_pause_lifts_the_pause_audits_and_requires_idempotency_key` 回归 |
+| §13.1 `billing-imports` 幂等导入 | X2：`BillingImportFlows::import` 经 `app::admin::idempotent::recorded`（逐条各一事务、按 `operation_id`/`event_id` 去重，重复执行无害） | 既有 `app::admin::billing_import::import_is_idempotent_by_operation_and_event_id` 回归 |
+
+**双向审查结论**（2026-12-07）：正向——§8.11 同事务要求、合同暂停解除、导入各一行；反向——三行都回指上列设计条目，无超范围项。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 211、ruling 213，billing-resolve-gate lane）
+
+审计 `audit-2026-12-08/audit-p0p1p2.md` B2、B6、B7、B8 在本计划交付面（账本租约、人工裁定闸门、归档墓碑）上关闭（分支 `feature/billing-resolve-gate`）。设计已回写（§8.7 D8 "worker 已不在"闸门段、§8.7.1 墓碑表段与表清单）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.7 D8 人工裁定闸门：接管后等待一个 `billing.lease_ttl`（ruling 211 B2） | B2（602626e0337）：`HeartbeatWorkerCheck::new(registry, clock, heartbeat_ttl, lease_ttl)`，心跳存活判断用 `heartbeat.ttl`，接管静默期用 `billing.lease_ttl`；`server::identity_wiring` 传入两者；掩盖缺陷的测试改为 60 s / 600 s | 用例 `app::admin::billing_ops`（5 分钟前接管仍拒绝）、`app::billing::recovery::worker_is_gone_rules` |
+| §8.7 D8 陈旧代际写入记录（ruling 211 B7）：DDL `billing_operations.last_stale_write_at` | B7（65d551a425a）：`scripts/schema.sql` 新列；`renew` 同语句盖戳（`stale` CTE）；`settle` 与 `settle_and_arm` 在 `StaleGeneration` 回滚后 `record_stale_write`（仅接管过且代际更高的 operation，presented = 0 不盖戳；盖戳失败按持久化错误失败关闭） | 用例 `app::billing::recovery::renewal_and_settlement_under_a_taken_over_lease_stamp_the_stale_write`、`infra_postgres::billing::settle_and_arm::a_turn_settled_under_a_taken_over_lease_is_refused_and_stamps_the_stale_write` |
+| §8.7 D8 闸门：一个 lease TTL 内有陈旧写入则拒绝裁定（ruling 211 B7） | B7：`WorkerFacts.last_stale_write_at`；`worker_is_gone(facts, live, now, lease_ttl)` 两个分支都先查陈旧写入；TTL 换算失败返回 false（失败关闭） | 用例 `app::admin::billing_ops::a_stale_generation_write_within_one_lease_ttl_refuses_the_resolution`、`app::billing::recovery::worker_is_gone_rules`（新增陈旧写入行） |
+| §8.7 D8 闸门判定与接管之间的 TOCTOU（B6） | B6（89297506cbf）：`BillingRepo::take_over(op, owner, judged)` 在 `FOR UPDATE` 下重读 owner / `taken_over_at` / `last_stale_write_at`，与判定时事实不同即 `BillingError::WorkerFactsChanged`；admin 映射为 409 `StateConflict`；裁定前先拒绝非 uncertain 状态 | 用例 `app::admin::billing_ops::a_take_over_refuses_worker_facts_that_changed_after_the_check`、`app::admin::billing_ops::resolve_of_a_non_uncertain_operation_is_409`（断言原因文本）、`app::admission::billing_errors_map_explicitly`（新增 `WorkerFactsChanged` 行） |
+| §8.7.1 / §9 墓碑保留逐账户结算拆分（ruling 213 B8）：DDL `billing_operation_tombstone_accounts` | B8（c5409efd4db）：`archive_batch` 删除预留行时 `RETURNING` 并写入拆分表；`reclaim_idle_sessions` 回收会话账户时同语句删除其拆分行 | 用例 `app::jobs_p2::archived_operations_keep_their_per_account_split_and_accounts_still_reconcile`、`infra_postgres::billing::session_accounts::reclaimed_session_account_takes_its_archived_split_rows_with_it` |
+
+**双向审查结论**（2026-12-08）：**核对范围**：本节五行与设计 §8.7 D8 ruling 211 两条回写、§8.7.1 ruling 213 回写及 §9 表清单新行。**正向**：B2 的等待时长、B7 的盖戳与拒绝、B6 的锁下复核、B8 的拆分与回收各有交付与用例。**反向**：改动文件（`app/billing/{recovery,mod}.rs`、`app/admin/billing_ops.rs`、`app/admission/mod.rs`、`ports/{billing,billing_ops}.rs`、`infra-postgres/{billing_ops.rs,billing/{mod,lease,settle,arm,archive}.rs}`、`server/identity_wiring.rs`、`scripts/schema.sql`、测试）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，billing-late-evidence lane：审计 B3、B4、B5）
+
+审计 `audit-2026-12-08/audit-p0p1p2.md` B3、B4、B5 在本计划交付面（账本结算、准入票据）上关闭（分支 `feature/billing-late-evidence`）。设计 §8.7 裁定 39/42 条末已回写（实现期回写 2026-12-08，审计 B3、B4、B5）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.7 裁定 42：按准入上界结算只有 `reserved_cost` 一处，触发条件含 `SettleItem.settle_at_reservation`（迟到证据同样适用，审计 B3） | `BillingRepo::submit_evidence`、`JobLedger::submit_evidence`、`PgBillingRepo::submit_evidence` 增参 `settle_at_reservation`；`AsyncJobPoller::late_evidence` 与 `AdmissionService::settle_after_lease_lost` 传结算项的字段，`charge_abandoned` 传 `None` | 用例 `app::async_jobs::poller::late_usage_with_an_unreadable_row_settles_a_timed_out_job_at_its_admitted_bound`、`infra_postgres::billing::transitions::late_evidence_with_unreadable_usage_settles_at_the_reservation_not_the_partial_sum`；已写未编译 |
+| §8.7 ruling 71 "零预留不按预留结算"：ledger 自身兜底（审计 B5） | `infra-postgres::billing::settle::reserved_cost` 在 `upper_bound = 0` 时 `InvalidBatch` 拒绝、零写入 | 用例 `infra_postgres::billing::transitions::{a_dispatched_operation_reserved_at_zero_is_refused_a_settlement_at_its_reservation, late_evidence_on_a_zero_reservation_asking_for_the_reservation_is_refused}`；已写未编译 |
+| §8.7 ruling 71 `Ticket::zero_reserved` 与 §8.18.8 rebound（审计 B4） | `AdmissionService::rebound`、`CallAdmission::rebound` 取 `&mut Ticket`，新上界金额大于 0 时移出 `zero_reserved`；`inference/attached.rs` 的 `reframe` 传可变票据 | 用例 `app::admission::e2e::a_zero_reservation_raised_by_rebound_settles_at_its_new_reservation`；已写未编译 |
+
+**双向审查结论**（2026-12-08）：**核对范围**：设计 §8.7 裁定 39/42 条与 ruling 71 两段、§8.18.8 rebound 句；本 lane 的三个代码提交。**正向**：B3、B4、B5 各一行。**反向**：改动文件（`ports/billing.rs`、`infra-postgres/billing/{mod,settle}.rs`、`app/jobs/{async_jobs,poll}.rs`、`app/admission/mod.rs`、`app/inference/{services,attached}.rs`、测试）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 212，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` B1 关闭（分支 `feature/jobs-runtime-robustness`）。设计 §8.7.1"积压隔离"条后、§8.12 配置键表 `[jobs]` 行已回写 ruling 212。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.7.1 积压隔离：async_pending 按 org 上限（默认 10,000），超限新异步作业 429，不影响同步调用 | B1：`schema.sql` `billing_operations.holds_async_slot` 与部分索引 `billing_operations_async_pending_org`；`ports::billing::AdmitEffect::ReserveAsyncPending`、`EffectError::AsyncPendingExceeded`；`infra-postgres::billing::async_jobs::reserve_pending`（org advisory 锁内计数）；`app::admission::AdmissionFailure::async_pending_exceeded`（429 `rate_limited`，`ScopeKind::AsyncPendingJobs`）；`AsyncJobService::create` 与 passthrough batch 宣告带此效果 | 用例 `app::admission::an_async_job_over_its_organizations_pending_cap_is_429_without_a_retry_time`、`app::async_jobs::service::{a_job_past_the_organizations_pending_cap_is_refused_before_the_provider_is_asked, a_job_that_ends_frees_its_organizations_pending_slot, a_creation_in_flight_holds_its_pending_slot_against_a_concurrent_one, a_job_whose_submission_fails_frees_its_pending_slot}` |
+| §8.12 配置键 `[jobs] async_pending_per_org`（10000；1 至 1000000，越界拒绝不夹取） | B1：`server::config::JobsSection` + `litellm.example.toml` | 用例 `server::config::pending_async_job_cap_outside_its_range_is_refused_never_clamped`、`server::p4_wiring::new_config_values_out_of_range_are_refused`（两例） |
+
+**双向审查结论**（2026-12-08）：正向——上限、拒绝形态、配置键各有交付与用例；反向——改动文件（`schema.sql`、`ports/billing.rs`、`infra-postgres/billing/{async_jobs,effects,enqueued,mod}.rs`、`app/admission/mod.rs`、`app/jobs/async_jobs.rs`、`app/passthrough/mod.rs`、`app/admin/budgets.rs`、`domain/limits/scope.rs`、`domain/admission/headers.rs`、`server/config.rs`、测试）都回指上列条目。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 216，admission-and-routing-polish lane）
+
+| 设计条目 | 交付 | 验证 |
+|---|---|---|
+| §8.2 "补偿失败依赖窗口或租约过期恢复，并告警"（E-T21-4） | A2：ops 类型 `rate_limit_compensation_failed`（`AlertType::RateLimitCompensationFailed`，事务型、Medium、按小时、仅平台路由）；`ports::billing::AdmissionAlert::RateLimitCompensationFailed{instance, step}` 与 `CompensationStep`；`app::admission` 的 `CompensationAlarm` 在 Redis 补偿失败、Lua 回滚未完成、许可释放失败时经 `BillingRepo::alert` 写入，按步骤节拍；`scripts/schema.sql` 的 `alert_routes` CHECK 先改 | 用例 `app::admission::e2e::limiter_failures_after_admission_are_logged_not_returned`、`domain::alerting::alert_type_names_match_appendix_a38`、`domain::alerting_types::*`、`app::alerting::ops_emitters::every_ops_type_has_a_writer_or_a_registered_owner` |
+| §8.22.2 运维告警表、A.3.8 告警计数（49 项、`ops_*` 21 个） | A2：设计表行、A.3.8 行与计数、值班手册 "Redis loss" 节 | 同上 |
+| §8.1 "由 `PrincipalRepo::by_hash` 的同一查询读出（单一来源）"（E-T21-4） | A6：视图 `principal_keys`（`scripts/schema.sql`，DDL 先行）；`infra-postgres::auth` 的 `lookup` 与 `lookup_id` 都读视图，只差 `WHERE` | 用例 `app::auth::a_key_found_by_id_and_by_hash_is_one_record_and_a_deleted_key_by_neither` 与 `app::auth` 既有用例回归 |
+| §8.2 Redis 故障规则（主从切换期间 `fail_open` 生效） | A3：`infra-redis::client` 把 `READONLY`、`LOADING`、`MASTERDOWN`、`CLUSTERDOWN` 归为 `Down` 并替换连接 | 用例 `e2e::drills::redis_loss::a_read_only_redis_degrades_a_fail_open_gateway_instead_of_refusing` |
+| §8.2 D34 `LocalLimiter`（并发许可恒 fail_closed，只作用于准入） | A4：删除 `LocalLimiter` 不可达的 429 并发分支，503 `concurrency_unavailable` 只由准入给出 | 既有 `app::admission::e2e::redis_outage_fails_closed_or_degrades_with_an_alert` 回归 |
+| §8.2 D34 本实例计数、§8.1 D35 认证失败本实例兜底 | A5：`LocalLimiter::admit` 与 `FailureThrottle::hit_local` 取注入时钟 | 用例 `app::admission::degraded_limiter_windows_turn_with_the_time_it_is_given`、`app::admission::degraded_limiter_enforces_and_compensates_priority_classes`、`app::auth::the_local_failure_window_turns_with_the_injected_clock`、`app::auth::the_local_failure_counters_are_bounded_and_fail_closed` |
+
+### 双向审查结论（ruling 216 补行）
+
+**核对范围**：ruling 216 的 A2–A6 五项与设计 §8.1、§8.2、§8.22.2、A.3.8 的对应句。**正向**：每项一行（A2 两行）。**反向**：本节每行都回指上列设计条目，无超范围项。**不匹配清单**：告警基线（`docs/parity/alert_baseline.toml`）按指标定义规则，`rate_limit_compensation_failed` 没有对应指标，未加规则（与 `uncertain_backlog` 同），另报 DESIGN-GAP。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 225，admission-and-routing-polish lane）
+
+| 设计条目 | 交付 | 验证 |
+|---|---|---|
+| §8.2 ruling 225 "每次失败都计入指标 `litellm_ratelimit_compensation_failures_total{step}`" | 225(1)：`ports::telemetry::ServiceMetrics::ratelimit_compensation_failed`（默认空实现）、`infra-telemetry` 计数器、`CompensationAlarm` 先计数后按节拍告警，经 `with_refusal_metrics` 接入；指标夹具一行 | 用例 `app::admission::e2e::limiter_failures_after_admission_are_logged_not_returned`（compensate 1、release 2）、`infra_telemetry::mapping::*`（夹具驱动） |
+| §8.2 ruling 225 告警基线规则 `rate_limit_compensation_failures` | 225(1)：`docs/parity/alert_baseline.toml` 规则、`docs/release/alert-baseline.md` 行、值班手册 "Rate-limit counters that could not be given back" 节 | `release::baseline::*`、`xtask::release::handbook_names_exist_in_the_code` |
+| §8.9 指标列表 ruling 225 补句 | 225(1)：同上计数器 | 同上 |
+| §8.2 D34 ruling 225 "降级告警进入 `AlertType`" | 225(2)：`AlertType::RatelimitDegraded`（事务型、High、按小时、仅平台路由）；`infra-postgres` 降级告警的 `metadata.alert_type`；`WRITTEN_HERE` 登记；`scripts/schema.sql` 的 `alert_routes` CHECK 先改 | 用例 `app::admission::e2e::redis_outage_fails_closed_or_degrades_with_an_alert`、`e2e::drills::redis_loss::a_read_only_redis_degrades_a_fail_open_gateway_instead_of_refusing`（按 `alert_type` 查）、`app::alerting::ops_emitters::every_ops_type_has_a_writer_or_a_registered_owner` |
+| §8.22.2 运维告警表、A.3.8 告警计数（50 项、`ops_*` 22 个） | 225(2)：设计表行、A.3.8 行与计数 | `domain::alerting::alert_type_names_match_appendix_a38`、`domain::alerting_types::the_design_table_covers_each_of_the_53_types_once`、`domain::alerting_types::twenty_five_types_are_in_the_ops_group_and_failed_tracking_spend_is_not_one_of_them`、`domain::alerting_types::a_named_event_row_stands_for_each_of_the_53_types`（集成合并后 52 项、`ops_*` 24 个，ruling 231；用户裁定 261 加 `contract_overage` 后 53 项、`ops_*` 25 个，用例名随计数更新） |
+| §8.2 ruling 225 "`admit` 出错路径上回滚失败以 ERROR 记录并上报" | 225(3)：`LimiterError::Uncompensated(Box<LimiterError>)`；`RedisLimiter::admit` 在有已准入作用域且回滚失败时记 `ratelimit_rollback_failed` 并返回它；准入 `limiter_failure` 先触发 `rate_limit_compensation_failed`（step `compensate`）再按内层错误处理 | 用例 `infra_redis::limiter::a_failed_rollback_after_an_errored_scope_surfaces_as_uncompensated`、`app::admission::e2e::a_failed_rollback_on_the_error_path_is_refused_and_raises_the_compensation_alert`；既有 `infra_redis::limiter::an_errored_scope_rolls_back_the_others_and_releases_its_permit`、`redis_down_fails_closed_by_default` 回归 |
+
+### 双向审查结论（ruling 225 补行）
+
+**核对范围**：ruling 225 的三项与设计 §8.2（两处补句与 D34 补句）、§8.9 指标列表、§8.22.2 表、A.3.8 计数与行。**正向**：每个设计补句至少一行。**反向**：本节每行都回指上列设计条目，无超范围项。**不匹配清单**：无。ruling 216 节记的"告警基线无对应指标"由本节第 1、2 行关闭。说明：225(3) 的上报条件是"至少一个作用域已准入且回滚失败"（回滚含已准入作用域的补偿与出错作用域的许可释放）；Redis 整体不可用时没有已准入作用域，仍为原错误，不额外告警。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，lane test-gaps：审计 2026-12-08 P0/P1/P2 D2）
+
+| 设计条目 | 计划任务 / 实现 | 状态 |
+|---|---|---|
+| 命名规范（文件名不写阶段号）：审计 D2 点名的测试文件 | `domain/billing_p2.rs` → `billing_model.rs`，`domain/p5_{free_quota,override_overlay,service_tier,service_units,training_override}.rs` → `free_quota.rs`、`price_override_overlay.rs`、`service_tier.rs`、`service_units.rs`、`training_price_override.rs`，`app/billing/p5_free_quota.rs`、`infra_postgres/p5_free_quota.rs` → `free_quota.rs`，`app/inference/p8_events.rs`、`infra_postgres/billing/p8_events.rs` → `usage_events.rs`；`docs/parity/ledger.toml` 4 行 id 与设计 2 处引用同步（commit acf9403） | 已改；其余约 85 个带阶段号的测试文件未在审计 D2 点名内，留作后续 |
+
+### 双向审查结论（审计 2026-12-08 D2 补行）
+
+**核对范围**：审计 D2 点名的 8 个文件（另含同名的 `app/inference/p8_events.rs` 与 `app/billing/p5_free_quota.rs`）。**正向**：每个改名一处。**反向**：改动只有 `git mv`、`mod` 行、账本 id 与设计引用。**不匹配清单**：无语义变更。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：audit-p0p1p2 D1（§2 第 4 项），docs-ledger-sync lane）
+
+| 设计条目 | P2 负责的内容 | 任务 | 其他阶段 |
+|---|---|---|---|
+| §4.1 部署形态 | 按 role 注册 P2 的循环与任务，`billing.*`/`auth.*`/`keys.*` 配置；Redis Cluster 约束下的键空间（§9） | Task 17、Task 19、Task 23 | 部署形态主体 P1 |
+| §8.18 端点族与管道形态（父行，已有 §8.18.1、§8.18.8 行） | §8.18.1 TargetRef 与 dispatch/结算、§8.18.8 附属 operation 的准入入口 | Task 8、Task 21 | 端点族 P3、P4 |
+| §8.19 callback 集成（父行，已有 §8.19.3 行） | §8.19.3 业务事务写 `event_outbox` 与软预算告警去重 | Task 7、Task 10 | 排序器与投递 P8 |
+| §8.24 智能路由（父行，已有 §8.24.8 行） | §8.24.8 `priority_reservation` 准入判定与请求头降级 | Task 5、Task 17、Task 18 | 智能路由 P9；排队维度 P9 |
+
+### 双向审查结论（audit-p0p1p2 D1 补行）
+
+**核对范围**：audit-p0p1p2 §2 第 4 项列出的 p2 缺行（§4.1 与 §8.18、§8.19、§8.24 父行）。**正向**：每节一行，依据既有子行与 Task 23 的"§4.1（role）"。**反向**：所列任务均为既有任务。**不匹配清单**：无。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 232，集成收尾）
+
+| 设计条目 | 计划任务 / 实现 | 用例 |
+|---|---|---|
+| §8.7 ruling 232 "dispatch 在同一事务把路由结果写到路由前准入的 operation 行" | `ports::billing::{RoutedOp, BillingRepo::dispatch(ops, owner, routed)}`；`infra-postgres` `dispatch_in` 的 `route` CTE 以 `COALESCE` 写 `deployment_id`/`provider`（无 DDL 变更，列已存在）；`arm_in` 传空 | `infra_postgres::billing::usage_events::a_dispatch_writes_the_routed_deployment_onto_an_operation_admitted_before_routing`（`spend_events` 与 team rollup 的 provider） |
+| §8.7 ruling 232 "routed 中不在 ops 的 operation 是 InvalidBatch，什么都不派发" | 同上，事务开始前校验 | `infra_postgres::billing::usage_events::a_routed_operation_outside_the_dispatch_is_refused` |
+| §8.7 ruling 232 "app 侧 Ticket::route 记录、dispatch_attempt 为主调用与分片 key 记录" | `app::admission::Ticket::route`、`AdmissionService::dispatch` 过滤本次派发；`CallPipeline::dispatch_attempt(.., routed)`（attempt、分片传路由的 deployment，缓存命中传 `None`） | `app::inference::success::a_served_calls_usage_event_names_its_deployment_and_provider` |
+
+### 双向审查结论（ruling 232 补行）
+
+**核对范围**：设计 §8.7 ruling 232 回写段（接在 ruling 145 段后）。**正向**：写回、失败关闭、app 记录三句各一行。**反向**：改动文件（`ports/billing.rs`、`infra-postgres/billing/{mod,arm,settle}.rs`、`app/admission/mod.rs`、`app/inference/{attached,attempt,fanout,pipeline}.rs`、`app/jobs/probe.rs`、`app/sandbox/billing.rs` 及测试调用点加 `&[]`）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 245，2026-12-11，gap-uncertain lane，审计 g1 G1 方案 (b)）
+
+设计 §8.7.1 结算依据矩阵 `PartialEvidence` 行与 `Unknown` 行、§7.3.8 样板 provider 能力矩阵的 `proven_zero` 说明句、§11 结算依据矩阵验收行已回写裁定 245，E-T21-1 的"uncertain 没有过期机制"遗留关闭。
+
+| 设计条目 | 交付 | 用例 |
+|---|---|---|
+| §8.7.1 `PartialEvidence` 行：发送后、回答字节到达前的上游失败按准入 input、output 0 结算（`PartialReason::UpstreamFailedBeforeAnswer`，持久名 `upstream_failed_before_answer`） | `domain::billing::{PartialReason::UpstreamFailedBeforeAnswer, PartialEvidence::unanswered}`（探活的 `PROBE_EVIDENCE` 复用同一构造）；`app::inference::settle::failed_item`（`CallEnd::Partial` 走 `settle_item_partial_usage`，其余走 `settle_item_for_end`） | `app::inference::success::a_failure_before_any_answer_settles_on_the_admitted_input`（500、503、529、超时、重置） |
+| §8.7.1 `Unknown` 行判据 ①：非流式与流的建立，5xx 或无状态码的 `Timeout`/`Connection` | `ports::provider::UpstreamError::failed_before_answer`；`app::inference::settle::failed` | 同上；`app::inference::success::an_answer_the_gateway_cannot_read_stays_uncertain`（无状态码 `Server` 仍 uncertain）；`app::inference::success::only_statuses_the_adapter_declares_settle_as_proven_zero`（未声明的 4xx 仍 uncertain） |
+| §8.7.1 `Unknown` 行判据 ②：流在提交点之前失败（含流内 error 事件） | `ports::provider::UpstreamError::failed_upstream_side`；`app::inference::settle::failed_before_commit`；`app::inference::stream` 的单流与分片两处 | `app::inference::stream::pre_commit_failure_is_retried_and_the_client_sees_only_the_second_attempt`、`app::inference::stream::an_in_band_error_before_the_commit_point_is_a_retryable_failure`、`app::inference::hedge::{a_loser_that_fails_first_does_not_fail_the_call, all_attempts_failing_end_the_call_with_one_error}` |
+| §8.7.1 `Unknown` 行：提交点之后的失败行为不变 | 不改 `StreamOutcome::UpstreamFailedAfterCommit` 路径 | 既有 `app::inference::stream::post_commit_failure_never_sends_done`、`app::inference::stream::an_in_band_error_after_the_commit_point_ends_the_stream_in_an_error` 回归 |
+| §8.7.1 `Unknown` 行判据 ③：用量口径与覆盖面（fan-out 分片与批处理行、异步作业提交、search、container） | `app::inference::fanout::failed_end_item`；`app::jobs::async_jobs::settle_refusal`；`app::inference::search::caller`；`app::resources::misc` 的 container 创建改用 `failed` + `failed_item`（删除重复实现 `failed_end`） | `app::inference::embeddings::embeddings_sub_batch_failure_fails_whole_and_bills_successes`、`app::async_jobs::service::submit_timeout_settles_on_the_admitted_input_and_is_never_retried`、`app::resources::misc::a_container_whose_upstream_failed_before_answering_settles_on_its_admitted_session` |
+| §8.7 D9 积压：上游持续 5xx 不计 billing backlog、不冻结硬预算 | 同上（结算为 settled，不进 uncertain） | `app::inference::success::upstream_server_errors_neither_fill_the_backlog_nor_freeze_the_budget`（101 次 500 后 backlog 0、下一请求 200） |
+| A.3.8 `llm_exceptions`：按估算结算的失败仍发告警 | 告警写入与结算依据无关（`infra-postgres::billing::settle::llm_exception` 只改注释） | `infra_postgres::billing::usage_events::an_upstream_server_error_before_any_answer_settles_on_its_estimate_and_raises_llm_exceptions`（原 `an_upstream_server_error_that_goes_uncertain_raises_llm_exceptions`） |
+| §8.7.1 `Unknown` 行"仍按 Unknown 的附属调用" | 不在本 lane：RAG rerank、MCP semantic filter、guardrail、vector store search、realtime 与 WebRTC 会话的结算不经 `failed`，留待单独裁定（已由用户裁定 254 补齐，见下节） | — |
+
+### 双向审查结论（裁定 245 补行）
+
+**核对范围**：设计 §8.7.1 `PartialEvidence`、`Unknown` 两行的裁定 245 回写段，§7.3.8 `proven_zero` 说明句，§11 验收行。**正向**：判据 ①②③、提交点后不变、积压与预算、告警各一行，附属调用列为不在计划内并写明原因。**反向**：改动文件（`ports/provider.rs`、`domain/billing/settlement.rs`、`app/inference/{settle,attempt,fanout,stream,mod}.rs`、`app/inference/search/caller.rs`、`app/jobs/{async_jobs,probe}.rs`、`app/resources/misc.rs`、`infra-postgres/billing/settle.rs` 注释与测试）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 254，2026-12-11，gap-attached lane：裁定 245 扩展到附属调用）
+
+设计 §8.7.1 `Unknown` 行（裁定 254 段）、§8.18.5.4"上游断开或错误"行、§8.18.3 `/v1/realtime/calls` 段、§8.18.3 A 向量库搜索段、§8.18.8"结算"条、§8.20.5 LLM 型驱动句、§8.10.11 语义工具过滤、§8.23.8 query 实现回写已回写。
+
+| 设计条目 | 交付 | 用例 |
+|---|---|---|
+| §8.7.1 `Unknown` 行：附属 operation 结算与 attempt 同一 `failed_item`；声明不计费状态码唯一查找 | `app::inference::settle::proven_zero_of`（`CallPipeline::proven_zero` 改为委托）；`app::inference::attached::CallPipeline::attached_item` 改用 `failed_item`（`Partial` 按 `detail` 的准入估算） | 下列各行用例经 pipeline 结算 |
+| §8.7.1 / §8.23.8：RAG search 与预调用 vector store search 的 store 在回答前失败 | `app::inference::rag::query::{search_run, failed_search}`（`retrieve` 与 `precall::search` 共用，成功路径同一 `search_run`） | `app::resources::vector_stores::rag_retrieval::a_search_whose_store_failed_before_answering_settles_on_its_admitted_estimate`（含不可读回答仍 uncertain 对照） |
+| §8.7.1 / §8.23.8：RAG rerank 在回答前失败 | `app::subcall::{UnbookedFailure, UnbookedServed}`（`embed_unbooked`、`rerank_unbooked` 的失败带判定后的 `CallEnd` 与已发往的 deployment）；`app::inference::rag::query::rerank_usage`（准入与估算同一函数） | `app::resources::vector_stores::rag_retrieval::a_rerank_whose_upstream_failed_before_answering_settles_on_what_it_sent`（含已回答对照）；`app::subcall_runner_edges::an_unbooked_embedding_answers_the_vectors_in_input_order_and_names_its_deployment`（未发出为 `NotInvoked`） |
+| §8.7.1 / §8.10.11：MCP semantic filter 查询 embedding 在回答前失败 | `app::mcp::semantic_filter::EmbedFailure::Unanswered`、`failure_of`、`run_of` | `app::mcp::semantic_filter_edges::a_query_embedding_that_failed_before_answering_settles_on_the_bytes_sent`（含先回答后失败对照）、`app::mcp::semantic_filter_edges::the_unbooked_embedder_embeds_on_the_routed_deployment_and_reads_an_overflow`（5xx → `Unanswered`，不可读 → `Unavailable`） |
+| §8.7.1 / §8.18.3 A：独立向量库搜索在回答前失败 | `app::resources::vector_store_api::VectorStoreResources::search` 改用 `failed` + `failed_item` | `app::resources::vector_stores::a_search_whose_store_failed_before_answering_settles_on_its_admitted_queries`（含不可读回答仍 uncertain 对照） |
+| §8.18.5.4"上游断开或错误"：无计费事件的窗口按 P | `domain::session::settle::Finding::UpstreamEndedBeforeAnswer`（`by_facts`）；`app::session::engine` 的 `window_item` 按有无进行中回合取原因 | `domain::session::settle::{disposition_covers_all_seven_rows, a_window_the_upstream_ended_before_any_billing_event_is_partial}`、`app::session::realtime::{an_upstream_that_ends_a_window_before_any_answer_settles_it_on_the_forwarded_audio, upstream_error_selects_row_by_observed_events}`（回合进行中对照不变） |
+| §8.18.5.4：会话连接在回答前失败 | `app::session::engine::Pipe::abort_start` 经 `failed` 判定 | `app::session::realtime::a_connect_the_upstream_failed_after_the_send_settles_window_0_partial`；既有 `connect_failure_settles_the_armed_window_as_not_invoked`（未发出，对照） |
+| §8.18.3 `/v1/realtime/calls`：SDP 交换在回答前失败 | `app::session::helpers` 的 `call` 改用 `failed` + `failed_item`，证据并入 `webrtc_call` | `api_http::realtime_routes::a_webrtc_call_the_upstream_failed_before_answering_settles_partial_not_uncertain`；既有 `webrtc_calls_settles_estimated_at_safety_factor`（已回答，对照） |
+| §8.20.5：guardrail 模型调用与厂商检查 | 无代码改动：模型调用走 `run_internal` 的 attempt（裁定 245 已覆盖），厂商检查失败按上界 `ContractEstimated` | 既有 guardrail 计费用例 |
+| §8.7.1 剩余 `Unknown` 情形（不可读回答、取消、有事件无用量、guardrail `CALL_TIMEOUT` 丢弃、passthrough WebSocket `window_unproven`、semantic filter 后续 embedding 失败不计） | 不在计划内：按设计保留，写明原因 | — |
+
+### 双向审查结论（裁定 254 补行）
+
+**核对范围**：上列设计各节的裁定 254 回写段。**正向**：附属结算共用、RAG search、rerank、semantic filter、独立向量库搜索、realtime 中途断开、realtime 连接、WebRTC、guardrail、剩余 Unknown 各一行。**反向**：改动文件（`app/inference/{settle,attempt,attached,mod}.rs`、`app/inference/rag/{query,precall}.rs`、`app/subcall/{runner,mod}.rs`、`app/mcp/semantic_filter.rs`、`app/resources/vector_store_api.rs`、`app/session/{engine,helpers}.rs`、`domain/session/settle.rs` 及测试桩 `app/session/stub.rs`、`app/inference/images.rs`、`app/resources/vector_stores.rs`）都回指上列条目。**不匹配清单**：无。
+
+## 设计 ↔ 计划对照表补行（用户裁定 262，2026-12-12，gap-guardrail-timeout lane：guardrail 模型调用的期限上限）
+
+设计 §8.7.1 `Unknown` 行（裁定 254 段之后的裁定 262 句与剩余 `Unknown` 列表）已回写。
+
+| 设计条目 | 交付 | 用例 |
+|---|---|---|
+| §8.7.1 裁定 262：`InternalCall.deadline` 是内部调用请求预算的上限，取组策略预算与它的较小者（含 fan-out 分片） | `app::inference::pipeline::{InternalCall::deadline, request_deadline}`；`app::inference::fanout` 的 `run_line` 用同一函数 | `app::guardrails::model_caller::a_model_call_is_sent_with_a_request_budget_ending_within_the_call_timeout` |
+| §8.7.1 裁定 262：guardrail 模型调用传 `now + CALL_TIMEOUT`，不再以外层超时丢弃管道 future；上游 `Timeout` 映射为 `ModelCallError::Timeout`；超时按裁定 245/254 以 `PartialEvidence` 结算 | `app::guardrails::model_caller::{RequestCaller::internal_call, failure}`；测试桩 `StubChat` 的 `pause` 按请求预算以 `Timeout`（`sent`）结束，并记录每次调用的请求预算 | `app::guardrails::model_caller::a_model_call_past_its_request_budget_fails_as_a_timeout_and_settles_on_partial_evidence` |
+| §8.7.1 裁定 262：其他内部调用（MCP 工具循环、插件重跑、`SubCallRunner`）不设上限 | `app::mcp::round`、`app::plugins::runtime`、`app::subcall::runner` 传 `deadline: None` | 既有用例（预算不变） |
+| §8.7.1 剩余 `Unknown`：guardrail 检查超过实例 `timeout_ms` 时 runner 丢弃检查 future（其中的模型调用随之丢弃） | **[协调方按推荐裁定 2026-12-12]** 已交付（gap-guardrail-followup）：`ports::guardrail::ModelCaller::bounded_by`；`app::guardrails::runner::GuardrailRunner::call_driver` 每次检查前以检查截止时刻取有界调用方；`app::guardrails::model_caller::{RequestCaller::bounded_by, RequestCaller::internal_call, RequestCaller::detached}`（期限 = min(`CALL_TIMEOUT`, 检查截止)，调用在 `PipelineServices.tasks` 上独立任务中运行并沿用请求日志上下文）；测试夹具 `GuardrailFixture::set_timeout_ms`（`.sqlx` 一条，手写，哈希按 sqlx 规则核对） | `app::guardrails::model_caller::a_model_call_of_a_check_with_its_own_timeout_ends_with_the_check_and_still_settles` |
+
+### 双向审查结论（裁定 262 补行）
+
+**核对范围**：设计 §8.7.1 `Unknown` 行的裁定 262 句与剩余列表。**正向**：期限上限、guardrail 模型调用、其他内部调用、剩余 runner 超时各一行。**反向**：改动文件（`app/inference/{pipeline,fanout}.rs`、`app/guardrails/model_caller.rs`、`app/mcp/round.rs`、`app/plugins/runtime.rs`、`app/subcall/runner.rs`，测试 `suite/app/guardrails/model_caller.rs`、`suite/app/inference/{rig,spans}.rs`、`.sqlx` 一条）都回指上列条目。**不匹配清单**：无。
+
+**[协调方按推荐裁定 2026-12-12] 补充审查（gap-guardrail-followup）**：正向——剩余 runner 超时一行改为已交付。反向——改动文件 `ports/src/guardrail.rs`、`app/guardrails/{runner,model_caller}.rs`，测试 `suite/app/guardrails/model_caller.rs`、`tests/test_suite/src/tenant.rs`、`.sqlx` 一条均回指该行。不匹配清单：无。

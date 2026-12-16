@@ -6,57 +6,123 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "owner_org",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "owner_org"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "owner_user_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "owner_user_id"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "name",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "name"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "credential_kind",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "credential_kind"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "allowed_provider",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "allowed_provider"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "allowed_origins",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "allowed_origins"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "ciphertext",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "ciphertext"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "wrapped_dek",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "wrapped_dek"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "kek_id",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "kek_id"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "credentials",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

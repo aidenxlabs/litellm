@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use litellm_domain::credential::{
-    CredentialError, CredentialKind, CredentialPayload, credential_aad, parse_payload,
-    validate_allowed_origins, validate_scope,
+    CredentialError, CredentialKind, CredentialPayload, check_webhook_origin, credential_aad,
+    parse_payload, validate_allowed_origins, validate_scope,
 };
 use litellm_domain::ids::{CredentialId, UserId};
 use litellm_ports::config::{ConfigScope, CredentialRow};
@@ -97,8 +97,10 @@ impl<R: CredentialRepo, E: Envelope> CredentialService<R, E> {
         allowed_origins: Vec<String>,
         active_kek: &KekId,
     ) -> Result<NewCredential, CredentialServiceError> {
-        validate(kind, payload_json, &scope, owner_user)?;
+        let payload = validate(kind, payload_json, &scope, owner_user)?;
         validate_allowed_origins(kind, &allowed_origins)
+            .map_err(CredentialServiceError::Validation)?;
+        check_webhook_origin(&payload, &allowed_origins)
             .map_err(CredentialServiceError::Validation)?;
         let id = CredentialId::new(Ulid::new());
         let sealed = self
@@ -245,7 +247,8 @@ fn validate(
     payload_json: &[u8],
     scope: &ConfigScope,
     owner_user: Option<UserId>,
-) -> Result<(), CredentialServiceError> {
+) -> Result<CredentialPayload, CredentialServiceError> {
     let payload = parse_payload(kind, payload_json).map_err(CredentialServiceError::Validation)?;
-    validate_scope(&payload, scope, owner_user).map_err(CredentialServiceError::Validation)
+    validate_scope(&payload, scope, owner_user).map_err(CredentialServiceError::Validation)?;
+    Ok(payload)
 }

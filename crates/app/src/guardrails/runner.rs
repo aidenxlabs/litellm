@@ -241,32 +241,86 @@ impl BoundInstanceSecrets {
     }
 }
 
+/// The destination record the credential of `instance` is bound against at `endpoint`.
+fn bound_record(instance: &GuardrailInstance, endpoint: Option<&Url>) -> IntegrationRecord {
+    IntegrationRecord {
+        id: IntegrationId::new(instance.cfg.id.ulid()),
+        kind: IntegrationKind::GenericApi,
+        scope: instance.scope,
+        name: String::new(),
+        enabled: true,
+        config: endpoint.map_or(
+            serde_json::Value::Null,
+            |endpoint| serde_json::json!({ ENDPOINT_KEY: endpoint.as_str() }),
+        ),
+        credential_id: instance.credential,
+        event_kinds: Vec::new(),
+        suppress_inherited: false,
+        content: ContentMode::None,
+        version: 0,
+        created_by: String::new(),
+    }
+}
+
 impl InstanceSecrets for BoundInstanceSecrets {
     fn open<'a>(
         &'a self,
         instance: &'a GuardrailInstance,
     ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
         Box::pin(async move {
-            let config = match &instance.endpoint {
-                Some(endpoint) => serde_json::json!({ ENDPOINT_KEY: endpoint.as_str() }),
-                None => serde_json::Value::Null,
-            };
-            let record = IntegrationRecord {
-                id: IntegrationId::new(instance.cfg.id.ulid()),
-                kind: IntegrationKind::GenericApi,
-                scope: instance.scope,
-                name: String::new(),
-                enabled: true,
-                config,
-                credential_id: instance.credential,
-                event_kinds: Vec::new(),
-                suppress_inherited: false,
-                content: ContentMode::None,
-                version: 0,
-                created_by: String::new(),
-            };
-            self.secrets.open(&record).await
+            // The credential also travels to the token endpoint, so it must name that origin too.
+            let token = token_endpoint_of(&instance.cfg.config)
+                .map_err(|_| SecretOpenError::OriginNotAllowed)?;
+            if let Some(token) = &token {
+                self.secrets
+                    .authorize(&bound_record(instance, Some(token)))
+                    .await?;
+            }
+            self.secrets
+                .open(&bound_record(instance, instance.endpoint.as_ref()))
+                .await
         })
+    }
+}
+
+/// The instance parameter naming the endpoint a vendor's access tokens are minted at when it is
+/// not the vendor's own address (`hiddenlayer`'s `auth_url`). The runner reaches it through the
+/// same egress provider as the vendor, under the instance's scope and credential, and the
+/// credential must name its origin as it names the vendor's.
+pub const TOKEN_ENDPOINT_KEY: &str = "auth_url";
+
+/// The token endpoint an instance names. A value that is not a URL is an error, never "none".
+pub fn token_endpoint_of(config: &serde_json::Value) -> Result<Option<Url>, url::ParseError> {
+    match config
+        .get(TOKEN_ENDPOINT_KEY)
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(raw) => Url::parse(raw).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The egress of an instance whose token endpoint is on another origin than its vendor: a request
+/// to the token origin goes through the handle bound to it, every other request through the
+/// vendor's, which refuses any origin but its own. Both handles come from the egress provider.
+struct RoutedEgress {
+    vendor: Arc<dyn Egress>,
+    token_origin: url::Origin,
+    token: Arc<dyn Egress>,
+}
+
+impl Egress for RoutedEgress {
+    fn send<'a>(
+        &'a self,
+        req: http::Request<Bytes>,
+    ) -> BoxFuture<'a, Result<EgressResponse, EgressError>> {
+        let to_token =
+            Url::parse(&req.uri().to_string()).is_ok_and(|url| url.origin() == self.token_origin);
+        if to_token {
+            self.token.send(req)
+        } else {
+            self.vendor.send(req)
+        }
     }
 }
 
@@ -445,12 +499,18 @@ impl GuardrailRunner {
             Ok(bounded) => bounded,
             Err(step) => return *step,
         };
-        let floor = if scanned.unscannable.is_empty() {
+        let inspects_files = driver.inspects_files();
+        let unscanned = scanned
+            .unscannable
+            .iter()
+            .filter(|attachment| !(inspects_files && attachment.content.is_some()))
+            .count();
+        let floor = if unscanned == 0 {
             floor
         } else if instance.scan.skip_unscannable_attachments {
             tracing::warn!(
                 guardrail = %instance.cfg.id,
-                attachments = scanned.unscannable.len(),
+                attachments = unscanned,
                 "letting attachments through unscanned"
             );
             floor.or(Some(GuardrailStatus::Flagged))
@@ -539,6 +599,10 @@ impl GuardrailRunner {
             let egress = self
                 .egress_for(instance)
                 .map_err(|e| (e.driver_failure(), None))?;
+            let timeout = instance.failure.timeout();
+            let bounded = std::time::Instant::now()
+                .checked_add(timeout)
+                .and_then(|deadline| instance.models.0.bounded_by(deadline));
             let cx = GuardrailCx {
                 cfg: &opened,
                 mode,
@@ -546,12 +610,12 @@ impl GuardrailRunner {
                 request: &instance.request,
                 now: self.clock.now(),
                 egress: egress.as_ref(),
-                models: instance.models.0.as_ref(),
+                models: bounded.as_deref().unwrap_or(instance.models.0.as_ref()),
                 units,
                 vault: &instance.vault,
             };
             units.mark_called();
-            let result = tokio::time::timeout(instance.failure.timeout(), driver.check(&cx))
+            let result = tokio::time::timeout(timeout, driver.check(&cx))
                 .await
                 .unwrap_or(Err(DriverFailure::Unreachable));
             let unreachable = matches!(result, Err(DriverFailure::Unreachable));
@@ -588,12 +652,21 @@ impl GuardrailRunner {
     }
 
     fn egress_for(&self, instance: &GuardrailInstance) -> Result<Arc<dyn Egress>, EgressError> {
-        match &instance.endpoint {
-            Some(endpoint) => {
-                self.egress
-                    .egress_for(&instance.scope, endpoint, instance.credential)
-            }
-            None => Ok(Arc::new(NoEgress)),
+        let Some(endpoint) = &instance.endpoint else {
+            return Ok(Arc::new(NoEgress));
+        };
+        let vendor = self
+            .egress
+            .egress_for(&instance.scope, endpoint, instance.credential)?;
+        match token_endpoint_of(&instance.cfg.config).map_err(|_| EgressError::Policy)? {
+            Some(token) if token.origin() != endpoint.origin() => Ok(Arc::new(RoutedEgress {
+                vendor,
+                token_origin: token.origin(),
+                token: self
+                    .egress
+                    .egress_for(&instance.scope, &token, instance.credential)?,
+            })),
+            _ => Ok(vendor),
         }
     }
 

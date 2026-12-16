@@ -1002,7 +1002,7 @@ periodic_check(): v = read_revisions()；v == applied -> sync_state = Synced(now
   - `OutboundResponse { pub status: http::StatusCode, pub headers: http::HeaderMap }`，`bytes_limited(self, max: usize) -> Result<bytes::Bytes, HttpError>`
   - `HttpError { Policy(PolicyViolation), OriginMismatch { expected: String, actual: String }, Timeout, Connect(String), BodyTooLarge { max: usize }, Tls(String), Build(String) }`
 
-- [ ] **Step 1: 写失败测试**：
+- [x] **Step 1: 写失败测试**：
   - `private_and_special_ranges_are_denied`（表驱动）：拒绝 `127.0.0.1`、`10.1.2.3`、`172.16.0.1`、`192.168.1.1`、`169.254.169.254`、`100.64.0.1`、`0.0.0.0`、`224.0.0.1`、`::1`、`fe80::1`、`fec0::1`、`fd00:ec2::254`、`::ffff:10.0.0.1`、`64:ff9b::a9fe:a9fe`、`2002:7f00:0001::`（6to4 内嵌 127.0.0.1）、`2001:0:4136:e378::1`（Teredo）、`::7f00:1`（IPv4 兼容 `::127.0.0.1`）；放行 `1.1.1.1`、`8.8.8.8`、`2606:4700:4700::1111`、`2002:0808:0808::1`（6to4 内嵌 8.8.8.8）。
   - `pool_keys_with_same_identity_share_a_client`：同一 `ClientIdentity` 两次 `from_pem` 得到的 `PoolKey` 相等且哈希相同；不同证书的 `PoolKey` 不等。
   - `ip_literal_encodings_are_normalized_and_denied`（Review Focus 3）：`http://2130706433/`、`http://0x7f000001/`、`http://0177.0.0.1/`、`http://127.1/`、`http://[::ffff:127.0.0.1]/` → `PrivateAddress(127.0.0.1 或其映射)`。
@@ -1013,10 +1013,10 @@ periodic_check(): v = read_revisions()；v == applied -> sync_state = Synced(now
   - `credential_bound_client_refuses_other_origin`：`credential = Some("c1")`、`origin = http://127.0.0.1:pA` 的客户端发往 `:pB` → `OriginMismatch`，B 连接计数为 0。
   - `body_limit_is_enforced`：服务器返回 2 KiB，`bytes_limited(1024)` → `BodyTooLarge`。
   - `public_https_request_succeeds`（live，`LITELLM_TEST_NETWORK`）：`https://example.com/` → 200。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_http` → FAIL。
-- [ ] **Step 3: 实现**（移植 `REF/litellm-rust/crates/http/src/{client.rs, pool.rs, tls.rs, proxy.rs}` 的构建与 TLS 部分，去掉 websocket 与 media；策略与解析器为新写）。
-- [ ] **Step 4: 运行确认通过** → passed（live 用例在 local 模式记跳过）。
-- [ ] **Step 5: Commit**：`feat(infra-http): add the single outbound client with connect-time url policy`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_http` → FAIL。
+- [x] **Step 3: 实现**（移植 `REF/litellm-rust/crates/http/src/{client.rs, pool.rs, tls.rs, proxy.rs}` 的构建与 TLS 部分，去掉 websocket 与 media；策略与解析器为新写）。
+- [x] **Step 4: 运行确认通过** → passed（live 用例在 local 模式记跳过）。
+- [x] **Step 5: Commit**：`feat(infra-http): add the single outbound client with connect-time url policy`。
 
 ---
 
@@ -1037,16 +1037,16 @@ periodic_check(): v = read_revisions()；v == applied -> sync_state = Synced(now
   - `async fn rds::generate_auth_token(auth: &AwsAuth, host: &str, port: u16, user: &str, region: &str, at: SystemTime) -> Result<SecretValue, CloudAuthError>`（SigV4 预签名 `rds-db`，有效期 900s）
   - `CloudAuthError { Credentials(String), Sign(String), Token(String), InvalidServiceAccount(String) }`
 
-- [ ] **Step 1: 写失败测试**：
+- [x] **Step 1: 写失败测试**：
   - `sigv4_matches_aws_test_suite_get_vanilla`：AWS SigV4 官方测试套件 `get-vanilla`：凭证 `AKIDEXAMPLE` / `wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY`、区域 `us-east-1`、服务 `service`、时间 `20150830T123600Z`、`GET https://example.amazonaws.com/` → `Authorization` 等于 `AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31`。
   - `refresh_window_rule`（表驱动）：寿命 3600s 剩余 361s → false、359s → true；寿命 300s 剩余 61s → false、59s → true。
   - `rds_token_is_presigned_url_for_rds_db`：用上面的静态凭证与固定时间生成 → 以 `host:port/?Action=connect&DBUser=user&X-Amz-Algorithm=AWS4-HMAC-SHA256` 开头，含 `X-Amz-Expires=900` 与 `%2Frds-db%2Faws4_request`。
   - `gcp_service_account_json_requires_fields`：缺 `private_key` 或 `client_email` → `InvalidServiceAccount`。
   - live（缺凭证即按 D2 处理）：`aws_default_chain_signs_sts_get_caller_identity`（`LITELLM_TEST_AWS_REGION` + 默认链；经 infra-http 调用 STS → 200 且含 `<Arn>`）、`gcp_service_account_token_fetch`（`LITELLM_TEST_GCP_SA_JSON_PATH`）、`azure_client_secret_token_fetch`（`LITELLM_TEST_AZURE_TENANT_ID`、`…_CLIENT_ID`、`…_CLIENT_SECRET`）、`rds_iam_token_authenticates`（`LITELLM_TEST_RDS_HOST`、`…_PORT`、`…_USER`、`…_DB`；以 sqlx 连接 RDS 成功）。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_cloud_auth` → FAIL。
-- [ ] **Step 3: 实现**（移植 `REF/litellm-rust/crates/auth-aws/src/{aws.rs, signer.rs}`、`REF/litellm-rust/crates/auth-gcp/src/auth.rs`、`REF/litellm-rust/crates/auth-azure/src/{native.rs, credential_provider_cache.rs}`，按 D19：凭证获取可用 SDK 内置 HTTP，令牌与 STS 调用经 infra-http）。
-- [ ] **Step 4: 运行确认通过** → passed。
-- [ ] **Step 5: Commit**：`feat(infra-cloud-auth): port aws, gcp and azure credential chains with token caching`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_cloud_auth` → FAIL。
+- [x] **Step 3: 实现**（移植 `REF/litellm-rust/crates/auth-aws/src/{aws.rs, signer.rs}`、`REF/litellm-rust/crates/auth-gcp/src/auth.rs`、`REF/litellm-rust/crates/auth-azure/src/{native.rs, credential_provider_cache.rs}`，按 D19：凭证获取可用 SDK 内置 HTTP，令牌与 STS 调用经 infra-http）。
+- [x] **Step 4: 运行确认通过** → passed。
+- [x] **Step 5: Commit**：`feat(infra-cloud-auth): port aws, gcp and azure credential chains with token caching`。
 
 ---
 
@@ -1161,13 +1161,13 @@ periodic_check(): v = read_revisions()；v == applied -> sync_state = Synced(now
 | gcp-kms | `POST https://cloudkms.googleapis.com/v1/{key_name}:decrypt`，body `{"ciphertext": b64}` | `plaintext` base64 → UTF-8 |
 | azure-kv | `GET https://{vault}.vault.azure.net/secrets/{name}[/{version}]?api-version=7.4`，Bearer（scope `https://vault.azure.net/.default`） | `value`；404 → `NotFound`；403 → `Denied` |
 
-- [ ] **Step 1: 写失败测试**：
+- [x] **Step 1: 写失败测试**：
   - 非 live：`aws_sm_request_is_signed_for_secretsmanager`（用 Task 12 的固定凭证与时间构造请求 → `Authorization` 的凭证范围为 `/<region>/secretsmanager/aws4_request`，`X-Amz-Target` 正确）；`gcp_crc_is_verified_with_the_rfc3720_vector`（不用手写的"响应形态"数据，改用 CRC-32C 官方检验向量 RFC 3720 B.4 / iSCSI：`"123456789"` 的 CRC-32C = `0xE3069283` = `3808858755`）：`gcp_sm::decode_access_response` 输入 `{"name":"projects/p/secrets/s/versions/1","payload":{"data":"MTIzNDU2Nzg5","dataCrc32c":"3808858755"}}` → `"123456789"`；`dataCrc32c` 改为 `"3808858754"` → `Integrity`；无 `dataCrc32c` → 不校验、返回值。
   - live（变量缺失按 D2）：`aws_sm_reads_configured_secret`（`LITELLM_TEST_AWS_REGION`、`LITELLM_TEST_AWS_SM_SECRET_ID`、`LITELLM_TEST_AWS_SM_EXPECTED`）、`aws_sm_json_key_extraction`（`LITELLM_TEST_AWS_SM_JSON_SECRET_ID`、`…_JSON_KEY`、`…_JSON_EXPECTED`）、`aws_sm_missing_secret_is_not_found`（随机 id）、`aws_kms_decrypts`（`LITELLM_TEST_AWS_KMS_CIPHERTEXT_B64`、`…_EXPECTED`）、`gcp_sm_reads_and_verifies_crc`（`LITELLM_TEST_GCP_SM_SECRET`（完整资源名）、`…_EXPECTED`、`GOOGLE_APPLICATION_CREDENTIALS` 或 `LITELLM_TEST_GCP_SA_JSON_PATH`）、`gcp_sm_missing_is_not_found`、`gcp_kms_decrypts`（`LITELLM_TEST_GCP_KMS_KEY`、`…_CIPHERTEXT_B64`、`…_EXPECTED`）、`azure_kv_reads`（`LITELLM_TEST_AZURE_*` 三项 + `LITELLM_TEST_AZURE_KV_VAULT`、`…_SECRET`、`…_EXPECTED`）、`azure_kv_missing_is_not_found`。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_secrets::live_cloud` → FAIL（编译错误）。
-- [ ] **Step 3: 实现五个后端**。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_secrets::live_cloud` → FAIL（编译错误）。
+- [x] **Step 3: 实现五个后端**。
 - [ ] **Step 4: 运行确认通过**：local 模式 → 非 live 用例 passed、live 用例按 `skipped.tsv` 记录；凭证已提供时 `LITELLM_TEST_MODE=release cargo test --profile release-fast --test test_suite infra_secrets::live_cloud` → 全部 passed（D31：A.3.5 验收以此为准）。
-- [ ] **Step 5: Commit**：`feat(infra-secrets): add aws, gcp and azure secret and kms backends over infra-http`。
+- [x] **Step 5: Commit**：`feat(infra-secrets): add aws, gcp and azure secret and kms backends over infra-http`。
 
 ---
 
@@ -1184,11 +1184,11 @@ periodic_check(): v = read_revisions()；v == applied -> sync_state = Synced(now
   - `CyberArkConfig { pub url: url::Url, pub account: String, pub login: String, pub api_key: SecretRef }`
 - 行为（移植 `REF/litellm-rust/crates/secrets-hashicorp/src/{secret_manager/read.rs, cert_login.rs}`、`REF/litellm-rust/crates/secrets-cyberark/src/secret_manager/read.rs`，不用 vaultrs，D19）：Vault KV v2 `GET {addr}/v1/{mount}/data/{path}`，头 `X-Vault-Token`、可选 `X-Vault-Namespace`；取 `data.data.<field>`（缺字段 → `NotFound`）；AppRole/Cert 登录取 `auth.client_token` 与 `lease_duration`，按 `cache::needs_refresh` 重新登录；403 → `Denied`、404 → `NotFound`。Conjur：`POST {url}/authn/{account}/{login 经 URL 编码}/authenticate`（body = api_key）→ 令牌 base64 后以 `Authorization: Token token="<b64>"` 调 `GET {url}/secrets/{account}/{kind}/{id 经 URL 编码}`；令牌缓存 7 分钟（Conjur 令牌 8 分钟有效）；401 → 重新认证一次后重试；404 → `NotFound`。
 
-- [ ] **Step 1: 写失败测试**（全部 live，变量缺失按 D2）：`vault_token_auth_reads_kv2_field`（`LITELLM_TEST_VAULT_ADDR`、`LITELLM_TEST_VAULT_TOKEN`、`LITELLM_TEST_VAULT_MOUNT`、`…_PATH`、`…_FIELD`、`…_EXPECTED`）、`vault_approle_auth_reads_kv2_field`（另加 `…_ROLE_ID`、`…_SECRET_ID`）、`vault_missing_path_is_not_found`、`vault_missing_field_is_not_found`、`cyberark_reads_variable`（`LITELLM_TEST_CYBERARK_URL`、`…_ACCOUNT`、`…_LOGIN`、`…_API_KEY`、`…_VARIABLE_ID`、`…_EXPECTED`）、`cyberark_missing_variable_is_not_found`、`cyberark_bad_api_key_is_denied`。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_secrets::live_vault_cyberark` → FAIL（编译错误）。
-- [ ] **Step 3: 实现**。
+- [x] **Step 1: 写失败测试**（全部 live，变量缺失按 D2）：`vault_token_auth_reads_kv2_field`（`LITELLM_TEST_VAULT_ADDR`、`LITELLM_TEST_VAULT_TOKEN`、`LITELLM_TEST_VAULT_MOUNT`、`…_PATH`、`…_FIELD`、`…_EXPECTED`）、`vault_approle_auth_reads_kv2_field`（另加 `…_ROLE_ID`、`…_SECRET_ID`）、`vault_missing_path_is_not_found`、`vault_missing_field_is_not_found`、`cyberark_reads_variable`（`LITELLM_TEST_CYBERARK_URL`、`…_ACCOUNT`、`…_LOGIN`、`…_API_KEY`、`…_VARIABLE_ID`、`…_EXPECTED`）、`cyberark_missing_variable_is_not_found`、`cyberark_bad_api_key_is_denied`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_secrets::live_vault_cyberark` → FAIL（编译错误）。
+- [x] **Step 3: 实现**。
 - [ ] **Step 4: 运行确认通过**：同 Task 16 Step 4 的两种模式。Vault 可由 controller 在本机以 dev 模式启动（HashiCorp Vault 或 API 兼容的 OpenBao，见 `ENVIRONMENT.md`），CyberArk 需要用户提供的 Conjur 实例。
-- [ ] **Step 5: Commit**：`feat(infra-secrets): add vault kv2 and cyberark conjur backends`。
+- [x] **Step 5: Commit**：`feat(infra-secrets): add vault kv2 and cyberark conjur backends`。
 
 ---
 ### Task 18: JobScheduler、advisory lock 与 `leader_epoch` 围栏（§8.16，设计 ADR-020，D21）
@@ -1301,7 +1301,7 @@ loop:
   - `litellm_infra_catalog::remote::{RetryPolicy { pub max_attempts: u32 /*3*/, pub timeout: Duration /*5s，单次尝试*/, pub backoff_base_seconds: f64 /*2.0*/, pub max_wait: Duration /*30s*/, pub jitter_min_seconds: f64 /*0.0*/, pub jitter_max_seconds: f64 /*1.0*/ }（`Default` 取值与 `REF/litellm-rust/crates/model-catalog-refresh/src/policy.rs` 的 main 默认值逐项一致；REF 该 crate 只有参数、没有退避公式，本计划定为：第 n 次重试（n = 1..max_attempts−1）前等待 `min(backoff_base_seconds^n + U(jitter_min_seconds, jitter_max_seconds), max_wait)` 秒，即 2–3s、4–5s）, RefreshSourceConfig { pub url: url::Url, pub expected_sha256: Option<String>, pub pinned_commit: Option<String>, pub allow_private: Vec<ipnet::IpNet>, pub max_bytes: usize /*64 MiB*/, pub retry: RetryPolicy }, RemoteCatalogSource::new(http: &HttpClients, cfg: RefreshSourceConfig) -> Result<RemoteCatalogSource, CatalogSourceError>}`；`pinned_commit` 存在时 URL 必须为 `https://raw.githubusercontent.com/<owner>/<repo>/<40 位 hex>/…` 且 hex 等于 `pinned_commit`（构造时校验）；默认 URL 常量 `DEFAULT_CATALOG_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"`（§8.8：默认不开启刷新，开启时必须显式配置 URL）
   - `app::catalog::CatalogRefreshJob { source, store, limits: IntegrityLimits, interval: Duration }`（`JobName("catalog_refresh")`、`admin_only = true`）；`run_once`：fetch → `parse_document` → `check_integrity(previous = active.entry_count)` → sha 与 active 相同则不变 → 否则 `insert_and_activate`；任何失败保留 last-good，返回 `JobError::Job(format!("catalog_refresh_failed: {reason}"))`——前缀由本任务写入字符串，`JobError::Job` 的 `Display` 原样输出（Task 18），故 `job_runs.last_error` 以 `catalog_refresh_failed: ` 开头（调度器记录，ERROR 日志事件 `catalog_refresh_failed`，P8 接告警）
 
-- [ ] **Step 1: 写失败测试**（本地 HTTP 服务器提供真实目录文件及其派生；`allow_private = [127.0.0.0/8]`；全部 `#[serial_test::serial(pg_heavy)]`）：
+- [x] **Step 1: 写失败测试**（本地 HTTP 服务器提供真实目录文件及其派生；`allow_private = [127.0.0.0/8]`；全部 `#[serial_test::serial(pg_heavy)]`）：
   - `retry_policy_defaults_match_reference`：`RetryPolicy::default()` 各字段等于 3、5s、2.0、30s、0.0、1.0。
   - `transient_failures_are_retried_up_to_max_attempts`：服务器前 2 次返回 503、第 3 次返回真实文件（`backoff_base_seconds = 0.01`、`jitter_max_seconds = 0`、`max_wait = 100ms` 以缩短测试）→ fetch 成功、服务器请求计数 3；始终 503 → `Status(503)`、计数恰为 `max_attempts`。
   - `refresh_activates_new_version_and_bumps_global_revision`：服务器提供修改了一个价格的真实文件 → 新版本 active、`global` revision + 1、运行中的 `Reloader` 在 5s 内发布含新目录的快照（`snapshot.catalog.content_sha256` 为新值）。
@@ -1312,10 +1312,10 @@ loop:
   - `pinned_commit_must_match_url`：URL 中 commit 与配置不同 → 构造失败。
   - `refresh_is_fenced`：旧租约调用 `insert_and_activate` → `Fenced`，无新行。
   - `official_source_is_reachable_and_valid`（live，`LITELLM_TEST_NETWORK`）：默认 URL 拉取 → `parse_document` 成功且通过完整性检查（previous = 内嵌快照条目数）。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite app::catalog_refresh` → FAIL。
-- [ ] **Step 3: 实现**（`RetryPolicy` 移植 `REF/litellm-rust/crates/model-catalog-refresh/src/policy.rs`：3 次、单次超时 5s、退避基数 2.0、最长等待 30s、抖动 0–1s；`activated_at`/`created_at` 按 epoch 微秒规则，PF6）；`xtask sqlx-prepare`。
-- [ ] **Step 4: 运行确认通过** → passed。
-- [ ] **Step 5: Commit**：`feat(app): refresh the price catalog under leader election with integrity checks`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite app::catalog_refresh` → FAIL。
+- [x] **Step 3: 实现**（`RetryPolicy` 移植 `REF/litellm-rust/crates/model-catalog-refresh/src/policy.rs`：3 次、单次超时 5s、退避基数 2.0、最长等待 30s、抖动 0–1s；`activated_at`/`created_at` 按 epoch 微秒规则，PF6）；`xtask sqlx-prepare`。
+- [x] **Step 4: 运行确认通过** → passed。
+- [x] **Step 5: Commit**：`feat(app): refresh the price catalog under leader election with integrity checks`。
 
 ---
 
@@ -1356,17 +1356,17 @@ loop:
   - `script::Script::new(lua: &'static str) -> Script`（预计算 SHA1）；`RedisClient::eval(&self, s: &Script, keys: &[String], args: &[Vec<u8>]) -> Result<redis::Value, RedisError>`（键 hash tag 不一致 → `CrossSlot`，不发送；`EVALSHA`，遇 `NOSCRIPT` 先 `SCRIPT LOAD` 再重试一次）
   - `RedisError { CrossSlot { keys: Vec<String> }, Down, Timeout, Command(String) }`
 
-- [ ] **Step 1: 写失败测试**（键前缀用 `TestRedis::prefix()`）：
+- [x] **Step 1: 写失败测试**（键前缀用 `TestRedis::prefix()`）：
   - `scoped_keys_follow_keyspace_and_share_hash_tag`：`scoped("rl", "key", "01J", &["60"])` = `<prefix>rl:{key:01J}:60`；与 `conc` 键 `hash_tag` 相同。
   - `multi_key_script_with_different_tags_is_rejected_before_send`：`CrossSlot`，且服务器 `INFO commandstats` 中 `cmdstat_evalsha` 调用次数不变。
   - `evalsha_reloads_after_script_flush`：执行一次 → `SCRIPT FLUSH` → 再执行成功、结果相同。（用例已改名为 `infra_redis::client::evalsha_reloads_unknown_script_and_returns_the_same_result`）[closure-docs 2026-12-06，复审 2026-12-06c T15]
   - `reconnects_after_client_kill`：`CLIENT KILL ID <id>`（`CLIENT ID` 取得）→ 下一次 `ping` 在 5s 内成功。
   - `unreachable_redis_reports_down_without_blocking`：URL 指向已关闭的本地端口 → `connect_lazy` 立即返回、`status()` 1s 内为 `Down`、`ping` → `Err(Down)`。
   - `cluster_keys_with_same_tag_land_in_one_slot`（live，`LITELLM_TEST_REDIS_CLUSTER_URLS`）：`CLUSTER KEYSLOT` 对同 tag 的 3 个键相同；脚本在集群上执行成功。
-- [ ] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_redis` → FAIL。
-- [ ] **Step 3: 实现**（移植 `REF/litellm-rust/crates/redis-client/src/{client.rs, connection.rs, script.rs, namespace.rs}` 与 `REF/litellm-rust/crates/cache-redis/src/topology.rs` 的集群部分；不移植 `test_support.rs`）。
-- [ ] **Step 4: 运行确认通过** → passed。
-- [ ] **Step 5: Commit**：`feat(infra-redis): add lazy redis client with hash-tagged keyspace and script loading`。
+- [x] **Step 2: 运行确认失败**：`cargo test --profile release-fast --test test_suite infra_redis` → FAIL。
+- [x] **Step 3: 实现**（移植 `REF/litellm-rust/crates/redis-client/src/{client.rs, connection.rs, script.rs, namespace.rs}` 与 `REF/litellm-rust/crates/cache-redis/src/topology.rs` 的集群部分；不移植 `test_support.rs`）。
+- [x] **Step 4: 运行确认通过** → passed。
+- [x] **Step 5: Commit**：`feat(infra-redis): add lazy redis client with hash-tagged keyspace and script loading`。
 
 ---
 
@@ -1564,7 +1564,7 @@ loop:
   判据：`crates/domain/src` 下每个文件的**行覆盖率** 100%（本阶段新增的 `serde_pairs`、`secret_ref`、`credential`、`cost/catalog` 均在内）；区域（region）覆盖率不作门槛，只记录。**结果**（P1 终审修复后实测）：`crates/domain/src` 每个文件行覆盖率 100%；TOTAL 行覆盖率 82.56%；1116 个用例。
 - [x] **Step 6: A.3.5 验收（D31）**：凭证已到位的后端运行 `LITELLM_TEST_MODE=release cargo test --profile release-fast --test test_suite -- infra_secrets infra_cloud_auth` → passed；按结果把附录 A.3.5 对应行改为"已验收"，其余保持"实现中"并在提交正文列出缺失的变量。**结果**：本机无任何云/外部凭证，A.3.5 live 行全部保持"实现中"。缺失的变量（按 `skipped.tsv`）：AWS（`LITELLM_TEST_AWS_REGION`、`LITELLM_TEST_AWS_SM_SECRET_ID`/`_SM_EXPECTED`、`LITELLM_TEST_AWS_SM_JSON_SECRET_ID`/`_SM_JSON_KEY`/`_SM_JSON_EXPECTED`、`LITELLM_TEST_AWS_KMS_CIPHERTEXT_B64`/`_KMS_EXPECTED`）；RDS IAM（`LITELLM_TEST_RDS_HOST`/`_PORT`/`_USER`/`_DB`）；GCP（`LITELLM_TEST_GCP_SA_JSON`、`LITELLM_TEST_GCP_SA_JSON_PATH`、`LITELLM_TEST_GCP_SM_SECRET`/`_SM_EXPECTED`、`LITELLM_TEST_GCP_KMS_KEY`/`_KMS_CIPHERTEXT_B64`/`_KMS_EXPECTED`）；Azure（`LITELLM_TEST_AZURE_TENANT_ID`/`_CLIENT_ID`/`_CLIENT_SECRET`、`LITELLM_TEST_AZURE_KV_VAULT`/`_KV_SECRET`/`_KV_EXPECTED`）；Vault（`LITELLM_TEST_VAULT_ADDR`/`_TOKEN`/`_MOUNT`/`_PATH`/`_FIELD`/`_EXPECTED`/`_ROLE_ID`/`_SECRET_ID`）；CyberArk（`LITELLM_TEST_CYBERARK_URL`/`_ACCOUNT`/`_LOGIN`/`_API_KEY`/`_VARIABLE_ID`/`_EXPECTED`）；Redis Cluster（`LITELLM_TEST_REDIS_CLUSTER_URLS`）；远程网络（`LITELLM_TEST_NETWORK`）。
 - [x] **Step 7: 门禁**：`cargo run --quiet --profile release-fast -p xtask -- zero-python && cargo run --quiet --profile release-fast -p xtask -- deps` → 均退出码 0。**结果**：通过。
-- [ ] **Step 8: Commit（仅当 Step 1–7 引起修改时）**：`chore(p1): fix findings from p1 gate run`（正文写明本任务的全量编译次数）。
+- [x] **Step 8: Commit（仅当 Step 1–7 引起修改时）**（未触发 2026-12-07：Step 1–7 均记"通过"且未引起修改，git log 中无 `chore(p1): fix findings from p1 gate run` 提交，本条件步不适用）：`chore(p1): fix findings from p1 gate run`（正文写明本任务的全量编译次数）。
 
 ---
 ## 设计 ↔ 计划对照表
@@ -1741,3 +1741,100 @@ loop:
 - 无。"不在计划内"的各节在路线图中均归其他阶段，或属跨阶段约束与总述，本计划不承担交付。
 
 结论：双向无未处理项；`~/.claude/hooks/check-plan-traceability.sh` 的 C3、C4 对本计划通过。
+
+## 设计 ↔ 计划对照表（存储层完整性补行，2026-12-07，ruling 144）
+
+[协调方按推荐裁定 2026-12-07：ruling 144] 再审计 D1–D8、D11–D14 与 C2、C5、C8 的交付，归本计划 §9 行（DDL SSOT）与 Task 5（`query!` 与 lints）；设计回写见 spec §9 末尾"存储层完整性"表。
+
+| 设计条目 | 交付 | 任务 / 证据 |
+|---|---|---|
+| §9 存储层完整性：大表查询的索引（D2 request_log_bodies、D3 request_logs/request_rollups、D4 audit_log、D6 spend_rollups、D7 billing_operations） | `scripts/schema.sql` 新索引，每个注明承载的查询 | Task 5；lane schema-integrity |
+| §9 存储层完整性：查询改写（D1 最新健康检查 LATERAL、D5 SCIM 守卫 target_kind、D8 租约领取字面量谓词） | `health_checks.rs`、`scim.rs`、`billing/lease.rs` 的 query! 文本 | Task 5；测试 `latest_is_the_newest_row_per_live_checked_deployment_and_skips_unchecked_and_deleted`、`reserved_only_claim_skips_dispatched_and_full_claim_takes_both` |
+| §9 存储层完整性：枚举文本列 CHECK（D11，C2） | 33 列 CHECK 与 domain 逐项相同；`persisted_names!` 导出 `NAMES` | Task 5；`xtask schema-lint` 的 EnumCheck 规则 |
+| §9 存储层完整性：金额列 `>= 0`（D12） | 7 张表 18 列 CHECK | Task 5；`xtask schema-lint` 的 MoneyUnchecked 规则 |
+| §9 存储层完整性：租户复合外键（D13，C5） | agents、skills、memories、integrations、guardrail_configs、responses、managed_resources、async_jobs、oauth_grants；跨组织表按设计不加 | Task 5 |
+| §9 存储层完整性：`alert_silences` 归属列（D14） | `owner_org`/`owner_team` 列与外键，可见范围按列过滤 | Task 5；测试 `silence_roundtrip_and_expiry` |
+| §9 存储层完整性：async_jobs deployment 的租户检查（ruling 151） | `job_deployment_in_tenant` 用例检查（create、adopt、streamed_run），拒绝为 `ModelNotFound` | Task 5；测试 `a_job_deployment_of_another_organization_is_refused_as_not_found` |
+| §9 存储层完整性：静态索引 lint（C8） | `xtask/src/schema_lint.rs`、子命令 `schema-lint`、`suite/xtask/schema_lint.rs` | Task 29（门禁）；测试 `workspace_schema_and_queries_have_no_lint_findings` |
+
+**双向审查结论（本补行）**：正向——ruling 144 C2、C5、C8、ruling 151 与 D1–D8、D11–D14 每项一行，无遗漏；反向——上表每行都指向 spec §9 的新表与本计划既有任务，无超范围项；不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，审计 C2，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` C2 关闭（分支 `feature/jobs-runtime-robustness`）。设计 §8.16 首段后已回写"任务体 panic 即失败"。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.16 每个任务记录最近成功时间与失败次数；panic 的运行记为失败并计入 `job_failed` | C2：`app::jobs::scheduler::execute` 以 `catch_unwind` 包住任务体，panic 经 `record_failure`（`job panicked: …`），下次运行按失败的调度规则 | 用例 `app::scheduler::{a_panicking_run_is_recorded_as_a_failure_and_the_job_runs_again_on_its_schedule, a_job_panicking_on_every_run_raises_the_job_failed_alert}`（前者取代 `panicking_job_is_retried_after_the_election_interval`） |
+
+**双向审查结论**（2026-12-08）：正向——panic 记失败、告警、重跑节奏各有用例；反向——改动文件（`app/jobs/scheduler.rs`、`tests/.../app/scheduler.rs`）都回指本行。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 217，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` C8 关闭。设计 §8.12"启动步骤名与 `Reloader` 的对应（D40）"条后已回写 ruling 217。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.12 启动 11 步序列（D40）；平台导出器启动失败的步骤与退出码 | C8：删除 `server::startup` 的 `PLATFORM_EXPORT` 步骤名；`platform_export` 的启动失败记 `step = secrets_kek`、`Exit::Dependency`（4）；`life.completed(SECRETS_KEK)` 移到导出器启动之后 | 用例 `infra_telemetry::platform_otel::an_empty_dsn_starts_no_exporter`（断言 `platform_export_started` 先于 `secrets_kek` 步骤完成）；退出 4 的路径无可在测试中触发的输入（端点与 DSN 的配置错误在解析时以 2 拒绝），列为变异候选 |
+| §8.12 `STARTUP_STEPS` 为单一常量 | 文档回写：唯一定义在测试套件 `suite/server/mod.rs`（server 只有二进制目标） | 无代码改动 |
+
+**双向审查结论**（2026-12-08）：正向——步骤归属、退出码、常量位置各有交付或说明；反向——改动文件（`server/startup.rs`、`suite/infra_telemetry/platform_otel.rs`）都回指本表。不匹配清单：无。
+
+## 设计 ↔ 计划对照表补行（实现期回写 2026-12-08，审计 C4，jobs-runtime-robustness lane）
+
+审计 `audit-p0p1p2.md` C4 关闭：D26 的热加载范围回写到设计 §8.12"引导配置"条（此前只在本计划 D26）。
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.12 引导配置"文件变更热加载可热更新部分"：只有 `log.level`，其余键 WARN `config_change_requires_restart` | D26 / Task 26（`server::hot_reload::ConfigWatcher`，已交付）；本次只做设计回写 | 无代码改动；既有用例覆盖 D26 |
+
+**双向审查结论**（2026-12-08）：正向——设计条目与 D26 一致；反向——本行无代码改动。不匹配清单：无。
+
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：audit-p0p1p2 D1（§2 第 4 项），docs-ledger-sync lane）
+
+| 设计条目 | P1 负责的内容 | 任务 |
+|---|---|---|
+| §4 总体架构（父行） | §4.1 部署形态（已有行）；§4.2 管道的接线在 P2、P3 | Task 6、8、18、22、25、26 |
+| §5 Workspace 与分层（父行） | §5.1 目录与 crate 落位、§5.3 配置快照与启动 | Task 5、9、10 至 17、21 至 24、26 |
+| §5.1 最终目录结构 | 新建 crate 按 §5.1 落位（`infra-postgres`、`infra-catalog`、`infra-http`、`infra-cloud-auth`、`infra-secrets`、`infra-redis`、`infra-tokenizer`、`infra-telemetry`、`server`）与 `xtask catalog-sync` | Task 5、10、11、12、13、21、22、23、24、26 |
+| §6 领域模型（父行） | 持久化 domain 类型的 serde 形态、凭证类型、目录文档；其余领域规则在 P0、P2 | Task 2、Task 3、Task 4 |
+| §6.3 模型与路由域 | `Deployment` 的 credential 引用所需的凭证类型、结构校验与 `SecretRef` 语法；model group 与 deployment 的写入在 P2、P10 | Task 3、Task 15 |
+| §6.4 用量与成本 | `Usage`、`UsageDetail`、`Meter`、`CostBreakdown` 的持久化形态（`arbitrary_precision`）与目录能力字段 | Task 2、Task 4 |
+| §6.6 状态机 | `BillingOpState`、`ApiKeyState` 等持久化状态的 serde 形态；状态迁移规则在 P0 | Task 2 |
+| §7 Provider 层（父行） | 只负责 §7.3.5 凭证类型；provider 实现在 P3、P5 | Task 3 |
+| §7.3 Provider 覆盖策略 | §7.3.5 凭证类型与校验；覆盖清单在 P3、P5 | Task 3 |
+| §8 关键模块设计（父行） | §8.8 目录、§8.9 日志、§8.12 配置、§8.13 秘密、§8.14 出站、§8.16 调度的基础设施 | Task 4 至 Task 27 |
+| §8.1 认证 | LISTEN 断开时清空认证缓存、同步期限与 ready（缓存失效的配置侧）；认证链在 P2 Task 19 | Task 9 |
+| §8.2 准入控制（Admission） | 只提供 Redis 连接、键空间、脚本与降级状态；准入逻辑在 P2 Task 17、21（不在计划内的部分） | Task 22 |
+| §8.7 Spend 账本（可靠计费） | 只提供连接池隔离与 PG 持久性就绪探针；账本表与事务在 P2 Task 7 起（不在计划内的部分） | Task 6 |
+| §13 一刀切上线（父行） | §13.1 灾备的 PG 持久性前提（同步复制）进入就绪探针 | Task 6 |
+
+### 双向审查结论（audit-p0p1p2 D1 补行）
+
+**核对范围**：audit-p0p1p2 §2 第 4 项列出的 p1 缺行（§5.1、§6.3、§6.4、§6.6、§7.3、§8.1、§8.2、§8.7 与 ##§4/§5/§6/§7/§8/§13 父行）。**正向**：每节一行，依据各任务标题与 Interfaces（如 Task 2 Consumes 的 `Usage`、`BillingOpState`，Task 9 的 §8.1）。**反向**：所列任务均为既有任务。**不匹配清单**：无；§8.2、§8.7 的主体不在本计划内（P2）。
+
+## 设计 ↔ 计划对照表补行（协调方按推荐裁定 2026-12-08：ruling 204、ruling 228，集成合并 ruling 231）
+
+| 设计条目 | 计划任务 / 交付 | 说明 |
+|---|---|---|
+| §8.8 目录查找：只按本 provider 的价格行定价（ruling 204） | `app::catalog::lookup` 先 `{provider}/{model}` 后裸名，只收 `Capabilities::serves(provider)` 的行（litellm/utils.py `_model_cost_lookup_order`、`_check_provider_match`） | 用例 `domain::catalog_doc::a_provider_prices_only_from_its_own_rows`、`domain::catalog_doc::the_provider_keyed_row_comes_before_the_bare_name` |
+| §8.8 别名拼写的行归属其 provider id（ruling 204） | `CatalogDocument::with_provider_ids`、`app::catalog::provider_named`；`Reloader::with_aliases`、`StoredPriceBook::with_aliases`、`PricingAdmin::with_aliases`，server 装配传入 `boot.aliases` | 用例 `domain::catalog_doc::an_alias_spelled_row_prices_the_provider_it_stands_for` |
+| §8.8 管理端估算同一规则（ruling 228） | `app::admin::pricing::PricingAdmin::estimate`：请求或 group 给出 provider 时用 `lookup`，否则 `model` 为目录名 | 用例 `app::admin::pricing_admin::estimate_for_a_provider_without_its_own_row_is_refused_and_the_owner_is_priced` |
+| §8.8 无自有行的 provider 缺价拒绝（ruling 228，ruling 118） | 不加回退；41 个兼容 provider 与 sap 等需运营方价格覆盖 | 设计已回写影响面 |
+| §8.8 测试桩 provider 的价格行（ruling 228） | `support::stub_priced_catalog`：真实目录派生 `{stub}/{model}` 行；`activate_embedded_catalog`、`catalog_without` 改用它 | 全量 test_suite 运行验证 |
+
+## 设计 ↔ 计划对照表补行（用户裁定 2026-12-11：ruling 248，审计 G4-07 方案 A，lane gap-test-config）
+
+测试夹具与 `xtask` 不再从环境变量读取设置（全局规则 15、裁定 40）。设计回写见 §11 "入口"下的"测试配置"条与 §11 "实现期回写（ruling 248，release-gate 的运行设置）"；P1 拥有 `TestEnv`、`live` 与 `xtask db-reset`/`sqlx-prepare`（Task 1、Task 5、D2、D11）。本计划正文中写作环境变量的历史步骤不回改，以本节为准。
+
+| 设计条目 | 任务 / 落点 | 验收 |
+|---|---|---|
+| §11 测试配置：唯一来源 `tests/test_suite/test-env.toml`（git 忽略），模板 `test-env.example.toml`；文件不存在 = 原"未设置"语义；解析失败、未知键、非法 `[live]` 名失败关闭且不回显值 | `xtask::db::{TestSettings, TEST_SETTINGS_PATH}` 唯一解析器；`litellm_test_suite::env::{settings, settings_path, run_settings_path}` 唯一入口；`.gitignore`；删除 `tests/test_suite/environment.toml`（其 `[drills]` 并入） | 用例 `harness::settings::{an_absent_settings_file_is_local_mode_with_nothing_set, every_key_of_the_settings_file_is_read, the_committed_template_parses_to_the_defaults, the_machine_settings_file_is_not_committed, an_unknown_key_fails_closed_naming_the_line, a_refused_value_is_never_shown, a_live_name_that_is_not_an_upper_case_setting_name_fails_closed, an_unreadable_settings_file_is_an_error_not_unset, the_settings_path_is_the_machine_file_outside_a_strict_run}` |
+| §11 live 门控：`mode`、`network`、`browser` 与 `[live]` 名取代 `LITELLM_TEST_*` 环境变量，`require`/`optional`/`present` 语义不变（存在即满足，`optional` 过滤空值），skip 行写设置名（`missing: network`） | `tests/test_suite/src/live.rs`（`TestMode` 改为 `xtask::db::TestMode` 再导出，`NETWORK`、`BROWSER`、`present`）、`src/{console,sdk}.rs`、`suite/deploy/mod.rs`、7 处网络门控、`optional` 调用点 | 既有 live 用例与 `console_e2e::missing_browser_skips_in_local_mode_and_fails_in_release_mode` |
+| §11 本地服务：`[services] pg_admin_url`、`redis_url` 取代 `LITELLM_TEST_PG_ADMIN_URL`、`LITELLM_TEST_REDIS_URL`；`xtask db-reset`、`sqlx-prepare` 读同一文件；`bench_hot_account` 经 `env::settings()`；`TestEnv.redis_cluster_urls`（无读者）删除，集群 URL 只在 `[live] LITELLM_TEST_REDIS_CLUSTER_URLS` | `tests/test_suite/src/env.rs`（`TestEnv`）、`xtask::db::target_from_settings`（取代 `target_from_env`）、`XtaskError::{MissingSetting, TestSettings}`（取代 `MissingEnv`） | 用例 `harness::settings::xtask_databases_are_reached_through_the_same_settings_file` |
+| §8.13 后端引导凭证 `secret://env/<VAR>` 的 live 用例：值从 `[live]` 读取，只经子进程环境交给产品（ruling 248）；Vault live 用例用本机 OpenBao dev 服务器（ruling 256，测试不启动它） | `litellm_test_suite::process::{relay_to_child, is_relay_child}`；`suite/infra_secrets/{live_vault_cyberark,live_cloud}.rs` 的 11 个 live 用例；`ENVIRONMENT.md` "Vault live cases (OpenBao)"、模板 `[live]` Vault 段 | 用例 `infra_secrets::resolver::a_relayed_credential_reaches_the_env_backend_only_in_the_child_run` |
+| §5 配置不走环境变量（全局规则 15）：`tests`、`xtask` 的环境读取按文件与调用逐条放行，不含任何设置 | `xtask::strict_scan::ENV_ALLOWLIST` 改为 `(文件, 调用, 理由)` 22 条，删除设置读取文件与两条过期条目（`cli/chat.rs`、`cli/updown.rs`） | 用例 `xtask::strict_scan::{an_allowlisted_file_may_make_only_its_listed_reads, every_allowlist_entry_names_a_call_and_a_reason, the_repository_reads_no_setting_from_the_environment}` |
+| §11 文档与命令：标准命令 `cargo test --profile release-fast --test test_suite`（无变量前缀），`record` 由设置文件 `mode = "record"` 选择 | `tests/test_suite/ENVIRONMENT.md`、`docs/release/{ci-jobs,dr-drills,rehearsal-procedure,replay-schedule}.md`、`tests/test_suite/fixtures/{replay/README.md,xtask/CAPTURE.md}`、`docs/parity/live_debts.toml` 理由文字、`docs/superpowers/{live-acceptance-register,verification-checklist-merge-all}.md` | 文档核对；`harness::settings::the_committed_template_parses_to_the_defaults` |
+
+**双向审查结论**：核对范围为 ruling 248、审计 G4-07 与本 lane 的全部提交（P1 范围：Task 1 的 `TestEnv` 与 `live`、Task 5 的 `xtask db`）。正向：测试配置的来源、缺省语义、失败关闭、live 门控、本地服务、xtask 三处、发布门禁运行设置与守卫各有一行。反向：本 lane 改动的文件（`xtask/src/{db,lib,main,license_keys,ttfb_probe,release,strict_scan}.rs`、`tests/test_suite/src/{env,live,lib,console,sdk,keycloak}.rs`、`tests/test_suite/bin/bench_hot_account.rs`、suite 中的门控与 xtask 用例、新用例文件 `suite/harness/settings.rs`、模板与文档）都追溯到上表。不匹配清单：无。不在本 lane 内：其他 lane 与集成线在合入前仍用环境变量方式运行；node、vitest、Playwright 子进程经清空后的环境接收 harness 每次生成的 base URL、key 与种子（被测环境，不是设置，见设计 §11 边界），未改。

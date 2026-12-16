@@ -5,14 +5,14 @@
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use getrandom::SysRng;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pkcs8::DecodePublicKey;
-use rsa::traits::PublicKeyParts;
-use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
-use sha2::Sha256;
+use rsa::sha2::Sha256;
+use rsa::{Oaep, PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
-use crate::jws::MIN_RSA_BITS;
+use crate::jws::{MIN_RSA_BITS, modulus_bits, rsa_too_large};
 use crate::secret::SecretValue;
 
 pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
@@ -30,7 +30,7 @@ pub enum EnvelopeError {
     TooLarge,
 }
 
-pub struct EnvelopeKey(RsaPrivateKey);
+pub struct EnvelopeKey(PrivateKey);
 
 impl std::fmt::Debug for EnvelopeKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,8 +40,8 @@ impl std::fmt::Debug for EnvelopeKey {
 
 impl EnvelopeKey {
     pub fn from_pem(pem: &str) -> Result<EnvelopeKey, EnvelopeError> {
-        let key = RsaPrivateKey::from_pkcs8_pem(pem).map_err(|_| EnvelopeError::BadKey)?;
-        if key.n().bits() < MIN_RSA_BITS {
+        let key = PrivateKey::from_pkcs8_pem(pem).map_err(|_| EnvelopeError::BadKey)?;
+        if modulus_bits(&key) < MIN_RSA_BITS || rsa_too_large(&key) {
             return Err(EnvelopeError::BadKey);
         }
         Ok(EnvelopeKey(key))
@@ -59,8 +59,8 @@ pub fn seal(
     entries: &[(String, SecretValue)],
 ) -> Result<Vec<u8>, EnvelopeError> {
     let public =
-        RsaPublicKey::from_public_key_pem(public_key_pem).map_err(|_| EnvelopeError::BadKey)?;
-    if public.n().bits() < MIN_RSA_BITS {
+        PublicKey::from_public_key_pem(public_key_pem).map_err(|_| EnvelopeError::BadKey)?;
+    if modulus_bits(&public) < MIN_RSA_BITS || rsa_too_large(&public) {
         return Err(EnvelopeError::BadKey);
     }
     let plain: Zeroizing<Vec<u8>> = Zeroizing::new(
@@ -77,7 +77,7 @@ pub fn seal(
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
     let wrapped = public
-        .encrypt(&mut OsRng, Oaep::new::<Sha256>(), data_key.as_slice())
+        .encrypt(&mut SysRng, Oaep::<Sha256>::new(), data_key.as_slice())
         .map_err(|_| EnvelopeError::BadKey)?;
     let cipher =
         Aes256Gcm::new_from_slice(data_key.as_slice()).map_err(|_| EnvelopeError::BadKey)?;
@@ -119,7 +119,7 @@ pub fn open(key: &EnvelopeKey, aad: &[u8], sealed: &[u8]) -> Result<Opened, Enve
     let nonce = <[u8; NONCE_LEN]>::try_from(nonce_bytes).map_err(|_| EnvelopeError::Malformed)?;
     let data_key = Zeroizing::new(
         key.0
-            .decrypt(Oaep::new::<Sha256>(), wrapped)
+            .decrypt_blinded(&mut SysRng, Oaep::<Sha256>::new(), wrapped)
             .map_err(|_| EnvelopeError::Rejected)?,
     );
     let cipher =

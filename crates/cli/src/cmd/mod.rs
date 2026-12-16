@@ -19,7 +19,7 @@ pub mod updown;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueHint};
 use litellm_client::{Auth, Client, ClientBuilder, WriteOptions};
 use litellm_util::secret::SecretValue;
 use serde_json::Value;
@@ -29,11 +29,12 @@ use crate::exit::CliError;
 use crate::oauth::{self, AuthError};
 use crate::output::{OutputFormat, render};
 use crate::store::{
-    API_KEY_VAR, ConfigStore, CredentialStore, EnvSource, Profile, config_dir, open_store,
+    ConfigStore, CredentialStore, EnvSource, Profile, check_private_mode, config_dir, open_store,
 };
 
 /// The `litellm` command line. No option takes a secret value: credentials come from the
-/// credential store, `LITELLM_API_KEY`, or standard input (`--api-key-stdin`).
+/// credential store, standard input (`--api-key-stdin`) or a private file (`--api-key-file`).
+/// No setting or credential is read from an environment variable (ruling 219).
 #[derive(Debug, Parser)]
 #[command(
     name = "litellm",
@@ -53,9 +54,20 @@ pub struct Cli {
     /// A PEM file with an extra CA to trust, added to the system roots.
     #[arg(long, global = true)]
     pub ca_bundle: Option<PathBuf>,
+    /// The config directory (default: `$HOME/.config/litellm`).
+    #[arg(long, global = true, value_hint = ValueHint::DirPath)]
+    pub config_dir: Option<PathBuf>,
     /// Read an API key from standard input instead of the credential store.
     #[arg(long, global = true)]
     pub api_key_stdin: bool,
+    /// Read an API key from this file (mode 0600 or narrower) instead of the credential store.
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "api_key_stdin",
+        value_hint = ValueHint::FilePath
+    )]
+    pub api_key_file: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -142,29 +154,41 @@ pub struct Ctx {
     pub ca_bundle: Option<PathBuf>,
     pub format: OutputFormat,
     pub env: Box<dyn EnvSource>,
-    stdin_key: Option<SecretValue>,
+    given_key: Option<SecretValue>,
+}
+
+/// The API key of `--api-key-stdin` or `--api-key-file`, when one of them was given.
+fn given_api_key(cli: &Cli) -> Result<Option<SecretValue>, CliError> {
+    let (text, source) = if cli.api_key_stdin {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        (text, "--api-key-stdin")
+    } else if let Some(path) = &cli.api_key_file {
+        check_private_mode(path)?;
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            CliError::usage(format!("cannot read the --api-key-file: {}", e.kind()))
+        })?;
+        (text, "--api-key-file")
+    } else {
+        return Ok(None);
+    };
+    let key = text.trim();
+    if key.is_empty() {
+        return Err(CliError::usage(format!("{source} read an empty key")));
+    }
+    Ok(Some(SecretValue::new(key)))
 }
 
 impl Ctx {
     pub fn new(cli: &Cli, env: Box<dyn EnvSource>) -> Result<Ctx, CliError> {
-        let dir = config_dir(env.as_ref())?;
+        let dir = config_dir(cli.config_dir.as_deref(), env.as_ref())?;
         let config = ConfigStore::new(dir.clone());
         let profile_name = match &cli.profile {
             Some(name) => name.clone(),
             None => config.default_profile_name()?,
         };
         let profile = config.profile(&profile_name)?;
-        let stdin_key = if cli.api_key_stdin {
-            let mut text = String::new();
-            std::io::stdin().read_to_string(&mut text)?;
-            let key = text.trim();
-            if key.is_empty() {
-                return Err(CliError::usage("--api-key-stdin read an empty key"));
-            }
-            Some(SecretValue::new(key))
-        } else {
-            None
-        };
+        let given_key = given_api_key(cli)?;
         Ok(Ctx {
             store: open_store(&dir),
             base_url: cli.base_url.clone().or_else(|| profile.base_url.clone()),
@@ -174,7 +198,7 @@ impl Ctx {
             profile_name,
             profile,
             env,
-            stdin_key,
+            given_key,
         })
     }
 
@@ -207,16 +231,11 @@ impl Ctx {
         Ok(self.builder()?.auth(Auth::Bearer(key)).build()?)
     }
 
-    fn api_key(&self) -> Option<SecretValue> {
-        self.stdin_key
-            .clone()
-            .or_else(|| self.env.var(API_KEY_VAR).map(SecretValue::new))
-    }
-
-    /// A client for the management API: the API key when one is given (it never touches disk),
+    /// A client for the management API: the API key when one is given (it is never copied to the
+    /// credential store),
     /// otherwise the stored login, refreshed first when it has expired.
     pub async fn admin_client(&self) -> Result<Client, CliError> {
-        if let Some(key) = self.api_key() {
+        if let Some(key) = self.given_key.clone() {
             return self.client_with_key(key);
         }
         let Some(mut creds) = self.store.load(&self.profile_name)? else {

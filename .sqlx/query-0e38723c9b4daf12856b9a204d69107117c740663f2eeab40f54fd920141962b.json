@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guardrail_rollups (day, subject_kind, subject_id, org_id, team_id, decision, count, duration_ms_sum)\n           VALUES (current_date, 'guardrail', $1, $2, $3, 'intervened', 3, 30), (current_date, 'guardrail', $1, $2, $3, 'success', 7, 70),\n                  (current_date, 'guardrail', $4, $2, $3, 'success', 1, 10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e38723c9b4daf12856b9a204d69107117c740663f2eeab40f54fd920141962b"
+}

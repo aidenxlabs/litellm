@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_providers_native::manus::{ManusAdapter, PROVIDER_ID, adapter, files_url};
-use litellm_infra_providers_native::rest::RestDeps;
+use litellm_infra_providers_native::rest::{MAX_RESPONSE_BYTES, RestDeps};
 use litellm_ports::provider::{
     DeleteOutcome, FilesProvider, Provider, ProviderResourceRef, ResolvedCredentials, Upload,
     UploadPart, UpstreamError,
@@ -20,6 +20,9 @@ use litellm_protocol::files;
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use url::Url;
 
 use super::azure_ai::{
@@ -437,4 +440,141 @@ async fn manus_file_reference_that_is_not_a_plain_id_or_a_call_without_the_key_i
         .unwrap_err();
     assert_eq!(unsent(&error), (UpstreamErrorClass::Auth, false));
     assert!(server.requests().is_empty());
+}
+
+/// How a hand-written upstream answers one content `GET`.
+struct ChunkedAnswer {
+    /// The body chunks, each sent as one HTTP/1.1 chunk.
+    chunks: Vec<Vec<u8>>,
+    /// A `Content-Length` to declare instead of chunking; the body is then not sent.
+    declared: Option<usize>,
+    /// Held after the first chunk until it fires, so the body is unfinished until then.
+    gate: Option<oneshot::Receiver<()>>,
+}
+
+/// A loopback upstream that answers its first request with `answer`; its base URL.
+async fn chunked_upstream(answer: ChunkedAnswer) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await?;
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if socket.read(&mut byte).await? == 0 {
+                return Ok::<(), std::io::Error>(());
+            }
+            head.push(byte[0]);
+        }
+        let framing = answer.declared.map_or_else(
+            || "transfer-encoding: chunked\r\n".to_owned(),
+            |len| format!("content-length: {len}\r\n"),
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n{framing}connection: close\r\n\r\n"
+        );
+        socket.write_all(reply.as_bytes()).await?;
+        if answer.declared.is_some() {
+            return socket.flush().await;
+        }
+        let mut gate = answer.gate;
+        for chunk in answer.chunks {
+            socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await?;
+            socket.write_all(&chunk).await?;
+            socket.write_all(b"\r\n").await?;
+            socket.flush().await?;
+            if let Some(gate) = gate.take() {
+                gate.await.map_err(std::io::Error::other)?;
+            }
+        }
+        socket.write_all(b"0\r\n\r\n").await?;
+        socket.flush().await
+    });
+    base
+}
+
+type Content = futures_util::stream::BoxStream<'static, Result<Bytes, UpstreamError>>;
+
+async fn content_of(base: &str) -> Result<Content, UpstreamError> {
+    let adapter = manus();
+    let credentials = key(&adapter);
+    let row = deployment_row(PROVIDER_ID, base, MODEL, with_provider_params(&[]));
+    let url = base_of(&row);
+    let view = deployment_view(&row, &url);
+    adapter
+        .content_on(&view, &credentials, &ProviderResourceRef::new(FILE))
+        .await
+}
+
+#[tokio::test]
+async fn manus_file_content_relays_the_first_chunk_before_the_upstream_finishes() {
+    let (release, gate) = oneshot::channel();
+    let base = chunked_upstream(ChunkedAnswer {
+        chunks: vec![b"first-part;".to_vec(), b"second-part".to_vec()],
+        declared: None,
+        gate: Some(gate),
+    })
+    .await;
+    let wait = std::time::Duration::from_secs(10);
+    let mut content = tokio::time::timeout(wait, content_of(&base))
+        .await
+        .expect("the download opens while the upstream still holds its body")
+        .unwrap();
+    let first = tokio::time::timeout(wait, content.next())
+        .await
+        .expect("the first chunk arrives while the upstream still holds the rest")
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.as_ref(), b"first-part;");
+    release.send(()).unwrap();
+    let mut rest = Vec::new();
+    while let Some(chunk) = content.next().await {
+        rest.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(rest, b"second-part");
+}
+
+#[tokio::test]
+async fn manus_file_content_past_the_response_cap_fails_at_the_crossing_chunk() {
+    let chunk = vec![b'x'; 1024 * 1024];
+    let count = MAX_RESPONSE_BYTES / chunk.len() + 1;
+    let base = chunked_upstream(ChunkedAnswer {
+        chunks: vec![chunk; count],
+        declared: None,
+        gate: None,
+    })
+    .await;
+    let mut content = content_of(&base).await.unwrap();
+    let mut relayed = 0usize;
+    let mut failure = None;
+    while let Some(item) = content.next().await {
+        match item {
+            Ok(bytes) => {
+                assert!(failure.is_none(), "nothing is relayed after the failure");
+                relayed += bytes.len();
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    assert!(relayed <= MAX_RESPONSE_BYTES, "relayed {relayed} bytes");
+    assert!(
+        relayed > 0,
+        "the bytes within the cap are relayed as they arrive"
+    );
+    let error = failure.expect("a body past the cap ends with a failure");
+    assert_eq!(unsent(&error), (UpstreamErrorClass::Server, true));
+}
+
+#[tokio::test]
+async fn manus_file_content_declaring_a_length_past_the_cap_is_refused_before_relaying() {
+    let base = chunked_upstream(ChunkedAnswer {
+        chunks: Vec::new(),
+        declared: Some(MAX_RESPONSE_BYTES + 1),
+        gate: None,
+    })
+    .await;
+    let error = content_of(&base).await.err().expect("refused");
+    assert_eq!(unsent(&error), (UpstreamErrorClass::Server, true));
 }

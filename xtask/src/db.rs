@@ -1,16 +1,155 @@
-//! Namespaced test-database naming plus `createdb`/`dropdb` wrappers. Only databases whose
-//! names match `^litellm_rust_[0-9a-f]{8}_(dev|tpl|t_[0-9a-z]{26})$` may ever be created or
-//! dropped, so shared PostgreSQL instances are never touched beyond this namespace.
+//! The test environment: the settings file of the test suite (ruling 248) and the namespaced
+//! test databases. Only databases whose names match
+//! `^litellm_rust_[0-9a-f]{8}_(dev|tpl|t_[0-9a-z]{26})$` may ever be created or dropped, so shared
+//! PostgreSQL instances are never touched beyond this namespace.
+//!
+//! The settings come from a file, never from environment variables (global rule 15, rulings 40
+//! and 248): [`TEST_SETTINGS_PATH`] holds the machine's values and is not committed
+//! (`tests/test_suite/test-env.example.toml` documents every key), and a strict release run hands
+//! its suite a [`RUN_TEST_SETTINGS_FILE`] next to the executables it builds. [`TestSettings::load`]
+//! is the one parser of both.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::XtaskError;
 
-const PG_ADMIN_VAR: &str = "LITELLM_TEST_PG_ADMIN_URL";
+/// The machine settings of the test suite, relative to the workspace root. Ignored by git: each
+/// machine writes its own from `tests/test_suite/test-env.example.toml`. An absent file means
+/// every setting is unset and the mode is `local`.
+pub const TEST_SETTINGS_PATH: &str = "tests/test_suite/test-env.toml";
+/// The settings of one strict release run: `xtask release` writes this file into the profile
+/// directory it builds the suite into (`<target>/release/`) and removes it when the run ends. A
+/// suite executable reads it, when it exists, from its own profile directory instead of
+/// [`TEST_SETTINGS_PATH`].
+pub const RUN_TEST_SETTINGS_FILE: &str = "test-env.run.toml";
+
+/// How missing live dependencies are treated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TestMode {
+    /// Missing dependencies skip the test (recorded in `skipped.tsv`).
+    #[default]
+    Local,
+    /// Missing dependencies fail the test.
+    Release,
+    /// Like `Release`, used when recording live fixtures.
+    Record,
+}
+
+/// The settings of a test run, every key optional (`tests/test_suite/test-env.example.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestSettings {
+    /// `local` (default), `release` or `record`.
+    #[serde(default)]
+    pub mode: TestMode,
+    /// Tests that need outbound network may run.
+    #[serde(default)]
+    pub network: bool,
+    /// The Playwright browser tests of the console may run.
+    #[serde(default)]
+    pub browser: bool,
+    /// The local PostgreSQL and Redis the suite runs against.
+    #[serde(default)]
+    pub services: ServiceSettings,
+    /// Machine settings of the disaster recovery drills.
+    #[serde(default)]
+    pub drills: DrillSettings,
+    /// The values of the live tests by name (credentials, endpoints, models): a test that names a
+    /// key absent here is skipped in `local` mode and fails in `release` and `record` mode.
+    #[serde(default)]
+    pub live: BTreeMap<String, String>,
+}
+
+/// `[services]`: the shared local services.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSettings {
+    /// Admin URL of the dedicated PostgreSQL maintenance database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_admin_url: Option<String>,
+    /// Single-node Redis URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis_url: Option<String>,
+}
+
+/// `[drills]`: where the drills find their PostgreSQL client programs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrillSettings {
+    /// Directory of `pg_dump` and `pg_restore` of the test server's major version; unset: `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_client_bin_dir: Option<PathBuf>,
+}
+
+impl TestSettings {
+    /// Reads the settings file at `path`. Only an absent file reads as the defaults (every value
+    /// unset, `local` mode); a file that cannot be read or parsed, an unknown key or a `[live]`
+    /// name that is not an upper-case setting name is an error, never read as unset. The error
+    /// names the line and the key but not the refused value, so a credential never reaches a log.
+    pub fn load(path: &Path) -> Result<TestSettings, XtaskError> {
+        let error = |message: String| XtaskError::TestSettings {
+            path: path.to_path_buf(),
+            message,
+        };
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(TestSettings::default());
+            }
+            Err(err) => return Err(error(err.to_string())),
+        };
+        let settings: TestSettings = toml::from_str(&text).map_err(|err| {
+            let line = err.span().map_or(0, |span| {
+                text.get(..span.start)
+                    .map_or(0, |head| head.matches('\n').count())
+                    + 1
+            });
+            error(format!(
+                "line {line}: {}",
+                without_value(err.message(), &text, err.span())
+            ))
+        })?;
+        if let Some(name) = settings.live.keys().find(|name| !is_setting_name(name)) {
+            return Err(error(format!(
+                "`[live]` key `{name}` is not an upper-case setting name ([A-Z][A-Z0-9_]*)"
+            )));
+        }
+        Ok(settings)
+    }
+}
+
+/// `message` with the value at `span` of `text` replaced by `<value>` (a parser names the value
+/// it refused, and a value may be a credential); a span that is a key (followed by `=`) is kept.
+fn without_value(message: &str, text: &str, span: Option<std::ops::Range<usize>>) -> String {
+    let Some(span) = span else {
+        return message.to_owned();
+    };
+    let is_key = text
+        .get(span.end..)
+        .is_some_and(|rest| rest.trim_start().starts_with('='));
+    let value = text
+        .get(span)
+        .map(|token| token.trim().trim_matches(['"', '\'']))
+        .unwrap_or_default();
+    if is_key || value.is_empty() {
+        message.to_owned()
+    } else {
+        message.replace(value, "<value>")
+    }
+}
+
+fn is_setting_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
 const SCHEMA_PATH: &str = "scripts/schema.sql";
 const PREFIX: &str = "litellm_rust_";
 const TAG_LEN: usize = 8;
@@ -191,10 +330,15 @@ pub fn reset(root: &Path, target: &DbTarget) -> Result<(), XtaskError> {
     run(cmd, "psql")
 }
 
-/// The owned database of `kind` for the workspace at `root`, reached through the admin URL in
-/// `LITELLM_TEST_PG_ADMIN_URL`.
-pub fn target_from_env(root: &Path, kind: &DbKind) -> Result<DbTarget, XtaskError> {
-    let raw = std::env::var(PG_ADMIN_VAR).map_err(|_| XtaskError::MissingEnv(PG_ADMIN_VAR))?;
+/// The owned database of `kind` for the workspace at `root`, reached through
+/// `services.pg_admin_url` of the machine settings file [`TEST_SETTINGS_PATH`]: the same instance
+/// and namespace the suite uses, so the template it clones is the one `db-reset tpl` rebuilds.
+pub fn target_from_settings(root: &Path, kind: &DbKind) -> Result<DbTarget, XtaskError> {
+    let settings = TestSettings::load(&root.join(TEST_SETTINGS_PATH))?;
+    let raw = settings
+        .services
+        .pg_admin_url
+        .ok_or(XtaskError::MissingSetting("services.pg_admin_url"))?;
     Ok(DbTarget {
         admin_url: Url::parse(&raw)?,
         name: owned_db_name(&workspace_tag(root)?, kind),
@@ -204,7 +348,7 @@ pub fn target_from_env(root: &Path, kind: &DbKind) -> Result<DbTarget, XtaskErro
 /// Rebuilds the dev database from `scripts/schema.sql`, then regenerates (or with `check`
 /// verifies) the offline `.sqlx` metadata of every query in the workspace against it.
 pub fn sqlx_prepare(root: &Path, check: bool) -> Result<(), XtaskError> {
-    let dev = target_from_env(root, &DbKind::Dev)?;
+    let dev = target_from_settings(root, &DbKind::Dev)?;
     reset(root, &dev)?;
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)

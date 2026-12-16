@@ -26,7 +26,6 @@ use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value};
 use url::Url;
 
-use litellm_domain::identity::jwt::JwtRejection;
 use litellm_domain::identity::provider::{JwtConfig, ProviderConfig};
 use litellm_ports::identity::{IdentityRepo, IdentityRepoError, JwksSource, VerifiedJwt};
 
@@ -565,15 +564,12 @@ where
                 AssertionRefusal::Invalid
             };
             let jwt = self.jwks.peek(&token).ok_or_else(|| refused("not_a_jwt"))?;
-            let provider = jwt
+            let (provider, cfg) = jwt
                 .audiences
                 .iter()
                 .filter(|audience| allowed.as_ref().is_none_or(|set| set.contains(audience)))
                 .find_map(|audience| self.directory.jwt_provider_for(&jwt.issuer, audience))
                 .ok_or_else(|| refused("issuer_or_audience"))?;
-            let ProviderConfig::Jwt(cfg) = &provider.config else {
-                return Err(refused("provider_kind"));
-            };
             match self
                 .gate
                 .runtime(FeatureId::JwtAuth, &provider.row.id.to_string())
@@ -583,11 +579,11 @@ where
             }
             let verified = self
                 .jwks
-                .verify_jwt(&provider.row, cfg, &token, now)
+                .verify_jwt(&provider.row, &cfg, &token, now)
                 .await
                 .map_err(|rejection| match rejection {
-                    JwtRejection::JwksUnavailable => {
-                        tracing::error!(event = "jwt_keys_unavailable", provider = %provider.row.id);
+                    rejection if rejection.unavailable() => {
+                        tracing::error!(event = "jwt_provider_unavailable", check = ?rejection, provider = %provider.row.id);
                         AssertionRefusal::Unavailable
                     }
                     other => {

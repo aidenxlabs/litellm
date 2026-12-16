@@ -23,6 +23,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use url::{Host, Url};
 
+use crate::client::{EgressRules, TargetScope};
 use crate::error::{HttpError, PolicyViolation};
 use crate::policy::UrlPolicy;
 use crate::resolver::NameResolver;
@@ -36,26 +37,26 @@ pub struct HttpSocketDialer {
     global_policy: UrlPolicy,
     connect_timeout: Duration,
     tls: Arc<rustls::ClientConfig>,
-    proxy_required: bool,
+    rules: EgressRules,
 }
 
 impl HttpSocketDialer {
     /// `global_policy` is the allowed-networks policy of the gateway-wide endpoints; an
-    /// organization's endpoint always follows the public-only policy. A WebSocket connects
-    /// directly, so with `proxy_required` a gateway-wide endpoint is refused instead of
+    /// organization's endpoint is a tenant target (`EgressRules::decide`). A WebSocket connects
+    /// directly, so while a proxy is configured a gateway-wide endpoint is refused instead of
     /// bypassing the proxy the operator put in the way.
     pub fn new(
         resolver: Arc<dyn NameResolver>,
         global_policy: UrlPolicy,
         connect_timeout: Duration,
-        proxy_required: bool,
+        rules: EgressRules,
     ) -> Result<HttpSocketDialer, HttpError> {
         Ok(HttpSocketDialer {
             resolver,
             global_policy,
             connect_timeout,
             tls: Arc::new(tls_config()?),
-            proxy_required,
+            rules,
         })
     }
 }
@@ -120,11 +121,13 @@ impl HttpSocketDialer {
             Some(Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
             Some(Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
             Some(Host::Domain(name)) => {
-                let ips = self
-                    .resolver
-                    .lookup(name)
-                    .await
-                    .map_err(|_| before_send(FaultKind::Connect))?;
+                let ips = self.resolver.lookup(name).await.map_err(|e| {
+                    litellm_ports::cause::transient(
+                        "websocket",
+                        &e,
+                        before_send(FaultKind::Connect),
+                    )
+                })?;
                 if ips.is_empty() {
                     return Err(policy_fault(&PolicyViolation::NoAddresses));
                 }
@@ -162,17 +165,16 @@ impl HttpSocketDialer {
             scope,
             max_message_bytes,
         } = request;
-        let policy = match scope {
-            UpstreamScope::Org => UrlPolicy::public_only(),
-            UpstreamScope::Global if self.proxy_required => {
-                tracing::warn!(event = "socket_dialer_proxy_required");
-                return Err(before_send(FaultKind::Policy));
-            }
-            UpstreamScope::Global => self.global_policy.clone(),
+        let target = match scope {
+            UpstreamScope::Org => TargetScope::Tenant,
+            UpstreamScope::Global => TargetScope::Platform(self.global_policy.clone()),
         };
-        policy
-            .check_url(&http_scheme(&url)?)
+        let checked = http_scheme(&url)?;
+        let policy = self
+            .rules
+            .decide_dialed(&target, &checked)
             .map_err(|v| policy_fault(&v))?;
+        policy.check_url(&checked).map_err(|v| policy_fault(&v))?;
         if let Some((name, value)) = &credential_query {
             url.query_pairs_mut().append_pair(name, value.expose());
         }
@@ -226,7 +228,13 @@ impl HttpSocketDialer {
                 let tls = TlsConnector::from(Arc::clone(&self.tls))
                     .connect(name, tcp)
                     .await
-                    .map_err(|_| before_send(FaultKind::Connect))?;
+                    .map_err(|e| {
+                        litellm_ports::cause::transient(
+                            "websocket",
+                            &e,
+                            before_send(FaultKind::Connect),
+                        )
+                    })?;
                 upgrade(handshake, tls, config).await
             } else {
                 upgrade(handshake, tcp, config).await

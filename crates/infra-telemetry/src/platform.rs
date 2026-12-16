@@ -1,14 +1,15 @@
 //! The ledger transaction and configuration propagation families (design §8.9): none of them
-//! carries a label, so no tenant or request string can become a label value.
+//! carries a label but `litellm_config_entry_isolated_total`, whose `kind` is a closed set of
+//! static entry kinds, so no tenant or request string can become a label value.
 
 use std::time::Duration;
 
 use litellm_ports::telemetry::PlatformMetrics;
-use prometheus::{Counter, Gauge, Histogram, HistogramOpts, Opts, Registry};
+use prometheus::{Counter, CounterVec, Gauge, Histogram, HistogramOpts, Opts, Registry};
 use rust_decimal::prelude::ToPrimitive;
 
 use crate::metrics::MetricsRegistry;
-use crate::service::plain_counter;
+use crate::service::{counter, plain_counter};
 
 const LEDGER_BUCKETS: [f64; 12] = [
     0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5,
@@ -36,6 +37,7 @@ pub(crate) struct PlatformFamilies {
     lock_wait: Histogram,
     config_notify_latency: Histogram,
     config_listen_reconnects: Counter,
+    config_entries_isolated: CounterVec,
 }
 
 impl PlatformFamilies {
@@ -82,6 +84,13 @@ impl PlatformFamilies {
                 "litellm_config_listen_reconnects_total",
                 "Times the configuration LISTEN session was established again after a loss.",
             )?,
+            config_entries_isolated: counter(
+                registry,
+                "litellm_config_entry_isolated_total",
+                "Configuration entries a snapshot load isolated because they do not decode, by \
+                 entry kind.",
+                &["kind"],
+            )?,
         })
     }
 
@@ -117,5 +126,12 @@ impl PlatformMetrics for MetricsRegistry {
 
     fn config_listen_reconnect(&self) {
         self.platform.config_listen_reconnects.inc();
+    }
+
+    fn config_entry_isolated(&self, kind: &'static str) {
+        self.platform
+            .config_entries_isolated
+            .with_label_values(&[kind])
+            .inc();
     }
 }

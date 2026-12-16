@@ -35,12 +35,17 @@ fn text<'a>(metadata: &'a Value, key: &str) -> Option<&'a str> {
     metadata.get(key).and_then(Value::as_str)
 }
 
-fn key_lifecycle_type(event: &str) -> AlertType {
+/// The alert of a `key_lifecycle` row by its `event`: the names the key store writes
+/// (`infra_postgres::keys`). A missing or unknown event is not an alert (ruling 167), as an unknown
+/// admin audit action is not one.
+fn key_lifecycle_type(event: &str) -> Option<AlertType> {
     match event {
-        "create" => AlertType::NewVirtualKeyCreated,
-        "revoke" => AlertType::VirtualKeyDeleted,
-        "claim" => AlertType::KeyRotated,
-        _ => AlertType::VirtualKeyUpdated,
+        "create" => Some(AlertType::NewVirtualKeyCreated),
+        "revoke" => Some(AlertType::VirtualKeyDeleted),
+        "claim" => Some(AlertType::KeyRotated),
+        "rotate" | "rotation_pending" | "claim_expired" | "cancel_claim" | "grace_elapsed"
+        | "block" | "unblock" | "expire" => Some(AlertType::VirtualKeyUpdated),
+        _ => None,
     }
 }
 
@@ -84,7 +89,7 @@ pub fn alert_of(event: &IntegrationEvent) -> Option<AlertEvent> {
     };
     let alert_type = match event.kind {
         EventKind::BudgetAlert => AlertType::BudgetAlerts,
-        EventKind::KeyLifecycle => key_lifecycle_type(text(metadata, "event").unwrap_or_default()),
+        EventKind::KeyLifecycle => key_lifecycle_type(text(metadata, "event").unwrap_or_default())?,
         EventKind::AdminAudit => admin_audit_type(text(metadata, "action").unwrap_or_default())?,
         EventKind::Usage
         | EventKind::UsageFailed

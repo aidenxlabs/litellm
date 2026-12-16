@@ -31,7 +31,7 @@ pub fn router<B: BootstrapFlows>(service: Arc<B>, edge: PublicEdge) -> Router {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BootstrapBody {
     email: String,
-    #[schema(value_type = String)]
+    #[schema(value_type = String, format = Password)]
     password: SecretValue,
 }
 

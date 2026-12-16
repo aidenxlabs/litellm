@@ -90,6 +90,8 @@ use litellm_app::identity::sso::Sso;
 use litellm_app::license::{GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
+use litellm_domain::identity::AuthSettings;
+use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::ids::{IdentityProviderId, LicenseId, OrgId, TeamId, UserId};
@@ -173,6 +175,7 @@ pub(super) fn audit() -> AuditEntry {
         id: litellm_domain::ids::EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -314,10 +317,30 @@ impl Base {
 
     /// Sets `auth.login_throttle.max_failures` of the platform and reloads the directory.
     pub(super) async fn set_max_failures(&self, max_failures: u32) {
+        self.change_auth_settings(|settings| settings.login_throttle.max_failures = max_failures)
+            .await;
+    }
+
+    /// Applies `change` to the platform auth settings and reloads the directory.
+    pub(super) async fn change_auth_settings(&self, change: impl FnOnce(&mut AuthSettings)) {
         let (mut settings, version) = self.identity.get_auth_settings().await.unwrap();
-        settings.login_throttle.max_failures = max_failures;
+        change(&mut settings);
         self.identity
             .update_auth_settings(&audit(), version, &settings, false)
+            .await
+            .unwrap();
+        self.directory.reload().await.unwrap();
+    }
+
+    /// Stores the fixture organization's auth policy (`sso_enforced`, no provider restriction)
+    /// and reloads the directory.
+    pub(super) async fn set_sso_enforced(&self, sso_enforced: bool) {
+        let policy = OrgAuthPolicy {
+            sso_enforced,
+            allowed_providers: Vec::new(),
+        };
+        self.identity
+            .put_auth_policy(&audit(), self.org, &policy)
             .await
             .unwrap();
         self.directory.reload().await.unwrap();
@@ -392,6 +415,7 @@ impl Base {
                     email: email.to_owned(),
                     platform_role: None,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -576,9 +600,9 @@ impl Req {
         req
     }
 
-    pub(super) fn raw(self, content_type: &str, body: Vec<u8>) -> Req {
+    pub(super) fn raw(self, content_type: &str, body: impl Into<Body>) -> Req {
         let mut req = self.header(CONTENT_TYPE.as_str(), content_type);
-        req.body = Body::from(body);
+        req.body = body.into();
         req
     }
 

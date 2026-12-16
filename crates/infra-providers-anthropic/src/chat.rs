@@ -67,7 +67,7 @@ pub(crate) fn matrix() -> ParamMatrix {
 
 /// The names of the parameters of a request that reach the upstream or ask for something the
 /// conversion cannot do; `n = 1` is the default and is not a parameter.
-fn chat_params(req: &chat::Request) -> Vec<String> {
+pub(crate) fn chat_params(req: &chat::Request) -> Vec<String> {
     [
         ("temperature", req.temperature.is_some()),
         ("top_p", req.top_p.is_some()),

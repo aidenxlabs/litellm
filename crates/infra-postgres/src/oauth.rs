@@ -24,6 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
+use crate::keys::revoke_grant_keys;
 use crate::pools::PgPools;
 use crate::tenancy::{Audited, write_audit_details};
 
@@ -351,18 +352,22 @@ impl GrantRepo for PgGrants {
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-        let families = sqlx::query_scalar!(
-            r#"WITH revoked AS (
-                 UPDATE oauth_grants SET revoked_at = now()
-                  WHERE user_id = $1 AND revoked_at IS NULL RETURNING family_id)
-               SELECT count(DISTINCT family_id) AS "families!" FROM revoked"#,
+        let families: BTreeSet<Uuid> = sqlx::query_scalar!(
+            "UPDATE oauth_grants SET revoked_at = now()
+                WHERE user_id = $1 AND revoked_at IS NULL RETURNING family_id",
             to_uuid(user.ulid())
         )
-        .fetch_one(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(db)?
+        .into_iter()
+        .collect();
+        let families: Vec<Uuid> = families.into_iter().collect();
+        revoke_grant_keys(&mut tx, &families, None, Timestamp::now())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        u64::try_from(families).map_err(|_| db("negative family count"))
+        u64::try_from(families.len()).map_err(|_| db("family count overflows"))
     }
 
     async fn list(&self, user: UserId) -> Result<Vec<GrantSummary>, OAuthStoreError> {
@@ -479,14 +484,19 @@ impl PgGrants {
     }
 }
 
+/// Revokes the family's rows and, in the same transaction, the `oauth_session` keys it issued
+/// (ruling 262). The caller holds the family head `FOR UPDATE`.
 async fn revoke_rows(tx: &mut sqlx::PgConnection, family: Uuid) -> Result<bool, OAuthStoreError> {
     let revoked = sqlx::query!(
         "UPDATE oauth_grants SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL",
         family
     )
-    .execute(tx)
+    .execute(&mut *tx)
     .await
     .map_err(db)?;
+    revoke_grant_keys(tx, &[family], None, Timestamp::now())
+        .await
+        .map_err(db)?;
     Ok(revoked.rows_affected() > 0)
 }
 

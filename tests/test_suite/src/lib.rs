@@ -49,6 +49,7 @@ pub mod stalled_sse_peer;
 pub mod stubs;
 pub mod tenant;
 pub mod ui_plugin_fakes;
+pub mod wait;
 pub mod webhook_peer;
 
 use std::path::{Component, Path, PathBuf};
@@ -68,21 +69,18 @@ pub enum SupportError {
     /// A test fixture could not be derived from its source data.
     #[error("fixture error: {0}")]
     Fixture(String),
-    /// A required local service variable is unset.
-    #[error("required test service variable `{0}` is not set")]
+    /// A required local service setting is unset.
+    #[error("required test setting `{0}` is not set (tests/test_suite/test-env.toml)")]
     MissingService(&'static str),
     /// Live dependencies are missing in `release`/`record` mode.
     #[error("{test}: missing live dependencies: {}", missing.join(","))]
     MissingLiveDependency {
         /// Test identifier.
         test: String,
-        /// Names of the missing environment variables.
+        /// Names of the missing settings.
         missing: Vec<String>,
     },
-    /// `LITELLM_TEST_MODE` holds an unknown value.
-    #[error("invalid LITELLM_TEST_MODE `{0}` (expected local, release or record)")]
-    InvalidTestMode(String),
-    /// A URL in the environment failed to parse.
+    /// A URL in the settings failed to parse.
     #[error("invalid url: {0}")]
     Url(#[from] url::ParseError),
     /// xtask database helper failure.
@@ -97,12 +95,17 @@ pub enum SupportError {
     /// An external command failed.
     #[error("command failed: {0}")]
     Command(String),
-    /// The prebuilt `litellm-server` is older than a source it is built from (plan D29).
+    /// A prebuilt binary (`litellm-server`, plan D29; `xtask`) is older than a source it is
+    /// built from.
     #[error(
-        "litellm-server is older than {}; run `cargo build --profile release-fast -p litellm-server`",
+        "{binary} is older than {}; run `cargo build --profile release-fast -p {package}`",
         newest_source.display()
     )]
-    StaleServerBinary {
+    StaleBinary {
+        /// The binary file name.
+        binary: String,
+        /// The package that builds it.
+        package: String,
         /// The newest source file.
         newest_source: PathBuf,
     },

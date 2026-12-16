@@ -1,5 +1,6 @@
 # Coralbricks (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://www.coralbricks.ai/docs, https://www.coralbricks.ai/llms-full.txt. Conclusion: 无公开证据 (2026-12-11): the pages only say a request fits when "its prompt tokens plus its output budget (`max_tokens`, or `max_output_tokens` on Responses) are at most the model's context window"; nothing says generation stops at max_tokens. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "coralbricks"
 display_name = "Coralbricks"

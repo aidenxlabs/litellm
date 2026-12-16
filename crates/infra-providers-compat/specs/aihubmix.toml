@@ -1,5 +1,13 @@
 # AiHubMix (plan P5 Task 24, batch C1). Evidence: https://docs.aihubmix.com/en/api/Aihubmix-Integration (base URL and Bearer key, checked 2026-11-13, doc, not recorded); reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway).
 # The page documents only model and messages; the rest follows the reference.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). H1 = https://docs.aihubmix.com/cn/api-reference/openai-compatible/create-a-chat-completion.md
+# (AiHubMix's own reference): max_tokens "The maximum number of [tokens](/tokenizer) that can be generated in the chat
+# completion." and "is not compatible with [o-series models]"; the chunk usage "will only be present when you set
+# `stream_options: {"include_usage": true}` in your request. When present, it contains a null value except for the last
+# chunk which contains the token usage statistics for the entire request.".
+# No text says generation stops at max_tokens, and the spec renames max_completion_tokens to max_tokens while only
+# max_completion_tokens is said to include reasoning (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning): not enforced (matrix unverified). No status is stated as
+# unbilled, so proven_zero stays empty. Streamed usage follows H1.
 schema_version = 1
 id = "aihubmix"
 display_name = "AiHubMix"
@@ -19,10 +27,10 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# H1: the last chunk carries the request's usage when include_usage is set.
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "stream_options"
 
 [params.chat]
 output_cap = "max_tokens"

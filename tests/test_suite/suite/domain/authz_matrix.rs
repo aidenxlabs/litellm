@@ -140,6 +140,7 @@ fn action_of(subject_or_action: &str, action: &str) -> Action {
         ("adjust_budget", _) => Action::AdjustBudget,
         ("import_billing", _) => Action::ImportBilling,
         ("ingest_external_logs", _) => Action::IngestExternalLogs,
+        ("raise_body_limit", _) => Action::RaiseBodyLimit,
         ("erase_request_logs", _) => Action::EraseRequestLogs,
         ("run_health_check", _) => Action::RunHealthCheck,
         ("update_org_profile", _) => Action::UpdateOrgProfile,
@@ -315,6 +316,7 @@ fn key_caller_needs_admin_scope_before_grants_apply() {
         key: ApiKeyId::new(u(7)),
         scopes: BTreeSet::from([KeyScope::Inference]),
         owner_user: None,
+        jwt_subject: None,
     };
     let subject = Subject {
         caller,
@@ -456,6 +458,7 @@ fn provider_connections_are_every_console_sessions_own_and_nobody_elses() {
                 key: litellm_domain::ids::ApiKeyId::new(u(5)),
                 owner_user: Some(UserId::new(u(ME))),
                 scopes: [KeyScope::AdminRead, KeyScope::AdminWrite].into(),
+                jwt_subject: None,
             },
             grants: Vec::new(),
         };
@@ -479,4 +482,38 @@ fn platform_roles_list_no_provider_connection_permission() {
     // The exclusion is that resource only: a platform admin still writes the rest.
     assert!(role_permissions(Role::PlatformAdmin).contains("settings:write"));
     assert!(role_permissions(Role::PlatformViewer).contains("settings:read"));
+}
+
+#[test]
+fn a_key_writes_a_service_account_only_with_the_admin_write_scope() {
+    use litellm_domain::authz::authorize_service_account_write;
+    let key = |scopes: BTreeSet<KeyScope>| Subject {
+        caller: Caller::Key {
+            key: ApiKeyId::new(u(7)),
+            owner_user: Some(UserId::new(u(ME))),
+            scopes,
+            jwt_subject: None,
+        },
+        grants: vec![RoleGrant {
+            role: Role::OrgAdmin,
+            scope: RoleScope::Org(OrgId::new(u(1))),
+        }],
+    };
+    let own_team = target_of("own_team");
+    assert_eq!(
+        authorize_service_account_write(
+            &key(BTreeSet::from([KeyScope::AdminRead])),
+            Role::Member,
+            &own_team
+        ),
+        Decision::Deny(DenyReason::MissingKeyScope(KeyScope::AdminWrite))
+    );
+    assert_eq!(
+        authorize_service_account_write(
+            &key(BTreeSet::from([KeyScope::AdminWrite])),
+            Role::Member,
+            &own_team
+        ),
+        Decision::Allow
+    );
 }

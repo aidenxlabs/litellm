@@ -9,7 +9,7 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_test_suite::billing::StopAfter;
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::server::ServerProcess;
-use serial_test::serial;
+use litellm_test_suite::wait;
 
 use super::config::check_config;
 use super::{Fixture, STARTUP, STARTUP_STEPS, instance_id, is_step, readiness, set, str_field};
@@ -69,8 +69,8 @@ fn startup_steps(server: &ServerProcess) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn auth_defaults_load_and_startup_steps_are_unchanged() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_auth_defaults");
     let without = toml::to_string(&fx.config()).unwrap();
     let (code, stderr) = check_config("server_p2_auth_absent", &without);
@@ -97,16 +97,19 @@ async fn auth_defaults_load_and_startup_steps_are_unchanged() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
-async fn short_master_key_or_unknown_auth_key_exits_2_without_echo() {
+async fn inline_or_short_master_key_or_unknown_auth_key_exits_2_without_echo() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_master_key");
     let short = short_master_key();
 
+    // Ruling 144 (C3): an inline master key is refused whatever its length; only the key path is
+    // reported.
+    let valid = master_key();
     let mut inline = auth_defaults(&fx);
     set(
         &mut inline,
         "auth.master_key",
-        toml::Value::String(short.clone()),
+        toml::Value::String(valid.clone()),
     );
     let (code, stderr) = check_config(
         "server_p2_master_key_inline",
@@ -114,8 +117,8 @@ async fn short_master_key_or_unknown_auth_key_exits_2_without_echo() {
     );
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("auth.master_key"), "{stderr}");
-    assert!(stderr.contains("at least 32 characters"), "{stderr}");
-    assert!(!stderr.contains(&short), "master key echoed: {stderr}");
+    assert!(stderr.contains("not a secret:// reference"), "{stderr}");
+    assert!(!stderr.contains(&valid), "master key echoed: {stderr}");
 
     let mut unknown = auth_defaults(&fx);
     set(&mut unknown, "auth.bogus", toml::Value::Integer(1));
@@ -168,8 +171,8 @@ async fn job_leader(pool: &sqlx::PgPool, job: &str) -> Option<(sqlx::types::Uuid
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn idempotency_cleanup_is_led_by_admin_instances_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_cleanup");
     let data_plane = fx.spawn(
         "server_p2_cleanup_data_plane",
@@ -181,7 +184,13 @@ async fn idempotency_cleanup_is_led_by_admin_instances_only() {
     let pool = fx.db.pool().await.unwrap();
     // Longer than the scheduler's election interval (5 s): alone, the data plane would have
     // been elected by now if it ran admin jobs.
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    let led_pool = &pool;
+    wait::holds_for(
+        "idempotency_cleanup without a leader while only the data plane runs",
+        Duration::from_secs(8),
+        move || async move { job_leader(led_pool, "idempotency_cleanup").await.is_none() },
+    )
+    .await;
     assert_eq!(
         job_leader(&pool, "idempotency_cleanup")
             .await
@@ -277,8 +286,8 @@ fn text(value: &str) -> toml::Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn ttl_not_above_rto_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_ttl_rto");
     let mut config = billing_defaults(&fx);
     set(&mut config, "billing.lease_ttl", text("60s"));
@@ -314,8 +323,8 @@ async fn ttl_not_above_rto_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn unknown_billing_key_is_rejected() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_billing_unknown");
     let defaults = toml::to_string(&billing_defaults(&fx)).unwrap();
     let (code, stderr) = check_config("server_p2_billing_defaults", &defaults);
@@ -339,8 +348,8 @@ async fn unknown_billing_key_is_rejected() {
 /// Every `[billing]`/`[keys]` rule exits 2 from `check-config` naming the key path, without
 /// echoing the rejected value or any other configured value.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn p2_config_rules_exit_2_with_the_key_path_only() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_rules");
     let redis_url = TestEnv::get().unwrap().redis_url.clone();
     let int = toml::Value::Integer;
@@ -484,8 +493,8 @@ async fn p2_config_rules_exit_2_with_the_key_path_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_role_registers_p2_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_admin_jobs");
     let admin = fx.spawn(
         "server_p2_admin_jobs",
@@ -518,8 +527,8 @@ async fn admin_role_registers_p2_jobs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn data_plane_runs_recovery_not_admin_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let l = Ledger::open("server_p2_recovery", 2).await;
     let deployment = l.deployment().await;
     // Its lease (3 s) has expired by the time the server's recovery runs.
@@ -587,7 +596,23 @@ async fn data_plane_runs_recovery_not_admin_jobs() {
     }
 
     // Longer than the election interval (5 s): a data plane is never elected for them.
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    let (led_pool, data_plane) = (&pool, id);
+    wait::holds_for(
+        "no admin job led by the data plane",
+        Duration::from_secs(8),
+        move || async move {
+            for job in P2_JOBS {
+                if job_leader(led_pool, job)
+                    .await
+                    .is_some_and(|(leader, _)| leader == data_plane)
+                {
+                    return false;
+                }
+            }
+            true
+        },
+    )
+    .await;
     for job in P2_JOBS {
         if let Some((leader, _)) = job_leader(&pool, job).await {
             assert_ne!(leader, id, "{job} led by the data plane");
@@ -597,8 +622,8 @@ async fn data_plane_runs_recovery_not_admin_jobs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn probe_feeds_pg_health() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_pg_health");
     let mut config = billing_defaults(&fx);
     set(&mut config, "billing.recovery_interval", text("1s"));
@@ -642,8 +667,8 @@ async fn probe_feeds_pg_health() {
 /// recovery loop before the pools close, so shutdown completes cleanly (exit 0, within the
 /// grace period, no refresh against closed pools).
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn shutdown_stops_the_backlog_guard_cleanly() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_guard_shutdown");
     let mut config = billing_defaults(&fx);
     set(&mut config, "billing.backlog.refresh", text("100ms"));
@@ -662,7 +687,7 @@ async fn shutdown_stops_the_backlog_guard_cleanly() {
         .await
         .unwrap();
     // Several refreshes run before the stop.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await; // scenario sleep: about ten 100 ms backlog refreshes run so SIGTERM lands while the guard is active
     server.sigterm().unwrap();
     let status = server.wait_exit(STARTUP).await.unwrap();
     assert_eq!(status.code(), Some(0), "{}", server.output_text());
@@ -739,8 +764,8 @@ fn partition_retry_config(fx: &Fixture, attempts: i64, backoff: &str) -> toml::T
 /// Ruling 133: two instances that start together while the partition lock of `spend_events` is
 /// held past their `lock_timeout` retry the start-up `ensure`, and both come up once it is free.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn instances_starting_together_behind_a_held_partition_lock_retry_and_both_come_up() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_partition_retry");
     let pool = fx.db.pool().await.unwrap();
     let mut holder = pool.acquire().await.unwrap();
@@ -768,8 +793,8 @@ async fn instances_starting_together_behind_a_held_partition_lock_retry_and_both
 /// Ruling 133: a partition lock held past every attempt still fails the start-up (fail closed):
 /// exit 4, `partition_ensure_failed` in step `postgres`, after `attempts − 1` retries.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_partition_lock_held_past_every_attempt_still_fails_startup() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p2_partition_exhausted");
     let pool = fx.db.pool().await.unwrap();
     let mut holder = pool.acquire().await.unwrap();

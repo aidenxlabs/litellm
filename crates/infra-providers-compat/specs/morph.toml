@@ -1,5 +1,6 @@
 # Morph (plan P5 Task 26, batch C3). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/morph (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL follows the reference.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://docs.morphllm.com/llms.txt, https://docs.morphllm.com/general-inference.md, https://docs.morphllm.com/llms-full.txt. Conclusion: no public evidence (2026-12-11). The pages show max_tokens only in examples ("`max_tokens` | number | No | Recommended: `2048`") and in the rate-limit rule ("Tokens per minute charges each request's input plus its max_tokens"), never as an enforced cap. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "morph"
 display_name = "Morph"

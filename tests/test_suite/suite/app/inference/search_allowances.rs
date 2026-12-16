@@ -375,6 +375,7 @@ async fn a_write_against_a_list_that_changed_meanwhile_is_a_conflict() {
             id: EventId::new(Ulid::new()),
             actor_kind: AuditActorKind::User,
             actor_id: "test".to_owned(),
+            jwt_subject: None,
         };
         repo.set_allowance(&entry, team, &[], &names(&["web"]))
             .await

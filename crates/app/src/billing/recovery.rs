@@ -14,8 +14,10 @@ use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::ids::InstanceId;
 use litellm_ports::billing::{BillingError, BillingRepo, ExpireOutcome, ExpiredOp};
+use litellm_ports::billing_ops::WorkerFacts;
 use litellm_ports::clock::Clock;
 use litellm_ports::ops::{InstanceRegistry, RegistryError};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
@@ -64,13 +66,17 @@ impl RecoveryLoop {
     /// short or nothing in it could be moved. Losing a race to the lease holder or another
     /// instance is normal (DEBUG); any other failure is logged and the row is retried once
     /// `cfg.interval` has passed since its claim, while the rows behind it are claimed meanwhile
-    /// (E-FR-1 ⑥). Each operation it moves is then handed to `hooks`.
+    /// (E-FR-1 ⑥). Each operation it moves is then handed to `hooks`. Every pass is reported
+    /// to `loops` as `billing_recovery` (§8.9): a failure when a claim, a move other than a lost
+    /// race, or a hook failed, a success otherwise; a paused instance runs no pass and reports
+    /// none.
     pub async fn run<R: BillingRepo>(
         repo: R,
         instance: InstanceId,
         pg_health: PgHealthReceiver,
         cfg: RecoveryConfig,
         hooks: Arc<[Arc<dyn ExpiredOpHook>]>,
+        loops: Arc<dyn LoopMetrics>,
         shutdown: CancellationToken,
     ) {
         let started = Instant::now();
@@ -93,7 +99,8 @@ impl RecoveryLoop {
                 tracing::info!(event = "billing_recovery_grace_started", %instance, lease_ttl = ?cfg.lease_ttl);
             }
             let grace = !pg_health.is_healthy() || in_grace(started, recovered, cfg.lease_ttl);
-            pass(&repo, instance, &cfg, &hooks, grace).await;
+            let clean = pass(&repo, instance, &cfg, &hooks, grace).await;
+            loops.pass(LoopName::BillingRecovery, clean);
         }
     }
 }
@@ -105,42 +112,54 @@ fn in_grace(started: Instant, recovered: Option<Instant>, ttl: Duration) -> bool
     started.elapsed() < ttl || recovered.is_some_and(|at| at.elapsed() < ttl)
 }
 
+/// One pass; `true` when nothing in it failed (a lost race is not a failure).
 async fn pass<R: BillingRepo>(
     repo: &R,
     instance: InstanceId,
     cfg: &RecoveryConfig,
     hooks: &[Arc<dyn ExpiredOpHook>],
     grace: bool,
-) {
+) -> bool {
     let batch = cfg.batch;
+    let mut clean = true;
     loop {
         let claimed = match repo.claim_expired(batch, grace, cfg.interval).await {
             Ok(claimed) => claimed,
             Err(error) => {
                 tracing::warn!(event = "billing_recovery_claim_failed", %error);
-                return;
+                return false;
             }
         };
         let mut moved = 0usize;
         for op in &claimed {
-            if expire(repo, instance, op, hooks).await {
+            let expired = expire(repo, instance, op, hooks).await;
+            if expired.moved {
                 moved += 1;
             }
+            clean &= !expired.failed;
         }
         let full = u32::try_from(claimed.len()).is_ok_and(|n| n >= batch);
         if !full || moved == 0 {
-            return;
+            return clean;
         }
     }
 }
 
-/// Expires one claimed operation; `true` when this call moved it.
+/// What expiring one claimed operation came to.
+struct Expired {
+    /// This call moved it.
+    moved: bool,
+    /// The move, or a hook after it, failed (a lost race is not a failure).
+    failed: bool,
+}
+
+/// Expires one claimed operation.
 async fn expire<R: BillingRepo>(
     repo: &R,
     instance: InstanceId,
     op: &ExpiredOp,
     hooks: &[Arc<dyn ExpiredOpHook>],
-) -> bool {
+) -> Expired {
     match repo.expire(op.id, op.generation, instance).await {
         Ok(outcome) => {
             tracing::info!(
@@ -152,8 +171,11 @@ async fn expire<R: BillingRepo>(
                 org = %op.org,
                 deployment = ?op.deployment
             );
-            run_hooks(hooks, op, outcome).await;
-            true
+            let hooks_ok = run_hooks(hooks, op, outcome).await;
+            Expired {
+                moved: true,
+                failed: !hooks_ok,
+            }
         }
         // The holder renewed or settled it, or another instance got there first.
         Err(
@@ -162,94 +184,111 @@ async fn expire<R: BillingRepo>(
             | BillingError::NotFound(_)),
         ) => {
             tracing::debug!(event = "billing_recovery_lost_race", operation = %op.id, %error);
-            false
+            Expired {
+                moved: false,
+                failed: false,
+            }
         }
         Err(error) => {
             tracing::error!(event = "billing_recovery_failed", operation = %op.id, %error);
-            false
+            Expired {
+                moved: false,
+                failed: true,
+            }
         }
     }
 }
 
 /// Hands a moved operation to every hook; a failing hook is logged and does not stop the others.
-async fn run_hooks(hooks: &[Arc<dyn ExpiredOpHook>], op: &ExpiredOp, outcome: ExpireOutcome) {
+/// `true` when every hook succeeded.
+async fn run_hooks(
+    hooks: &[Arc<dyn ExpiredOpHook>],
+    op: &ExpiredOp,
+    outcome: ExpireOutcome,
+) -> bool {
+    let mut all_ok = true;
     for hook in hooks {
         if let Err(error) = hook.on_expired(op, outcome).await {
             tracing::error!(event = "billing_recovery_hook_failed", operation = %op.id, %error);
+            all_ok = false;
         }
     }
+    all_ok
 }
 
 /// Whether the worker that held an operation's lease has certainly stopped (D8, the precondition
-/// of a manual release, §8.7): its instance is not among the live heartbeats, or its lease was
-/// taken over (`taken_over_at`) more than one full TTL before `now`. An operation no instance
-/// ever held has no worker to wait for.
+/// of a manual release, §8.7). Never while a write of the generation that was taken over was seen
+/// within one full lease TTL before `now` (`last_stale_write_at`, ruling 211: that worker was
+/// running then, whatever its heartbeat says). Otherwise: its instance is not among the live
+/// heartbeats, or its lease was taken over (`taken_over_at`) more than one full lease TTL
+/// (`billing.lease_ttl`, not the heartbeat TTL: a worker renews and settles on the lease's clock)
+/// before `now`. An operation no instance ever held has no worker to wait for. A lease TTL too
+/// long to compare is never "gone".
 pub fn worker_is_gone(
-    lease_owner: Option<InstanceId>,
+    facts: &WorkerFacts,
     live: &BTreeSet<InstanceId>,
-    taken_over_at: Option<Timestamp>,
     now: Timestamp,
-    ttl: Duration,
+    lease_ttl: Duration,
 ) -> bool {
-    let owner_live = lease_owner.is_some_and(|owner| live.contains(&owner));
-    if !owner_live {
-        return true;
+    let Ok(lease_ttl) = SignedDuration::try_from(lease_ttl) else {
+        return false;
+    };
+    let quiet_since = |at: Timestamp| now.duration_since(at) > lease_ttl;
+    if facts.last_stale_write_at.is_some_and(|at| !quiet_since(at)) {
+        return false;
     }
-    match (taken_over_at, SignedDuration::try_from(ttl)) {
-        (Some(at), Ok(ttl)) => now.duration_since(at) > ttl,
-        (None, _) | (_, Err(_)) => false,
-    }
+    let owner_live = facts.owner.is_some_and(|owner| live.contains(&owner));
+    !owner_live || facts.taken_over_at.is_some_and(quiet_since)
 }
 
 /// The check a manual resolution makes before it takes an uncertain operation over: is the worker
-/// that held its lease gone (§8.7)? A heartbeat registry that cannot be read is an error, never
-/// "gone".
+/// that held its lease gone (§8.7), judged on the operation's [`WorkerFacts`]? A heartbeat
+/// registry that cannot be read is an error, never "gone".
 pub trait WorkerCheck: Send + Sync {
-    fn is_gone(
-        &self,
-        lease_owner: Option<InstanceId>,
-        taken_over_at: Option<Timestamp>,
-    ) -> BoxFuture<'_, Result<bool, RegistryError>>;
+    fn is_gone(&self, facts: WorkerFacts) -> BoxFuture<'_, Result<bool, RegistryError>>;
 }
 
 /// [`WorkerCheck`] over the instance heartbeats: an instance is live while its heartbeat is
-/// younger than `ttl`.
+/// younger than `heartbeat_ttl` (`heartbeat.ttl`); a take-over proves the worker gone once one
+/// full `lease_ttl` (`billing.lease_ttl`) has passed since it (ruling 211).
 pub struct HeartbeatWorkerCheck<R, C> {
     registry: R,
     clock: C,
-    ttl: Duration,
+    heartbeat_ttl: Duration,
+    lease_ttl: Duration,
 }
 
 impl<R, C> HeartbeatWorkerCheck<R, C> {
-    pub fn new(registry: R, clock: C, ttl: Duration) -> HeartbeatWorkerCheck<R, C> {
+    pub fn new(
+        registry: R,
+        clock: C,
+        heartbeat_ttl: Duration,
+        lease_ttl: Duration,
+    ) -> HeartbeatWorkerCheck<R, C> {
         HeartbeatWorkerCheck {
             registry,
             clock,
-            ttl,
+            heartbeat_ttl,
+            lease_ttl,
         }
     }
 }
 
 impl<R: InstanceRegistry, C: Clock> WorkerCheck for HeartbeatWorkerCheck<R, C> {
-    fn is_gone(
-        &self,
-        lease_owner: Option<InstanceId>,
-        taken_over_at: Option<Timestamp>,
-    ) -> BoxFuture<'_, Result<bool, RegistryError>> {
+    fn is_gone(&self, facts: WorkerFacts) -> BoxFuture<'_, Result<bool, RegistryError>> {
         Box::pin(async move {
             let live: BTreeSet<InstanceId> = self
                 .registry
-                .live_instances(self.ttl)
+                .live_instances(self.heartbeat_ttl)
                 .await?
                 .into_iter()
                 .map(|heartbeat| heartbeat.instance)
                 .collect();
             Ok(worker_is_gone(
-                lease_owner,
+                &facts,
                 &live,
-                taken_over_at,
                 self.clock.now(),
-                self.ttl,
+                self.lease_ttl,
             ))
         })
     }

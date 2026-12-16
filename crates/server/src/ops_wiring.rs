@@ -31,7 +31,7 @@ use litellm_infra_cloud_auth::device_flow::{
     COPILOT_TOKEN_URL, PersonalConnector, PersonalOrigins, PersonalSettings,
 };
 use litellm_infra_cloud_auth::token_http::TokenEgress;
-use litellm_infra_http::{Egress, HttpClients};
+use litellm_infra_http::{HttpClients, TargetScope};
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::billing::PgBillingRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
@@ -168,7 +168,10 @@ impl SystemProbe for ServerProbe {
             let (postgres, postgres_ms) = if test {
                 match self.repo.ping().await {
                     Ok(took) => (Some(true), millis(took)),
-                    Err(_) => (Some(false), None),
+                    Err(error) => {
+                        tracing::warn!(event = "postgres_ping_failed", %error);
+                        (Some(false), None)
+                    }
                 }
             } else {
                 (observed("postgres"), None)
@@ -176,7 +179,10 @@ impl SystemProbe for ServerProbe {
             let (redis, redis_ms) = if test {
                 match self.redis.ping().await {
                     Ok(took) => (Some(true), millis(took)),
-                    Err(_) => (Some(false), None),
+                    Err(error) => {
+                        tracing::warn!(event = "redis_ping_failed", %error);
+                        (Some(false), None)
+                    }
                 }
             } else {
                 (observed("redis"), None)
@@ -278,11 +284,9 @@ pub(crate) fn routes(parts: OpsParts<'_>) -> Result<Router, StartupError> {
             probe,
             store: health_store,
             billing,
-            idempotency: PgIdempotencyRepo::new(pools),
             pods: K8sPods(http),
             limiter: RedisManualCheckGate::new(redis.clone(), keys.clone()),
             redactor,
-            audit: Arc::new(PgAuditSink::new(pools)),
         })),
         identity.edge(),
     );
@@ -404,7 +408,15 @@ impl ConnectionFlows {
             .iter()
             .chain(snapshot.orgs.values().flat_map(|org| &org.credentials))
             .find(|row| row.id == credential.id)?;
-        match self.credentials.open(row).await.ok()? {
+        let opened = self
+            .credentials
+            .open(row)
+            .await
+            .inspect_err(|error| {
+                tracing::error!(credential = %row.id, %error, "a personal credential could not be opened");
+            })
+            .ok()?;
+        match opened {
             CredentialPayload::OauthDevice(settings) => Some(settings),
             _ => None,
         }
@@ -436,7 +448,7 @@ pub(crate) fn personal_connector(
     let origins = PersonalOrigins::new(&cfg.oauth.github_enterprise_hosts, copilot_url)
         .map_err(fail(step, Exit::Config, "config_invalid"))?;
     Ok(PersonalConnector::new(
-        TokenEgress::new(http, cfg.http.global_url_policy(), Egress::Direct),
+        TokenEgress::new(http, TargetScope::Platform(cfg.http.global_url_policy())),
         origins,
     ))
 }

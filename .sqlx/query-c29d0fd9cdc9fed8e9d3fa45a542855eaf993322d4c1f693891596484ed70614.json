@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT allowed_agents AS \"agents?\", allowed_passthrough_routes AS \"allowed?\",\n                      denied_passthrough_routes AS \"denied?\"\n                 FROM api_keys WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agents?",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_agents"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "allowed?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_passthrough_routes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "denied?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "denied_passthrough_routes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c29d0fd9cdc9fed8e9d3fa45a542855eaf993322d4c1f693891596484ed70614"
+}

@@ -165,7 +165,8 @@ async fn serve<A: ApiAuthentication + 'static>(
     };
     let bytes = match to_bytes(body, MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
-        Err(_) => {
+        Err(error) => {
+            tracing::debug!(event = "apply_guardrail_body_unread", %error);
             return refuse(AppError::PayloadTooLarge {
                 limit_bytes: MAX_BODY_BYTES,
             });
@@ -173,9 +174,12 @@ async fn serve<A: ApiAuthentication + 'static>(
     };
     let request = match serde_json::from_slice::<Body>(&bytes) {
         Ok(body) => body.into_request(),
-        Err(_) => Err(AppError::InvalidRequest {
-            reason: "the body is not a valid apply request".to_owned(),
-        }),
+        Err(error) => {
+            tracing::debug!(event = "apply_guardrail_body_invalid", %error);
+            Err(AppError::InvalidRequest {
+                reason: "the body is not a valid apply request".to_owned(),
+            })
+        }
     };
     let outcome = match request {
         Ok(request) => api.apply.apply(&principal, &name, request).await,

@@ -34,6 +34,9 @@ use litellm_domain::session::settle::{Finding, Situation, WindowFacts, dispositi
 use litellm_domain::session::turn_bound::{
     TurnCtx, gateway_metered, transcription_bound, window_seconds,
 };
+use litellm_domain::state::session::{
+    SessionEvent, SessionState, TurnEvent, TurnState, turn_transition,
+};
 use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
 use litellm_ports::billing::{AdmittedOp, OperationKey, SettleItem};
@@ -48,6 +51,7 @@ use tracing::Instrument;
 use super::{
     ClientFrameKind, ClientSocket, SessionEnd, SessionEndpoint, SessionInbound, SessionOverrides,
     SessionSummary, TranscriptionCheck, TranscriptionCx, TurnObservation, UpstreamEventKind,
+    VoiceFrame, advance_session,
 };
 use crate::admission::{AdmissionFailure, AdmissionShape, CallPlan, NotArmed, PlannedOp, Ticket};
 use crate::auth::{Principal, resolve_requested_model};
@@ -57,7 +61,8 @@ use crate::billing::{
 use crate::error::AppError;
 use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::{
-    PipelineServices, charge_of, deployment_url, price_version, settle_with_retries, zero_bound,
+    PipelineServices, charge_of, deployment_url, failed, price_version, proven_zero_of,
+    settle_with_retries, zero_bound,
 };
 use crate::router::{
     AttemptFailure, AttemptOutcome, DeploymentNeeds, InFlight, RouteDecision, RouteRequest,
@@ -80,15 +85,16 @@ fn dearest_transcription(
     tables: &BTreeMap<String, (Prices, Adjustments)>,
     price: &PriceVersion,
 ) -> Result<Option<UpperBound>, Unboundable> {
-    tables
-        .values()
-        .try_fold(None, |dearest: Option<UpperBound>, (prices, adjustments)| {
+    tables.values().try_fold(
+        None,
+        |dearest: Option<UpperBound>, (prices, adjustments)| {
             let bound = transcription_bound(ctx, prices, adjustments, price)?;
             Ok(Some(match dearest {
                 Some(held) if held.amount >= bound.amount => held,
                 _ => bound,
             }))
-        })
+        },
+    )
 }
 
 /// The `code` of the error event a session that reached a limit ends with (§6.5); the limit is
@@ -134,6 +140,9 @@ pub struct SessionPipeline<S: SessionEndpoint, A: ApiAuthentication> {
 #[derive(Default)]
 struct Window {
     opened: Option<Instant>,
+    /// Where the window is in its lifecycle (§6.6 `SessionTurn`): armed until the first billing
+    /// event, settling once its end is decided, settled when its settlement commits.
+    turn: TurnState,
     facts: WindowFacts,
     /// Usage a turn reported apart from its end (Gemini `usageMetadata`).
     observed: Option<Usage>,
@@ -146,6 +155,66 @@ struct Window {
     injected_audio_seconds: u64,
     audio_out_bytes: u64,
     text_messages: u64,
+    /// Milliseconds of audio sent and received in this window at the rates [`VoiceMeter`] holds,
+    /// what a push-to-talk window of a gateway-metered table bills.
+    voice_millis: u64,
+}
+
+/// The bytes per second of PCM16 at 24 kHz, the default input and output format of the OpenAI
+/// realtime wire (Python `xai/realtime/usage_meter.py` `_PCM_DEFAULT_RATE`).
+const PCM_DEFAULT_BYTES_PER_SECOND: u64 = 48_000;
+
+/// The session state that bills a window of a gateway-metered table (xai voice,
+/// [协调方按推荐裁定 2026-12-07：ruling 176], Python `xai/realtime/usage_meter.py`): in push-to-talk the
+/// seconds of audio sent and received, otherwise the seconds the window was open. A late switch to
+/// push-to-talk after content was sent keeps the wall clock, so it cannot discount an elapsed
+/// voice-activity session.
+#[derive(Debug, Clone, Copy)]
+struct VoiceMeter {
+    push_to_talk: bool,
+    content_sent: bool,
+    input_bytes_per_second: u64,
+    output_bytes_per_second: u64,
+}
+
+impl Default for VoiceMeter {
+    fn default() -> VoiceMeter {
+        VoiceMeter {
+            push_to_talk: false,
+            content_sent: false,
+            input_bytes_per_second: PCM_DEFAULT_BYTES_PER_SECOND,
+            output_bytes_per_second: PCM_DEFAULT_BYTES_PER_SECOND,
+        }
+    }
+}
+
+impl VoiceMeter {
+    /// Applies what `frame` tells and returns the milliseconds of audio it carries: input audio
+    /// for a client frame, output audio for an upstream one. Only a client frame sets the turn
+    /// detection and marks content sent.
+    fn observe(&mut self, frame: VoiceFrame, client: bool) -> u64 {
+        if client
+            && let Some(push_to_talk) = frame.push_to_talk
+            && !(push_to_talk && self.content_sent)
+        {
+            self.push_to_talk = push_to_talk;
+        }
+        if let Some(rate) = frame.input_bytes_per_second {
+            self.input_bytes_per_second = rate;
+        }
+        if let Some(rate) = frame.output_bytes_per_second {
+            self.output_bytes_per_second = rate;
+        }
+        if client && frame.content {
+            self.content_sent = true;
+        }
+        let rate = if client {
+            self.input_bytes_per_second
+        } else {
+            self.output_bytes_per_second
+        };
+        frame.audio_bytes.saturating_mul(1000).div_ceil(rate.max(1))
+    }
 }
 
 impl Window {
@@ -159,6 +228,8 @@ impl Window {
 
 /// An open session: everything `open` resolved and acquired.
 struct Live {
+    /// The session's lifecycle (§6.6 `RealtimeSession`).
+    state: SessionState,
     principal: Arc<Principal>,
     request_id: RequestId,
     requested: ResolvedModel,
@@ -195,6 +266,32 @@ struct Live {
     injected_audio_seconds: u64,
     /// The client sent audio in this session: the provider sends no more audio of its own.
     client_audio_seen: bool,
+    voice: VoiceMeter,
+}
+
+impl Live {
+    /// Moves the open window by `event` (§6.6 `SessionTurn`). An event the window's state does
+    /// not allow is reported and leaves the state as it was; `false` then.
+    fn turn_event(&mut self, event: TurnEvent) -> bool {
+        match turn_transition(self.window.turn, event) {
+            Ok(next) => {
+                self.window.turn = next;
+                true
+            }
+            Err(invalid) => {
+                tracing::error!(event = "session_turn_invalid_transition", %invalid);
+                false
+            }
+        }
+    }
+
+    /// The first billing event of the window (`response.created`, transcription activity or a
+    /// turn's end) makes the armed window active; later ones leave it as it is.
+    fn window_started(&mut self, event: TurnEvent) {
+        if self.window.turn == TurnState::Armed {
+            self.turn_event(event);
+        }
+    }
 }
 
 /// How a session is closed out.
@@ -228,7 +325,12 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
         inbound: SessionInbound,
         mut client: ClientSocket,
     ) -> Result<SessionSummary, AppError> {
-        let span = tracing::info_span!("session", request_id = %inbound.request_id);
+        let span = tracing::info_span!(
+            "session",
+            request_id = %inbound.request_id,
+            jwt_subject = tracing::field::Empty,
+            jwt_provider = tracing::field::Empty,
+        );
         async {
             match self.open(&inbound).await {
                 Ok(live) => {
@@ -255,6 +357,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             .auth
             .authenticate_inference(inbound.creds.as_ref(), &inbound.ctx)
             .await?;
+        principal.record_jwt_subject(&tracing::Span::current());
         svc.admission
             .gate(&principal, AdmissionShape::SESSION)
             .await?;
@@ -314,6 +417,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut live = Live {
+            state: SessionState::Connecting,
             request_id: inbound.request_id,
             principal,
             requested,
@@ -341,8 +445,13 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             held_responses: 0,
             injected_audio_seconds,
             client_audio_seen: false,
+            voice: VoiceMeter::default(),
         };
-        self.start(&mut live, inbound).await?;
+        if let Err(error) = self.start(&mut live, inbound).await {
+            advance_session(&mut live.state, SessionEvent::ConnectFailed);
+            return Err(error);
+        }
+        advance_session(&mut live.state, SessionEvent::Established);
         Ok(live)
     }
 
@@ -409,7 +518,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             }
         }
         if let Err(error) = self.connect(live, inbound).await {
-            self.abort_start(live).await;
+            self.abort_start(live, &error).await;
             return Err(error);
         }
         Ok(())
@@ -435,6 +544,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             row: &live.deployment,
             captured_model: live.requested.captured.as_deref(),
             base_url: &base,
+            client_base: false,
             provider_params: &live.deployment.params.provider,
             flags: None,
         };
@@ -457,19 +567,45 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
         Ok(())
     }
 
-    /// A start that failed after window 0 was armed: the window was never used, so it settles as
-    /// not invoked, and the permit is released.
-    async fn abort_start(&self, live: &mut Live) {
-        let Some(item) = self.item(
+    /// A start that failed after window 0 was armed with `error`: the window was never used, so it
+    /// settles as not invoked, unless the upstream failed before any answer after the connect was
+    /// sent ([`failed`] judges it, user ruling 254), which settles window 0 partial on what was
+    /// measured of it. As in [`Driver::finish`], the window is settled, the permit released and
+    /// the route observed on every path, a window whose item cannot be built included.
+    async fn abort_start(&self, live: &mut Live, error: &AppError) {
+        let unanswered = match error {
+            AppError::Upstream(failure) => matches!(
+                failed(
+                    failure,
+                    &proven_zero_of(
+                        &self.svc.providers,
+                        &live.deployment,
+                        live.requested.captured.as_deref(),
+                    ),
+                ),
+                CallEnd::Partial { .. }
+            ),
+            _ => false,
+        };
+        let basis = if unanswered {
+            SettlementBasis::PartialEvidence
+        } else {
+            SettlementBasis::ProvenZero
+        };
+        let item = self.item(
             live,
-            SettlementBasis::ProvenZero,
+            basis,
             serde_json::json!({
                 "ending": "connect_failed",
             }),
-        ) else {
-            return;
-        };
-        self.settle_turn(live, vec![item], 0).await;
+        );
+        self.settle_window(
+            live,
+            TurnEvent::SessionClosed,
+            item.into_iter().collect(),
+            0,
+        )
+        .await;
         self.release_session(live).await;
         self.observe(live, Some(UpstreamErrorClass::Connection));
     }
@@ -518,7 +654,8 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
             injected_audio_seconds: live.injected_audio_seconds,
         };
         let bounded = S::turn_bound(&ctx, &live.price).and_then(|bound| {
-            let transcription = dearest_transcription(&ctx, &live.transcription_tables, &live.price)?;
+            let transcription =
+                dearest_transcription(&ctx, &live.transcription_tables, &live.price)?;
             match transcription {
                 Some(extra) if !live.overrides.transcription_only => bound.checked_plus(&extra),
                 _ => Ok(bound),
@@ -801,7 +938,13 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
                         observed_input: live.window.observed.as_ref().map(input_tokens),
                         forwarded_output: forwarded,
                         safety_factor: self.cfg.safety_factor,
-                        reason: PartialReason::ClientCancelled,
+                        // A window with a turn in flight was cut; one without any was ended by an
+                        // upstream that failed before answering it (user ruling 254).
+                        reason: if live.window.facts.turn_in_flight {
+                            PartialReason::ClientCancelled
+                        } else {
+                            PartialReason::UpstreamFailedBeforeAnswer
+                        },
                     },
                     self.estimated_input(live),
                     detail(Usage::estimated()),
@@ -844,11 +987,14 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
                 .get(&Price::online(meter, When::default()))
                 .is_some()
         };
-        let audio_in_seconds = w
-            .audio_in_bytes
-            .div_ceil(self.cfg.audio_bytes_per_second.max(1))
-            .saturating_add(w.injected_audio_seconds);
         let metered = gateway_metered(&live.prices);
+        let audio_in_seconds = if metered {
+            voice_seconds(live)
+        } else {
+            w.audio_in_bytes
+                .div_ceil(self.cfg.audio_bytes_per_second.max(1))
+                .saturating_add(w.injected_audio_seconds)
+        };
         TurnObservation {
             usage: w.usage.clone().or_else(|| w.observed.clone()),
             transcription: w.transcription.clone(),
@@ -861,15 +1007,30 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
         }
     }
 
-    /// Settles the open window with `items`; a failure is logged, the session is over anyway.
-    async fn settle_turn(&self, live: &mut Live, items: Vec<SettleItem>, tokens: u64) {
-        if let Some(ticket) = live.turn.take() {
-            self.settle_ticket(ticket, items, tokens).await;
+    /// Settles the open window with `items` once `event` moved it to settling (§6.6
+    /// `SessionTurn`): a committed settlement makes it settled, a failed one is logged and leaves
+    /// it settling for the recovery task; the session is over anyway. A window `event` cannot
+    /// move is not settled again.
+    async fn settle_window(
+        &self,
+        live: &mut Live,
+        event: TurnEvent,
+        items: Vec<SettleItem>,
+        tokens: u64,
+    ) {
+        if !live.turn_event(event) {
+            return;
+        }
+        if let Some(ticket) = live.turn.take()
+            && self.settle_ticket(ticket, items, tokens).await
+        {
+            live.turn_event(TurnEvent::SettlementCommitted);
         }
     }
 
-    async fn settle_ticket(&self, ticket: Ticket, items: Vec<SettleItem>, tokens: u64) {
-        if let Err(error) = settle_with_retries(
+    /// Settles `ticket`; `true` when the settlement committed, a failure is logged.
+    async fn settle_ticket(&self, ticket: Ticket, items: Vec<SettleItem>, tokens: u64) -> bool {
+        match settle_with_retries(
             &*self.svc.admission,
             self.svc.cfg.settle_retries,
             ticket,
@@ -878,9 +1039,26 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> SessionPipeline<S, A> {
         )
         .await
         {
-            tracing::error!(event = "session_settlement_failed", %error);
+            Ok(_) => true,
+            Err(error) => {
+                tracing::error!(event = "session_settlement_failed", %error);
+                false
+            }
         }
     }
+}
+
+/// The seconds a window of a gateway-metered table bills (ruling 176): in push-to-talk the audio
+/// sent and received, rounded up; otherwise the seconds the window has been open, rounded up.
+fn voice_seconds(live: &Live) -> u64 {
+    if live.voice.push_to_talk {
+        return live.window.voice_millis.div_ceil(1000);
+    }
+    window_seconds(
+        live.window
+            .opened
+            .map_or(Duration::ZERO, |opened| opened.elapsed()),
+    )
 }
 
 /// The tokens a usage reports on the input side.
@@ -1000,13 +1178,16 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             }
             return None;
         }
+        if let Some(voice) = S::voice_client(&frame) {
+            self.observe_voice(voice, true);
+        }
         match kind {
             ClientFrameKind::AudioAppend { bytes } => {
                 self.live.window.audio_in_bytes =
                     self.live.window.audio_in_bytes.saturating_add(bytes);
                 self.live.client_audio_seen = true;
             }
-            ClientFrameKind::UserTextMessage => {
+            ClientFrameKind::TextMessage => {
                 self.live.window.text_messages = self.live.window.text_messages.saturating_add(1);
             }
             // The provider's own audio goes upstream once per response; the bound reserves one.
@@ -1035,6 +1216,12 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
         }
     }
 
+    /// Adds the audio of `frame` to the window's voice meter (ruling 176).
+    fn observe_voice(&mut self, frame: VoiceFrame, client: bool) {
+        let millis = self.live.voice.observe(frame, client);
+        self.live.window.voice_millis = self.live.window.voice_millis.saturating_add(millis);
+    }
+
     async fn send_upstream(&mut self, frame: Bytes) -> bool {
         match self.live.upstream.as_mut() {
             Some(upstream) => upstream.sink.send(ClientFrameBytes(frame)).await.is_ok(),
@@ -1047,6 +1234,9 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
         event: litellm_ports::session::UpstreamEvent,
     ) -> Option<SessionEnd> {
         self.live.last_activity = Instant::now();
+        if let Some(voice) = S::voice_upstream(&event) {
+            self.observe_voice(voice, false);
+        }
         let raw = event_frame(&event);
         let mut ended = None;
         let mut forward = raw.is_some();
@@ -1087,10 +1277,9 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
     }
 
     fn note_transcription(&mut self, usage: Option<Usage>) {
-        let facts = &mut self.live.window.facts;
-        facts.billing_event_seen = true;
+        self.live.window_started(TurnEvent::TranscriptionStarted);
         if let Some(usage) = usage {
-            facts.transcription_usage = true;
+            self.live.window.facts.transcription_usage = true;
             self.live.window.transcription = Some(match self.live.window.transcription.take() {
                 Some(held) => super::add(held, &usage),
                 None => usage,
@@ -1102,12 +1291,11 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
     async fn note(&mut self, kind: UpstreamEventKind) -> Option<SessionEnd> {
         match kind {
             UpstreamEventKind::TurnStarted => {
-                let facts = &mut self.live.window.facts;
-                facts.turn_in_flight = true;
-                facts.billing_event_seen = true;
+                self.live.window.facts.turn_in_flight = true;
+                self.live.window_started(TurnEvent::ResponseCreated);
             }
             UpstreamEventKind::TranscriptionActivity => {
-                self.live.window.facts.billing_event_seen = true;
+                self.live.window_started(TurnEvent::TranscriptionStarted);
             }
             UpstreamEventKind::UsageObserved(usage) => self.live.window.observed = Some(usage),
             UpstreamEventKind::OutputAudio { bytes } => {
@@ -1180,7 +1368,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
 
     async fn turn_done(&mut self, end: super::TurnEnd, raw: Option<Bytes>) -> Option<SessionEnd> {
         self.live.window.facts.turn_in_flight = false;
-        self.live.window.facts.billing_event_seen = true;
+        self.live.window_started(TurnEvent::ResponseCreated);
         let reported = end.usage.or_else(|| self.live.window.observed.clone());
         let counted = self.pipe.observation(&self.live).gateway_metered;
         let situation = Situation::ResponseDone {
@@ -1188,7 +1376,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             cancelled: end.cancelled,
         };
         self.live.window.usage = reported;
-        self.boundary(situation, raw).await
+        self.boundary(TurnEvent::ResponseDone, situation, raw).await
     }
 
     async fn transcription_done(
@@ -1201,7 +1389,8 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             usage: usage.is_some(),
             cancelled: false,
         };
-        self.boundary(situation, raw).await
+        self.boundary(TurnEvent::TranscriptionDone, situation, raw)
+            .await
     }
 
     /// A window with no usage that reached its longest length: settled on the figures observed,
@@ -1217,21 +1406,28 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
         };
         let evidence = serde_json::json!({"ending": "window_expired"});
         let item = self.pipe.item(&self.live, basis, evidence);
-        self.boundary_with(item, None).await
+        self.boundary_with(TurnEvent::WindowExpired, item, None)
+            .await
     }
 
-    async fn boundary(&mut self, situation: Situation, raw: Option<Bytes>) -> Option<SessionEnd> {
+    async fn boundary(
+        &mut self,
+        event: TurnEvent,
+        situation: Situation,
+        raw: Option<Bytes>,
+    ) -> Option<SessionEnd> {
         let (basis, evidence) = disposition(&situation);
         let evidence = serde_json::to_value(evidence).unwrap_or_default();
         let item = self.pipe.item(&self.live, basis, evidence);
-        self.boundary_with(item, raw).await
+        self.boundary_with(event, item, raw).await
     }
 
-    /// Settles the open window and arms the next in one transaction, then lets the client read
-    /// the event that ended the window. When the next window cannot be admitted, the upstream is
-    /// closed before the client is told (§8.18.5.2).
+    /// Ends the open window on `event` (§6.6 `SessionTurn`), settles it and arms the next in one
+    /// transaction, then lets the client read the event that ended the window. When the next
+    /// window cannot be admitted, the upstream is closed before the client is told (§8.18.5.2).
     async fn boundary_with(
         &mut self,
+        event: TurnEvent,
         item: Option<SettleItem>,
         raw: Option<Bytes>,
     ) -> Option<SessionEnd> {
@@ -1244,6 +1440,9 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             .usage
             .as_ref()
             .map_or(0, tokens_of);
+        if !self.live.turn_event(event) {
+            return Some(self.finish(Close::UpstreamEnded).await);
+        }
         let Some(prev) = self.live.turn.take() else {
             return Some(self.finish(Close::UpstreamEnded).await);
         };
@@ -1264,6 +1463,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             .await;
         match armed {
             Ok(ticket) => {
+                self.live.turn_event(TurnEvent::SettlementCommitted);
                 self.live.turn = Some(ticket);
                 self.live.part = part;
                 self.live.settled_turns = self.live.settled_turns.saturating_add(1);
@@ -1294,8 +1494,11 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
     ) -> SessionEnd {
         let NotArmed { prev, failure } = not_armed;
         tracing::warn!(event = "session_next_turn_refused", code = failure.code());
+        advance_session(&mut self.live.state, SessionEvent::CloseRequested);
         self.close_upstream().await;
-        self.pipe.settle_ticket(prev, vec![item], tokens).await;
+        if self.pipe.settle_ticket(prev, vec![item], tokens).await {
+            self.live.turn_event(TurnEvent::SettlementCommitted);
+        }
         if let Some(frame) = raw
             && !self.send_client(frame).await
         {
@@ -1307,6 +1510,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             tracing::debug!(event = "session_client_gone_at_refusal");
         }
         self.pipe.release_session(&mut self.live).await;
+        advance_session(&mut self.live.state, SessionEvent::UpstreamClosedAndSettled);
         self.pipe.observe(&mut self.live, None);
         SessionEnd::NextTurnRefused
     }
@@ -1325,6 +1529,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
     /// the upstream is closed, the open window settles by the table of §8.18.5.4 and the permit
     /// is released.
     async fn finish(&mut self, close: Close) -> SessionEnd {
+        advance_session(&mut self.live.state, SessionEvent::CloseRequested);
         match close {
             Close::Limit(hit) => {
                 let frame = S::error_frame(SESSION_LIMIT_CODE, hit.message());
@@ -1341,6 +1546,7 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             upstream_closed_by_gateway: closed_here,
             transcription_only: self.live.overrides.transcription_only,
             audio_forwarded: self.live.window.audio_in_bytes > 0,
+            billing_event_seen: self.live.window.turn != TurnState::Armed,
             ..self.live.window.facts
         };
         let situation = match close {
@@ -1363,9 +1569,15 @@ impl<S: SessionEndpoint, A: ApiAuthentication + 'static> Driver<'_, S, A> {
             .as_ref()
             .map_or(0, tokens_of);
         self.pipe
-            .settle_turn(&mut self.live, item.into_iter().collect(), tokens)
+            .settle_window(
+                &mut self.live,
+                TurnEvent::SessionClosed,
+                item.into_iter().collect(),
+                tokens,
+            )
             .await;
         self.pipe.release_session(&mut self.live).await;
+        advance_session(&mut self.live.state, SessionEvent::UpstreamClosedAndSettled);
         let failure =
             matches!(close, Close::UpstreamEnded).then_some(UpstreamErrorClass::Connection);
         self.pipe.observe(&mut self.live, failure);

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM mcp_openapi_specs\n                WHERE ($1 OR owner_org = ANY($2)) AND ($3::uuid IS NULL OR owner_org = $3)\n                ORDER BY name, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "mcp_openapi_specs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec3fc3c93ea73eff7b28d438145412dab483d07357f2d8afa17103a8b3886a02"
+}

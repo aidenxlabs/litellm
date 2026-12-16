@@ -22,7 +22,7 @@ use litellm_infra_providers_core::transport::{PodPick, PodRoute, Transport};
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::DeploymentView;
 use litellm_test_suite::http_fixture::HttpFixture;
-use litellm_test_suite::{dist_dir, live};
+use litellm_test_suite::{dist_dir, live, wait};
 use ulid::Ulid;
 use url::Url;
 
@@ -211,8 +211,18 @@ async fn nxdomain_is_empty_other_errors_keep_old() {
     );
     assert_eq!(resolver.lookups(), 1);
 
+    // Asking again serves the cached set until the refresh interval passes, then looks up once
+    // (a lookup, failed or not, restarts the interval).
     resolver.set(Err(io::ErrorKind::TimedOut));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    wait::until(
+        "the failed lookup after the refresh interval",
+        Duration::from_secs(10),
+        || {
+            let (d, ep, resolver) = (&d, &ep, &resolver);
+            async move { d.pods(deployment(), ep).await.is_ok() && resolver.lookups() == 2 }
+        },
+    )
+    .await;
     assert_eq!(
         d.pods(deployment(), &ep).await.unwrap(),
         vec![ip("10.0.0.1"), ip("10.0.0.2")]
@@ -220,7 +230,15 @@ async fn nxdomain_is_empty_other_errors_keep_old() {
     assert_eq!(resolver.lookups(), 2);
 
     resolver.set(Ok(Vec::new()));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    wait::until(
+        "the empty lookup after the refresh interval",
+        Duration::from_secs(10),
+        || {
+            let (d, ep, resolver) = (&d, &ep, &resolver);
+            async move { d.pods(deployment(), ep).await.is_ok() && resolver.lookups() == 3 }
+        },
+    )
+    .await;
     assert_eq!(
         d.pods(deployment(), &ep).await.unwrap(),
         Vec::<IpAddr>::new()
@@ -264,13 +282,18 @@ async fn one_refresher_per_service() {
 
     // A stale set is served to everyone while the single refresher looks up the new one.
     resolver.set(Ok(vec![ip("10.0.0.2")]));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    tokio::time::sleep(REFRESH_PASSED).await; // scenario sleep: the 1 s refresh interval has to pass with no call, since any call would start the refresh
     let refresher = {
         let d = Arc::clone(&d);
         let ep = ep.clone();
         tokio::spawn(async move { d.pods(deployment(), &ep).await })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait::until(
+        "the refresher to start its lookup",
+        Duration::from_secs(5),
+        || std::future::ready(resolver.lookups() == 2),
+    )
+    .await;
     assert_eq!(
         d.pods(deployment(), &ep).await.unwrap(),
         vec![ip("10.0.0.1")]
@@ -290,7 +313,7 @@ async fn idle_service_is_evicted() {
     };
     d.pods(deployment(), &ep).await.unwrap();
     resolver.set(Err(io::ErrorKind::TimedOut));
-    tokio::time::sleep(REFRESH_PASSED).await;
+    tokio::time::sleep(REFRESH_PASSED).await; // scenario sleep: the 1 s idle window has to pass with no call, since any call would keep the entry alive
     // Not evicted, the 60 s refresh interval would still serve the cached set; evicted, the
     // entry starts over and the failed lookup has no earlier set to fall back to.
     let err = d.pods(deployment(), &ep).await.unwrap_err();
@@ -469,6 +492,7 @@ async fn connects_to_pinned_pod_with_service_host() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -505,6 +529,7 @@ async fn k8s_endpoint_is_global_only() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -525,6 +550,7 @@ async fn no_pods_is_not_sent() {
         row: &row,
         captured_model: None,
         base_url: &base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -554,6 +580,7 @@ async fn unusable_k8s_dns_config_fails_only_k8s_calls() {
             row: &row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         };

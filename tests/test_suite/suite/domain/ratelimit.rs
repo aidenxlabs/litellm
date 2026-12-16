@@ -388,6 +388,41 @@ fn daily_counters_retry_at_the_next_utc_day() {
 }
 
 #[test]
+fn fixed_windows_are_epoch_aligned_and_retry_when_they_end() {
+    // 2026-12-07T10:00:00.250Z: 14 h minus 250 ms left in the UTC day, 59.75 s in the minute
+    let now = 1_796_637_600_250;
+    assert_eq!(fixed_window(WindowSpec::DAY, now), (20_794, 50_399_750));
+    assert_eq!(fixed_window(L, now), (now / 60_000, 59_750));
+    assert_eq!(
+        fixed_window(L, 120_000),
+        (2, 60_000),
+        "a window starts whole"
+    );
+    assert_eq!(check_fixed_window(2, 1, 1, 59_750), LimitCheck::Admit);
+    assert_eq!(
+        check_fixed_window(2, 1, 2, 59_750),
+        LimitCheck::Rejected {
+            retry_after_ms: Some(59_750)
+        }
+    );
+    assert_eq!(check_fixed_window(0, 1, 0, 59_750), LimitCheck::LimitIsZero);
+    assert_eq!(
+        check_fixed_window(2, 3, 0, 59_750),
+        LimitCheck::Rejected {
+            retry_after_ms: None
+        },
+        "a cost above the limit never passes"
+    );
+    assert_eq!(
+        check_fixed_window(2, 1, 2, 0),
+        LimitCheck::Rejected {
+            retry_after_ms: None
+        },
+        "no time left is a caller bug and fails closed"
+    );
+}
+
+#[test]
 fn remaining_is_the_limit_less_the_rounded_up_estimate() {
     assert_eq!(remaining(10, L, counts(0, 3, 0)), 7);
     assert_eq!(remaining(10, L, counts(6, 0, 30_000)), 7);

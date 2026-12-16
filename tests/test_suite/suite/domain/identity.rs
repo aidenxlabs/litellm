@@ -393,7 +393,11 @@ mod network_session_tokens {
             PasswordPolicy::default(),
             PasswordPolicy {
                 min_len: 12,
-                hibp: false
+                hibp: false,
+                require_lowercase: false,
+                require_uppercase: false,
+                require_numbers: false,
+                require_special_characters: false,
             }
         );
         for (min_len, ok) in [
@@ -408,6 +412,7 @@ mod network_session_tokens {
             let p = PasswordPolicy {
                 min_len,
                 hibp: false,
+                ..PasswordPolicy::default()
             };
             let expected = if ok {
                 Ok(())
@@ -441,6 +446,7 @@ mod network_session_tokens {
         let eight = PasswordPolicy {
             min_len: 8,
             hibp: true,
+            ..PasswordPolicy::default()
         };
         assert_eq!(
             check_password(&eight, &ascii(7)),
@@ -456,7 +462,8 @@ mod network_session_tokens {
             serde_json::from_value::<PasswordPolicy>(json!({"min_len": 9})).ok(),
             Some(PasswordPolicy {
                 min_len: 9,
-                hibp: false
+                hibp: false,
+                ..PasswordPolicy::default()
             })
         );
         assert!(serde_json::from_value::<PasswordPolicy>(json!({"max_len": 9})).is_err());
@@ -467,6 +474,95 @@ mod network_session_tokens {
             PasswordRejection::TooShort { min: 12 }
         );
         assert!(!rendered.contains("aaaa"));
+    }
+
+    #[test]
+    fn each_required_character_class_refuses_a_password_without_it_and_is_off_by_default() {
+        let base = PasswordPolicy {
+            min_len: 8,
+            ..PasswordPolicy::default()
+        };
+        assert_eq!(
+            check_password(&base, "aaaaaaaa"),
+            Ok(()),
+            "classes default off"
+        );
+        let strict = PasswordPolicy {
+            require_lowercase: true,
+            require_uppercase: true,
+            require_numbers: true,
+            require_special_characters: true,
+            ..base
+        };
+        for (candidate, expected) in [
+            ("AAAA1111!!", Err(PasswordRejection::MissingLowercase)),
+            ("aaaa1111!!", Err(PasswordRejection::MissingUppercase)),
+            ("aaaaAAAA!!", Err(PasswordRejection::MissingNumber)),
+            (
+                "aaaaAAAA11",
+                Err(PasswordRejection::MissingSpecialCharacter),
+            ),
+            (
+                "Passwörd1234",
+                Err(PasswordRejection::MissingSpecialCharacter),
+            ),
+            ("aaaaAAAA1!", Ok(())),
+            ("Passwörd12 4", Ok(())),
+        ] {
+            assert_eq!(check_password(&strict, candidate), expected, "{candidate}");
+        }
+        for (policy, candidate, expected) in [
+            (
+                PasswordPolicy {
+                    require_lowercase: true,
+                    ..base
+                },
+                "AAAAAAAA",
+                Err(PasswordRejection::MissingLowercase),
+            ),
+            (
+                PasswordPolicy {
+                    require_uppercase: true,
+                    ..base
+                },
+                "aaaaaaaa",
+                Err(PasswordRejection::MissingUppercase),
+            ),
+            (
+                PasswordPolicy {
+                    require_numbers: true,
+                    ..base
+                },
+                "aaaaaaaa",
+                Err(PasswordRejection::MissingNumber),
+            ),
+            (
+                PasswordPolicy {
+                    require_special_characters: true,
+                    ..base
+                },
+                "aaaaaaaa",
+                Err(PasswordRejection::MissingSpecialCharacter),
+            ),
+        ] {
+            assert_eq!(check_password(&policy, candidate), expected, "{policy:?}");
+        }
+        assert_eq!(
+            check_password(&strict, "aB1!"),
+            Err(PasswordRejection::TooShort { min: 8 }),
+            "length is checked before the classes"
+        );
+        assert_eq!(
+            serde_json::from_value::<PasswordPolicy>(json!({"require_numbers": true})).ok(),
+            Some(PasswordPolicy {
+                require_numbers: true,
+                ..PasswordPolicy::default()
+            })
+        );
+        assert_eq!(
+            PasswordRejection::MissingSpecialCharacter.to_string(),
+            "password must include a special character"
+        );
     }
 
     #[test]
@@ -1214,6 +1310,31 @@ mod network_session_tokens {
                 "credential_sha256": "ab".repeat(32),
             })
         );
+    }
+
+    #[test]
+    fn auth_settings_with_an_unmatchable_allowlist_or_a_bad_route_pattern_are_refused() {
+        use litellm_domain::identity::provider::ConfigError;
+        use litellm_domain::identity::validate_auth_settings;
+
+        for field in ["ip_allowlist", "login_ip_allowlist"] {
+            assert_eq!(
+                validate_auth_settings(&json!({ field: ["::ffff:10.0.0.0/104"] })).unwrap_err(),
+                ConfigError::Invalid {
+                    field,
+                    reason: "unmatchable_network"
+                },
+                "{field}"
+            );
+        }
+        assert_eq!(
+            validate_auth_settings(&json!({"admin_only_routes": ["/v1/chat*"]})).unwrap_err(),
+            ConfigError::Invalid {
+                field: "admin_only_routes",
+                reason: "invalid_route_pattern"
+            }
+        );
+        assert!(validate_auth_settings(&json!({"admin_only_routes": ["/v1/chat/*"]})).is_ok());
     }
 }
 
@@ -3928,4 +4049,148 @@ fn signature_headers_sign_with_every_secret_and_never_with_an_empty_one() {
         signature_headers(&SecretValue::new(""), None, 1_000, body),
         Err(WebhookSigError::EmptySecret)
     );
+}
+
+#[test]
+fn a_user_patch_without_a_path_fails_on_a_read_only_attribute_in_its_value() {
+    use litellm_domain::identity::scim::{
+        PatchKind, PatchOp, ScimError, ScimUser, apply_user_patch,
+    };
+
+    let current = ScimUser {
+        user_name: "ada@example.com".to_owned(),
+        external_id: Some("00u1a2b3c4".to_owned()),
+        display_name: Some("Ada".to_owned()),
+        active: true,
+    };
+    let ops = [PatchOp {
+        op: PatchKind::Replace,
+        path: None,
+        value: Some(serde_json::json!({"displayName": "Ada Lovelace", "id": "2819c223"})),
+    }];
+    assert_eq!(apply_user_patch(&current, &ops), Err(ScimError::Mutability));
+}
+
+#[test]
+fn a_tripped_guard_waits_for_the_first_bucket_that_frees_enough_operations() {
+    use std::collections::BTreeMap;
+
+    use jiff::Timestamp;
+    use litellm_domain::identity::provider::GuardConfig;
+    use litellm_domain::identity::scim::{GuardDecision, GuardWindow, guard_admit};
+
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    let minute = now.as_second() / 60;
+    let mut window = GuardWindow {
+        buckets: BTreeMap::from([(minute - 2, 3), (minute - 1, 47)]),
+    };
+    // Threshold max(50, ceil(10% of 300)) = 50; 50 counted plus 5 leaves an excess of 5. The
+    // older bucket frees only 3, the next one frees enough when it leaves the 15 minute window.
+    assert_eq!(
+        guard_admit(
+            &mut window,
+            minute,
+            5,
+            300,
+            &GuardConfig::default(),
+            None,
+            now
+        ),
+        GuardDecision::Trip { retry_after_s: 840 }
+    );
+}
+
+#[test]
+fn domain_claim_limits_hold_at_their_exact_boundaries() {
+    use std::time::Duration;
+
+    use litellm_domain::identity::login::{
+        MAX_PENDING_CLAIMS_PER_ORG, PENDING_CLAIM_TTL, VERIFY_NOW_MIN_INTERVAL, claim_expired,
+        may_open_claim, verify_now_due,
+    };
+
+    let second = Duration::from_secs(1);
+    assert_eq!(MAX_PENDING_CLAIMS_PER_ORG, 20);
+    assert!(may_open_claim(0));
+    assert!(may_open_claim(MAX_PENDING_CLAIMS_PER_ORG - 1));
+    assert!(!may_open_claim(MAX_PENDING_CLAIMS_PER_ORG));
+    assert_eq!(PENDING_CLAIM_TTL, Duration::from_secs(7 * 24 * 3600));
+    assert!(!claim_expired(PENDING_CLAIM_TTL - second));
+    assert!(claim_expired(PENDING_CLAIM_TTL));
+    assert!(verify_now_due(None));
+    assert!(!verify_now_due(Some(VERIFY_NOW_MIN_INTERVAL - second)));
+    assert!(verify_now_due(Some(VERIFY_NOW_MIN_INTERVAL)));
+}
+
+#[test]
+fn only_an_unreachable_provider_counts_as_unavailable() {
+    use litellm_domain::identity::jwt::JwtRejection;
+
+    for (rejection, unavailable) in [
+        (JwtRejection::JwksUnavailable, true),
+        (JwtRejection::UserinfoUnavailable, true),
+        (JwtRejection::BadSignature, false),
+        (JwtRejection::Expired, false),
+        (JwtRejection::UnknownKid, false),
+        (JwtRejection::UserinfoSubjectMismatch, false),
+    ] {
+        assert_eq!(rejection.unavailable(), unavailable, "{rejection:?}");
+    }
+}
+
+#[test]
+fn each_provider_kind_names_the_credential_kinds_of_its_two_slots() {
+    use litellm_domain::credential::CredentialKind;
+    use litellm_domain::identity::provider::{CredentialSlots, ProviderKind, credential_slots};
+
+    const SECRET: &[CredentialKind] = &[CredentialKind::IdentitySecret];
+    const KEYPAIR: &[CredentialKind] = &[CredentialKind::SamlSpKeypair];
+    const MTLS: &[CredentialKind] = &[CredentialKind::TlsClient];
+    const NONE: &[CredentialKind] = &[];
+    for (kind, primary, aux) in [
+        (ProviderKind::Oidc, SECRET, NONE),
+        (ProviderKind::Oauth2Introspection, SECRET, NONE),
+        (ProviderKind::Saml, KEYPAIR, KEYPAIR),
+        (ProviderKind::CustomAuthWebhook, SECRET, MTLS),
+        (ProviderKind::CustomSsoWebhook, SECRET, MTLS),
+        (ProviderKind::Scim, NONE, NONE),
+        (ProviderKind::Jwt, NONE, NONE),
+        (ProviderKind::Oauth2Proxy, NONE, NONE),
+    ] {
+        assert_eq!(
+            credential_slots(kind),
+            CredentialSlots { primary, aux },
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_idp_gate_carries_the_rank_of_its_max_role() {
+    use std::collections::BTreeSet;
+
+    use litellm_domain::authz::Role;
+    use litellm_domain::identity::mapping::idp_gate;
+    use litellm_domain::license::gate::IdpGate;
+
+    let mappings = BTreeSet::from(["engineering".to_owned()]);
+    for (role, rank) in [
+        (Role::PlatformAdmin, 0),
+        (Role::PlatformViewer, 1),
+        (Role::OrgAdmin, 2),
+        (Role::TeamAdmin, 3),
+        (Role::ProjectAdmin, 4),
+        (Role::Member, 5),
+        (Role::Viewer, 6),
+        (Role::BillingAdmin, 7),
+    ] {
+        assert_eq!(
+            idp_gate(false, mappings.clone(), role),
+            IdpGate {
+                enabled: false,
+                mappings: mappings.clone(),
+                max_role_rank: rank,
+            }
+        );
+    }
 }

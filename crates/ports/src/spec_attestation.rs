@@ -43,11 +43,14 @@ impl NewAttestation {
 /// Attestations by spec hash. The writes record their audit row in the same transaction.
 pub trait SpecAttestationRepo: Send + Sync {
     /// Stores the attestation of `spec_id` at `spec_hash` and clears a breach flag on it: a new
-    /// attestation is the review of a breach.
+    /// attestation is the review of a breach. With `idem` the claim, the attestation and the
+    /// completed record are one transaction: a retry of the same request writes nothing and is
+    /// `Replay` (design §8.11).
     fn attest(
         &self,
         attestation: NewAttestation,
-    ) -> impl Future<Output = Result<(), AttestationError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<()>, AttestationError>> + Send;
 
     /// Whether `spec_hash` of `spec_id` carries an attestation that is not flagged for review.
     fn is_attested(

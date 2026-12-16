@@ -77,10 +77,7 @@ impl Tokenizer for HfTokenizer {
 
     /// `tokenizers` skips an id it does not know; here such an id is refused instead.
     fn decode(&self, ids: &[u32]) -> Result<String, TokenizerError> {
-        if let Some(unknown) = ids
-            .iter()
-            .find(|id| self.inner.id_to_token(**id).is_none())
-        {
+        if let Some(unknown) = ids.iter().find(|id| self.inner.id_to_token(**id).is_none()) {
             return Err(TokenizerError::UnknownToken(*unknown));
         }
         self.inner

@@ -48,6 +48,17 @@ impl PromptSourceError {
             PromptSourceError::Store => "store_failed",
         }
     }
+
+    /// The credential store failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`PromptSourceError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> PromptSourceError {
+        litellm_ports::cause::report(
+            "prompt_source",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        PromptSourceError::Unavailable
+    }
 }
 
 impl From<PromptRepoError> for PromptSourceError {
@@ -123,6 +134,7 @@ where
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::System,
             actor_id: SYSTEM_ACTOR.to_owned(),
+            jwt_subject: None,
         }
     }
 
@@ -138,14 +150,14 @@ where
         self.credentials
             .owner(id)
             .await
-            .map_err(|_| PromptSourceError::Unavailable)?
+            .map_err(|e| PromptSourceError::from_cause(&e))?
             .filter(|owner| owner.user.is_none() && owner.org == sourced.prompt.owner_org)
             .ok_or(PromptSourceError::Unavailable)?;
         self.credentials
             .open_secret(id)
             .await
             .map(Some)
-            .map_err(|_| PromptSourceError::Unavailable)
+            .map_err(|e| PromptSourceError::from_cause(&e))
     }
 
     fn config(sourced: &SourcedPrompt) -> Result<SourceConfig, PromptSourceError> {

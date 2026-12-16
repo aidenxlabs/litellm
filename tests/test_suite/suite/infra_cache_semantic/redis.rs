@@ -3,8 +3,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use litellm_infra_cache_semantic::{FlushScan, RedisSemanticStore};
 use litellm_infra_redis::KeySpace;
-use litellm_ports::semantic_cache::{EntryId, SemanticEntry, SemanticStore};
+use litellm_ports::semantic_cache::{EntryId, SemanticEntry, SemanticError, SemanticStore};
 use litellm_test_suite::redis::TestRedis;
+use litellm_test_suite::wait;
 
 use super::{entry, namespace, team};
 use crate::infra_redis::limiter::connect;
@@ -142,7 +143,18 @@ async fn redis_expired_entries_are_not_returned() {
             .put(&ns, entry(2, &[1.0, 0.0], b"long", 60))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(1300)).await;
+        let (store_ref, ns_ref) = (&store, &ns);
+        wait::until(
+            "the 1 s entry to expire",
+            Duration::from_secs(5),
+            move || async move {
+                store_ref
+                    .search(ns_ref, &[1.0, 0.0], 10, -1.0)
+                    .await
+                    .is_ok_and(|hits| hits.len() == 1)
+            },
+        )
+        .await;
         let hits = store.search(&ns, &[1.0, 0.0], 10, -1.0).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].payload, Bytes::from_static(b"long"));
@@ -190,12 +202,17 @@ async fn redis_refuses_an_unusable_vector() {
     bounded(async {
         let (store, _redis) = store("semantic_redis_vector", 1000).await;
         let ns = namespace(team(), 1);
-        assert!(store.put(&ns, entry(1, &[], b"x", 60)).await.is_err());
-        assert!(
+        let unusable = SemanticError::Backend("the vector is not usable".to_owned());
+        assert_eq!(
+            store.put(&ns, entry(1, &[], b"x", 60)).await.unwrap_err(),
+            unusable
+        );
+        assert_eq!(
             store
                 .put(&ns, entry(1, &[f32::NAN, 1.0], b"x", 60))
                 .await
-                .is_err()
+                .unwrap_err(),
+            unusable
         );
     })
     .await;

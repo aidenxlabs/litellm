@@ -28,6 +28,8 @@
       "type": "string"
     },
     "put_concurrency": {
+      "maximum": 200,
+      "minimum": 1,
       "type": "integer"
     },
     "region": {

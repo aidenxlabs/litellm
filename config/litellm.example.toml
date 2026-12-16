@@ -1,14 +1,16 @@
 # litellm-server bootstrap configuration (design §8.12).
 #
 # Validate offline with `litellm-server check-config litellm.example.toml`.
-# Unknown keys are rejected. Durations use humantime form ("30s", "5m", "6h") and must not be
+# Unknown keys are rejected. Durations use the duration form ("30s", "5m", "6h", "1month") and must not be
 # zero. A value written as `secret://<backend>/...` is a secret reference resolved at startup
 # (`secret://env/<VAR>` reads an environment variable); other values are taken literally.
 # Only `log.level` is applied while running (the file is re-read every 5 s); every other change
 # is logged as `config_change_requires_restart` and takes effect after a restart.
 
 [server]
-# Address the HTTP listener binds.
+# Address the HTTP listener binds. Port 0 lets the kernel pick a free port: the bound address is
+# logged as `http_listening` (field addr) and used wherever the listen address is needed; the
+# healthcheck and drain subcommands need a fixed port.
 listen = "0.0.0.0:4000"
 # Externally visible base URL (http or https, no userinfo or query). Optional.
 # public_base_url = "https://gateway.example.com"
@@ -22,8 +24,8 @@ shutdown_grace = "30s"
 # protocol detection included) within this time is closed; for HTTP/1.1 it also bounds every
 # later request head on a keep-alive connection.
 header_read_timeout = "10s"
-# Token of GET /health/drain (inline or a secret:// reference, at least 16 characters). Without
-# one the route does not exist. Five wrong tokens from one address in a minute lock that address
+# Token of GET /health/drain: a secret:// reference only (inline plaintext is refused), at least
+# 16 characters once resolved. Without one the route does not exist. Five wrong tokens from one address in a minute lock that address
 # out of the route for the rest of the minute.
 # drain_token = "secret://env/LITELLM_DRAIN_TOKEN"
 # Longest /health/drain waits for the work in flight.
@@ -41,14 +43,17 @@ event_logging_per_minute = 600
 max_body_bytes = 33554432
 # Requests served at once outside the /health routes; beyond it requests get 503 "overloaded".
 max_concurrency = 4096
-# A request body that stays silent this long is abandoned (408). The caller is authenticated
-# before the body is read, so an unauthenticated request is never buffered.
+# A request body that stays silent this long is abandoned (408). Every body is read under these
+# limits, whatever its route; a body that runs out of time releases its concurrency slot.
 body_idle_timeout = "30s"
 # Longest an authenticated request body may take to arrive in total (408), and the same for the
 # unauthenticated event_logging route. A body trickled in byte by byte cannot hold a connection
 # past them.
 body_read_timeout = "120s"
 event_logging_body_timeout = "5s"
+# Total time limit of a body read before its caller is authenticated (sign-in, SAML ACS, OAuth
+# registration and token, onboarding claim), counted from the request's arrival (1s to 60s, 408).
+public_body_timeout = "10s"
 # Allowed CORS origins per plane; empty adds no CORS layer. Invalid header values are rejected.
 data_plane_cors_origins = []
 admin_cors_origins = []
@@ -158,24 +163,30 @@ health_interval = "5s"
 # How long resolved remote secrets are cached.
 cache_ttl = "300s"
 # External backends for `secret://` references; configure only those you use. Credentials in
-# backend settings must themselves be `secret://env/<VAR>` references.
+# backend settings must themselves be `secret://env/<VAR>` references. `health_reference` of a
+# backend (optional, unset by default) is a reference of that backend that the connection test of
+# GET /admin/v1/system/secret-backends resolves; a reference of another backend is refused.
 #
 # [secrets.aws]                      # secret://aws-sm/..., secret://aws-kms/...
 # region = "us-east-1"
 # role_arn = "arn:aws:iam::123456789012:role/litellm"   # optional
 # external_id = "litellm"                              # optional
+# health_reference = "secret://aws-sm/litellm/canary"  # optional
 #
 # [secrets.gcp]                      # secret://gcp-sm/..., secret://gcp-kms/...
 # service_account_json = "secret://env/GCP_SA_JSON"    # optional; default credentials otherwise
+# health_reference = "secret://gcp-sm/acme/litellm-canary"   # optional
 #
 # [secrets.azure]                    # secret://azure-kv/...
 # tenant_id = "..."                                    # these three together, or none
 # client_id = "..."
 # client_secret = "secret://env/AZURE_CLIENT_SECRET"
+# health_reference = "secret://azure-kv/acme-vault/litellm-canary"   # optional
 #
 # [secrets.vault]                    # secret://vault/<mount>/<path>#<field>
 # addr = "https://vault.example.com:8200"
 # namespace = "admin"                                  # optional
+# health_reference = "secret://vault/kv/litellm/canary#value"   # optional
 # [secrets.vault.auth.token]                           # or .approle / .cert
 # token = "secret://env/VAULT_TOKEN"
 # # [secrets.vault.auth.approle]
@@ -193,6 +204,7 @@ cache_ttl = "300s"
 # account = "acme"
 # login = "host/litellm"
 # api_key = "secret://env/CONJUR_API_KEY"
+# health_reference = "secret://cyberark/acme/variable/litellm-canary"   # optional
 
 # Key-encryption keys: base64 of 32 bytes each, from a backed-up secret manager (losing a KEK
 # loses every credential it wraps). At least one; the first one becomes the active KEK of a new
@@ -274,8 +286,8 @@ fail_threshold = 20
 # Whether the master key may still administer after bootstrap (break-glass, audited).
 break_glass = false
 # Master key for the one-time management bootstrap (and break-glass): at least 32 characters.
-# Use a secret reference; a value given inline is checked when the file is loaded, a reference
-# at startup (a shorter key exits 2 without echoing it). Optional; unset disables bootstrap.
+# A secret:// reference only (inline plaintext is refused), checked at startup once resolved (a
+# shorter key exits 2 without echoing it). Optional; unset disables bootstrap.
 # master_key = "secret://env/LITELLM_MASTER_KEY"
 
 [billing]
@@ -334,6 +346,14 @@ claim_window = "7d"
 # How long a key issued by the CLI login (litellm login, configure, up) lives. Positive and at
 # most 365d; such a key never has an unlimited lifetime.
 cli_login_ttl = "30d"
+# Every key name a create or rename sets must be at most 255 characters and match this whole
+# pattern (422 otherwise); a name an edit leaves unchanged is not checked again. Unset by default.
+# name_pattern = "team-[a-z0-9-]+"
+# The longest lifetime any key may have (whole seconds, positive): issuing, rotating or claiming a
+# key that would expire later, or never, is refused (422); a team's member_key_max_duration may cap
+# its members' keys shorter, and the playground and CLI login keys take the shorter lifetime.
+# Unset by default (no platform cap).
+# max_duration = "90d"
 
 [http]
 # Outbound HTTP (secret backends, catalog refresh).
@@ -349,6 +369,10 @@ request_timeout = "600s"
 # dir = "dist/recordings"
 
 [http.egress]
+# Organization deployments always connect directly, never through http.proxy. "refuse" is for
+# networks whose only way out is the proxy: an organization host-name target is then refused
+# ("direct" or "refuse"; "refuse" needs http.proxy).
+org_hostname_targets_behind_proxy = "direct"
 # Internal networks that gateway-wide deployments may reach (an Ollama on the LAN); every other
 # internal address stays refused.
 allow_private_cidrs = []
@@ -370,7 +394,9 @@ embeddings_max_inputs = 2048
 part_concurrency = 8
 # Chunks a streamed part may run ahead of the one the client reads before the stream ends (>= 1).
 part_buffer = 256
-# Ledger writes PostgreSQL did not confirm are retried this many times (0 to 10).
+# Ledger writes PostgreSQL did not confirm are retried this many times (0 to 10) for a request that
+# dispatched nothing; a request holding dispatched operations retries for one billing.lease_ttl,
+# then answers settlement_unavailable and its settlement goes on in the background.
 settle_retries = 3
 # A write to a client stream that stays blocked this long counts the client as gone.
 stream_write_timeout = "30s"
@@ -383,6 +409,28 @@ claude_code_telemetry_max_bytes = 4194304
 # deployment_pin, byok_request, redaction_opt_out, transform_debug). None by default: those controls
 # and the `POST /v1/utils/transform_request` preview are refused.
 capabilities = []
+# Rules that map W3C `baggage` header values to request tags. An exact rule (`value` + `tag`) wins
+# over the key's any-value rule (`tag_prefix`). The mapped tags are requested tags: the key's or
+# team's allowed_tags must hold them. `required` refuses (400) a request without a usable, mapped
+# value; `require_budgeted_tag` refuses one whose tag is not a budgeted tag of the organization.
+# request_tag_mappings = [
+#   { key = "team", value = "core", tag = "core-team", required = true },
+#   { key = "project", tag_prefix = "project-" },
+# ]
+
+# The model group that classifies the tool uses of a /v1/messages response that asks for the
+# dangerous_tool_use safeguard (design 8.18.11). Unset: the gateway does not offer the safeguard and
+# a request that asks for it is refused by its deployment. The classifier sub-call is admitted and
+# billed as a child of the request; when it cannot run, every tool use is reported unavailable.
+# [inference.messages_safeguards]
+# classifier_model = "safeguard-classifier"
+
+# The model group that writes compact_20260112 summaries when a deployment of the request does not
+# run context_management itself, and the summary's output cap (1 to 32768). Unset: a request whose
+# compaction needs a summary is refused with 503 context_management_unavailable.
+# [inference.context_management]
+# summary_model = "context-summary"
+# summary_max_tokens = 4096
 
 [cost_bound]
 # Margin added to a count_tokens estimate when a call is bounded, in permille (0 to 1000).
@@ -401,11 +449,51 @@ lookup_timeout = "200ms"
 # flush_size = 100
 # flush_interval = "1s"
 
+# The semantic layer (absent: none). backend is "redis" or "qdrant"; the similarity threshold is
+# set per model group (cache_policy.semantic), never here. The values below are the defaults.
+# [cache.semantic]
+# backend = "redis"
+# max_entries_per_namespace = 1000
+# max_query_bytes = 8192
+# max_payload_bytes = 196608        # times candidates (base64) must fit 1 MiB with qdrant
+# candidates = 3
+# embed_timeout = "3s"
+# flush_scan_count = 500            # Redis backend: keys per SCAN step of a team flush
+# flush_scan_steps = 20             # Redis backend: SCAN steps per script call of a team flush
+# [cache.semantic.qdrant]           # required with backend = "qdrant", refused otherwise
+# url = "https://qdrant.example.com:6333"   # an origin: no credentials, path, query or fragment
+# collection = "litellm_semantic"           # 1 to 64 letters, digits, `_` or `-`
+# api_key = "secret://env/QDRANT_API_KEY"   # optional
+
+# An object store as the L2 in place of Redis (absent: Redis). backend is "s3", "gcs" or
+# "azure_blob"; bucket and credentials live here only. Credentials are secret:// references; with
+# none the host's cloud credential chain is used.
+# [cache.object]
+# backend = "s3"
+# endpoint = "https://s3.us-east-1.amazonaws.com"   # an origin, no path
+# bucket = "litellm-cache"                          # bucket (s3, gcs) or container (azure_blob)
+# region = "us-east-1"                              # s3 only, required there
+# max_object_bytes = 1048576                        # at most 1 MiB
+# flush_page_size = 1000                            # names per listing request, at most 1000
+# flush_max_pages = 100                             # listing pages one team flush walks
+# flush_concurrency = 16                            # deletes in flight during a team flush
+# access_key_id = "secret://env/S3_ACCESS_KEY_ID"           # s3: with secret_access_key, or neither
+# secret_access_key = "secret://env/S3_SECRET_ACCESS_KEY"
+# session_token = "secret://env/S3_SESSION_TOKEN"           # s3: needs the two keys above
+# service_account_json = "secret://env/GCS_SA_JSON"         # gcs only
+# tenant_id = "..."                                         # azure_blob only
+# client_id = "..."                                         # azure_blob only
+# client_secret = "secret://env/AZURE_BLOB_CLIENT_SECRET"   # azure_blob only
+
 [retention]
+# Every key is a number of days, at most 3650; a value out of range is refused, never clamped.
 # Days request logs are kept for an organization that sets no retention. 0 keeps nothing.
 request_log_days = 30
-# Days request and response bodies are kept for a team that sets no retention. 0 keeps nothing.
+# Days request and response bodies are kept for a team that sets no retention. 0 keeps nothing;
+# more than body_retention_cap_days is refused.
 body_days = 7
+# The most days a request body may be kept, whatever an organization or team asks for; at least 1.
+body_retention_cap_days = 30
 # Days the autorouter baseline observations are kept; at least 1.
 autorouter_baseline_days = 30
 # Days the folded-event markers of the smart router rollups are kept; at least 1 and not shorter
@@ -428,6 +516,17 @@ invitation_per_min = 30
 bulk_max_items = 100
 # The most rollup rows one spend export may hold; more ends the export as failed (row_cap_exceeded).
 export_max_rows = 5000000
+
+# [admin.required_capacity]
+# The rpm/tpm every new or changed deployment must declare (old enforce_rpm_tpm_on_model_add);
+# absent, nothing is required. The entry of the deployment's model group name wins (exact name,
+# else the most specific `*` pattern), then the entry of its provider id, then default (both when
+# not stated). An empty list requires nothing. A provider id no adapter answers to is a startup
+# error. A write that leaves out a required field is refused (422, naming the field); a change is
+# only checked for what it newly requires or clears.
+# default = ["rpm", "tpm"]
+# providers = { ollama = [] }
+# models = { "gpt-4o*" = ["tpm"] }
 
 [public_catalog]
 # The limit per client address of the unauthenticated catalog routes (/public/model_hub*,
@@ -481,6 +580,10 @@ dist_dir = ""
 root_redirect = "/ui"
 # The data plane's base URL when it is served from another origin; empty is the same origin.
 data_plane_url = ""
+# The console that serves the OAuth connection page when it is not the built-in one; empty keeps
+# the built-in page. An absolute http(s) URL without user, query or fragment: the only place
+# /authorize/flow redirects to.
+console_url = ""
 # Origins of the UI plugins the console may frame.
 frame_origins = []
 
@@ -495,7 +598,7 @@ batch_interval = "500ms"
 # How often the rollup tally is flushed.
 rollup_interval = "10s"
 statement_timeout = "5s"
-# Retries of a failed batch before it is dropped (counted), and the first backoff.
+# Retries of a failed batch before it is dropped (counted; 0 to 10), and the first backoff.
 write_retries = 3
 retry_backoff = "200ms"
 # Writes failing for this long raise the `request_log_write_failing` alert.
@@ -526,7 +629,9 @@ trace_max_spans = 1000
 # The dedicated metrics port: GET /metrics, plus /health/live and /health/ready over the same
 # readiness state, apart from the data and admin port (which never serve /metrics). A listen
 # address beyond the loopback needs bearer_token_ref and either tls_cert_ref with tls_key_ref or
-# allow_plaintext = true (logged as a warning); otherwise the configuration is refused.
+# allow_plaintext = true (logged as a warning); otherwise the configuration is refused. Must differ
+# from server.listen unless the port is 0 (the kernel picks a port for each listener); the bound
+# address is logged as `metrics_listening` (field addr).
 listen = "127.0.0.1:9464"
 # secret:// reference of the bearer token (at least 16 characters once resolved); empty serves
 # /metrics without authentication, which only the loopback allows. The probes never need it.
@@ -564,7 +669,7 @@ endpoint = ""
 protocol = "http/protobuf"
 service_name = "litellm"
 environment = "production"
-# Values are secrets, inline or secret:// references; they never appear in logs or errors.
+# Values are secrets, secret:// references only; they never appear in logs or errors.
 # [telemetry.otlp.headers]
 # x-collector-token = "secret://env/OTLP_COLLECTOR_TOKEN"
 # Exporting OTLP metrics or events is not supported; true is refused.
@@ -572,8 +677,8 @@ metrics = false
 events = false
 
 [telemetry.sentry]
-# Error reports and breadcrumbs. Off while dsn is unset or empty. The DSN is a secret, inline or
-# a secret:// reference. Event text passes the secret redactor and cuts SQL, URLs and host names.
+# Error reports and breadcrumbs. Off while dsn is unset or empty. The DSN is a secret, a
+# secret:// reference only. Event text passes the secret redactor and cuts SQL, URLs and host names.
 # dsn = "secret://env/SENTRY_DSN"
 environment = "production"
 [responses]
@@ -610,13 +715,16 @@ budget_window_refresh_ms = 1000
 tag_routing_enabled = false
 tag_filtering_match_any = true
 # tag_routing_prefix = "route:"
+# /v1/models and /v1/models/{id} hide a model every deployment of which is cooling down for the
+# caller's organization. Presentation only: a hidden model is still served when asked for.
+model_list_healthy_only = false
 
 [realtime]
 # The limits of one realtime session, in minutes (1 to 1440 each).
 max_session_minutes = 60
 idle_minutes = 10
 max_turn_window_minutes = 5
-# Turns one session may take; 0 means no limit.
+# Turns one session may take (1 to 1000000). There is no unlimited setting; 0 is refused.
 max_turns = 1000
 
 [resources]
@@ -639,6 +747,10 @@ poll_lease_minutes = 2
 # A run nobody continues is cancelled upstream and charged what it had reserved at the stop. The
 # provider's own expiry of the run ends the wait earlier.
 assistants_run_input_ttl = 3600
+# The async jobs (batches, fine-tuning, video, evals and the like) one organization may have pending
+# or being created at once (1 to 1000000). A new one past it is refused with 429 before anything is
+# sent to the provider; synchronous calls are not affected.
+async_pending_per_org = 10000
 
 [passthrough]
 # A built-in route beats a configured endpoint inside the same wildcard prefix.
@@ -647,17 +759,50 @@ builtin_routes_first = false
 anonymous_per_minute = 60
 # How often the route table is read again from the registry, in seconds (1 to 3600).
 route_reload_seconds = 30
+# The largest body_limit_bytes any endpoint may state, whoever writes it (1 MiB to 4 GiB, and at
+# least uploads.file_bytes.passthrough). An organization administrator may set at most the
+# passthrough route default of [uploads]; above it needs a platform administrator. Larger values
+# are refused, never lowered.
+max_body_limit_bytes = 268435456
 
 [uploads]
 # How long an upload body may stay silent, and the longest it may take to arrive.
 idle_timeout = "30s"
 total_timeout = "1h"
+# Most lines (requests) one batch input file may have, at upload and when the gateway runs the
+# batch (old max_batch_file_records). 1 to 50000, the default; 0 or a larger value is a startup
+# error, never clamped.
+max_batch_file_records = 50000
+# Per-caller file use limits (old keys of the same names), counted per key, else per user, else
+# per service account, else per team. Over the limit is 429 with Retry-After until the window
+# ends (00:00 UTC for the daily one). Absent is no limit; 0 or a value above the range is a startup
+# error. Batch uploads per UTC day, 1 to 1000000; downloads of one file per minute, 1 to 100000.
+# max_batch_file_uploads_per_day = 100
+# max_file_downloads_per_minute = 60
 
 [uploads.file_bytes]
 # Bytes per file of a route, instead of the table's default. Routes: files_create, files_batch,
 # audio_transcription, audio_translation, image_edit, image_variation, ocr, rag_ingest, videos,
-# container_files, vector_store_files, passthrough.
+# container_files, passthrough.
 # files_create = 536870912
+# files_batch = 209715200
+# audio_transcription = 26214400
+# audio_translation = 26214400
+# image_edit = 52428800
+# image_variation = 52428800
+# ocr = 52428800
+# rag_ingest = 536870912
+# videos = 104857600
+# container_files = 536870912
+# passthrough = 33554432
+# The values above are the table's defaults; raising one above its default is a platform
+# operator setting and is accepted only from this file.
+
+[uploads.allowed_extensions]
+# Extensions a route accepts, narrowing its built-in type table (same route names as file_bytes).
+# A route not listed keeps the table; an empty list or an extension the route does not take is a
+# startup error.
+# files_create = ["jsonl", "pdf"]
 
 [bridge]
 # Thinking tokens of the reasoning effort tiers [minimal, low, medium, high, xhigh], used when a
@@ -699,13 +844,19 @@ notify_recovery = false
 # [alerting.spend_capture.openai]
 # The daily capture check compares the spend the gateway captured for OpenAI with the OpenAI
 # organization bill of the previous UTC day (USD only; a paged or non-USD answer is unreadable and
-# raises an alert). admin_key is an OpenAI admin key of its own, never an inference key (inline or
-# a secret:// reference). endpoint must be https (http only on a loopback host) with no userinfo,
+# raises an alert). admin_key is an OpenAI admin key of its own, never an inference key (a
+# secret:// reference only). endpoint must be https (http only on a loopback host) with no userinfo,
 # query or fragment. A provider without this section is not checked.
 # admin_key = "secret://env/OPENAI_ADMIN_KEY"
 # endpoint = "https://api.openai.com/v1/organization/costs"
 
 [guardrails]
+# false leaves every guardrail instance and mount out of the configuration snapshot: calls run
+# without guardrail evaluation.
+enabled = true
+# Days a guardrail_results partition is kept after it ends (1 to 3650); guardrail_rollups is kept
+# for ever.
+results_retention_days = 90
 # The most characters one output token of a response is assumed to carry when a priced guardrail
 # check of the response is bounded from the output token cap (1 to 4096; default 64). A value
 # outside the range is refused at startup, never clamped.
@@ -727,14 +878,70 @@ retrieval_timeout = "10m"
 # The directories are read at startup and every 10 seconds; a spec whose file is removed disables
 # the deployments that use it, and a changed or new spec gets its adapter at the next start.
 # spec_dirs = ["/etc/litellm/provider-specs"]
+# Provider ids (or aliases) switched off: their deployments are left out of the configuration
+# snapshot, so a call to a group only they serve is refused before admission and nothing is
+# billed. Every name must be a provider of this build.
+disabled = []
+# Largest successful non-streaming upstream response body read, in MiB (1 to 256; a value outside
+# refuses the file). A larger body fails the attempt; a streamed response is not counted.
+max_response_size_mb = 64
+
+[providers.anthropic]
+# The anthropic-beta values the gateway may send (lowercase letters, digits, `-` and `_`). Empty,
+# the default, sends none.
+betas = []
+
+[endpoints]
+# Endpoint families and platform capabilities switched off, from the closed set: chat,
+# completions, messages, embeddings, responses, realtime, files, batches, fine_tuning, images,
+# audio, videos, moderations, rerank, ocr, assistants, search, vector_stores, containers, evals,
+# skills, gemini, a2a, passthrough, mcp, decisions, memory, traces, workflows, harness, sessions,
+# claude_code_gateway, compliance, ui_plugins, public_catalog, rag. A request to one is refused
+# with 503 capability_disabled before authentication and admission; mcp also refuses the gateway
+# tool loop of chat and Responses requests and, with harness, starts none of its background
+# jobs. An unknown name refuses the file.
+disabled = []
+
+[routing]
+# false leaves the router profiles (smart routing) out of the configuration snapshot.
+smart_enabled = true
+
+[logging]
+# Ignore the client `no-log` shorthand of x-litellm-disable-integrations.
+global_disable_no_log_param = false
 
 [oauth]
+# Requests per minute and source address of the authorization server routes (metadata, authorize,
+# token, introspect) and, in a budget of their own, of dynamic client registration (1 to 100000
+# each). The counters live in Redis and are shared by every instance; an IPv6 address counts with
+# its /64. Without a readable counter the routes answer 503.
+routes_per_minute = 60
+register_per_minute = 10
 # Where a GitHub token is exchanged for a Copilot token (GitHub.com when unset). It must be
 # api.github.com's Copilot token endpoint: startup refuses any other host, since personal
 # connections send users' tokens there.
 # copilot_token_url = "https://api.github.com/copilot_internal/v2/token"
 # GHE.com hosts a GitHub Copilot personal connection may be made on besides GitHub.com.
 # github_enterprise_hosts = ["acme.ghe.com"]
+# The gateway as OAuth authorization server is served when server.public_base_url is set and
+# signing_keys is not empty; without either its routes answer 503.
+# `host[:port]` or `*.suffix[:port]` of the https origins a downstream client may redirect to.
+trusted_redirect_origins = []
+# Custom scheme callbacks of native clients, compared byte for byte; no empty entry.
+native_callbacks = []
+# Whether a device authorization answer carries verification_uri_complete (the link with the
+# user code filled in). Off by default: a phishing page can hand a victim such a link.
+# device_verification_uri_complete = false
+# Ed25519 keys the gateway signs its tokens with, oldest first: the last signs, all verify. Key
+# ids are non-empty and unique; the PEM private key is a secret:// reference.
+# [[oauth.signing_keys]]
+# kid = "gw-2026-12"
+# secret_ref = "secret://env/LITELLM_OAUTH_SIGNING_KEY"
+# Applications that may present ID-JAG assertions and token exchange subject tokens; client ids
+# are non-empty and unique, secret_ref is optional.
+# [[oauth.idjag_apps]]
+# client_id = "acme-idp"
+# secret_ref = "secret://env/ACME_IDJAG_SECRET"
 
 [rag]
 # The most bytes of a PDF buffered for text extraction (1 MiB to 512 MiB). A larger PDF is
@@ -745,12 +952,17 @@ retrieval_timeout = "10m"
 # answered 503.
 # pdf_max_concurrent = 2
 # pdf_max_concurrent_per_org = 1
-# The `litellm-pdf-worker` program (built with `cargo build --profile release-fast -p
-# litellm-infra-documents --bin litellm-pdf-worker`). With it every extraction runs in a child
-# process that is killed when the time is up or the request is dropped. Without it the parse runs
+# The `litellm-pdf-worker` program (built with `cargo build --release -p
+# litellm-infra-documents --bin litellm-pdf-worker`; the gateway image ships it at
+# `/litellm-pdf-worker`, which every deploy bootstrap names). With it every extraction runs in a
+# child process that is killed when the time is up or the request is dropped. Without it the parse runs
 # in a thread of the gateway that cannot be interrupted, so a hostile PDF keeps its slot and memory
 # until it ends. Set it in production.
 # pdf_worker_path = "/usr/local/bin/litellm-pdf-worker"
+# Without a worker, startup is refused unless in-process parsing is accepted explicitly (and it is
+# refused with both set). This example accepts it because the worker path depends on the host;
+# production names the worker above and drops this key.
+pdf_in_process = true
 # Limits of the child, set by a `ulimit` wrapper. The address space limit (in MiB) is honored on
 # Linux and ignored by macOS, the CPU limit (seconds) is honored on both. The child leads its own
 # process group, which is killed whole when the time is up.
@@ -763,6 +975,23 @@ retrieval_timeout = "10m"
 # `litellm-pdf-worker --check-sandbox` prints what the sandbox denies on this host. macOS has no
 # sandbox (development only; the gateway logs `pdf_worker_unsandboxed` at startup).
 # pdf_worker_require_sandbox = true
+# The most pages and characters extracted from one PDF (1 to 100000, 1 to 1000000000), and how long
+# one extraction and one OCR call may take, in seconds (1 to 300 each).
+# pdf_max_pages = 5000
+# pdf_max_chars = 50000000
+# pdf_timeout_seconds = 60
+# ocr_timeout_seconds = 300
+# A RAG query: the chunks retrieved by default and at most (top_k, 1 to query_max_top_k; at most
+# 1 to 1000), the chunks kept after a rerank (top_n, 1 to query_max_top_k), the context the model
+# receives (1 KiB to 4 MiB, 1 to 1000 chunks), and the input and time of one rerank call (1 KiB to
+# 4 MiB, 1 to 300 seconds). A request above a maximum is refused, never clamped.
+# query_default_top_k = 10
+# query_max_top_k = 100
+# query_default_top_n = 5
+# query_context_max_bytes = 32768
+# query_context_max_chunks = 20
+# query_rerank_max_bytes = 262144
+# query_rerank_timeout_seconds = 30
 
 [compression]
 # The `compression_interception` plugin: an over-long /v1/messages request is shortened by
@@ -841,12 +1070,25 @@ retrieval_timeout = "10m"
 # How long the budget account of an agent session may go untouched before it is closed; the next
 # call of that session id starts a fresh budget (1 minute to 30 days).
 # session_ttl = "1h"
+# How long one forwarded agent call may take (1s to 1h), the keep-alive of a streamed answer (1s
+# to 5m), and the largest answer read from an agent (1 MiB to 256 MiB). The routes need
+# server.public_base_url, which the agent cards name; without it they are not mounted.
+# forward_timeout = "60s"
+# sse_keepalive = "15s"
+# response_max_bytes = 33554432
 
 [search]
 # The most fallbacks one search tool may list (0 to 10). A fallback is another tool of the same
 # owner, tried in order only after a failure the provider provably did not bill; each one is
 # admitted and billed on its own. A tool write that lists more is refused.
 max_fallbacks = 3
+# Registers the websearch_interception plugin (user ruling 262). Which providers it answers web
+# search tools for, the search tool it searches with and the most follow-up model calls are the
+# `websearch-interception` settings (PUT /admin/v1/settings/websearch-interception); every search is
+# authorized and billed as the caller's search of that tool. interception_timeout bounds one call
+# with its searches and follow-up model calls (1s to 3600s).
+interception = false
+interception_timeout = "300s"
 # How a search call is repeated after a failure that cost nothing (the request never left, or the
 # provider declares the status unbilled). Counts are per error class, 0 to 10; a class left out
 # is not retried and `auth` is never retried. The backoff doubles from base_ms up to max_ms (1 to
@@ -860,6 +1102,123 @@ max_fallbacks = 3
 # server = 2
 # overloaded = 2
 # connection = 2
+
+[session]
+# The Domain attribute of the console's cookies (a host name; empty sets none).
+cookie_domain = ""
+# false is accepted only when server.public_base_url is http://localhost or http://127.0.0.1.
+secure = true
+
+[identity]
+# Where a console login that named no path ends: a path of this origin.
+login_return_default = "/ui"
+
+[license]
+# One-time import of a license file, by path or by a secret:// reference to its content; set one
+# or neither, not both. The database is the source of truth afterwards.
+import_file = ""
+import_secret_ref = ""
+
+[harness]
+# How the gateway reaches the sandbox runner for agent harness sessions. Without runner_url there
+# is no runner: the harness API is not mounted and no session is reaped. With it, every key below
+# is required, runner_url must be https (mTLS) and server.public_base_url must be set (the session
+# CLIs call back there). The two private keys are secret:// references only (inline plaintext is
+# refused).
+# runner_url = "https://sandbox-runner.internal:8443"
+# runner_ca_file = "/etc/litellm/runner-ca.pem"
+# client_cert_file = "/etc/litellm/gateway-client.pem"
+# client_key = "secret://file/run/secrets/litellm_runner_client_key"
+# signing_key = "secret://file/run/secrets/litellm_runner_signing_key"
+# signing_key_id = "gw1"                                # optional
+# envelope_public_key_file = "/etc/litellm/runner-envelope.pem"
+# One runner call (5s to 1h); the session heartbeat timeout (5s to 1h) and the session lifetime
+# (1m to 7d), the runner's own defaults when unset.
+# request_timeout = "30s"
+# heartbeat_timeout = "60s"
+# session_ttl = "4h"
+
+[sandbox_client]
+# How the gateway reaches the sandbox runner for stdio MCP servers. Without runner_url stdio servers
+# cannot start (503 stdio_runner_unavailable); the gateway never runs a process itself. With it the
+# same connection keys as [harness] are required, the private keys as secret:// references only.
+# runner_url = "https://sandbox-runner.internal:8443"
+# runner_ca_file = "/etc/litellm/runner-ca.pem"
+# client_cert_file = "/etc/litellm/gateway-client.pem"
+# client_key = "secret://file/run/secrets/litellm_runner_client_key"
+# signing_key = "secret://file/run/secrets/litellm_runner_signing_key"
+# signing_key_id = "gw1"
+# envelope_public_key_file = "/etc/litellm/runner-envelope.pem"
+# request_timeout = "30s"                # 5s to 1h
+# Stdio instance connections kept (1 to 100000), and how long an unused one lives (5s to 7d).
+# max_pooled = 256
+# idle_ttl = "5m"
+# What a stdio spec may name: the commands it may run (none by default, so no spec is accepted)
+# and the ceilings of the resources it may ask for. Every ceiling is checked with or without a
+# runner; out of range is refused, never clamped.
+allowed_commands = []
+max_cpu_millis = 2000          # 1 to 64000
+max_memory_mib = 1024          # 1 to 262144
+max_pids = 256                 # 1 to 65536
+max_tmp_disk_mib = 512         # 1 to 1048576
+max_lifetime = "24h"           # 5s to 7d
+max_idle_ttl = "1h"            # 5s to 7d
+
+[policy]
+# The policy resolver's draft cache (1 to 1000000 entries, 1s to 1h), the CEL condition deadline
+# (1 ms to 10 s) and evaluations in flight (1 to 4096), the model calls of the template helpers
+# (1s to 10m; the enrich keep-alive 1s to 5m), and the remote template list: without templates_url
+# the built-in templates are served, templates_offline keeps them even with a URL, and the list is
+# read again every templates_refresh_interval (1m to 30d) with templates_timeout (1s to 2m).
+draft_cache_capacity = 1024
+draft_cache_ttl = "30s"
+cel_deadline = "250ms"
+cel_max_in_flight = 32
+assist_timeout = "60s"
+enrich_keepalive = "15s"
+# templates_url = "https://templates.example.com/policy-templates.json"
+templates_timeout = "10s"
+templates_offline = false
+templates_refresh_interval = "1h"
+
+[mcp]
+# The downstream MCP surface. Hosts, origins and clients are allowlists: an empty allowed_hosts or
+# allowed_origins admits nobody, an empty allowed_clients admits every client application.
+allowed_hosts = []                 # `host` or `host:port`
+allowed_origins = []               # `scheme://host[:port]`
+allowed_clients = []
+# Protocol versions announced; every known version when empty.
+protocol_versions = []
+# Ranges whose servers are reachable only from them (network_exposure = internal_only).
+internal_cidrs = []
+# What a member sees of the management API: "restricted" or "view_all".
+user_management_mode = "restricted"
+# Tool names are `<server prefix><separator><tool>`; one ASCII punctuation character.
+tool_prefix_separator = "-"
+use_short_prefix = false
+# Session and replay limits, each with a floor and a ceiling so a typo cannot switch one off.
+session_idle_timeout = "30m"
+per_owner_session_cap = 100        # 1 to 100000
+replay_window_secs = 300           # 1 to 86400
+replay_max_events = 1000           # 1 to 1000000
+max_message_bytes = 4194304        # 1 KiB to 1 GiB
+max_sse_event_bytes = 4194304      # 1 KiB to 1 GiB
+page_cap = 100                     # 1 to 10000
+bridge_max_rounds = 10             # 1 to 100
+health_check_interval = "5m"       # 30s to 1d
+openapi_refresh_interval = "1h"    # 1m to 7d
+# The semantic tool filter: how long a tool vector stays indexed after its last write (not zero),
+# vectors read back per query (1 to 100000), the longest x-litellm-semantic-filter-tools header
+# (1 to 8192).
+semantic_filter_index_ttl = "24h"
+semantic_filter_fetch_limit = 1000
+semantic_filter_tools_header_max = 150
+# The longest an upstream keeps the gateway's JWK Set (0 to 7d); a retired jwt_signer key stays
+# published for the longest token lifetime plus this time.
+jwt_signer_jwks_cache = "10m"
+
+[mcp.public_registry]
+enabled = false
 
 # Facts about this deployment that the console shows (`GET /admin/v1/system/egress-ips`).
 [system]

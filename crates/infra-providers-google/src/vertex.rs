@@ -16,6 +16,7 @@ use futures_util::future::BoxFuture;
 use http::HeaderValue;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::passthrough::headers::UpstreamHeaders;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::normalize::AnthropicUsage;
 use litellm_domain::usage::{Usage, UsageSource};
@@ -26,11 +27,13 @@ use litellm_infra_providers_core::params::MESSAGES_NESTED_EXTRA;
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
     CostBoundProvider, CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts,
-    FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest, ImagesProvider,
-    InteractionsProvider, MessagesProvider, NoBetaPlacements, Outcome, ParamMatrix, Protocol,
-    ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider, ResolvedCredentials,
-    UpstreamError, VectorStoresProvider, VideoProvider, upstream_model_of,
+    FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest, GeminiGenerateProvider,
+    ImagesProvider, InteractionsProvider, MessagesProvider, NoBetaPlacements, Outcome, ParamMatrix,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
+    ResolvedCredentials, UpstreamError, VectorStoresProvider, VideoProvider, upstream_model_of,
 };
+use litellm_ports::session::{RealtimeProvider, SessionOpen, SocketDialer, UpstreamSession};
+use litellm_protocol::generate_content::{self, Invocation};
 use litellm_protocol::{chat, embeddings, messages};
 use litellm_util::framer::sse::SseEvent;
 use litellm_util::secret::SecretValue;
@@ -41,7 +44,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::embeddings::Flavor;
-use crate::gemini::{self, PROVEN_ZERO_STATUSES};
+use crate::gemini;
+use crate::live::{LiveDial, VERTEX_LIVE_PATH, connect_live, live_url};
 use crate::{
     Attempt, BoundRules, Decoder, EVENT_STREAM, GoogleDeps, JSON, MAX_RESPONSE_BYTES, Sender,
     endpoint, is_path_token, malformed, messages_params, misconfigured, refused, unexpressible,
@@ -72,6 +76,18 @@ const ANTHROPIC: &str = "anthropic";
 const TOKEN_CACHE_CAPACITY: u64 = 256;
 const TOKEN_CACHE_IDLE: Duration = Duration::from_secs(3600);
 const DEFAULT_CREDENTIALS_KEY: [u8; 32] = [0; 32];
+/// Statuses Vertex AI documents as rejections before execution, so not billed (user ruling 260,
+/// 2026-12-12). Source read 2026-12-12:
+/// https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/api-errors
+/// (redirected from https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors):
+/// "400 INVALID_ARGUMENT / FAILED_PRECONDITION Request fails API validation"; "403 PERMISSION_DENIED
+/// Client doesn't have sufficient permission to call the API."; "404 NOT_FOUND No valid object is
+/// found from the designated URL."; "429 RESOURCE_EXHAUSTED ... 1. API quota over the limit." The
+/// page has no 402, so the Gemini API's 402 is not borrowed (fail closed).
+const PROVEN_ZERO: [u16; 4] = [400, 403, 404, 429];
+/// The header that bills a Vertex AI Live session to the deployment's project (Python
+/// `vertex_ai/realtime/transformation.py` `validate_environment`).
+const USER_PROJECT_HEADER: &str = "x-goog-user-project";
 /// The request fields Claude on Vertex AI accepts.
 const CLAUDE_FORWARDED: [&str; 11] = [
     "system",
@@ -495,6 +511,9 @@ pub struct VertexAdapter {
     /// Places the `anthropic-beta` values of a Claude call (design §8.23.19); without a catalog
     /// no beta is sent.
     betas: Arc<dyn BetaPlacements>,
+    /// The dialer of Gemini Live sessions on Vertex AI ([协调方按推荐裁定 2026-12-07：ruling 178]);
+    /// an adapter without one serves no realtime session.
+    sockets: Option<Arc<dyn SocketDialer>>,
 }
 
 impl VertexAdapter {
@@ -506,7 +525,14 @@ impl VertexAdapter {
                 .time_to_idle(TOKEN_CACHE_IDLE)
                 .build(),
             betas: Arc::new(NoBetaPlacements),
+            sockets: None,
         }
+    }
+
+    /// This adapter serving Gemini Live sessions on Vertex AI through `sockets` (ruling 178).
+    pub fn with_live(mut self, sockets: Arc<dyn SocketDialer>) -> VertexAdapter {
+        self.sockets = Some(sockets);
+        self
     }
 
     /// This adapter placing the betas of Claude calls by `betas`.
@@ -535,9 +561,14 @@ impl VertexAdapter {
 
     /// Chat (Gemini), Messages (Claude), embeddings, Claude's token count and the endpoint
     /// families (images, audio, rerank, video, files, batches, fine-tuning, interactions, vector
-    /// stores).
+    /// stores, native `generateContent` (ruling 189), and Gemini Live sessions when the adapter has
+    /// a dialer).
     pub fn ports(self) -> ProviderPorts {
         let adapter = Arc::new(self);
+        let realtime = adapter
+            .sockets
+            .is_some()
+            .then(|| Arc::clone(&adapter) as Arc<dyn RealtimeProvider>);
         ProviderPorts {
             chat: Some(Arc::clone(&adapter) as Arc<dyn ChatProvider>),
             messages: Some(Arc::clone(&adapter) as Arc<dyn MessagesProvider>),
@@ -556,10 +587,67 @@ impl VertexAdapter {
                 fine_tuning: Some(Arc::clone(&adapter) as Arc<dyn FineTuningProvider>),
                 interactions: Some(Arc::clone(&adapter) as Arc<dyn InteractionsProvider>),
                 vector_stores: Some(Arc::clone(&adapter) as Arc<dyn VectorStoresProvider>),
+                gemini_generate: Some(Arc::clone(&adapter) as Arc<dyn GeminiGenerateProvider>),
+                realtime,
                 ..FamilyPorts::default()
             },
             bound: adapter,
         }
+    }
+
+    /// How a Gemini Live session of `d` is dialed on Vertex AI (ruling 178, Python
+    /// `vertex_ai/realtime/transformation.py`): the Live path below the deployment's base URL,
+    /// which must be a Google endpoint before the token goes there, the access token as a Bearer
+    /// header with the project billed in `x-goog-user-project`, and the model as its full resource
+    /// name under the configured project and location. Only a Google-published model has a Live
+    /// session; any other credential than an access token is refused.
+    fn live_dial(
+        &self,
+        d: &DeploymentView<'_>,
+        c: &ResolvedCredentials,
+    ) -> Result<LiveDial, UpstreamError> {
+        self.pinned(d.base_url)?;
+        if publisher_of(d) != Publisher::Google {
+            return Err(unexpressible("live_on_a_non_google_publisher"));
+        }
+        let ResolvedCredentials::GcpToken(token) = c else {
+            return Err(refused(UpstreamErrorClass::Auth));
+        };
+        let param = |name: &str, what: &'static str| {
+            d.provider_params
+                .get(name)
+                .map(String::as_str)
+                .ok_or_else(|| misconfigured(what))
+        };
+        let project = param(PARAM_PROJECT, "vertex_project_missing")?;
+        let location = param(PARAM_LOCATION, "vertex_location_missing")?;
+        if !is_path_token(project) {
+            return Err(misconfigured("vertex_project"));
+        }
+        if !is_location(location) {
+            return Err(misconfigured("vertex_location"));
+        }
+        let model = upstream_model_of(d.row, d.captured_model);
+        if !is_path_token(&model) {
+            return Err(unexpressible("model_name"));
+        }
+        Ok(LiveDial {
+            url: live_url(d, VERTEX_LIVE_PATH)?,
+            headers: UpstreamHeaders {
+                forwarded: Vec::new(),
+                injected: vec![
+                    (
+                        http::header::AUTHORIZATION.as_str().to_owned(),
+                        SecretValue::new(format!("Bearer {}", token.expose())),
+                    ),
+                    (USER_PROJECT_HEADER.to_owned(), SecretValue::new(project)),
+                ],
+            },
+            credential_query: None,
+            setup_model: format!(
+                "projects/{project}/locations/{location}/publishers/{GOOGLE}/models/{model}"
+            ),
+        })
     }
 
     /// An access token of the service account `json`; the SDK's token cache of an account is
@@ -808,7 +896,8 @@ impl Provider for VertexAdapter {
                 let native = ProtocolSet::EMPTY
                     .with(Protocol::Chat)
                     .with(Protocol::Embeddings)
-                    .with(Protocol::Interactions);
+                    .with(Protocol::Interactions)
+                    .with(Protocol::GenerateContent);
                 gemini::chat_capabilities(native, Some(embedding_batch(&model)))
             }
             Publisher::Anthropic => Capabilities {
@@ -833,7 +922,7 @@ impl Provider for VertexAdapter {
     }
 
     fn proven_zero_statuses(&self, _: &DeploymentView<'_>) -> BTreeSet<u16> {
-        PROVEN_ZERO_STATUSES.into_iter().collect()
+        PROVEN_ZERO.into_iter().collect()
     }
 }
 
@@ -874,21 +963,36 @@ impl CountTokensProvider for VertexAdapter {
 }
 
 impl CostBoundProvider for VertexAdapter {
-    /// Vertex does not declare that thinking tokens count against `maxOutputTokens` (V3), so a
-    /// Gemini call that may think is unboundable.
+    /// Thinking tokens count against `maxOutputTokens` on Vertex AI and the cap is a hard cutoff
+    /// (§7.3.8 matrix evidence V5, read 2026-12-11, see `BoundRules::reasoning_in_cap`), so a Gemini
+    /// call that thinks is bounded by its cap on chat, native `generateContent` and interactions
+    /// alike.
     fn bound(
         &self,
         d: &DeploymentView<'_>,
         req: &FrozenRequest,
         price: &PriceVersion,
     ) -> Result<UpperBound, Unboundable> {
+        if let FrozenBody::GenerateContent(invocation) = &req.body {
+            let deps = &self.sender.deps;
+            return crate::native::generate_bound(
+                &*deps.prices,
+                &*deps.clock,
+                &self.id(),
+                true,
+                d,
+                req,
+                invocation,
+                price,
+            );
+        }
         if let FrozenBody::Interactions(request) = &req.body {
             let deps = &self.sender.deps;
             return crate::interactions::bound(
                 &*deps.prices,
                 &*deps.clock,
                 &self.id(),
-                false,
+                true,
                 d,
                 req,
                 request,
@@ -909,12 +1013,76 @@ impl CostBoundProvider for VertexAdapter {
             &self.sender.deps,
             &self.id(),
             BoundRules {
-                reasoning_in_cap: false,
+                reasoning_in_cap: true,
                 serves_messages: true,
             },
             d,
             req,
             price,
         )
+    }
+}
+
+impl GeminiGenerateProvider for VertexAdapter {
+    /// Native `generateContent` and `streamGenerateContent` of a Google-published model
+    /// ([协调方按推荐裁定 2026-12-07：ruling 189], Python
+    /// `vertex_ai/google_genai/transformation.py:23-103`): the client's request as it is, on the
+    /// publisher path under the configured project and location, with the access token as a Bearer
+    /// header; the token goes only to a Google endpoint, and any other credential is refused.
+    fn generate<'a>(
+        &'a self,
+        call: Call<'a, Invocation>,
+    ) -> CallResult<'a, generate_content::Response, generate_content::Chunk> {
+        Box::pin(async move {
+            let d = call.deployment;
+            self.pinned(d.base_url)?;
+            if publisher_of(d) != Publisher::Google {
+                return Err(unexpressible("generate_content_on_a_non_google_publisher"));
+            }
+            let ResolvedCredentials::GcpToken(token) = call.credentials else {
+                return Err(refused(UpstreamErrorClass::Auth));
+            };
+            let model = upstream_model_of(d.row, d.captured_model);
+            let stream = call.request.stream;
+            let url = model_url(
+                d,
+                GOOGLE,
+                &model,
+                crate::native::generate_method(stream),
+                stream.then_some("alt=sse"),
+            )?;
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+                .map_err(|_| refused(UpstreamErrorClass::Auth))?;
+            value.set_sensitive(true);
+            let mut headers = http::HeaderMap::new();
+            headers.insert(http::header::AUTHORIZATION, value);
+            let deps = &self.sender.deps;
+            crate::native::send_generate(
+                &deps.http,
+                &deps.global_policy,
+                &*deps.clock,
+                &call,
+                &url,
+                headers,
+            )
+            .await
+        })
+    }
+}
+
+impl RealtimeProvider for VertexAdapter {
+    fn connect<'a>(
+        &'a self,
+        d: &'a DeploymentView<'a>,
+        c: &'a ResolvedCredentials,
+        open: SessionOpen,
+    ) -> BoxFuture<'a, Result<UpstreamSession, UpstreamError>> {
+        Box::pin(async move {
+            let Some(sockets) = self.sockets.as_ref() else {
+                return Err(misconfigured("vertex_live_without_a_dialer"));
+            };
+            let dial = self.live_dial(d, c)?;
+            connect_live(&**sockets, d, dial, open).await
+        })
     }
 }

@@ -7,6 +7,8 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::ids::{DeploymentId, InstanceId, ModelGroupId};
 
+use crate::audit::AuditEntry;
+
 /// What produced a health check row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckSource {
@@ -130,12 +132,15 @@ pub enum ManualCheckError {
 }
 
 /// Runs one real call against a deployment now, billed to the system team of its owner, and
-/// records the result as a `manual` health check row.
+/// records the result as a `manual` health check row checked by `audit.actor_id`. `audit`, its
+/// `details` completed with the check's `status`, commits with its `admin_audit` outbox event in
+/// the settlement transaction of the call, so the row exists exactly when the charge does (design
+/// §8.7; ruling 145 C3).
 pub trait DeploymentProbe: Send + Sync {
     fn check(
         &self,
         deployment: DeploymentId,
-        requested_by: String,
+        audit: AuditEntry,
     ) -> BoxFuture<'_, Result<HealthCheckEntry, ManualCheckError>>;
 }
 

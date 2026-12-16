@@ -15,7 +15,7 @@ use litellm_ports::tenancy::Actor;
 use sqlx::PgPool;
 use ulid::Ulid;
 
-use super::keys::{Fx, fixture, keys_over};
+use super::keys::{Fx, fixture, keys_over, set_member_key_max_duration};
 use super::tenancy::{at, session};
 use crate::support::bounded;
 
@@ -65,7 +65,7 @@ async fn a_token_with_admin_write_issues_a_cli_login_key_to_its_user() {
         let actor = token_actor(fx.owner, &CLI_TOKEN, &fx, Role::Member);
         let issued = fx
             .keys
-            .issue_cli_login(&actor, fx.team, NAME, false)
+            .issue_cli_login(&actor, fx.team, NAME, false, None)
             .await
             .unwrap();
         assert_eq!(issued.scopes, BTreeSet::from([KeyScope::Inference]));
@@ -88,6 +88,39 @@ async fn a_token_with_admin_write_issues_a_cli_login_key_to_its_user() {
     .await;
 }
 
+/// A retried CLI login issue under its `Idempotency-Key` never mints or reveals a second secret:
+/// it answers `SecretAlreadyIssued` with the first key, which stays live; another request under
+/// the key is a mismatch (design §8.11, D28).
+#[tokio::test]
+async fn cli_login_issue_replays_as_secret_already_issued_and_refuses_another_body() {
+    bounded(async {
+        let fx = fixture("cli_login_idempotent").await;
+        let actor = token_actor(fx.owner, &CLI_TOKEN, &fx, Role::Member);
+        let first = fx
+            .keys
+            .issue_cli_login(&actor, fx.team, NAME, false, Some("cli-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fx.keys
+                .issue_cli_login(&actor, fx.team, NAME, false, Some("cli-1"))
+                .await
+                .unwrap_err(),
+            KeyError::SecretAlreadyIssued { key: first.key }
+        );
+        assert_eq!(
+            fx.keys
+                .issue_cli_login(&actor, fx.team, NAME, true, Some("cli-1"))
+                .await
+                .unwrap_err(),
+            KeyError::IdempotencyMismatch
+        );
+        assert_eq!(cli_keys(&fx.h.pool).await, 1, "the replay minted nothing");
+        assert_eq!(state_of(&fx.h.pool, first.key).await, "active");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_token_without_admin_write_is_refused_and_writes_nothing() {
     bounded(async {
@@ -101,7 +134,7 @@ async fn a_token_without_admin_write_is_refused_and_writes_nothing() {
             let actor = token_actor(fx.owner, &oauth, &fx, Role::Member);
             assert_eq!(
                 fx.keys
-                    .issue_cli_login(&actor, fx.team, NAME, false)
+                    .issue_cli_login(&actor, fx.team, NAME, false, None)
                     .await
                     .unwrap_err(),
                 KeyError::Forbidden,
@@ -124,7 +157,7 @@ async fn a_token_whose_user_is_not_in_the_named_team_is_refused() {
             for admin_read in [false, true] {
                 assert_eq!(
                     fx.keys
-                        .issue_cli_login(&actor, team, NAME, admin_read)
+                        .issue_cli_login(&actor, team, NAME, admin_read, None)
                         .await
                         .unwrap_err(),
                     KeyError::Forbidden
@@ -143,7 +176,7 @@ async fn admin_read_needs_the_request_the_users_role_and_a_token_that_carries_it
         let both = token_actor(fx.owner, &CLI_TOKEN, &fx, Role::Member);
         let issued = fx
             .keys
-            .issue_cli_login(&both, fx.team, NAME, true)
+            .issue_cli_login(&both, fx.team, NAME, true, None)
             .await
             .unwrap();
         assert_eq!(
@@ -154,7 +187,7 @@ async fn admin_read_needs_the_request_the_users_role_and_a_token_that_carries_it
         let write_only = token_actor(fx.owner, &[OAuthScope::AdminWrite], &fx, Role::Member);
         assert_eq!(
             fx.keys
-                .issue_cli_login(&write_only, fx.team, "integration:codex:laptop", true)
+                .issue_cli_login(&write_only, fx.team, "integration:codex:laptop", true, None)
                 .await
                 .unwrap_err(),
             KeyError::Forbidden
@@ -162,14 +195,14 @@ async fn admin_read_needs_the_request_the_users_role_and_a_token_that_carries_it
         // Not asked for: never added, even with a token and a role that allow it.
         let plain = fx
             .keys
-            .issue_cli_login(&both, fx.team, "integration:codex:laptop", false)
+            .issue_cli_login(&both, fx.team, "integration:codex:laptop", false, None)
             .await
             .unwrap();
         assert_eq!(plain.scopes, BTreeSet::from([KeyScope::Inference]));
         // A console session of the same member gets the same.
         let console = fx
             .keys
-            .issue_cli_login(&fx.member, fx.team, "integration:gemini:laptop", true)
+            .issue_cli_login(&fx.member, fx.team, "integration:gemini:laptop", true, None)
             .await
             .unwrap();
         assert_eq!(
@@ -198,6 +231,7 @@ async fn only_users_behind_a_session_or_a_gateway_token_may_ask() {
                 key,
                 owner_user: Some(fx.owner),
                 scopes: everything.clone(),
+                jwt_subject: None,
             },
             Caller::External {
                 user: Some(fx.owner),
@@ -229,7 +263,7 @@ async fn only_users_behind_a_session_or_a_gateway_token_may_ask() {
             };
             assert_eq!(
                 fx.keys
-                    .issue_cli_login(&actor, fx.team, NAME, false)
+                    .issue_cli_login(&actor, fx.team, NAME, false, None)
                     .await
                     .unwrap_err(),
                 KeyError::Forbidden
@@ -254,7 +288,7 @@ async fn a_viewer_cannot_get_a_key_with_or_without_admin_read() {
         for admin_read in [false, true] {
             assert_eq!(
                 fx.keys
-                    .issue_cli_login(&actor, fx.team, NAME, admin_read)
+                    .issue_cli_login(&actor, fx.team, NAME, admin_read, None)
                     .await
                     .unwrap_err(),
                 KeyError::Forbidden
@@ -263,7 +297,7 @@ async fn a_viewer_cannot_get_a_key_with_or_without_admin_read() {
         let token = token_actor(viewer, &CLI_TOKEN, &fx, Role::Viewer);
         assert_eq!(
             fx.keys
-                .issue_cli_login(&token, fx.team, NAME, false)
+                .issue_cli_login(&token, fx.team, NAME, false, None)
                 .await
                 .unwrap_err(),
             KeyError::Forbidden
@@ -280,7 +314,7 @@ async fn the_lifetime_is_the_configured_one_and_never_unbounded() {
         let now = litellm_ports::clock::Clock::now(&fx.clock);
         let default = fx
             .keys
-            .issue_cli_login(&fx.member, fx.team, NAME, false)
+            .issue_cli_login(&fx.member, fx.team, NAME, false, None)
             .await
             .unwrap();
         assert_eq!(
@@ -300,7 +334,7 @@ async fn the_lifetime_is_the_configured_one_and_never_unbounded() {
             .with_cli_login_ttl(Duration::from_secs(86_400))
             .unwrap();
         let issued = one_day
-            .issue_cli_login(&fx.member, fx.team, "integration:codex:laptop", false)
+            .issue_cli_login(&fx.member, fx.team, "integration:codex:laptop", false, None)
             .await
             .unwrap();
         assert_eq!(
@@ -308,7 +342,13 @@ async fn the_lifetime_is_the_configured_one_and_never_unbounded() {
             now.checked_add(Duration::from_secs(86_400)).unwrap()
         );
         let longest = max
-            .issue_cli_login(&fx.member, fx.team, "integration:gemini:laptop", false)
+            .issue_cli_login(
+                &fx.member,
+                fx.team,
+                "integration:gemini:laptop",
+                false,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -334,17 +374,23 @@ async fn issuing_again_revokes_the_users_key_of_that_name_in_any_team_and_only_t
         };
         let first = fx
             .keys
-            .issue_cli_login(&both_teams, fx.team, NAME, false)
+            .issue_cli_login(&both_teams, fx.team, NAME, false, None)
             .await
             .unwrap();
         let other_name = fx
             .keys
-            .issue_cli_login(&both_teams, fx.team, "integration:codex:laptop", false)
+            .issue_cli_login(
+                &both_teams,
+                fx.team,
+                "integration:codex:laptop",
+                false,
+                None,
+            )
             .await
             .unwrap();
         let second = fx
             .keys
-            .issue_cli_login(&both_teams, second_team, NAME, false)
+            .issue_cli_login(&both_teams, second_team, NAME, false, None)
             .await
             .unwrap();
         assert_eq!(second.replaced, vec![first.key]);
@@ -359,11 +405,11 @@ async fn issuing_again_revokes_the_users_key_of_that_name_in_any_team_and_only_t
                 .await;
         let theirs = fx
             .keys
-            .issue_cli_login(&theirs, fx.team, NAME, false)
+            .issue_cli_login(&theirs, fx.team, NAME, false, None)
             .await
             .unwrap();
         fx.keys
-            .issue_cli_login(&both_teams, fx.team, NAME, false)
+            .issue_cli_login(&both_teams, fx.team, NAME, false, None)
             .await
             .unwrap();
         assert_eq!(state_of(&fx.h.pool, theirs.key).await, "active");
@@ -388,7 +434,7 @@ async fn names_other_than_integration_agent_host_are_refused() {
             assert!(
                 matches!(
                     fx.keys
-                        .issue_cli_login(&fx.member, fx.team, name, false)
+                        .issue_cli_login(&fx.member, fx.team, name, false, None)
                         .await,
                     Err(KeyError::Validation(_))
                 ),
@@ -396,6 +442,45 @@ async fn names_other_than_integration_agent_host_are_refused() {
             );
         }
         assert_eq!(cli_keys(&fx.h.pool).await, 0);
+    })
+    .await;
+}
+
+/// Ruling 262: a key whose lifetime the gateway sets (CLI login, playground) asks for no lifetime,
+/// so it takes the shorter of its own lifetime and the key lifetime cap (`[keys] max_duration`, the
+/// team's `member_key_max_duration`) instead of being refused.
+#[tokio::test]
+async fn gateway_set_lifetimes_take_the_shorter_of_their_ttl_and_the_key_lifetime_cap() {
+    bounded(async {
+        let fx = fixture("cli_login_lifetime_cap").await;
+        let now = litellm_ports::clock::Clock::now(&fx.clock);
+        let keys = keys_over(&fx.h.pools, &fx.clock)
+            .with_max_duration(Some(Duration::from_secs(10 * 86_400)));
+        let platform = keys
+            .issue_cli_login(&fx.member, fx.team, NAME, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            platform.expires_at,
+            now.checked_add(Duration::from_secs(10 * 86_400)).unwrap()
+        );
+        set_member_key_max_duration(&fx.h.pool, fx.team, Some(1_800)).await;
+        let team = keys
+            .issue_cli_login(&fx.member, fx.team, NAME, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            team.expires_at,
+            now.checked_add(Duration::from_secs(1_800)).unwrap()
+        );
+        let playground = keys
+            .issue_playground(&fx.member, fx.team, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            playground.expires_at,
+            now.checked_add(Duration::from_secs(1_800)).unwrap()
+        );
     })
     .await;
 }

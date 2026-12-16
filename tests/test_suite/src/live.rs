@@ -1,4 +1,5 @@
-//! Gating of tests that need live external dependencies (cloud credentials, network).
+//! Gating of tests that need live external dependencies (cloud credentials, network), by the
+//! settings of [`crate::env::settings`].
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -6,29 +7,37 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+pub use xtask::db::TestMode;
+use xtask::db::TestSettings;
+
+use crate::env::settings;
 use crate::{SupportError, workspace_root};
 
-const MODE_VAR: &str = "LITELLM_TEST_MODE";
+/// The name of the `network` switch among the names a test requires: present when
+/// `network = true`.
+pub const NETWORK: &str = "network";
+/// The name of the `browser` switch among the names a test requires: present when
+/// `browser = true`.
+pub const BROWSER: &str = "browser";
 
-/// How missing live dependencies are treated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestMode {
-    /// Missing dependencies skip the test (recorded in `skipped.tsv`).
-    Local,
-    /// Missing dependencies fail the test.
-    Release,
-    /// Like `Release`, used when recording live fixtures.
-    Record,
+/// The `mode` setting (unset means `local`).
+pub fn mode() -> Result<TestMode, SupportError> {
+    Ok(settings()?.mode)
 }
 
-/// Reads `LITELLM_TEST_MODE` (unset means `local`).
-pub fn mode() -> Result<TestMode, SupportError> {
-    match std::env::var(MODE_VAR).as_deref() {
-        Err(_) | Ok("local") => Ok(TestMode::Local),
-        Ok("release") => Ok(TestMode::Release),
-        Ok("record") => Ok(TestMode::Record),
-        Ok(other) => Err(SupportError::InvalidTestMode(other.to_owned())),
+/// The value of the setting `name`: the `network` and `browser` switches when on, otherwise
+/// the `[live]` entry of that name.
+fn lookup(settings: &TestSettings, name: &str) -> Option<String> {
+    match name {
+        NETWORK => settings.network.then(|| "true".to_owned()),
+        BROWSER => settings.browser.then(|| "true".to_owned()),
+        _ => settings.live.get(name).cloned(),
     }
+}
+
+/// Whether the setting `name` is present (see [`require`] for the names).
+pub fn present(name: &str) -> Result<bool, SupportError> {
+    Ok(lookup(settings()?, name).is_some())
 }
 
 /// Returns `true` when nothing is missing. Otherwise `Local` appends
@@ -93,30 +102,31 @@ pub fn skip_opportunistic(test: &str, skip_log: &Path) -> Result<(), SupportErro
 }
 
 /// A non-empty optional setting of a live test whose required settings are checked by `require`.
-pub fn optional(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+pub fn optional(name: &str) -> Result<Option<String>, SupportError> {
+    Ok(lookup(settings()?, name).filter(|value| !value.is_empty()))
 }
 
-/// Collects `vars` from the environment: all present gives `Some`; otherwise the test is
-/// skipped (`Local`, `None`) or fails (`Release`/`Record`).
+/// Collects the settings `names` (`[live]` keys, [`NETWORK`], [`BROWSER`]): all present gives
+/// `Some`; otherwise the test is skipped (`Local`, `None`) or fails (`Release`/`Record`).
 pub fn require(
     test: &str,
-    vars: &[&str],
+    names: &[&str],
 ) -> Result<Option<BTreeMap<String, String>>, SupportError> {
+    let settings = settings()?;
     let mut found = BTreeMap::new();
     let mut missing = Vec::new();
-    for var in vars {
-        match std::env::var(var) {
-            Ok(value) => {
-                found.insert((*var).to_owned(), value);
+    for name in names {
+        match lookup(settings, name) {
+            Some(value) => {
+                found.insert((*name).to_owned(), value);
             }
-            Err(_) => missing.push(*var),
+            None => missing.push(*name),
         }
     }
     let ok = if missing.is_empty() {
         true
     } else {
-        evaluate(mode()?, test, &missing, skip_log()?)?
+        evaluate(settings.mode, test, &missing, skip_log()?)?
     };
     Ok(ok.then_some(found))
 }

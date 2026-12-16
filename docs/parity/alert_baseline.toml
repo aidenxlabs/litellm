@@ -94,6 +94,16 @@ window = "5m"
 severity = "medium"
 
 [[rule]]
+name = "rate_limit_compensation_failures"
+category = "billing"
+metric = "litellm_ratelimit_compensation_failures_total"
+exposure = "on_first_event"
+threshold_normal = 0
+threshold_on_call = 0
+window = "1h"
+severity = "medium"
+
+[[rule]]
 name = "config_snapshot_age"
 category = "config_propagation"
 metric = "litellm_config_snapshot_age_seconds"
@@ -124,6 +134,26 @@ window = "15m"
 severity = "medium"
 
 [[rule]]
+name = "config_entries_isolated"
+category = "config_propagation"
+metric = "litellm_config_entry_isolated_total"
+exposure = "on_first_event"
+threshold_normal = 0
+threshold_on_call = 0
+window = "15m"
+severity = "medium"
+
+[[rule]]
+name = "cel_expressions_refused"
+category = "config_propagation"
+metric = "litellm_cel_expressions_refused"
+exposure = "on_first_event"
+threshold_normal = 0
+threshold_on_call = 0
+window = "1h"
+severity = "high"
+
+[[rule]]
 name = "job_failures"
 category = "background_jobs"
 metric = "litellm_job_failures_total"
@@ -142,6 +172,16 @@ threshold_normal = 4
 threshold_on_call = 2
 window = "15m"
 severity = "high"
+
+[[rule]]
+name = "background_loop_success_age"
+category = "background_jobs"
+metric = "litellm_background_loop_last_success_timestamp_seconds"
+exposure = "on_first_event"
+threshold_normal = 900
+threshold_on_call = 450
+window = "5m"
+severity = "medium"
 
 [[rule]]
 name = "job_success_age"
@@ -231,4 +271,14 @@ exposure = "on_first_event"
 threshold_normal = 4
 threshold_on_call = 2
 window = "15m"
+severity = "high"
+
+[[rule]]
+name = "mcp_upstream_faults"
+category = "authz_mcp"
+metric = "litellm_mcp_upstream_faults_total"
+exposure = "on_first_event"
+threshold_normal = 0
+threshold_on_call = 0
+window = "1h"
 severity = "high"

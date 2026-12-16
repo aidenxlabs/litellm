@@ -24,7 +24,7 @@ use serde_json::json;
 
 use super::rig::{Rig, STUB, base_of, chat, closed_base, closed_port};
 use super::success::{PRICED_MODEL, expected_cost};
-use crate::app::admission::e2e::{Setup, policy};
+use crate::app::admission::e2e::{Setup, policy, rates};
 use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
@@ -71,7 +71,9 @@ async fn exhaust(rig: &mut Rig, groups: &[ModelGroupId]) {
     rig.publish().await;
 }
 
-/// A priced group whose only deployment is the recorder: a call admitted on it would be seen.
+/// A priced group whose only deployment is the recorder: a call admitted on it would be seen. Its
+/// spec's chat cap is enforced, so a per-model budget prices the call rather than refusing it as
+/// unboundable (ruling 252 recheck 2026-12-12: mistral's cap has no stop text).
 async fn refused_group(
     rig: &Rig,
     name: &str,
@@ -81,9 +83,9 @@ async fn refused_group(
     let group = rig.group(name, ModelGroupKind::Exact, quick(edit)).await;
     rig.deployment(
         group,
-        "mistral",
+        "together_ai",
         base_of(proxy.addr()),
-        "mistral-large-latest",
+        "deepseek-ai/DeepSeek-V3",
     )
     .await;
     group
@@ -329,6 +331,72 @@ async fn a_budget_fallback_over_its_own_budget_is_passed_over_for_the_next() {
         );
         assert!(proxy.captured_requests().is_empty());
         assert_eq!(rig.stack.operations().await, 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Design A.3.14 `disable_fallbacks_on_per_model_rate_limits`: a per-model rate limit refuses the
+/// call with 429 (admission, before the router) and neither chain of the group answers that
+/// refusal, so nothing reaches the fallback group.
+#[tokio::test]
+async fn a_per_model_rate_limit_is_429_and_no_fallback_chain_answers_it() {
+    bounded(async {
+        let mut rig = Rig::open("bfb_model_rate", Setup::default()).await;
+        let proxy = recorder().await;
+        let backup = refused_group(&rig, "backup", &proxy, |_| {}).await;
+        let primary = rig
+            .group(
+                "primary",
+                ModelGroupKind::Exact,
+                quick(|r| {
+                    r.fallbacks.generic = vec![backup];
+                    r.fallbacks.budget = vec![backup];
+                }),
+            )
+            .await;
+        rig.deployment(primary, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        rig.publish().await;
+        let limited = LimitPolicy {
+            resource_rates: [(ResourceRef::ModelGroup(primary), rates(Some(1), None, None))]
+                .into_iter()
+                .collect(),
+            ..LimitPolicy::default()
+        };
+        sqlx::query!(
+            "UPDATE api_keys SET limit_policy = $2 WHERE id = $1",
+            to_uuid(rig.stack.key.key.ulid()),
+            serde_json::to_value(&limited).unwrap()
+        )
+        .execute(rig.pg())
+        .await
+        .unwrap();
+        rig.publish().await;
+
+        rig.call(chat("primary"), &[]).await.unwrap();
+        let refused = rig.call(chat("primary"), &[]).await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::Admission(AdmissionFailure::RateLimited(_)))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            rig.stub.calls.load(Ordering::SeqCst),
+            1,
+            "only the first call reached an upstream"
+        );
+        assert!(
+            proxy.captured_requests().is_empty(),
+            "the fallback group is never called"
+        );
+        assert!(
+            !admitted_groups(&rig).contains(&backup),
+            "no fallback was put to admission"
+        );
         rig.close().await;
     })
     .await;

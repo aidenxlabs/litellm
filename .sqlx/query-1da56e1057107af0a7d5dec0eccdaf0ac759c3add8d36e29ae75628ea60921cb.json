@@ -6,62 +6,129 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "request_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "request_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "team_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "team_id"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "role",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "role"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "origin",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "origin"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "state",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "charge_policy",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "charge_policy"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "settlement_contract",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settlement_contract"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "upper_bound",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "upper_bound"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "settled_amount",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "settled_amount"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "event_at!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {

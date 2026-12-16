@@ -27,7 +27,9 @@ use litellm_domain::cost::meter::{InputUnit, Meter};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{AgentId, ModelGroupId, RequestId};
 use litellm_domain::money::{Money, Quantity, UnitPrice};
-use litellm_domain::platform::agent::access::{AccessSet, NarrowHeaders, Restriction, agent_access};
+use litellm_domain::platform::agent::access::{
+    AccessSet, NarrowHeaders, Restriction, agent_access,
+};
 use litellm_domain::platform::agent::bridge::BridgeConfig;
 use litellm_domain::platform::agent::card::{rpc_endpoint, served};
 use litellm_domain::platform::agent::headers::{AgentCfg, CallerFacts, outbound};
@@ -585,7 +587,8 @@ impl BridgeTarget {
 }
 
 /// The agents the grants of a caller's key and team allow: the two allowlists intersect, and a
-/// column that is NULL restricts nothing (§8.23.7).
+/// column that is NULL restricts nothing unless the organization denies by default, when two NULL
+/// columns reach no agent (§8.23.7, ruling 152).
 pub(crate) fn granted_agents(facts: &AgentGrantFacts) -> AccessSet {
     let restriction = |list: &Option<Vec<AgentId>>| match list {
         None => Restriction::Unrestricted,
@@ -594,7 +597,7 @@ pub(crate) fn granted_agents(facts: &AgentGrantFacts) -> AccessSet {
     agent_access(
         restriction(&facts.key),
         restriction(&facts.team),
-        false,
+        facts.default_deny,
         &NarrowHeaders::default(),
     )
 }

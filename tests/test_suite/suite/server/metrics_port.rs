@@ -9,9 +9,8 @@ use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::ids::OrgId;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_test_suite::dist_dir;
-use litellm_test_suite::server::{ServerProcess, free_port, run};
+use litellm_test_suite::server::{ServerProcess, run};
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
-use serial_test::serial;
 use url::Url;
 
 use super::p3_wiring::Gateway;
@@ -33,14 +32,10 @@ fn reference(fx: &Fixture, name: &str) -> toml::Value {
     text(&fx.secret_ref(name))
 }
 
-/// A configuration whose metrics port is open beyond the loopback on a free port.
+/// A configuration whose metrics port is open beyond the loopback on a port the kernel picks.
 fn open_config(fx: &Fixture) -> toml::Table {
     let mut config = fx.config();
-    set(
-        &mut config,
-        "telemetry.metrics.listen",
-        text(&format!("0.0.0.0:{}", free_port().unwrap())),
-    );
+    set(&mut config, "telemetry.metrics.listen", text("0.0.0.0:0"));
     config
 }
 
@@ -69,8 +64,8 @@ fn spawn_with(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn non_loopback_bind_without_token_exits_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_no_token");
     let (code, stderr) = check("metrics_port_no_token", &open_config(&fx));
     assert_eq!(code, Some(2), "{stderr}");
@@ -98,8 +93,8 @@ async fn non_loopback_bind_without_token_exits_2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn non_loopback_with_token_but_no_tls_exits_2_unless_plaintext_is_acknowledged() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_tls_rule");
     let mut config = open_config(&fx);
     set(
@@ -168,11 +163,22 @@ async fn non_loopback_with_token_but_no_tls_exits_2_unless_plaintext_is_acknowle
     let (code, stderr) = check("metrics_port_tls_rule_same", &same_port);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("telemetry.metrics.listen"), "{stderr}");
+
+    // Port 0 on both: the kernel gives each listener a port of its own.
+    let mut kernel_picked = fx.config();
+    set(&mut kernel_picked, "server.listen", text("127.0.0.1:0"));
+    set(
+        &mut kernel_picked,
+        "telemetry.metrics.listen",
+        text("127.0.0.1:0"),
+    );
+    let (code, stderr) = check("metrics_port_tls_rule_kernel_picked", &kernel_picked);
+    assert_eq!(code, Some(0), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn acknowledged_plaintext_port_warns_and_serves_only_with_the_token() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_plaintext");
     let mut config = open_config(&fx);
     set(
@@ -215,8 +221,8 @@ async fn acknowledged_plaintext_port_warns_and_serves_only_with_the_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_short_resolved_token_exits_2_without_echoing_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_short_token");
     let mut config = fx.config();
     set(
@@ -244,8 +250,8 @@ async fn a_short_resolved_token_exits_2_without_echoing_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn unusable_tls_material_exits_2_without_echoing_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_bad_tls");
     let mut config = fx.config();
     set(
@@ -283,8 +289,8 @@ async fn unusable_tls_material_exits_2_without_echoing_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn tls_port_built_from_references_serves_https_with_that_certificate() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_tls");
     let issued = certificate();
     let mut config = fx.config();
@@ -410,8 +416,8 @@ pub(crate) async fn metrics_after_private_request(gateway: &Gateway) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_whitelisted_organizations_requests_are_labelled_with_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, org) = gateway_with_private_group("metrics_org_listed", true).await;
     let body = metrics_after_private_request(&gateway).await;
     let counted = body
@@ -426,8 +432,8 @@ async fn a_whitelisted_organizations_requests_are_labelled_with_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn another_organizations_requests_fold_into_org_private() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, org) = gateway_with_private_group("metrics_org_folded", false).await;
     let body = metrics_after_private_request(&gateway).await;
     let counted = body
@@ -445,8 +451,8 @@ async fn another_organizations_requests_fold_into_org_private() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn the_running_server_serves_the_deployment_gauges() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, _) = gateway_with_private_group("metrics_org_gauges", false).await;
     let (_, body) = gateway.server().get_metrics("/metrics", &[]).await.unwrap();
     let state = body
@@ -473,8 +479,8 @@ async fn the_running_server_serves_the_deployment_gauges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn prometheus_tenant_labels_refuse_request_id_and_widening_with_exit_2() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("metrics_port_tenant_labels");
     let case = "metrics_port_tenant_labels";
     let labels = |values: &[&str]| toml::Value::Array(values.iter().map(|v| text(v)).collect());
@@ -538,8 +544,8 @@ async fn elected_jobs(gateway: &Gateway) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn every_job_the_server_runs_has_job_series_and_the_platform_gauges_are_served() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let (gateway, _) = gateway_with_private_group("metrics_job_coverage", false).await;
     let jobs = elected_jobs(&gateway).await;
     let (status, body) = gateway.server().get_metrics("/metrics", &[]).await.unwrap();

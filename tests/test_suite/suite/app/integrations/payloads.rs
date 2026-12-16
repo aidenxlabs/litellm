@@ -2,6 +2,7 @@
 //! the content gates, the seal and its binding, expiry, and the write inside the settlement
 //! transaction.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::future::BoxFuture;
 use litellm_app::UlidGen;
 use litellm_app::auth::Principal;
+use litellm_app::guardrails::logging::{LoggedBody, LoggedContent, StoredContent};
 use litellm_app::integrations::{
     CallContent, ContentCapture, ContentRecorder, LoggingPolicySource, PayloadError, PayloadStore,
     REDACTION_VERSION,
@@ -27,7 +29,7 @@ use litellm_infra_postgres::team_deks::PgTeamDekRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::clock::Clock;
 use litellm_ports::event_payloads::{
-    PayloadRef, PayloadRepo, PayloadRepoError, SealedPayload, StoredPayload,
+    PayloadRef, PayloadRefs, PayloadRepo, PayloadRepoError, SealedPayload, StoredPayload,
 };
 use litellm_ports::integration::EventLogRetentionRepo;
 use litellm_ports::jobs::{JobName, LeaderEpoch, LeaderLease};
@@ -748,6 +750,64 @@ async fn a_sealing_failure_keeps_the_body_out_and_never_fails_the_call() {
         assert!(sealed.is_none());
         rig.settle(None).await;
         assert_eq!(rig.payload_rows().await, 0);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The payload reference the log holds for each event.
+struct Refs(BTreeMap<u64, PayloadRef>);
+
+impl PayloadRefs for Refs {
+    fn payload_ref<'a>(
+        &'a self,
+        seq: u64,
+    ) -> BoxFuture<'a, Result<Option<PayloadRef>, PayloadRepoError>> {
+        Box::pin(async move { Ok(self.0.get(&seq).copied()) })
+    }
+}
+
+#[tokio::test]
+async fn logged_content_is_read_through_the_event_reference_under_the_readers_mode() {
+    bounded(async {
+        let rig = Rig::open("payloads_logged_content").await;
+        let payload = rig
+            .seal(
+                policy(ContentMode::Full),
+                &request_with("hello from the user"),
+                &response_with("hello from the model"),
+            )
+            .await
+            .unwrap();
+        let payload_ref = payload.payload_ref;
+        rig.settle(Some(payload)).await;
+        let logged = StoredContent::new(
+            rig.store(),
+            Arc::new(Refs(BTreeMap::from([(7, payload_ref)]))),
+        );
+
+        let LoggedBody::Content(content) =
+            logged.read(7, rig.team(), ContentMode::Full).await.unwrap()
+        else {
+            panic!("the kept body is read for a reader that may see it");
+        };
+        let text = serde_json::to_string(&content).unwrap();
+        assert!(text.contains("hello from the user"), "{text}");
+        assert!(text.contains("hello from the model"), "{text}");
+        assert!(
+            matches!(
+                logged.read(7, rig.team(), ContentMode::None).await.unwrap(),
+                LoggedBody::Withheld
+            ),
+            "a reader that may see no content is withheld the kept body"
+        );
+        assert!(
+            matches!(
+                logged.read(8, rig.team(), ContentMode::Full).await.unwrap(),
+                LoggedBody::Absent
+            ),
+            "an event the log holds no reference for kept no content"
+        );
         rig.close().await;
     })
     .await;

@@ -81,6 +81,7 @@ pub trait AgentFlows: Send + Sync + 'static {
         actor: &Actor,
         agent: AgentId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, AgentError>> + Send;
 
     fn revoke_grant(
@@ -190,8 +191,9 @@ where
         actor: &Actor,
         agent: AgentId,
         grantee: Grantee,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<GrantId, AgentError>> + Send {
-        AgentService::grant(self, actor, agent, grantee)
+        AgentService::grant(self, actor, agent, grantee, idem_key)
     }
 
     fn revoke_grant(

@@ -16,7 +16,8 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use base64::Engine;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
-use litellm_api_http::integrations::{IntegrationsApi, router};
+use litellm_api_http::integrations::{IntegrationsApi, MAX_BODY_BYTES, router};
+use litellm_api_http::refusal_codes;
 use litellm_app::auth::{ApiCredentials, AuthError, Credentials, Principal, RequestContext};
 use litellm_app::identity::api_auth::{ApiAuthentication, McpAuthenticated};
 use litellm_app::integrations::{
@@ -31,7 +32,7 @@ use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{
     ApiKeyId, CredentialId, EventId, InstanceId, IntegrationId, OrgId, TeamId, UserId,
 };
-use litellm_domain::integrations::policy::ContentMode;
+use litellm_domain::integrations::policy::{ContentMode, MAX_RETENTION_DAYS};
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
@@ -181,6 +182,7 @@ impl IntegrationSecrets for ProbeSecrets {
 struct ExportProbe {
     started: Mutex<Vec<IntegrationId>>,
     refuse: AtomicBool,
+    running: AtomicBool,
 }
 
 impl ExportRunner for ExportProbe {
@@ -190,8 +192,11 @@ impl ExportRunner for ExportProbe {
             .unwrap_or_else(PoisonError::into_inner)
             .push(integration);
         let refused = self.refuse.load(Ordering::SeqCst);
+        let running = self.running.load(Ordering::SeqCst);
         Box::pin(async move {
-            if refused {
+            if running {
+                Err(ExportRunError::Running)
+            } else if refused {
                 Err(ExportRunError::NotScheduled)
             } else {
                 Ok(())
@@ -711,6 +716,47 @@ async fn team_scope_requires_scoped_callbacks_feature() {
     .await;
 }
 
+#[tokio::test]
+async fn a_patch_needs_the_current_version_and_a_body_over_the_cap_is_body_too_large() {
+    bounded(async {
+        let site = Site::open("itg_api_versions").await;
+        let own = path(site.create_org(ORG_A, &site.a, "own").await, "");
+        let patch = |headers: &'static [(&'static str, &'static str)]| {
+            site.call(
+                Some(ORG_A),
+                "PATCH",
+                &own,
+                Some(json!({"content": "none"})),
+                headers,
+            )
+        };
+
+        let (status, _, body) = patch(&[]).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::PRECONDITION_REQUIRED, "version_required")
+        );
+        let (status, _, body) = patch(&[("if-match", "7")]).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::PRECONDITION_FAILED, "version_mismatch")
+        );
+        let (status, body) = site
+            .post(
+                ORG_A,
+                "/admin/v1/integrations",
+                json!({"name": "x".repeat(MAX_BODY_BYTES)}),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
+        );
+        site.close().await;
+    })
+    .await;
+}
+
 async fn credential(site: &Site) -> CredentialId {
     PgKekStore::new(&site.pools)
         .initialize(&kek())
@@ -819,6 +865,7 @@ async fn unknown_kind_and_bad_config_are_422_with_schema_paths() {
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["error"]["field"], "kind");
+        assert_eq!(error_code(&body), refusal_codes::UNKNOWN_KIND);
 
         let (status, body) = site
             .post(
@@ -867,6 +914,139 @@ async fn unknown_kind_and_bad_config_are_422_with_schema_paths() {
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["error"]["field"], "suppress_inherited");
+        assert_eq!(
+            error_code(&body),
+            refusal_codes::SUPPRESS_INHERITED_NEEDS_KEY_SCOPE
+        );
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn secret_reference_unknown_event_kind_and_bad_idempotency_key_are_422s() {
+    bounded(async {
+        let site = Site::open("itg_api_422_codes").await;
+        let scope = json!({"type": "org", "org_id": site.a.org.to_string()});
+        let (status, body) = site
+            .post(
+                ORG_A,
+                "/admin/v1/integrations",
+                json!({"scope": scope, "kind": "generic_api", "name": "x",
+                       "config": {"endpoint": ENDPOINT,
+                                  "headers": {"X-Hook-Id": "secret://vault/hook"}}}),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                refusal_codes::SECRET_REFERENCE_NOT_ALLOWED
+            ),
+            "an organization destination cannot name an external secret: {body}"
+        );
+
+        let (status, body) = site
+            .post(
+                ORG_A,
+                "/admin/v1/integrations",
+                json!({"scope": scope, "kind": "generic_api", "name": "x",
+                       "config": {"endpoint": ENDPOINT}, "event_kinds": ["no_such_event"]}),
+            )
+            .await;
+        assert_eq!(body["error"]["field"], "event_kinds", "{body}");
+        assert_eq!(
+            (status, error_code(&body)),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                refusal_codes::UNKNOWN_EVENT_KIND
+            )
+        );
+
+        let (status, _, body) = site
+            .call(
+                Some(ORG_A),
+                "POST",
+                "/admin/v1/integrations",
+                Some(json!({"scope": scope, "kind": "generic_api", "name": "x",
+                            "config": {"endpoint": ENDPOINT}})),
+                &[("idempotency-key", "two words")],
+            )
+            .await;
+        assert_eq!(body["error"]["field"], "Idempotency-Key", "{body}");
+        assert_eq!(
+            (status, error_code(&body)),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                refusal_codes::INVALID_IDEMPOTENCY_KEY
+            )
+        );
+        let (_, listed) = site.get(ORG_A, "/admin/v1/integrations").await;
+        assert!(
+            listed["data"].as_array().unwrap().is_empty(),
+            "no refused create stored a destination: {listed}"
+        );
+        site.close().await;
+    })
+    .await;
+}
+
+/// Waits until a session of this database waits for a lock.
+async fn lock_waiter(pool: &PgPool) {
+    loop {
+        let waiting = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'"#
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_pause_that_loses_a_race_with_another_write_is_409_changed_concurrently() {
+    bounded(async {
+        let site = Site::open("itg_api_changed").await;
+        let id = site.create_org(ORG_A, &site.a, "raced").await;
+        // Another writer has changed the row and still holds it: the pause reads version 1, then
+        // waits on the row and finds version 2 once the other writer commits.
+        let mut other = site.pool.begin().await.unwrap();
+        // The text of the repository's own pause/resume write (`enabled_in_tx`): it bumps the
+        // version the way any other write does, and is already in `.sqlx`.
+        sqlx::query!(
+            "UPDATE integrations SET status = $3, version = version + 1, updated_at = now()
+              WHERE id = $1 AND version = $2",
+            to_uuid(id.ulid()),
+            1_i64,
+            "active"
+        )
+        .execute(&mut *other)
+        .await
+        .unwrap();
+        let commit_once_waited_on = async {
+            lock_waiter(&site.pool).await;
+            other.commit().await.unwrap();
+        };
+        let pause = path(id, "/pause");
+        let ((status, body), ()) =
+            tokio::join!(site.post(ORG_A, &pause, json!({})), commit_once_waited_on);
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::CONFLICT, refusal_codes::CHANGED_CONCURRENTLY),
+            "{body}"
+        );
+        let (_, state) = site.get(ORG_A, &path(id, "")).await;
+        assert_eq!(
+            (&state["enabled"], &state["version"]),
+            (&json!(true), &json!(2)),
+            "the refused pause changed nothing: {state}"
+        );
+        assert_eq!(site.audit_actions("integration.pause").await, 0);
         site.close().await;
     })
     .await;
@@ -954,6 +1134,7 @@ async fn rewind_beyond_retention_is_409() {
             .post(ORG_A, &path(id, "/rewind"), json!({"to_seq": 2}))
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(error_code(&body), refusal_codes::REWIND_BEYOND_RETENTION);
         let (_, state) = site.get(ORG_A, &path(id, "/status")).await;
         assert_eq!(state["cursor_seq"], 8, "a refused rewind moves nothing");
 
@@ -962,6 +1143,7 @@ async fn rewind_beyond_retention_is_409() {
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["error"]["field"], "to_seq");
+        assert_eq!(error_code(&body), refusal_codes::REWIND_AHEAD_OF_CURSOR);
 
         let (status, body) = site
             .post(ORG_A, &path(id, "/rewind"), json!({"to_seq": 5}))
@@ -1138,7 +1320,7 @@ async fn idempotency_key_replays_the_same_create() {
         changed["name"] = json!("different");
         let (status, _, refused) = send(changed).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-        assert_eq!(error_code(&refused), "idempotency_key_mismatch");
+        assert_eq!(error_code(&refused), "idempotency_mismatch");
         site.close().await;
     })
     .await;
@@ -1223,6 +1405,10 @@ async fn test_send_authorizes_the_credential_before_opening_it() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["error"]["field"], "credential_id");
         assert_eq!(
+            error_code(&body),
+            refusal_codes::CREDENTIAL_ORIGIN_NOT_ALLOWED
+        );
+        assert_eq!(
             site.secrets.take(),
             vec!["authorize"],
             "a refused binding never reaches the secret"
@@ -1291,7 +1477,7 @@ async fn export_runs_are_listed_by_visibility_and_started_through_the_runner() {
         for id in [own, other] {
             sqlx::query!(
                 "INSERT INTO export_runs (integration_id, window_start, window_end, status, row_count)
-                 VALUES ($1, now() - interval '2 hours', now() - interval '1 hour', 'succeeded', 12)",
+                 VALUES ($1, now() - interval '2 hours', now() - interval '1 hour', 'done', 12)",
                 to_uuid(id.ulid())
             )
             .execute(&site.pool)
@@ -1323,6 +1509,11 @@ async fn export_runs_are_listed_by_visibility_and_started_through_the_runner() {
         site.exports.refuse.store(true, Ordering::SeqCst);
         let (status, body) = site.post(ORG_A, &run(own), json!({})).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(error_code(&body), refusal_codes::NOT_SCHEDULED);
+        site.exports.running.store(true, Ordering::SeqCst);
+        let (status, body) = site.post(ORG_A, &run(own), json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(error_code(&body), refusal_codes::EXPORT_RUNNING);
         assert_eq!(site.audit_actions("integration.export_run").await, 1);
         site.close().await;
     })
@@ -1364,6 +1555,18 @@ async fn logging_policy_is_scoped_to_its_owner() {
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, _, body) = site
+            .call(
+                Some(ORG_A),
+                "PUT",
+                &org,
+                Some(json!({"content": "redacted", "retention_days": MAX_RETENTION_DAYS + 1})),
+                &[],
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["field"], "policy");
+        assert_eq!(error_code(&body), refusal_codes::INVALID_LOGGING_POLICY);
         let (status, _, _) = site
             .call(Some(ORG_A), "PUT", &org, Some(Value::Null), &[])
             .await;
@@ -1410,10 +1613,17 @@ async fn plugin_consents_belong_to_their_org_and_name_platform_targets() {
         let (status, consent) = put(ORG_A, body(platform, json!(["content", "content"]))).await;
         assert_eq!(status, StatusCode::OK, "{consent}");
         assert_eq!(consent["data_categories"], json!(["content"]));
-        let (status, _) = put(ORG_A, body(platform, json!([]))).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let (status, _) = put(ORG_A, body(platform, json!(["telepathy"]))).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        for categories in [json!([]), json!(["telepathy"])] {
+            let (status, refused) = put(ORG_A, body(platform, categories.clone())).await;
+            assert_eq!(
+                (status, error_code(&refused)),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    refusal_codes::INVALID_DATA_CATEGORIES
+                ),
+                "{categories}: {refused}"
+            );
+        }
         let (status, _) = put(ORG_A, body(private, json!(["content"]))).await;
         assert_eq!(
             status,

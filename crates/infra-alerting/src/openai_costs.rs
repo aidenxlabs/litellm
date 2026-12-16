@@ -171,11 +171,9 @@ pub fn parse_total(body: &[u8]) -> Result<Decimal, BillingSourceError> {
 impl BillingSource for OpenAiCosts {
     fn billed(&self, day: Date) -> BoxFuture<'_, Result<Decimal, BillingSourceError>> {
         Box::pin(async move {
-            let answer = self
-                .egress
-                .send(self.request(day)?)
-                .await
-                .map_err(|_| BillingSourceError::Unavailable)?;
+            let answer = self.egress.send(self.request(day)?).await.map_err(|e| {
+                litellm_ports::cause::transient("openai_costs", &e, BillingSourceError::Unavailable)
+            })?;
             if !(200..300).contains(&answer.status) {
                 return Err(BillingSourceError::Unavailable);
             }

@@ -6,8 +6,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use super::edit_wire::{data_url, edit_fields};
 use crate::exchange::{malformed, refused, sent_failure};
-use crate::services::{PollStep, PollTarget, ServiceImpl};
+use crate::services::{BufferedFile, PollStep, PollTarget, ServiceImpl};
 use crate::spec::SpecService;
 
 const MAX_IMAGES: u32 = 4;
@@ -142,6 +143,184 @@ fn done(images: &Value) -> Result<PollStep, UpstreamError> {
 fn origin_of(text: &str) -> Result<url::Origin, UpstreamError> {
     let parsed = Url::parse(text).map_err(|_| malformed())?;
     Ok(parsed.origin())
+}
+
+/// The fal.ai image edit (reference `litellm/llms/fal_ai/image_edit`, git a713ed6bab;
+/// [协调方按推荐裁定 2026-12-07：ruling 153]). A GPT Image model under `openai/gpt-image-` is
+/// served at `{model}/edit` (the suffix added when the model lacks it) with the images as
+/// `image_urls` data URLs and `n`, `size`, `quality` and `background` renamed as the reference
+/// renames them; `fal-ai/flux-lora-depth` takes one control image as `image_url` with `n` and
+/// `size` only. The job goes through the same queue host and polling as a generation, so the key
+/// never leaves the deployment's origin. Every other model is refused. A mask is refused (the
+/// reference sends it as `mask_url`), as are a quality outside the vendor's tiers (the reference
+/// falls back to `auto`) and every field the reference does not map.
+pub(super) struct FalAiImageEdit;
+
+const EDIT_SUFFIX: &str = "edit";
+const GPT_IMAGE_PREFIX: &str = "openai/gpt-image-";
+const FLUX_LORA_DEPTH: &str = "fal-ai/flux-lora-depth";
+const GPT_QUALITIES: [&str; 5] = ["low", "medium", "high", "xhigh", "auto"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditModel {
+    GptImage,
+    FluxLoraDepth,
+}
+
+fn edit_model(model: &str) -> Result<(EditModel, Vec<String>), UpstreamError> {
+    let lower = model.to_ascii_lowercase();
+    let kind = if lower == FLUX_LORA_DEPTH {
+        EditModel::FluxLoraDepth
+    } else if lower.len() > GPT_IMAGE_PREFIX.len() && lower.starts_with(GPT_IMAGE_PREFIX) {
+        EditModel::GptImage
+    } else {
+        return Err(unsupported());
+    };
+    let mut segments: Vec<String> = lower.split('/').map(str::to_owned).collect();
+    let safe = segments.iter().all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    });
+    if !safe {
+        return Err(unsupported());
+    }
+    if kind == EditModel::GptImage && segments.last().map(String::as_str) != Some(EDIT_SUFFIX) {
+        segments.push(EDIT_SUFFIX.to_owned());
+    }
+    Ok((kind, segments))
+}
+
+/// `WIDTHxHEIGHT` as the vendor's `{width, height}`, or `auto`.
+fn edit_size(size: &str) -> Result<Value, UpstreamError> {
+    if size == "auto" {
+        return Ok(Value::String(size.to_owned()));
+    }
+    let (width, height) = size.split_once('x').ok_or_else(unsupported)?;
+    let width = width.parse::<u32>().map_err(|_| unsupported())?;
+    let height = height.parse::<u32>().map_err(|_| unsupported())?;
+    if width == 0 || height == 0 {
+        return Err(unsupported());
+    }
+    Ok(json!({"width": width, "height": height}))
+}
+
+fn gpt_quality(quality: &str) -> Result<&str, UpstreamError> {
+    let normalized = match quality {
+        "hd" => "high",
+        "standard" => "medium",
+        other => other,
+    };
+    GPT_QUALITIES
+        .iter()
+        .find(|known| **known == normalized)
+        .copied()
+        .ok_or_else(unsupported)
+}
+
+impl FalAiImageEdit {
+    fn wire(
+        request: images::EditRequest,
+        kind: EditModel,
+        images: &[BufferedFile],
+    ) -> Result<Value, UpstreamError> {
+        let unsupported_field = request
+            .response_format
+            .as_deref()
+            .is_some_and(|format| format != "url")
+            || request.output_format.is_some()
+            || request.output_compression.is_some()
+            || request.input_fidelity.is_some()
+            || request.stream.is_some()
+            || request.partial_images.is_some()
+            || request.user.is_some()
+            || request.safety_identifier.is_some()
+            || !request.extra.is_empty()
+            || (kind == EditModel::FluxLoraDepth
+                && (request.quality.is_some() || request.background.is_some()));
+        if unsupported_field {
+            return Err(unsupported());
+        }
+        let mut wire = Map::from_iter([("prompt".to_owned(), Value::String(request.prompt))]);
+        match (kind, images) {
+            (EditModel::FluxLoraDepth, [image]) => {
+                wire.insert("image_url".to_owned(), Value::String(data_url(image)?));
+            }
+            (EditModel::GptImage, [_, ..]) => {
+                let urls = images.iter().map(data_url).collect::<Result<Vec<_>, _>>()?;
+                wire.insert("image_urls".to_owned(), json!(urls));
+            }
+            _ => return Err(unsupported()),
+        }
+        match request.n.unwrap_or(1) {
+            1 => {}
+            n @ 2..=MAX_IMAGES => {
+                wire.insert("num_images".to_owned(), json!(n));
+            }
+            _ => return Err(unsupported()),
+        }
+        if let Some(size) = request.size.as_deref() {
+            wire.insert("image_size".to_owned(), edit_size(size)?);
+        }
+        if let Some(quality) = request.quality.as_deref() {
+            wire.insert("quality".to_owned(), json!(gpt_quality(quality)?));
+        }
+        if let Some(background) = request.background {
+            wire.insert("background".to_owned(), Value::String(background));
+        }
+        Ok(Value::Object(wire))
+    }
+}
+
+impl ServiceImpl for FalAiImageEdit {
+    fn service(&self) -> SpecService {
+        SpecService::ImagesEdit
+    }
+
+    fn bounded_by_request(&self) -> bool {
+        true
+    }
+
+    fn polls(&self) -> bool {
+        true
+    }
+
+    fn buffers_upload(&self) -> bool {
+        true
+    }
+
+    fn request(&self, _request: Value) -> Result<Value, UpstreamError> {
+        Err(unsupported())
+    }
+
+    fn edit_request(
+        &self,
+        fields: Value,
+        images: Vec<BufferedFile>,
+    ) -> Result<Value, UpstreamError> {
+        let request = edit_fields(fields)?;
+        let (kind, _) = edit_model(&request.model)?;
+        FalAiImageEdit::wire(request, kind, &images)
+    }
+
+    fn response(&self, wire: Bytes) -> Result<Bytes, UpstreamError> {
+        FalAiImages.response(wire)
+    }
+
+    fn submit_path(&self, model: &str) -> Result<Vec<String>, UpstreamError> {
+        edit_model(model).map(|(_, segments)| segments)
+    }
+
+    fn polling_url(&self, submitted: Bytes) -> Result<PollTarget, UpstreamError> {
+        FalAiImages.polling_url(submitted)
+    }
+
+    fn poll_result(&self, polled: Bytes) -> Result<PollStep, UpstreamError> {
+        FalAiImages.poll_result(polled)
+    }
 }
 
 impl ServiceImpl for FalAiImages {

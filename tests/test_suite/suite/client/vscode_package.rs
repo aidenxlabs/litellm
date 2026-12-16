@@ -71,9 +71,8 @@ fn unzip(args: &[&str], vsix: &std::path::Path, entry: Option<&str>) -> String {
 
 #[test]
 fn package_script_builds_a_vsix_whose_manifest_matches_package_json() {
-    let test =
-        "client::vscode_package::package_script_builds_a_vsix_whose_manifest_matches_package_json";
-    let Some(vsix) = build_vsix(test) else {
+    let test = litellm_test_suite::test_id!();
+    let Some(vsix) = build_vsix(&test) else {
         return;
     };
     let packaged: serde_json::Value =

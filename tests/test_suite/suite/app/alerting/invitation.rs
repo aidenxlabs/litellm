@@ -18,9 +18,11 @@ use litellm_infra_identity::{Argon2Hasher, HibpClient};
 use litellm_infra_postgres::invitations::PgInvitationRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_ports::alerting::{EmailError, EmailEventSettings, EmailSender, Mail, address_sha256};
+use litellm_ports::identity::{DeliveryError, InvitationDelivery};
 use litellm_ports::integration::RepoError;
 use litellm_ports::secrets::RewrapPhase;
 use litellm_test_suite::fake_smtp::{FakeSmtp, Fault, Stage, TlsKind};
+use litellm_util::secret::SecretValue;
 use url::Url;
 
 use crate::app::identity::onboarding::{BASE, Rig, kek_state, subkeys};
@@ -64,14 +66,17 @@ impl EmailSender for NoMail {
 }
 
 fn sender(smtp: &FakeSmtp) -> SmtpSender {
-    SmtpSender::new(&SmtpSettings {
-        host: "localhost".to_owned(),
-        port: smtp.port(),
-        tls: TlsMode::Starttls,
-        credentials: None,
-        sender: "gateway@example.com".to_owned(),
-        root_ca_pem: Some(smtp.ca_pem().to_owned()),
-    })
+    SmtpSender::new(
+        &SmtpSettings {
+            host: "localhost".to_owned(),
+            port: smtp.port(),
+            tls: TlsMode::Starttls,
+            credentials: None,
+            sender: "gateway@example.com".to_owned(),
+            root_ca_pem: Some(smtp.ca_pem().to_owned()),
+        },
+        litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+    )
     .unwrap()
 }
 
@@ -325,4 +330,40 @@ async fn the_invitation_mail_is_sent_only_while_the_license_grants_email_events(
         assert_eq!(invitation_rows(&rig, "second@example.com").await, 0);
     })
     .await;
+}
+
+/// Email event settings whose store cannot be read.
+struct UnreadableSettings;
+
+impl EmailEventSettings for UnreadableSettings {
+    fn enabled<'a>(
+        &'a self,
+        _org: Option<OrgId>,
+        _event: &'a str,
+    ) -> BoxFuture<'a, Result<bool, RepoError>> {
+        Box::pin(async { Err(RepoError::NotFound) })
+    }
+}
+
+#[tokio::test]
+async fn unreadable_email_settings_fail_the_delivery_before_any_mail_is_sent() {
+    let (logs, _guard) = capture_logs();
+    let delivery = EmailInvitationDelivery::new(NoMail, Arc::new(UnreadableSettings), licensed());
+    let failed = delivery
+        .deliver(
+            "invited@example.com",
+            SecretValue::new("https://gateway.example/invite=token"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failed,
+        DeliveryError::Failed("email settings are unavailable".to_owned())
+    );
+    let log = logs.text();
+    assert!(
+        log.contains("email event settings could not be read"),
+        "{log}"
+    );
+    assert!(!log.contains("invite=token"), "{log}");
 }

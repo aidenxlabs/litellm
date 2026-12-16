@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 use litellm_domain::admin::settings::OrgBounds;
-use litellm_domain::authz::{Role, RoleGrant, Subject, Target};
+use litellm_domain::authz::{JwtSubject, Role, RoleGrant, Subject, Target};
 use litellm_domain::ids::{
     AccessGroupId, ApiKeyId, CredentialId, EndUserId, EventId, GrantId, LimitTemplateId,
     MembershipId, ModelGroupId, OrgId, ProjectId, ServiceAccountId, TagId, TeamId, UserId,
@@ -58,6 +58,9 @@ pub struct AuditEntry {
     pub id: EventId,
     pub actor_kind: AuditActorKind,
     pub actor_id: String,
+    /// The JWT subject that acted through the actor's key (§8.21.8), stored by the writer as
+    /// `details.jwt_subject`; `None` for every other actor.
+    pub jwt_subject: Option<JwtSubject>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,8 +219,8 @@ pub enum TenancyError {
     /// A uniqueness or version conflict; carries the constraint or a description.
     #[error("conflict: {0}")]
     Conflict(String),
-    /// A deletion blocked by `count` dependents of `kind` (§6.1; the api layer maps it to
-    /// `DomainError::CascadeConflict`, 409).
+    /// A deletion blocked by `count` dependents of `kind` (§6.1; the app layer maps it to
+    /// `AdminFailure::CascadeConflict`, 409).
     #[error("cascade conflict: {count} blocking {kind:?}")]
     CascadeConflict { kind: ConflictKind, count: u64 },
     /// Deleting an organization while `count` provider copies of managed resources (bindings
@@ -237,6 +240,9 @@ pub enum TenancyError {
     /// A hard-limit write that would exceed a license limit (§8.17.9); nothing was written.
     #[error("license limit exceeded: {} would be {}, the limit is {}", .0.counter, .0.value, .0.limit)]
     LicenseLimit(LimitRejected),
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("persistence failed: {0}")]
     Persistence(String),
 }
@@ -272,44 +278,56 @@ pub trait TenancyRepo: Send + Sync {
         id: ProjectId,
     ) -> impl Future<Output = Result<(), TenancyError>> + Send;
 
-    /// A new user has no key or membership yet, so no organization revision changes (D17).
+    /// A new user has no key or membership yet, so no organization revision changes (D17). With
+    /// `idem` the claim, the row and the completed record are one transaction: a retry of the
+    /// same request returns the id the first attempt created and writes nothing (§8.11).
     fn create_user(
         &self,
         audit: &AuditEntry,
         u: &NewUser,
         id: UserId,
         limit: &LimitContext,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<UserId, TenancyError>> + Send;
 
+    /// With `idem`, as [`TenancyRepo::create_user`].
     fn add_membership(
         &self,
         audit: &AuditEntry,
         m: &NewMembership,
         id: MembershipId,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<MembershipId, TenancyError>> + Send;
 
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request returns the id the first attempt created and writes nothing.
     fn create_service_account(
         &self,
         audit: &AuditEntry,
         s: &NewServiceAccount,
         id: ServiceAccountId,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<ServiceAccountId, TenancyError>> + Send;
 
+    /// With `idem`, as [`TenancyRepo::create_user`].
     fn create_tag(
         &self,
         audit: &AuditEntry,
         t: &NewTag,
         id: TagId,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<TagId, TenancyError>> + Send;
 
+    /// With `idem`, as [`TenancyRepo::create_user`].
     fn grant(
         &self,
         audit: &AuditEntry,
         g: &NewGrant,
         id: GrantId,
         created_by: UserId,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<GrantId, TenancyError>> + Send;
 
     fn revoke_grant(
         &self,
@@ -328,6 +346,14 @@ pub trait TenancyRepo: Send + Sync {
         expected_version: u64,
     ) -> impl Future<Output = Result<u64, TenancyError>> + Send;
 
+    /// The limit of the live key `key`'s lineage as admission enforces it: the lineage root's
+    /// inline policy or its live template's; `None` is no limit. `NotFound` if the key is
+    /// missing or deleted.
+    fn key_lineage_limit(
+        &self,
+        key: ApiKeyId,
+    ) -> impl Future<Output = Result<Option<LimitPolicy>, TenancyError>> + Send;
+
     /// The stored value of `namespace` (`tenant-defaults.team` or `.user`) for the organization
     /// (its own override) or, with `None`, the platform row.
     fn tenant_defaults(
@@ -342,6 +368,24 @@ pub trait TenancyRepo: Send + Sync {
         &self,
         org: OrgId,
     ) -> impl Future<Output = Result<OrgBounds, TenancyError>> + Send;
+
+    /// The limit policies a key of `team` (and of `project`, when it has one) must stay inside:
+    /// the team's own or its template's, the project's and the organization's, those that are set
+    /// (design A.3.14 `upperbound_key_generate_params`). `NotFound` if the team is missing or
+    /// deleted.
+    fn key_limit_ceilings(
+        &self,
+        team: TeamId,
+        project: Option<ProjectId>,
+    ) -> impl Future<Output = Result<Vec<LimitPolicy>, TenancyError>> + Send;
+
+    /// The longest lifetime a member's key of a live team may have
+    /// (`teams.member_key_max_duration`, ruling 262); `None` is no team cap. `NotFound` if the
+    /// team is missing or deleted.
+    fn member_key_max_duration(
+        &self,
+        team: TeamId,
+    ) -> impl Future<Output = Result<Option<std::time::Duration>, TenancyError>> + Send;
 
     /// The ancestry of a live entity, read from its rows (`NotFound` if missing or deleted).
     fn load_target(
@@ -486,6 +530,12 @@ pub struct OrgPatch {
     pub end_user_default_policy: Option<Option<LimitPolicy>>,
     /// Replaces the external end-user ids admission treats as blocked (design §8.20.11).
     pub blocked_end_users: Option<Vec<String>>,
+    /// With this on, a caller whose key and team both leave agents unrestricted reaches none
+    /// (design §8.23.7, ruling 152).
+    pub agent_access_default_deny: Option<bool>,
+    /// With this on, a caller whose key, team and user all leave vector stores unrestricted
+    /// reaches none (design §8.18.7.4, ruling 157).
+    pub vector_store_deny_by_default: Option<bool>,
 }
 
 /// Fields of a team an administrator may change; `priority_class` is `Some(None)` to clear it.
@@ -497,7 +547,12 @@ pub struct TeamPatch {
     pub blocked: Option<bool>,
     pub allowed_tags: Option<Vec<String>>,
     pub default_tags: Option<Vec<String>>,
-    pub end_user_sources: Option<Vec<String>>,
+    /// Typed, so a name the snapshot load could not parse never reaches the row.
+    pub end_user_sources: Option<Vec<litellm_domain::admission::end_user::EndUserSource>>,
+    pub end_user_required: Option<bool>,
+    /// Replaces the body parameters every inference request must carry (licensed
+    /// `enforced_params`).
+    pub enforced_params: Option<Vec<String>>,
     pub priority_class: Option<Option<String>>,
     /// `Some(None)` clears the share; a share is above 0 and at most 1.
     pub ptu_share: Option<Option<rust_decimal::Decimal>>,
@@ -520,6 +575,25 @@ pub struct TeamPatch {
     /// The agents the team's keys may reach: the outer `Option` says whether to change the list, the
     /// inner `None` lifts the restriction. An empty list reaches none.
     pub allowed_agents: Option<Option<Vec<litellm_domain::ids::AgentId>>>,
+    /// The vector stores the team's callers may address (ruling 157): the outer `Option` says
+    /// whether to change the list, the inner `None` lifts the restriction. An empty list reaches
+    /// none.
+    pub allowed_vector_stores: Option<Option<Vec<litellm_domain::managed::ManagedId>>>,
+    /// The longest lifetime a member's key of the team may have (ruling 262): the outer `Option`
+    /// says whether to change it, the inner `None` removes the team cap. Positive whole seconds.
+    pub member_key_max_duration: Option<Option<std::time::Duration>>,
+}
+
+impl TeamPatch {
+    /// Whether the patch changes nothing but the member key lifetime cap, which a team admin may
+    /// change as part of governing the team's keys (ruling 262).
+    pub fn only_member_key_max_duration(&self) -> bool {
+        self.member_key_max_duration.is_some()
+            && TeamPatch {
+                member_key_max_duration: None,
+                ..self.clone()
+            } == TeamPatch::default()
+    }
 }
 
 /// Fields of a project an administrator may change.
@@ -643,6 +717,8 @@ pub struct OrgRow {
     pub end_user_auto_create: bool,
     pub end_user_cap: i32,
     pub blocked_end_users: Vec<String>,
+    pub agent_access_default_deny: bool,
+    pub vector_store_deny_by_default: bool,
 }
 
 /// A team in full, as `GET /teams/{id}` shows it.
@@ -654,6 +730,8 @@ pub struct TeamDetail {
     pub allowed_tags: Vec<String>,
     pub default_tags: Vec<String>,
     pub end_user_sources: Vec<String>,
+    pub end_user_required: bool,
+    pub enforced_params: Vec<String>,
     pub priority_class: Option<String>,
     pub ptu_share: Option<String>,
     pub store_policy: Option<serde_json::Value>,
@@ -669,6 +747,10 @@ pub struct TeamDetail {
 
     /// The agents the team's keys may reach; `None` is unrestricted.
     pub allowed_agents: Option<Vec<litellm_domain::ids::AgentId>>,
+    /// The vector stores the team's callers may address; `None` is unrestricted.
+    pub allowed_vector_stores: Option<Vec<String>>,
+    /// The longest lifetime a member's key of the team may have; `None` is no team cap.
+    pub member_key_max_duration: Option<std::time::Duration>,
 }
 
 /// A project as the API reads it.
@@ -774,16 +856,21 @@ pub struct UserRow {
     pub status: String,
     pub platform_role: Option<Role>,
     pub display_name: Option<String>,
+    /// The vector stores the user's calls may address; `None` is unrestricted (ruling 157).
+    pub allowed_vector_stores: Option<Vec<String>>,
     pub version: u64,
 }
 
 /// Fields of a user an administrator may change. `platform_role` is `Some(None)` to clear it, the
-/// display name likewise.
+/// display name and `allowed_vector_stores` likewise.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserPatch {
     pub email: Option<String>,
     pub display_name: Option<Option<String>>,
     pub platform_role: Option<Option<Role>>,
+    /// The vector stores the user's calls may address, a platform setting since a user spans
+    /// organizations (ruling 157); an empty list reaches none.
+    pub allowed_vector_stores: Option<Option<Vec<litellm_domain::managed::ManagedId>>>,
 }
 
 /// The filters of a user list.
@@ -876,11 +963,14 @@ pub trait UserAdminRepo: Send + Sync {
         limit: &LimitContext,
     ) -> impl Future<Output = Result<bool, TenancyError>> + Send;
 
-    /// Creates every user in one transaction; one failure writes nothing.
+    /// Creates every user in one transaction; one failure writes nothing. With `idem` the claim,
+    /// the rows and the completed record are one transaction: a retry of the same request returns
+    /// the ids the first attempt created, in item order, and writes nothing (§8.11).
     fn create_users_bulk(
         &self,
         items: &[BulkNewUser],
-    ) -> impl Future<Output = Result<(), BulkFailure>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<Vec<UserId>, BulkFailure>> + Send;
 
     /// Updates every user in one transaction; one failure writes nothing. Returns the new
     /// versions in item order.
@@ -1011,14 +1101,15 @@ pub trait EndUserAdminRepo: Send + Sync {
     ) -> impl Future<Output = Result<Vec<EndUserAdminRow>, TenancyError>> + Send;
 
     /// Creates the end user and counts it against the organization's cap (`Conflict` when it
-    /// exists or the organization is at its cap).
+    /// exists or the organization is at its cap). With `idem`, as [`TenancyRepo::create_user`].
     fn create_end_user(
         &self,
         audit: &AuditEntry,
         id: EndUserId,
         org: OrgId,
         external_id: &str,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<EndUserId, TenancyError>> + Send;
 
     /// Deletes the end user and gives its place back to the organization's quota in the same
     /// transaction.
@@ -1062,6 +1153,7 @@ pub struct TemplateReferrers {
 /// Persistence of limit policy templates. A change of a template bumps the revision of every
 /// organization with a referring entity, in the same transaction.
 pub trait LimitTemplateRepo: Send + Sync {
+    /// With `idem`, as [`TenancyRepo::create_user`].
     fn create_template(
         &self,
         audit: &AuditEntry,
@@ -1069,7 +1161,8 @@ pub trait LimitTemplateRepo: Send + Sync {
         owner_org: Option<OrgId>,
         name: &str,
         policy: &LimitPolicy,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<LimitTemplateId, TenancyError>> + Send;
 
     fn get_template(
         &self,
@@ -1186,6 +1279,7 @@ pub trait GrantAdminRepo: Send + Sync {
     fn get_grant(&self, id: GrantId)
     -> impl Future<Output = Result<GrantRow, TenancyError>> + Send;
 
+    /// With `idem`, as [`TenancyRepo::create_user`].
     fn create_access_group(
         &self,
         audit: &AuditEntry,
@@ -1193,7 +1287,8 @@ pub trait GrantAdminRepo: Send + Sync {
         owner_org: Option<OrgId>,
         name: &str,
         description: Option<&str>,
-    ) -> impl Future<Output = Result<(), TenancyError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<AccessGroupId, TenancyError>> + Send;
 
     fn get_access_group(
         &self,

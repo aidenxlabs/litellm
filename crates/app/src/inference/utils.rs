@@ -176,9 +176,7 @@ fn tokenizer_refusal(error: TokenizerError) -> AppError {
         TokenizerError::UnknownToken(id) => AppError::InvalidRequest {
             reason: format!("token id {id} is not in the model's tokenizer"),
         },
-        TokenizerError::Unsupported => {
-            invalid("the model's tokenizer does not expose token ids")
-        }
+        TokenizerError::Unsupported => invalid("the model's tokenizer does not expose token ids"),
         TokenizerError::Encode(_) => invalid("the text could not be tokenized"),
     }
 }
@@ -261,6 +259,7 @@ impl<A: ApiAuthentication + 'static> Utils<A> {
                     row,
                     captured_model: captured,
                     base_url: &base,
+                    client_base: false,
                     provider_params: &row.params.provider,
                     flags: None,
                 })
@@ -319,7 +318,7 @@ impl<A: ApiAuthentication + 'static> Utils<A> {
                 let text = body.text.clone();
                 let tokens = tokio::task::spawn_blocking(move || tokenizer.encode(&text))
                     .await
-                    .map_err(|_| AppError::Internal("the tokenizer task failed"))?
+                    .map_err(|e| AppError::from_fault("the tokenizer task failed", &e))?
                     .map_err(tokenizer_refusal)?;
                 Ok(Tokenized {
                     model: body.model.clone(),
@@ -351,7 +350,7 @@ impl<A: ApiAuthentication + 'static> Utils<A> {
                 let ids = body.tokens.clone();
                 let text = tokio::task::spawn_blocking(move || tokenizer.decode(&ids))
                     .await
-                    .map_err(|_| AppError::Internal("the tokenizer task failed"))?
+                    .map_err(|e| AppError::from_fault("the tokenizer task failed", &e))?
                     .map_err(tokenizer_refusal)?;
                 Ok(Detokenized {
                     model: body.model.clone(),
@@ -382,35 +381,35 @@ impl<A: ApiAuthentication + 'static> Utils<A> {
         let snapshot = svc.snapshot.load();
         let price = price_version(&snapshot)?;
         let captured = target.requested.captured.as_deref();
-        let (answer, ratelimit) = counted_in_rate(
-            svc,
-            &principal,
-            AdmissionShape::COUNT_TOKENS,
-            target.requested.group,
-            async {
-                let rows = group_deployments(&snapshot, &principal, target.requested.group);
-                let row = rows
-                    .first()
-                    .ok_or(AppError::Routing(RouterError::NoAuthorizedCandidate))?;
-                let now = svc.clock.now();
-                let entry =
-                    snapshot.priced_entry(row, &upstream_model_of(row, captured), now);
-                let pricing = OwnedPricing::new(entry.as_ref(), now, price);
-                let view = pricing.view();
-                let breakdown = apply(view.prices, view.adjustments, &usage, &view.ctx)
-                    .map_err(|error| AppError::InvalidRequest {
-                        reason: format!("usage: {error}"),
-                    })?;
-                Ok(Costed {
-                    model: model.clone(),
-                    cost: breakdown.total,
-                    lines: breakdown.lines,
-                    price_missing: breakdown.price_missing,
-                    price_version: breakdown.price_version,
-                })
-            },
-        )
-        .await?;
+        let (answer, ratelimit) =
+            counted_in_rate(
+                svc,
+                &principal,
+                AdmissionShape::COUNT_TOKENS,
+                target.requested.group,
+                async {
+                    let rows = group_deployments(&snapshot, &principal, target.requested.group);
+                    let row = rows
+                        .first()
+                        .ok_or(AppError::Routing(RouterError::NoAuthorizedCandidate))?;
+                    let now = svc.clock.now();
+                    let entry = snapshot.priced_entry(row, &upstream_model_of(row, captured), now);
+                    let pricing = OwnedPricing::new(entry.as_ref(), now, price);
+                    let view = pricing.view();
+                    let breakdown = apply(view.prices, view.adjustments, &usage, &view.ctx)
+                        .map_err(|error| AppError::InvalidRequest {
+                            reason: format!("usage: {error}"),
+                        })?;
+                    Ok(Costed {
+                        model: model.clone(),
+                        cost: breakdown.total,
+                        lines: breakdown.lines,
+                        price_missing: breakdown.price_missing,
+                        price_version: breakdown.price_version,
+                    })
+                },
+            )
+            .await?;
         Ok(Answered { answer, ratelimit })
     }
 

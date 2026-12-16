@@ -5,7 +5,7 @@ use litellm_cli::cmd::chat::{Input, Session, parse_input};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
-use super::{Home, cli_binary, run_cli, stderr, stdout};
+use super::{Home, cli_command, run_cli_with_key, stderr, stdout};
 use crate::client::fixture::{Reply, Script};
 
 const KEY: &str = "sk-chat-key-123";
@@ -58,13 +58,11 @@ fn slash_commands_are_parsed_and_plain_text_is_a_message() {
 async fn slash_commands_are_not_sent_as_messages() {
     let script = Script::start(gateway()).await;
     let home = Home::new("cli_chat_slash");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[
-            ("LITELLM_API_KEY", OAUTH_TOKEN),
-            ("LITELLM_TEST_DUMMY", "1"),
-        ],
+        OAUTH_TOKEN,
+        &[("LITELLM_TEST_DUMMY", "1")],
         Some("/clear\n/history\n/nope\n/exit\n"),
         &["chat", "--model", "m"],
     )
@@ -83,10 +81,11 @@ async fn slash_commands_are_not_sent_as_messages() {
 async fn uses_a_cli_login_key_not_the_oauth_token() {
     let script = Script::start(gateway()).await;
     let home = Home::new("cli_chat_key");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
-        &[("LITELLM_API_KEY", OAUTH_TOKEN)],
+        OAUTH_TOKEN,
+        &[],
         Some("hi\n/exit\n"),
         &["chat", "--model", "m"],
     )
@@ -211,12 +210,7 @@ async fn slow_gateway() -> (u16, tokio::sync::mpsc::Sender<()>) {
 }
 
 async fn spawn_chat(home: &Home, port: u16) -> tokio::process::Child {
-    tokio::process::Command::new(cli_binary())
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home.home())
-        .env("LITELLM_CONFIG_DIR", home.config_dir())
-        .env("LITELLM_API_KEY", OAUTH_TOKEN)
+    cli_command(home, Some(OAUTH_TOKEN))
         .args([
             "--base-url",
             &format!("http://127.0.0.1:{port}"),
@@ -307,5 +301,121 @@ async fn ctrl_c_cancels_stream_and_keeps_session() {
     assert!(
         child.wait().await.unwrap().success(),
         "the chat must survive Ctrl-C"
+    );
+}
+
+fn listing_gateway(
+    models: &'static str,
+) -> impl Fn(&crate::client::fixture::Seen) -> Reply + Send + Sync + 'static {
+    let rest = gateway();
+    move |seen| match (seen.method.as_str(), seen.target.as_str()) {
+        ("GET", "/v1/models") => Reply::json(200, models),
+        // A chunk without text, one token, then an event that is not JSON: the reply fails half
+        // way.
+        ("POST", "/v1/chat/completions") => Reply::event_stream(format!(
+            "data: {{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\"}}}}]}}\n\n{}data: {{broken\n\n",
+            event("par")
+        )),
+        _ => rest(seen),
+    }
+}
+
+#[tokio::test]
+async fn commands_switch_save_and_load_the_session_and_a_failed_reply_keeps_its_text() {
+    let script = Script::start(listing_gateway(
+        r#"{"object":"list","data":[{"id":"m-first","object":"model"}]}"#,
+    ))
+    .await;
+    let home = Home::new("cli_chat_commands");
+    let dir = home.root.display().to_string();
+    std::fs::write(
+        home.root.join("nomodel.json"),
+        r#"{"messages":[{"role":"user","content":"old"}]}"#,
+    )
+    .unwrap();
+    let input = [
+        String::new(),
+        "/model".to_owned(),
+        "/model m2".to_owned(),
+        format!("/save {dir}/s.json"),
+        format!("/save {dir}/s.json/inner.json"),
+        "/model m3".to_owned(),
+        format!("/load {dir}/s.json"),
+        format!("/load {dir}/nomodel.json"),
+        format!("/load {dir}/absent.json"),
+        "/model".to_owned(),
+        "fail".to_owned(),
+        "/history".to_owned(),
+    ]
+    .join("\n")
+        + "\n";
+    // No `/exit`: the end of the input ends the chat.
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        OAUTH_TOKEN,
+        &[],
+        Some(&input),
+        &["chat"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    let models: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split("model: ").nth(1))
+        .collect();
+    assert_eq!(models, ["m-first", "m2", "m3", "m2"], "{out}");
+    assert_eq!(out.matches("saved").count(), 1, "{out}");
+    assert!(
+        out.contains("loaded 0 messages") && out.contains("loaded 1 messages"),
+        "{out}"
+    );
+    assert!(
+        out.contains("user: old") && out.contains("user: fail"),
+        "{out}"
+    );
+    assert!(out.contains("assistant: par"), "{out}");
+    let err = stderr(&output);
+    assert!(err.contains("Chatting with m-first"), "{err}");
+    assert!(err.contains("absent.json"), "{err}");
+    assert!(err.contains("does not match the expected shape"), "{err}");
+    let saved = home.root.join("s.json");
+    assert_eq!(
+        std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(saved["model"], "m2");
+    assert!(!out.contains(KEY) && !err.contains(KEY));
+    let listing = script
+        .seen()
+        .into_iter()
+        .find(|s| s.target == "/v1/models")
+        .unwrap();
+    assert_eq!(listing.headers["authorization"], format!("Bearer {KEY}"));
+}
+
+#[tokio::test]
+async fn without_a_model_and_an_empty_listing_the_chat_does_not_start() {
+    let script = Script::start(listing_gateway(r#"{"object":"list","data":[]}"#)).await;
+    let home = Home::new("cli_chat_no_model");
+    let output = run_cli_with_key(
+        &home,
+        script.url().as_str(),
+        OAUTH_TOKEN,
+        &[],
+        Some("hello\n"),
+        &["--profile", "work", "chat"],
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("the gateway lists no model for this key"));
+    assert!(
+        script
+            .seen()
+            .iter()
+            .all(|s| s.target != "/v1/chat/completions")
     );
 }

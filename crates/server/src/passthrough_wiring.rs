@@ -19,7 +19,6 @@ use litellm_infra_http::ui_plugin::HttpPluginUpstream;
 use litellm_infra_postgres::admin_passthrough::PgPassthroughAdminRepo;
 use litellm_infra_postgres::admin_plugins::PgPluginAdminRepo;
 use litellm_infra_postgres::catalog::PgCatalogStore;
-use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::spec_attestations::PgSpecAttestationRepo;
 use litellm_infra_postgres::ui_plugins::PgUiPluginRepo;
 use litellm_infra_providers_compat::spec_source::CatalogActiveSpecs;
@@ -45,7 +44,6 @@ pub(crate) fn routes(
     ));
     let instances = Arc::new(PluginsAdmin::new(
         PgPluginAdminRepo::new(parts.pools),
-        PgIdempotencyRepo::new(parts.pools),
         UlidGen,
     ));
     let plugin_registry = Arc::new(UiPlugins::new(
@@ -97,13 +95,26 @@ pub(crate) fn routes(
             return rest;
         }
     };
+    // check-config refuses a ceiling it cannot build, so this only fails on a file that skipped it;
+    // the endpoint routes are then left out (fail closed).
+    let body_limits = match parts
+        .cfg
+        .passthrough
+        .endpoint_body_limits(&parts.cfg.uploads)
+    {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::error!(%error, "the passthrough body limits are unusable: passthrough endpoint management is off");
+            return rest;
+        }
+    };
     let endpoints = Arc::new(PassthroughAdmin::new(
         PgPassthroughAdminRepo::new(parts.pools),
-        PgIdempotencyRepo::new(parts.pools),
         UlidGen,
         builtin,
         check(UrlPolicy::public_only()),
         check(parts.cfg.http.global_url_policy()),
+        body_limits,
     ));
     rest.merge(passthrough::router(auth.clone(), endpoints, edge.clone()))
 }

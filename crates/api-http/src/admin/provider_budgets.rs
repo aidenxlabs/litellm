@@ -19,7 +19,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::{created, no_content, ok, path_id, shape};
 use crate::session::PublicEdge;
 
@@ -67,6 +69,10 @@ impl From<ProviderBudgetError> for AdminError {
                 AdminError::bad_request("`owner_org_id` is not an organization")
             }
             ProviderBudgetError::VersionConflict => AdminError::version_conflict(),
+            ProviderBudgetError::InvalidIdempotencyKey => {
+                AdminError::bad_request("`Idempotency-Key` must be 1 to 255 visible ASCII bytes")
+            }
+            ProviderBudgetError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             ProviderBudgetError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -134,6 +140,7 @@ async fn list<Au: AdminAuthority, S: ProviderBudgetFlows>(
 async fn create_budget<Au: AdminAuthority, S: ProviderBudgetFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -148,6 +155,7 @@ async fn create_budget<Au: AdminAuthority, S: ProviderBudgetFlows>(
                 budget_limit: body.budget_limit,
                 time_period: body.time_period,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(created(&view_json(&budget)))

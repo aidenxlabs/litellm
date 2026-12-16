@@ -192,12 +192,24 @@ impl Harness {
         PgTelemetryReportStore,
         FixedClock,
     > {
+        self.job_with(DAYS)
+    }
+
+    fn job_with(
+        &self,
+        days: PlatformRetentionDays,
+    ) -> PlatformRetention<
+        PgAutorouterBaselineStore,
+        PgSmartRollupStore,
+        PgTelemetryReportStore,
+        FixedClock,
+    > {
         PlatformRetention {
             baseline: PgAutorouterBaselineStore::new(&self.pools),
             rollups: PgSmartRollupStore::new(&self.pools),
             telemetry: PgTelemetryReportStore::new(&self.pools),
             clock: FixedClock(self.now),
-            days: DAYS,
+            days,
         }
     }
 
@@ -326,6 +338,127 @@ async fn a_deposed_leader_removes_nothing() {
         assert_eq!(h.observed_scopes().await.len(), 1);
         assert_eq!(h.compared_scopes().await.len(), 1);
         assert_eq!(h.markers().await, vec![marker]);
+        h.close().await;
+    })
+    .await;
+}
+
+/// Days so many that the cutoff falls before the earliest representable time.
+const BEYOND_TIME: u32 = u32::MAX;
+
+#[tokio::test]
+async fn a_retention_whose_cutoff_cannot_be_computed_fails_the_run_and_removes_nothing() {
+    bounded(async {
+        let h = harness("platform_retention_cutoff_range").await;
+        h.observe("autorouter-baseline:v3:old", 60).await;
+        let marker = h.fold(60).await;
+        let report = h.report(60).await;
+        let lease = h.elect(1).await;
+
+        let failed = h
+            .job_with(PlatformRetentionDays {
+                autorouter_baseline: BEYOND_TIME,
+                smart_rollup_events: BEYOND_TIME,
+                telemetry_reports: BEYOND_TIME,
+            })
+            .run_once(&lease)
+            .await
+            .unwrap_err();
+
+        let JobError::Job(reason) = failed else {
+            panic!("expected a job failure, got {failed:?}");
+        };
+        assert!(
+            reason.starts_with("platform_retention_failed: "),
+            "{reason}"
+        );
+        assert_eq!(h.observed_scopes().await.len(), 1);
+        assert_eq!(h.markers().await, vec![marker]);
+        assert_eq!(h.reports().await, vec![report]);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_deposed_leader_is_fenced_at_the_rollup_markers_and_keeps_them() {
+    bounded(async {
+        let h = harness("platform_retention_markers_fenced").await;
+        let marker = h.fold(60).await;
+        let report = h.report(60).await;
+        let deposed = h.elect(1).await;
+        h.elect(2).await;
+
+        let refused = h
+            .job_with(PlatformRetentionDays {
+                autorouter_baseline: BEYOND_TIME,
+                ..DAYS
+            })
+            .run_once(&deposed)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(refused, JobError::Fenced { .. }), "{refused:?}");
+        assert_eq!(h.markers().await, vec![marker]);
+        assert_eq!(h.reports().await, vec![report]);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_deposed_leader_is_fenced_at_the_telemetry_reports_and_keeps_them() {
+    bounded(async {
+        let h = harness("platform_retention_reports_fenced").await;
+        let report = h.report(60).await;
+        let deposed = h.elect(1).await;
+        h.elect(2).await;
+
+        let refused = h
+            .job_with(PlatformRetentionDays {
+                autorouter_baseline: BEYOND_TIME,
+                smart_rollup_events: BEYOND_TIME,
+                ..DAYS
+            })
+            .run_once(&deposed)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(refused, JobError::Fenced { .. }), "{refused:?}");
+        assert_eq!(h.reports().await, vec![report]);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_table_is_tried_when_the_database_is_unavailable_and_the_run_fails() {
+    bounded(async {
+        let h = harness("platform_retention_db_down").await;
+        h.observe("autorouter-baseline:v3:old", 60).await;
+        let marker = h.fold(60).await;
+        let report = h.report(60).await;
+        let lease = h.elect(1).await;
+        let job = h.job();
+        h.pools.close().await.unwrap();
+
+        let failed = job.run_once(&lease).await.unwrap_err();
+
+        let JobError::Job(reason) = failed else {
+            panic!("expected a job failure, got {failed:?}");
+        };
+        assert!(
+            reason.starts_with("platform_retention_failed: "),
+            "{reason}"
+        );
+        assert_eq!(
+            reason.matches("; ").count(),
+            2,
+            "the three tables each report their failure: {reason}"
+        );
+        assert_eq!(h.observed_scopes().await.len(), 1);
+        assert_eq!(h.markers().await, vec![marker]);
+        assert_eq!(h.reports().await, vec![report]);
         h.close().await;
     })
     .await;

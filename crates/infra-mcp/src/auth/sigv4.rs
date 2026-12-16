@@ -40,7 +40,7 @@ impl SigV4Signer {
         self.aws
             .sign(req, &self.service, &self.region, at)
             .await
-            .map_err(|_| SignError)
+            .map_err(|e| litellm_ports::cause::unexpected("mcp_sigv4", &e, SignError))
     }
 }
 

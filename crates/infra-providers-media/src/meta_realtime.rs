@@ -257,9 +257,10 @@ impl RealtimeProvider for MetaRealtime {
                     injected: Vec::new(),
                 },
                 credential_query: None,
-                scope: match d.row.owner_org {
-                    Some(_) => UpstreamScope::Org,
-                    None => UpstreamScope::Global,
+                scope: if d.tenant_target() {
+                    UpstreamScope::Org
+                } else {
+                    UpstreamScope::Global
                 },
                 max_message_bytes: MAX_MESSAGE_BYTES,
             };

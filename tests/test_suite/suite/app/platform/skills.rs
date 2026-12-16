@@ -49,16 +49,16 @@ use crate::app::subcall::org_system_team;
 use crate::infra_documents::zip::plain_zip;
 use crate::support::bounded;
 
-type Sealer = TeamSealer<KeyRing, PgTeamDekRepo>;
-type Svc =
+pub(crate) type Sealer = TeamSealer<KeyRing, PgTeamDekRepo>;
+pub(crate) type Svc =
     SkillService<PgSkillRepo, PgBlobStore<Sealer>, ZipInspector, Embed, PgSearchModels, UlidGen>;
 
 #[derive(Default)]
-struct Asked {
+pub(crate) struct Asked {
     calls: Mutex<Vec<(TeamId, String, Vec<String>)>>,
 }
 
-struct Embed(Arc<Asked>);
+pub(crate) struct Embed(pub(crate) Arc<Asked>);
 
 fn vector_of(text: &str) -> Vec<f32> {
     let lower = text.to_lowercase();
@@ -90,15 +90,15 @@ impl Embedder for Embed {
     }
 }
 
-struct Env {
-    rig: Rig,
-    svc: Svc,
-    pool: PgPool,
-    asked: Arc<Asked>,
-    owner: Arc<Principal>,
+pub(crate) struct Env {
+    pub(crate) rig: Rig,
+    pub(crate) svc: Svc,
+    pub(crate) pool: PgPool,
+    pub(crate) asked: Arc<Asked>,
+    pub(crate) owner: Arc<Principal>,
 }
 
-async fn env(case: &str) -> Env {
+pub(crate) async fn env(case: &str) -> Env {
     let mut rig = Rig::open(case, Setup::default()).await;
     rig.publish().await;
     let mut material = [0u8; 32];
@@ -148,7 +148,7 @@ fn variant(base: &Principal, edit: impl FnOnce(&mut Principal)) -> Arc<Principal
     Arc::new(principal)
 }
 
-fn peer(env: &Env) -> Arc<Principal> {
+pub(crate) fn peer(env: &Env) -> Arc<Principal> {
     variant(&env.owner, |p| {
         p.user = Some(UserId::new(Ulid::new()));
         p.key = None;
@@ -174,11 +174,11 @@ fn foreign(env: &Env) -> Arc<Principal> {
     })
 }
 
-fn archive_with_skill_md() -> Vec<u8> {
+pub(crate) fn archive_with_skill_md() -> Vec<u8> {
     plain_zip(&[("SKILL.md", b"# skill"), ("src/run.txt", b"run")])
 }
 
-fn upload(name: &str, bytes: Vec<u8>) -> SkillUpload<'static> {
+pub(crate) fn upload(name: &str, bytes: Vec<u8>) -> SkillUpload<'static> {
     SkillUpload {
         name: name.to_owned(),
         display_title: None,
@@ -485,7 +485,7 @@ async fn skill_name_is_unique_per_organization() {
     .await;
 }
 
-async fn set_model(env: &Env) {
+pub(crate) async fn set_model(env: &Env) {
     sqlx::query!(
         "UPDATE organizations SET skill_search_embedding_model = 'embed' WHERE id = $1",
         to_uuid(env.owner.org.ulid())
@@ -954,6 +954,101 @@ async fn a_skill_search_top_k_of_zero_or_above_one_hundred_is_refused_not_clampe
         assert!(
             env.svc.search(&env.owner, "translate", 100).await.is_ok(),
             "the cap is served"
+        );
+        env.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_skill_name_that_is_blank_or_holds_a_control_character_is_an_invalid_field() {
+    bounded(async {
+        let env = env("skill_invalid_name").await;
+        for name in ["bad\nname", "   "] {
+            assert_eq!(
+                env.svc
+                    .create(&env.owner, upload(name, archive_with_skill_md()))
+                    .await
+                    .map(|skill| skill.id),
+                Err(SkillError::InvalidField),
+                "{name:?}"
+            );
+        }
+        assert_eq!(blob_rows(&env).await, 0, "nothing was stored");
+        env.rig.close().await;
+    })
+    .await;
+}
+
+/// Lists `skill` in its organization's public index.
+async fn list_publicly(env: &Env, skill: SkillId) {
+    publish(env, skill).await;
+    sqlx::query!(
+        "UPDATE organizations SET public_skills_index = true WHERE id = $1",
+        to_uuid(env.owner.org.ulid())
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_public_archive_whose_first_chunk_is_gone_ends_with_the_store_error() {
+    bounded(async {
+        let env = env("skill_archive_chunk_gone").await;
+        let skill = create(&env, &env.owner, "shared").await;
+        list_publicly(&env, skill.id).await;
+        let blob = skill.archive.as_ref().map(|archive| archive.blob).unwrap();
+        sqlx::query!(
+            "UPDATE blobs SET chunk_no = chunk_no + 1000 WHERE blob_id = $1 AND chunk_no IN (0, 1)",
+            to_uuid(blob.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let chunks: Vec<Result<Bytes, BlobError>> = env
+            .svc
+            .public_archive(skill.id)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(chunks, vec![Err(BlobError::NotFound)]);
+        env.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_public_archive_cut_off_in_its_first_chunk_sends_nothing_after_the_error() {
+    bounded(async {
+        let env = env("skill_archive_cut_first_chunk").await;
+        let payload = vec![7u8; 5 * 1024 * 1024];
+        let archive = plain_zip(&[("SKILL.md", b"# skill"), ("data.bin", payload.as_slice())]);
+        let skill = env
+            .svc
+            .create(&env.owner, upload("large", archive))
+            .await
+            .unwrap();
+        list_publicly(&env, skill.id).await;
+        sqlx::query!(
+            "UPDATE skills SET archive_size = 10 WHERE id = $1",
+            to_uuid(skill.id.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let chunks: Vec<Result<Bytes, BlobError>> = env
+            .svc
+            .public_archive(skill.id)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(
+            chunks,
+            vec![Err(BlobError::Source)],
+            "the second chunk of the blob is not sent after the cut"
         );
         env.rig.close().await;
     })

@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::request_logs;
 use super::{created, no_content, ok, parsed, path_id, query_param, shape};
 
@@ -197,8 +199,11 @@ async fn list<Au: AdminAuthority, S: ToolRegistryFlows>(
     RawQuery(query): RawQuery,
 ) -> Result<Response, AdminError> {
     let name: Option<String> = query_param(&query, "name")?;
-    let rows = st.service.list(&caller.actor, name).await?;
-    Ok(page.reply(rows, |row| row.id.to_string(), tool_json))
+    let rows = st
+        .service
+        .list(&caller.actor, name, page.after()?, page.fetch())
+        .await?;
+    Ok(page.reply_fetched(rows, |row| row.id.to_string(), tool_json))
 }
 
 /// The values a tool policy takes, for a console to offer.
@@ -294,6 +299,7 @@ async fn put_override<Au: AdminAuthority, S: ToolRegistryFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     request: Request,
 ) -> Result<Response, AdminError> {
     let id: ToolId = path_id(&id)?;
@@ -310,7 +316,13 @@ async fn put_override<Au: AdminAuthority, S: ToolRegistryFlows>(
     };
     let row = st
         .service
-        .put_override(&caller.actor, id, target, policy_of(&body.policy)?)
+        .put_override(
+            &caller.actor,
+            id,
+            target,
+            policy_of(&body.policy)?,
+            idem.0.as_deref(),
+        )
         .await?;
     Ok(created(&override_json(&row)))
 }
@@ -412,6 +424,9 @@ async fn mcp_tools<Au: AdminAuthority, S: ToolRegistryFlows>(
     caller: AdminCaller,
     page: Page,
 ) -> Result<Response, AdminError> {
-    let tools = st.service.mcp_tools(&caller.actor).await?;
-    Ok(page.reply(tools, |tool| tool.id.to_string(), seen_json))
+    let tools = st
+        .service
+        .mcp_tools(&caller.actor, page.after()?, page.fetch())
+        .await?;
+    Ok(page.reply_fetched(tools, |tool| tool.id.to_string(), seen_json))
 }

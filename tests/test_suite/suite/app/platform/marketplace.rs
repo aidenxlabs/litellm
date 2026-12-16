@@ -43,15 +43,15 @@ use ulid::Ulid;
 
 use crate::support::{bounded, capture_traces};
 
-struct Env {
+pub(crate) struct Env {
     _db: TestDb,
     pool: PgPool,
-    pools: PgPools,
+    pub(crate) pools: PgPools,
     mine: FixtureIds,
     theirs: FixtureIds,
 }
 
-async fn env(case: &str) -> Env {
+pub(crate) async fn env(case: &str) -> Env {
     let db = TestDb::fresh(case).unwrap();
     let pool = db.pool().await.unwrap();
     let pools = PgPools::connect(&PoolsConfig {
@@ -78,7 +78,7 @@ async fn env(case: &str) -> Env {
 }
 
 impl Env {
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         self.pool.close().await;
         self.pools.close().await.unwrap();
     }
@@ -99,7 +99,12 @@ impl Env {
         }
     }
 
-    async fn plugin(&self, owner: Option<Ulid>, name: &str, enabled: bool) -> ClaudeCodePlugin {
+    pub(crate) async fn plugin(
+        &self,
+        owner: Option<Ulid>,
+        name: &str,
+        enabled: bool,
+    ) -> ClaudeCodePlugin {
         self.plugin_with(
             owner,
             name,
@@ -129,6 +134,7 @@ impl Env {
             id: EventId::new(Ulid::new()),
             actor_kind: AuditActorKind::System,
             actor_id: "test".to_owned(),
+            jwt_subject: None,
         };
         PgClaudeCodePluginRepo::new(&self.pools)
             .create(
@@ -147,7 +153,12 @@ impl Env {
             .unwrap()
     }
 
-    async fn setting(&self, namespace: &str, owner: Option<Ulid>, value: serde_json::Value) {
+    pub(crate) async fn setting(
+        &self,
+        namespace: &str,
+        owner: Option<Ulid>,
+        value: serde_json::Value,
+    ) {
         sqlx::query!(
             "INSERT INTO settings (namespace, owner_org, value) VALUES ($1, $2, $3)",
             namespace,
@@ -160,7 +171,7 @@ impl Env {
     }
 }
 
-fn names(plugins: Vec<ClaudeCodePlugin>) -> Vec<String> {
+pub(crate) fn names(plugins: Vec<ClaudeCodePlugin>) -> Vec<String> {
     let mut names: Vec<String> = plugins.into_iter().map(|plugin| plugin.name).collect();
     names.sort();
     names

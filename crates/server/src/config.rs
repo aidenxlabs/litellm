@@ -1,5 +1,5 @@
 //! The bootstrap configuration (design §8.12): TOML, unknown keys rejected, durations in
-//! humantime form. `check-config` and startup share every offline check (syntax, keys, value
+//! `util::duration` form. `check-config` and startup share every offline check (syntax, keys, value
 //! formats, cross-field rules, outbound clients and the catalog source); only startup builds the
 //! secret resolver, which reads backend credentials from the environment (a failure there also
 //! exits 2). Errors name the key path and never echo a value.
@@ -16,7 +16,7 @@ use http::HeaderValue;
 use ipnet::IpNet;
 use jiff::SignedDuration;
 use litellm_api_http::client_ip::TrustedProxies;
-use litellm_api_http::inbound::{BodyLimitExemption, InboundConfig};
+use litellm_api_http::inbound::{BodyLimitExemption, BodyTimeouts, InboundConfig};
 use litellm_api_http::session::CookieConfig;
 use litellm_app::admin::keys::{CLI_LOGIN_DEFAULT_TTL, CLI_LOGIN_MAX_TTL};
 use litellm_app::admin::system::SecretBackendTarget;
@@ -40,17 +40,21 @@ use litellm_app::jobs::{
 use litellm_app::policy::DraftCache;
 use litellm_app::policy::templates::RemoteMode;
 use litellm_app::resources::ResourcesConfig;
+use litellm_app::resources::files::FileUseLimits;
 use litellm_app::responses::ResponsesConfig;
 use litellm_app::responses::background::BackgroundConfig;
 use litellm_app::session::WsResponsesConfig;
 use litellm_app::uploads::{BodyLimits, UploadRoute};
+use litellm_domain::admission::priority::RequiredCapacity;
+use litellm_domain::admission::tag_mapping::{RequestTagMappings, TagMappingRule};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::catalog::beta_headers::MAX_BETA_CATALOG_BYTES;
 use litellm_domain::controls::rules::Capability;
 use litellm_domain::cost::catalog::MAX_CATALOG_BYTES;
 use litellm_domain::ids::OrgId;
 use litellm_domain::integrations::IntegrationKind;
-use litellm_domain::keys::RotationPolicy;
+use litellm_domain::jobs::bounds::MAX_BATCH_LINES;
+use litellm_domain::keys::{KeyNamePattern, RotationPolicy};
 use litellm_domain::platform::limits::{DEFAULT_PDF_BUFFER_BYTES, DEFAULT_PDF_EXTRACTIONS};
 use litellm_domain::platform::search::{DEFAULT_MAX_FALLBACKS, MAX_FALLBACKS_LIMIT};
 use litellm_domain::router::retry::RetryPolicy as RouterRetryPolicy;
@@ -68,6 +72,9 @@ use litellm_infra_postgres::partitions::DEFAULT_LOCK_TIMEOUT;
 use litellm_infra_postgres::pool_watchdog::WatchdogConfig;
 use litellm_infra_postgres::pools::{self, PoolSizes, PoolsConfig};
 use litellm_infra_prompt_sources::EngineLimits;
+use litellm_infra_providers_compat::adapter::{
+    DEFAULT_MAX_RESPONSE_BYTES, MAX_RESPONSE_BYTES_CEILING,
+};
 use litellm_infra_redis::{RedisConfig, RedisMode, check_url as check_redis_url};
 use litellm_infra_secrets::{
     AwsSecretsConfig, AzureSecretsConfig, CyberArkConfig, GcpSecretsConfig, KekConfig,
@@ -81,6 +88,7 @@ use litellm_infra_telemetry::otlp::{
 use litellm_infra_telemetry::sentry::{SentryConfig, SentryDsn};
 use litellm_infra_telemetry::{LogConfig, build_subscriber};
 use litellm_ports::secrets::KekId;
+use litellm_util::duration::{MONTH_SECS, format_duration, parse_duration};
 use litellm_util::error::value_free_de_message;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -467,51 +475,33 @@ impl BootstrapConfig {
                 kind.check(url).map_err(|reason| invalid(&key, reason))?;
             }
         }
-        if let Some(SecretField::Inline(master_key)) = &self.auth.master_key {
-            check_master_key(master_key)?;
-        }
+        self.check_bounds()?;
         self.billing.check()?;
         self.session.check(self.server.public_base_url())?;
         self.console.check()?;
         self.admin.check()?;
         self.system.check()?;
-        if self.retention.body_retention_cap_days == 0 {
-            return Err(invalid(
-                "retention.body_retention_cap_days",
-                "must be at least 1",
-            ));
-        }
-        for (key, days) in [
-            (
-                "retention.autorouter_baseline_days",
-                self.retention.autorouter_baseline_days,
-            ),
-            (
-                "retention.smart_rollup_event_days",
-                self.retention.smart_rollup_event_days,
-            ),
-            (
-                "retention.telemetry_report_days",
-                self.retention.telemetry_report_days,
-            ),
-        ] {
-            if days == 0 {
-                return Err(invalid(key, "must be at least 1"));
-            }
-        }
-        if Duration::from_secs(u64::from(self.retention.smart_rollup_event_days) * 86_400)
-            < self.integrations.event_log_retention
-        {
-            return Err(invalid(
-                "retention.smart_rollup_event_days",
-                "must not be shorter than integrations.event_log_retention",
-            ));
-        }
+        self.retention.check()?;
         self.postgres.check()?;
+        if let Some(interval) = self.redis.health_interval {
+            within(
+                "redis.health_interval",
+                interval.as_millis(),
+                MIN_REDIS_HEALTH_INTERVAL_MS,
+                MAX_REDIS_HEALTH_INTERVAL_MS,
+            )?;
+        }
+        within(
+            "telemetry.prometheus.max_series_per_metric",
+            self.telemetry.prometheus.max_series_per_metric,
+            1,
+            MAX_SERIES_PER_METRIC,
+        )?;
         self.cache.check()?;
         self.request_log.check()?;
         self.license.check()?;
         self.uploads.body_limits()?;
+        self.passthrough.endpoint_body_limits(&self.uploads)?;
         self.rag.check()?;
         self.prompts.check()?;
         self.smart_routing.check()?;
@@ -533,6 +523,15 @@ impl BootstrapConfig {
         self.check_pre_dispatch()?;
         self.check_egress()?;
         self.integrations.check()?;
+        // After both sections' own bounds, so a key out of its range is named, not the rule.
+        if Duration::from_secs(u64::from(self.retention.smart_rollup_event_days) * 86_400)
+            < self.integrations.event_log_retention
+        {
+            return Err(invalid(
+                "retention.smart_rollup_event_days",
+                "must not be shorter than integrations.event_log_retention",
+            ));
+        }
         self.alerting.check()?;
         self.guardrails.check()?;
         self.telemetry.metrics.check(self.server.listen)?;
@@ -541,11 +540,467 @@ impl BootstrapConfig {
             .build()
             .map_err(|error| invalid("telemetry.prometheus", error.to_string()))?;
         self.telemetry.otlp.check()?;
-        self.telemetry.sentry.check()?;
-        if let Some(SecretField::Inline(token)) = &self.server.drain_token {
-            check_drain_token(token)?;
+        self.telemetry.sentry.check()
+    }
+
+    /// [协调方按推荐裁定 2026-12-08：ruling 214] The range of every numeric key that no section
+    /// check covers: a value outside it is refused naming the key, never clamped. The ranges and
+    /// their reasons are the ruling 214 table of design §5.
+    fn check_bounds(&self) -> Result<(), ConfigError> {
+        for (key, value, min, max) in self.duration_bounds() {
+            within_duration(key, value, min, max)?;
+        }
+        for (key, value, min, max) in self.count_bounds() {
+            within(key, value, min, max)?;
         }
         Ok(())
+    }
+
+    /// `(key, value, min, max)` of the duration keys [`BootstrapConfig::check_bounds`] checks.
+    fn duration_bounds(&self) -> Vec<(&'static str, Duration, Duration, Duration)> {
+        let server = &self.server;
+        let inbound = &server.inbound;
+        let pools = &self.postgres.pools;
+        let watchdog = &self.postgres.watchdog;
+        let guardrails = &self.guardrails;
+        let compression = &self.compression;
+        let mut bounds = vec![
+            (
+                "server.shutdown_grace",
+                server.shutdown_grace,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "server.header_read_timeout",
+                server.header_read_timeout,
+                SECOND,
+                5 * MINUTE,
+            ),
+            (
+                "server.drain_timeout",
+                server.drain_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "server.http2.keep_alive_interval",
+                server.http2.keep_alive_interval,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "server.http2.keep_alive_timeout",
+                server.http2.keep_alive_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "server.inbound.body_idle_timeout",
+                inbound.body_idle_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "server.inbound.body_read_timeout",
+                inbound.body_read_timeout,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "server.inbound.event_logging_body_timeout",
+                inbound.event_logging_body_timeout,
+                SECOND,
+                MINUTE,
+            ),
+            (
+                "postgres.admission_statement_timeout",
+                self.postgres.admission_statement_timeout,
+                MILLISECOND,
+                MINUTE,
+            ),
+            (
+                "postgres.pools.acquire_timeout",
+                pools.acquire_timeout,
+                100 * MILLISECOND,
+                5 * MINUTE,
+            ),
+            (
+                "postgres.pools.analytics_statement_timeout",
+                pools.analytics_statement_timeout,
+                MILLISECOND,
+                HOUR,
+            ),
+            (
+                "postgres.pools.close_timeout",
+                pools.close_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "postgres.watchdog.interval",
+                watchdog.interval,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "postgres.watchdog.cooldown",
+                watchdog.cooldown,
+                SECOND,
+                HOUR,
+            ),
+            ("secrets.cache_ttl", self.secrets.cache_ttl, SECOND, HOUR),
+            ("auth.cache_ttl", self.auth.cache_ttl, SECOND, HOUR),
+            ("auth.negative_ttl", self.auth.negative_ttl, SECOND, HOUR),
+            (
+                "billing.recovery_interval",
+                self.billing.recovery_interval,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "billing.backlog.refresh",
+                self.billing.backlog.refresh,
+                100 * MILLISECOND,
+                10 * MINUTE,
+            ),
+            (
+                "billing.retention.month_margin",
+                self.billing.retention.month_margin,
+                MINUTE,
+                7 * DAY,
+            ),
+            (
+                "keys.rotation_grace",
+                self.keys.rotation_grace.unsigned_abs(),
+                SECOND,
+                30 * DAY,
+            ),
+            (
+                "keys.claim_window",
+                self.keys.claim_window.unsigned_abs(),
+                SECOND,
+                30 * DAY,
+            ),
+            (
+                "config_sync.deadline",
+                self.config_sync.deadline,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "readiness.probe_timeout",
+                self.readiness.probe_timeout,
+                MILLISECOND,
+                MINUTE,
+            ),
+            (
+                "readiness.probe_max_age",
+                self.readiness.probe_max_age,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "inference.stream_write_timeout",
+                self.inference.stream_write_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "guardrails.retrieval_originals_ttl",
+                guardrails.retrieval_originals_ttl,
+                SECOND,
+                DAY,
+            ),
+            (
+                "guardrails.retrieval_timeout",
+                guardrails.retrieval_timeout,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "cache.lookup_timeout",
+                self.cache.lookup_timeout,
+                MILLISECOND,
+                10 * SECOND,
+            ),
+            (
+                "compression.originals_ttl",
+                compression.originals_ttl,
+                SECOND,
+                DAY,
+            ),
+            (
+                "compression.embed_timeout",
+                compression.embed_timeout,
+                SECOND,
+                5 * MINUTE,
+            ),
+            ("compression.timeout", compression.timeout, SECOND, HOUR),
+            (
+                "code_exec.round_timeout",
+                self.code_exec.round_timeout,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "telemetry.metrics.scrape_timeout",
+                self.telemetry.metrics.scrape_timeout,
+                100 * MILLISECOND,
+                MINUTE,
+            ),
+            (
+                "mcp.session_idle_timeout",
+                self.mcp.session_idle_timeout,
+                MINUTE,
+                DAY,
+            ),
+            (
+                "mcp.semantic_filter_index_ttl",
+                self.mcp.semantic_filter_index_ttl,
+                SECOND,
+                30 * DAY,
+            ),
+            (
+                "uploads.idle_timeout",
+                self.uploads.idle_timeout,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "uploads.total_timeout",
+                self.uploads.total_timeout,
+                SECOND,
+                DAY,
+            ),
+        ];
+        if let Some(timeout) = self.http.connect_timeout {
+            bounds.push((
+                "http.connect_timeout",
+                timeout,
+                100 * MILLISECOND,
+                5 * MINUTE,
+            ));
+        }
+        if let Some(timeout) = self.http.request_timeout {
+            bounds.push(("http.request_timeout", timeout, SECOND, 6 * HOUR));
+        }
+        if let Some(semantic) = &self.cache.semantic {
+            bounds.push((
+                "cache.semantic.embed_timeout",
+                semantic.embed_timeout,
+                MILLISECOND,
+                MINUTE,
+            ));
+        }
+        bounds
+    }
+
+    /// `(key, value, min, max)` of the count and size keys [`BootstrapConfig::check_bounds`]
+    /// checks.
+    fn count_bounds(&self) -> Vec<(&'static str, u64, u64, u64)> {
+        let server = &self.server;
+        let pools = &self.postgres.pools;
+        let backlog = &self.billing.backlog;
+        let mut bounds = vec![
+            (
+                "server.http2.max_concurrent_streams",
+                u64::from(server.http2.max_concurrent_streams.get()),
+                1,
+                10_000,
+            ),
+            (
+                "server.http2.max_header_list_size",
+                u64::from(server.http2.max_header_list_size.get()),
+                KIB_BYTES,
+                MIB_BYTES,
+            ),
+            (
+                "server.inbound.max_body_bytes",
+                wide(server.inbound.max_body_bytes.get()),
+                KIB_BYTES,
+                GIB_BYTES,
+            ),
+            (
+                "server.inbound.max_concurrency",
+                wide(server.inbound.max_concurrency.get()),
+                1,
+                1_000_000,
+            ),
+            (
+                "postgres.pools.auth",
+                u64::from(pools.auth.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "postgres.pools.admission",
+                u64::from(pools.admission.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "postgres.pools.admin",
+                u64::from(pools.admin.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "postgres.pools.jobs",
+                u64::from(pools.jobs.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "postgres.pools.analytics",
+                u64::from(pools.analytics.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "postgres.pools.logging",
+                u64::from(pools.logging.get()),
+                1,
+                MAX_POOL_CONNECTIONS,
+            ),
+            (
+                "auth.cache_capacity",
+                self.auth.cache_capacity.get(),
+                1,
+                10_000_000,
+            ),
+            (
+                "auth.fail_threshold",
+                self.auth.fail_threshold.get(),
+                1,
+                100_000,
+            ),
+            (
+                "billing.recovery_batch",
+                u64::from(self.billing.recovery_batch.get()),
+                1,
+                10_000,
+            ),
+            (
+                "billing.backlog.org_deployment_threshold",
+                backlog.org_deployment_threshold.get(),
+                1,
+                10_000_000,
+            ),
+            (
+                "billing.backlog.platform_deployment_threshold",
+                backlog.platform_deployment_threshold.get(),
+                1,
+                10_000_000,
+            ),
+            (
+                "inference.part_buffer",
+                wide(self.inference.part_buffer.get()),
+                1,
+                65_536,
+            ),
+            (
+                "inference.claude_code_telemetry_max_bytes",
+                wide(self.inference.claude_code_telemetry_max_bytes.get()),
+                KIB_BYTES,
+                64 * MIB_BYTES,
+            ),
+            (
+                "guardrails.retrieval_max_reruns",
+                u64::from(self.guardrails.retrieval_max_reruns),
+                1,
+                100,
+            ),
+            (
+                "cache.l1_capacity_bytes",
+                self.cache.l1_capacity_bytes.get(),
+                MIB_BYTES,
+                64 * GIB_BYTES,
+            ),
+            (
+                "compression.trigger_tokens",
+                self.compression.trigger_tokens,
+                1,
+                10_000_000,
+            ),
+            (
+                "compression.max_reruns",
+                u64::from(self.compression.max_reruns),
+                1,
+                100,
+            ),
+            (
+                "passthrough.anonymous_per_minute",
+                u64::from(self.passthrough.anonymous_per_minute.get()),
+                1,
+                100_000,
+            ),
+        ];
+        if let Some(bytes) = self.billing.retention.spend_events_max_bytes {
+            bounds.push((
+                "billing.retention.spend_events_max_bytes",
+                bytes.get(),
+                MIB_BYTES,
+                PIB_BYTES,
+            ));
+        }
+        if let Some(semantic) = &self.cache.semantic {
+            bounds.extend([
+                (
+                    "cache.semantic.max_entries_per_namespace",
+                    wide(semantic.max_entries_per_namespace.get()),
+                    1,
+                    1_000_000,
+                ),
+                (
+                    "cache.semantic.max_query_bytes",
+                    wide(semantic.max_query_bytes.get()),
+                    1,
+                    MIB_BYTES,
+                ),
+                (
+                    "cache.semantic.max_payload_bytes",
+                    wide(semantic.max_payload_bytes.get()),
+                    1,
+                    16 * MIB_BYTES,
+                ),
+                (
+                    "cache.semantic.candidates",
+                    wide(semantic.candidates.get()),
+                    1,
+                    100,
+                ),
+                (
+                    "cache.semantic.flush_scan_count",
+                    u64::from(semantic.flush_scan_count.get()),
+                    1,
+                    100_000,
+                ),
+                (
+                    "cache.semantic.flush_scan_steps",
+                    u64::from(semantic.flush_scan_steps.get()),
+                    1,
+                    10_000,
+                ),
+            ]);
+        }
+        if let Some(object) = &self.cache.object {
+            bounds.extend([
+                (
+                    "cache.object.flush_max_pages",
+                    wide(object.flush_max_pages.get()),
+                    1,
+                    1_000_000,
+                ),
+                (
+                    "cache.object.flush_concurrency",
+                    wide(object.flush_concurrency.get()),
+                    1,
+                    256,
+                ),
+            ]);
+        }
+        bounds
     }
 
     /// The `allow_private_cidrs` lists (`http.egress`, the price catalog's refresh and the beta
@@ -634,8 +1089,8 @@ pub(crate) const REDIS_URL: &str = "redis.url";
 
 pub(crate) const AUTH_MASTER_KEY: &str = "auth.master_key";
 
-/// The master key length rule of `Authenticator::new` (E-T19-1), checked when the file is
-/// loaded (inline) or once the reference is resolved; the error never carries the value.
+/// The master key length rule of `Authenticator::new` (E-T19-1), checked once the reference is
+/// resolved; the error never carries the value.
 pub(crate) fn check_master_key(master_key: &SecretValue) -> Result<(), ConfigError> {
     if master_key.expose().chars().count() < MASTER_KEY_MIN_CHARS {
         return Err(invalid(
@@ -671,6 +1126,8 @@ impl UrlKind {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct ServerSection {
+    /// Port 0 lets the kernel pick a free port. Startup replaces the address with the bound one
+    /// (logged as `http_listening`, field `addr`) before anything else reads it.
     pub(crate) listen: SocketAddr,
     #[serde(deserialize_with = "de_opt_http_url")]
     public_base_url: Option<Url>,
@@ -678,9 +1135,10 @@ pub(crate) struct ServerSection {
     pub(crate) shutdown_grace: Duration,
     #[serde(deserialize_with = "de_duration")]
     pub(crate) header_read_timeout: Duration,
-    /// The token of `/health/drain`, inline or a secret reference; without one the route does not
-    /// exist.
-    pub(crate) drain_token: Option<SecretField>,
+    /// The token of `/health/drain`, a `secret://` reference (inline plaintext is refused,
+    /// [协调方按推荐裁定 2026-12-07：ruling 144]); without one the route does not exist.
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    pub(crate) drain_token: Option<SecretRef>,
     /// Longest `/health/drain` waits for the work in flight.
     #[serde(deserialize_with = "de_duration")]
     pub(crate) drain_timeout: Duration,
@@ -795,8 +1253,8 @@ fn de_fault_end_task<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, 
 const DRAIN_TOKEN_MIN_CHARS: usize = 16;
 const SERVER_DRAIN_TOKEN: &str = "server.drain_token";
 
-/// The drain token length rule, checked when the file is loaded (inline) or once the reference is
-/// resolved; the error never carries the value.
+/// The drain token length rule, checked once the reference is resolved; the error never carries
+/// the value.
 pub(crate) fn check_drain_token(token: &SecretValue) -> Result<(), ConfigError> {
     if token.expose().chars().count() < DRAIN_TOKEN_MIN_CHARS {
         return Err(invalid(
@@ -821,6 +1279,8 @@ fn de_xff_hops<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 
 /// Smallest read buffer hyper accepts for HTTP/1 (it panics below it).
 const MIN_HTTP1_BUF: usize = 8192;
+/// A read buffer above 1 MiB per connection multiplies by every open connection.
+const MAX_HTTP1_BUF: usize = 1 << 20;
 
 /// HTTP/1.1 connection limits.
 #[derive(Debug, Deserialize)]
@@ -841,9 +1301,9 @@ impl Default for Http1Section {
 
 fn de_http1_buf<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
     let size = usize::deserialize(d)?;
-    if size < MIN_HTTP1_BUF {
+    if !(MIN_HTTP1_BUF..=MAX_HTTP1_BUF).contains(&size) {
         return Err(de::Error::custom(format!(
-            "must be at least {MIN_HTTP1_BUF}"
+            "must be between {MIN_HTTP1_BUF} and {MAX_HTTP1_BUF}"
         )));
     }
     Ok(size)
@@ -888,6 +1348,10 @@ pub(crate) struct InboundSection {
     /// The same for the unauthenticated `event_logging` route.
     #[serde(deserialize_with = "de_duration")]
     pub(crate) event_logging_body_timeout: Duration,
+    /// The same for a body read before its caller is authenticated (sign-in, SAML ACS, OAuth
+    /// registration and token, onboarding claim; 1 s to 60 s).
+    #[serde(deserialize_with = "de_public_body_timeout")]
+    pub(crate) public_body_timeout: Duration,
     max_concurrency: NonZeroUsize,
     data_plane_cors_origins: Vec<Origin>,
     admin_cors_origins: Vec<Origin>,
@@ -900,6 +1364,7 @@ impl Default for InboundSection {
             body_idle_timeout: Duration::from_secs(30),
             body_read_timeout: Duration::from_secs(120),
             event_logging_body_timeout: Duration::from_secs(5),
+            public_body_timeout: Duration::from_secs(10),
             max_concurrency: NonZeroUsize::new(4096).unwrap_or(NonZeroUsize::MIN),
             data_plane_cors_origins: Vec::new(),
             admin_cors_origins: Vec::new(),
@@ -912,7 +1377,9 @@ impl InboundSection {
         self.max_body_bytes.get()
     }
 
-    pub(crate) fn inbound_config(&self) -> InboundConfig {
+    /// The inbound protection of the listeners; `uploads` gives the time limits of a multipart
+    /// upload body, the same its parser enforces.
+    pub(crate) fn inbound_config(&self, uploads: &UploadsSection) -> InboundConfig {
         let origins = |list: &[Origin]| list.iter().map(|origin| origin.0.clone()).collect();
         InboundConfig {
             max_body_bytes: self.max_body_bytes.get(),
@@ -920,17 +1387,50 @@ impl InboundSection {
             data_plane_cors_origins: origins(&self.data_plane_cors_origins),
             admin_cors_origins: origins(&self.admin_cors_origins),
             body_limit_exemption: BodyLimitExemption::uploads(),
+            body_timeouts: BodyTimeouts {
+                idle: self.body_idle_timeout,
+                total: self.body_read_timeout,
+                public_total: self.public_body_timeout,
+                upload_idle: uploads.idle_timeout,
+                upload_total: uploads.total_timeout,
+            },
         }
     }
 }
 
-/// A CORS origin, parsed into a header value while loading (D25).
+/// `server.inbound.public_body_timeout`: 1 s to [`MAX_PUBLIC_BODY_TIMEOUT`], refused outside.
+fn de_public_body_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    let timeout = de_duration(d)?;
+    if timeout < Duration::from_secs(1) || timeout > MAX_PUBLIC_BODY_TIMEOUT {
+        return Err(de::Error::custom(
+            "public_body_timeout must be between 1s and 60s",
+        ));
+    }
+    Ok(timeout)
+}
+
+/// The longest a body read before authentication may take to arrive.
+const MAX_PUBLIC_BODY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A CORS origin, parsed into a header value while loading (D25). Only a serialized http or
+/// https origin is accepted (`scheme://host[:port]`, no path, query, fragment or userinfo):
+/// `*` (on which tower-http's `AllowOrigin::list` panics) and `null` are refused (security
+/// re-audit 2026-12-07 C3-1).
 #[derive(Debug, Clone)]
 struct Origin(HeaderValue);
 
 impl<'de> Deserialize<'de> for Origin {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(d)?;
+        let serialized = Url::parse(&raw)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin().ascii_serialization());
+        if serialized.as_deref() != Some(raw.as_str()) {
+            return Err(de::Error::custom(
+                "a CORS origin must be a lowercase http or https origin (scheme://host[:port]) without path, query or fragment; `*` and `null` are refused",
+            ));
+        }
         HeaderValue::from_str(&raw)
             .map(Origin)
             .map_err(|_| de::Error::custom("not a valid header value for a CORS origin"))
@@ -1116,6 +1616,12 @@ impl PostgresSection {
                     "must be shorter than the 15 minute token lifetime",
                 ));
             }
+            if iam.retry_interval >= iam.refresh_before {
+                return Err(invalid(
+                    "postgres.rds_iam.retry_interval",
+                    "must be shorter than postgres.rds_iam.refresh_before",
+                ));
+            }
         }
         if self.watchdog.probe_timeout >= self.watchdog.interval {
             return Err(invalid(
@@ -1193,6 +1699,10 @@ pub(crate) struct RedisSection {
     key_prefix: Option<String>,
     health_interval: Option<Duration>,
 }
+
+/// The range of `redis.health_interval`: 100 ms to one hour.
+const MIN_REDIS_HEALTH_INTERVAL_MS: u128 = 100;
+const MAX_REDIS_HEALTH_INTERVAL_MS: u128 = 3_600_000;
 
 #[derive(Debug)]
 pub(crate) enum RedisTopology {
@@ -1528,9 +2038,11 @@ pub(crate) struct AuthSection {
     negative_ttl: Duration,
     fail_threshold: NonZeroU64,
     break_glass: bool,
-    /// Inline (checked when the file is loaded) or a secret reference (checked once resolved,
-    /// in the `secrets_kek` step); unset disables bootstrap and break-glass.
-    pub(crate) master_key: Option<SecretField>,
+    /// A `secret://` reference, checked once resolved in the `secrets_kek` step (inline plaintext
+    /// is refused, [协调方按推荐裁定 2026-12-07：ruling 144]); unset disables bootstrap and
+    /// break-glass.
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    pub(crate) master_key: Option<SecretRef>,
 }
 
 impl Default for AuthSection {
@@ -1587,14 +2099,12 @@ const MAX_PARTITION_STARTUP_BACKOFF: Duration = Duration::from_secs(60);
 const PG_MAX_LOCK_TIMEOUT_MS: u128 = 2_147_483_647;
 /// Largest `billing.retention.spend_events`: 100 years.
 const MAX_RETENTION_MONTHS: u32 = 1200;
-/// Largest `billing.retention.reconciliation_sla`: [`MAX_RETENTION_MONTHS`] humantime months of
+/// Largest `billing.retention.reconciliation_sla`: [`MAX_RETENTION_MONTHS`] months of
 /// 30.44 days (2 630 016 s) each, about 100 years. With `lease_ttl` at most this value the fence
 /// age `2 × lease_ttl + reconciliation_sla` stays far inside the microsecond range of the SQL
 /// interval maths.
 const MAX_RECONCILIATION_SLA: Duration =
-    Duration::from_secs(MAX_RETENTION_MONTHS as u64 * HUMANTIME_MONTH_SECS);
-/// One month as humantime parses `"1month"`.
-const HUMANTIME_MONTH_SECS: u64 = 2_630_016;
+    Duration::from_secs(MAX_RETENTION_MONTHS as u64 * MONTH_SECS);
 
 /// `[billing]` (design §8.7, §8.7.1, §8.16; plan D7–D9, D23, E-T12-1, E-T22-1).
 ///
@@ -1806,8 +2316,8 @@ impl Default for RetentionSection {
     }
 }
 
-/// `[keys]` (D27): the rotation grace and the claim window of a pending key, and the lifetime of
-/// the keys the CLI login issues.
+/// `[keys]` (D27): the rotation grace and the claim window of a pending key, the lifetime of the
+/// keys the CLI login issues, and the longest lifetime any key may have (ruling 262).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct KeysSection {
@@ -1818,6 +2328,17 @@ pub(crate) struct KeysSection {
     /// Lifetime of a CLI login key: positive, at most 365 days, never unlimited.
     #[serde(deserialize_with = "de_cli_login_ttl")]
     pub(crate) cli_login_ttl: Duration,
+    /// The format every key name a create or rename sets must have (legacy
+    /// `litellm_settings.key_alias_pattern`): at most 255 characters matching the whole pattern.
+    /// Unset, a name is only required to be non-empty.
+    #[serde(deserialize_with = "de_key_name_pattern")]
+    pub(crate) name_pattern: Option<KeyNamePattern>,
+    /// The longest lifetime a key may have (legacy `upperbound_key_generate_params.duration`,
+    /// ruling 262): issuing, rotating or claiming a key that would expire later, or never, is
+    /// refused; a team's `member_key_max_duration` may cap its members' keys shorter. Positive;
+    /// unset, there is no platform cap.
+    #[serde(deserialize_with = "de_key_max_duration")]
+    pub(crate) max_duration: Option<Duration>,
 }
 
 impl Default for KeysSection {
@@ -1827,8 +2348,35 @@ impl Default for KeysSection {
             rotation_grace: defaults.grace,
             claim_window: defaults.claim_window,
             cli_login_ttl: CLI_LOGIN_DEFAULT_TTL,
+            name_pattern: None,
+            max_duration: None,
         }
     }
+}
+
+/// A key lifetime cap: positive, whole seconds as the key and team caps are stored.
+fn de_key_max_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    let cap = de_duration(d)?;
+    if cap.as_secs() == 0 || cap.subsec_nanos() != 0 {
+        return Err(de::Error::custom(
+            "must be a positive whole number of seconds",
+        ));
+    }
+    Ok(Some(cap))
+}
+
+/// A key name pattern: non-empty and compiling within the size limit; refused otherwise, never
+/// ignored.
+fn de_key_name_pattern<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<KeyNamePattern>, D::Error> {
+    let source = String::deserialize(d)?;
+    if source.is_empty() {
+        return Err(de::Error::custom("must not be empty"));
+    }
+    KeyNamePattern::compile(&source)
+        .map(Some)
+        .map_err(|error| de::Error::custom(format!("is not a valid pattern: {error}")))
 }
 
 fn de_cli_login_ttl<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
@@ -1916,6 +2464,12 @@ impl TryFrom<RawHeartbeat> for HeartbeatSection {
     type Error = &'static str;
 
     fn try_from(raw: RawHeartbeat) -> Result<Self, Self::Error> {
+        if !(SECOND..=10 * MINUTE).contains(&raw.interval) {
+            return Err("heartbeat.interval must be between 1s and 10m");
+        }
+        if raw.ttl > HOUR {
+            return Err("heartbeat.ttl must be at most 1h");
+        }
         if raw.ttl <= raw.interval {
             return Err("ttl must be longer than interval");
         }
@@ -2060,8 +2614,11 @@ impl TryFrom<RawCatalog> for CatalogSection {
 
     fn try_from(raw: RawCatalog) -> Result<Self, Self::Error> {
         let beta = raw.beta_headers;
-        if beta.poll_interval.is_zero() {
-            return Err("catalog.beta_headers.poll_interval must be positive");
+        if !(SECOND..=DAY).contains(&beta.poll_interval) {
+            return Err("catalog.beta_headers.poll_interval must be between 1s and 1day");
+        }
+        if !(MINUTE..=30 * DAY).contains(&raw.refresh_interval) {
+            return Err("catalog.refresh_interval must be between 1m and 30days");
         }
         if beta.min_retained_permille > 1000 {
             return Err("catalog.beta_headers.min_retained_permille must be at most 1000");
@@ -2267,7 +2824,7 @@ fn de_cyberark_health_reference<'de, D: Deserializer<'de>>(
     health_reference(d, "cyberark", |r| matches!(r, SecretRef::CyberArk { .. }))
 }
 
-/// A non-zero humantime duration (`"30s"`, `"6h"`).
+/// A non-zero duration (`"30s"`, `"6h"`).
 fn de_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let duration = de_duration_or_zero(d)?;
     if duration.is_zero() {
@@ -2276,19 +2833,18 @@ fn de_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     Ok(duration)
 }
 
-/// A humantime duration that may be zero (`"0s"`), for a key whose range starts at zero.
+/// A duration that may be zero (`"0s"`), for a key whose range starts at zero.
 fn de_duration_or_zero<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let raw = String::deserialize(d)?;
-    // humantime's error quotes the unit it did not recognize, a piece of the value.
-    humantime::parse_duration(&raw)
-        .map_err(|_| de::Error::custom("invalid duration (humantime form such as \"30s\")"))
+    // The parse error quotes the unit it did not recognize, a piece of the value.
+    parse_duration(&raw).map_err(|_| de::Error::custom("invalid duration (a form such as \"30s\")"))
 }
 
 fn de_opt_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
     de_duration(d).map(Some)
 }
 
-/// A non-zero humantime duration that fits a signed duration.
+/// A non-zero duration that fits a signed duration.
 fn de_signed_duration<'de, D: Deserializer<'de>>(d: D) -> Result<SignedDuration, D::Error> {
     SignedDuration::try_from(de_duration(d)?)
         .map_err(|_| de::Error::custom("duration is too large"))
@@ -2364,21 +2920,6 @@ impl HttpSection {
     pub(crate) fn request_timeout(&self) -> Duration {
         self.request_timeout
             .unwrap_or_else(|| HttpConfig::default().request_timeout)
-    }
-
-    /// A WebSocket connects directly, so a configured proxy makes it refuse gateway-wide targets
-    /// instead of bypassing the proxy.
-    pub(crate) fn proxy_required(&self) -> bool {
-        self.proxy.is_some()
-    }
-
-    /// The internal networks gateway-wide destinations may reach (`[http.egress]`).
-    pub(crate) fn allow_private_nets(&self) -> Vec<IpNet> {
-        self.egress
-            .allow_private_cidrs
-            .iter()
-            .map(|cidr| cidr.0)
-            .collect()
     }
 
     /// The URL policy of gateway-wide deployments: public addresses plus the configured internal
@@ -2922,6 +3463,73 @@ pub(crate) struct InferenceSection {
     /// with plan OD-17); none by default, so the `Capability` controls are refused.
     #[serde(deserialize_with = "de_capabilities")]
     capabilities: BTreeSet<Capability>,
+    /// Rules that map `baggage` header values to request tags (legacy
+    /// `general_settings.request_tag_mappings`); none by default. A rule that is not valid
+    /// refuses the file. The mapped tags pass the same tag rules as the client's own.
+    #[serde(deserialize_with = "de_tag_mappings")]
+    request_tag_mappings: RequestTagMappings,
+    /// `/v1/messages` safeguards classifier (legacy `general_settings.safeguards_classifier_model`,
+    /// design §8.18.11).
+    messages_safeguards: MessagesSafeguardsSection,
+    /// `/v1/messages` `context_management` polyfill (legacy
+    /// `general_settings.context_management_summary_model` and `_summary_max_tokens`).
+    context_management: ContextManagementSection,
+}
+
+/// `[inference.messages_safeguards]`: the model group that classifies the tool uses of a response
+/// that asks for `dangerous_tool_use`; unset, the gateway does not offer the safeguard. Whether the
+/// group exists and the caller may use it is judged at each sub-call, not at startup.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct MessagesSafeguardsSection {
+    #[serde(deserialize_with = "de_model_group_name")]
+    classifier_model: Option<String>,
+}
+
+/// The most output a `compact_20260112` summary sub-call may be given.
+const MAX_SUMMARY_MAX_TOKENS: u32 = 32_768;
+
+/// `[inference.context_management]`: the model group that writes a `compact_20260112` summary,
+/// and its output cap (1 to 32768, default 4096; a value outside refuses the file, never clamped).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct ContextManagementSection {
+    #[serde(deserialize_with = "de_model_group_name")]
+    summary_model: Option<String>,
+    #[serde(deserialize_with = "de_summary_max_tokens")]
+    summary_max_tokens: u32,
+}
+
+impl Default for ContextManagementSection {
+    fn default() -> Self {
+        ContextManagementSection {
+            summary_model: None,
+            summary_max_tokens: litellm_app::inference::DEFAULT_SUMMARY_MAX_TOKENS,
+        }
+    }
+}
+
+fn de_model_group_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let name = String::deserialize(d)?;
+    if name.trim().is_empty() {
+        return Err(de::Error::custom("must name a model group"));
+    }
+    Ok(Some(name))
+}
+
+fn de_summary_max_tokens<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let tokens = u32::deserialize(d)?;
+    if !(1..=MAX_SUMMARY_MAX_TOKENS).contains(&tokens) {
+        return Err(de::Error::custom(format!(
+            "must be between 1 and {MAX_SUMMARY_MAX_TOKENS}"
+        )));
+    }
+    Ok(tokens)
+}
+
+fn de_tag_mappings<'de, D: Deserializer<'de>>(d: D) -> Result<RequestTagMappings, D::Error> {
+    RequestTagMappings::new(Vec::<TagMappingRule>::deserialize(d)?)
+        .map_err(|(index, error)| de::Error::custom(format!("rule {index}: {error}")))
 }
 
 impl Default for InferenceSection {
@@ -2936,11 +3544,26 @@ impl Default for InferenceSection {
             allow_fault_injection: false,
             claude_code_telemetry_max_bytes: size(4_194_304),
             capabilities: BTreeSet::new(),
+            request_tag_mappings: RequestTagMappings::default(),
+            messages_safeguards: MessagesSafeguardsSection::default(),
+            context_management: ContextManagementSection::default(),
         }
     }
 }
 
 impl InferenceSection {
+    pub(crate) fn tag_mappings(&self) -> RequestTagMappings {
+        self.request_tag_mappings.clone()
+    }
+
+    pub(crate) fn messages_polyfill(&self) -> litellm_app::inference::MessagesPolyfillConfig {
+        litellm_app::inference::MessagesPolyfillConfig {
+            classifier_model: self.messages_safeguards.classifier_model.clone(),
+            summary_model: self.context_management.summary_model.clone(),
+            summary_max_tokens: self.context_management.summary_max_tokens,
+        }
+    }
+
     pub(crate) fn claude_code_telemetry_max_bytes(&self) -> usize {
         self.claude_code_telemetry_max_bytes.get()
     }
@@ -3037,6 +3660,12 @@ pub(crate) struct ProvidersSection {
     /// out of the configuration snapshot, so a call to a group that only they serve is refused
     /// before admission and nothing is billed. Every name must be a provider of this build.
     pub(crate) disabled: BTreeSet<String>,
+    /// Largest successful non-streaming upstream response body read, in MiB (legacy
+    /// `general_settings.max_response_size_mb`): 1 to 256, default 64; a value outside refuses the
+    /// file, never clamped. A larger body fails the attempt. A streamed response is not counted:
+    /// each of its frames has its own cap.
+    #[serde(deserialize_with = "de_max_response_size_mb")]
+    max_response_size_mb: usize,
 }
 
 impl Default for ProvidersSection {
@@ -3046,12 +3675,34 @@ impl Default for ProvidersSection {
             model_info_refresh: true,
             spec_dirs: Vec::new(),
             disabled: BTreeSet::new(),
+            max_response_size_mb: DEFAULT_MAX_RESPONSE_BYTES / MIB,
         }
     }
 }
 
-/// `[endpoints]`: endpoint families switched off (design 13, "功能开关"). A request to a disabled
-/// family is refused with 503 `capability_disabled` before authentication and admission.
+const MIB: usize = 1024 * 1024;
+
+fn de_max_response_size_mb<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    let mb = usize::deserialize(d)?;
+    let ceiling = MAX_RESPONSE_BYTES_CEILING / MIB;
+    if !(1..=ceiling).contains(&mb) {
+        return Err(de::Error::custom(format!(
+            "must be between 1 and {ceiling} MiB"
+        )));
+    }
+    Ok(mb)
+}
+
+impl ProvidersSection {
+    /// The response cap in bytes; the bound checked at load keeps the product in range.
+    pub(crate) fn max_response_bytes(&self) -> usize {
+        self.max_response_size_mb.saturating_mul(MIB)
+    }
+}
+
+/// `[endpoints]`: endpoint families and platform capabilities switched off (design 13, "功能开关"). A
+/// request to a disabled family is refused with 503 `capability_disabled` before authentication and
+/// admission, and the leader-elected jobs of a disabled family (MCP, harness) are not started.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct EndpointsSection {
@@ -3079,9 +3730,17 @@ impl Default for RoutingSection {
 /// the gateway as OAuth authorization server (design §8.10.12, plan P7 Tasks 25 to 28b). The
 /// authorization server is served when `server.public_base_url` is set and `signing_keys` is not
 /// empty; without either its routes answer 503.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct OauthSection {
+    /// Requests per minute and source address (an IPv6 address counted with its /64) of the
+    /// authorization server routes other than registration (1 to 100000), counted in the shared
+    /// limiter ([协调方按推荐裁定 2026-12-07：ruling 147] C4-02).
+    #[serde(deserialize_with = "de_oauth_per_minute")]
+    pub(crate) routes_per_minute: u32,
+    /// The same for dynamic client registration, a budget of its own (1 to 100000).
+    #[serde(deserialize_with = "de_oauth_per_minute")]
+    pub(crate) register_per_minute: u32,
     /// Where a GitHub token is exchanged for a Copilot token; GitHub.com when unset.
     pub(crate) copilot_token_url: Option<Url>,
     /// GHE.com hosts (`<name>.ghe.com`) a GitHub Copilot personal connection may be made on besides
@@ -3095,7 +3754,34 @@ pub(crate) struct OauthSection {
     pub(crate) native_callbacks: Vec<String>,
     /// Applications that may present ID-JAG assertions and token exchange subject tokens.
     pub(crate) idjag_apps: Vec<OauthIdJagApp>,
+    /// Whether a device authorization answer carries `verification_uri_complete` (the URL with the
+    /// user code filled in). Off by default: a complete link lets a phishing page hand a victim a
+    /// ready-to-approve code (old `allow_cli_sso_verification_uri_complete`, ruling 152).
+    pub(crate) device_verification_uri_complete: bool,
 }
+
+impl Default for OauthSection {
+    fn default() -> Self {
+        OauthSection {
+            routes_per_minute: 60,
+            register_per_minute: 10,
+            copilot_token_url: None,
+            github_enterprise_hosts: Vec::new(),
+            signing_keys: Vec::new(),
+            trusted_redirect_origins: Vec::new(),
+            native_callbacks: Vec::new(),
+            idjag_apps: Vec::new(),
+            device_verification_uri_complete: false,
+        }
+    }
+}
+
+/// `oauth.routes_per_minute` and `oauth.register_per_minute`: 1 to [`MAX_OAUTH_PER_MINUTE`].
+fn de_oauth_per_minute<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    bounded(d, MAX_OAUTH_PER_MINUTE, "the per-minute budget")
+}
+
+const MAX_OAUTH_PER_MINUTE: u32 = 100_000;
 
 /// One entry of `oauth.signing_keys`: the key id and the reference of the PEM private key.
 #[derive(Debug, Deserialize)]
@@ -3385,11 +4071,13 @@ pub(crate) struct SpendCaptureSection {
 }
 
 /// `[alerting.spend_capture.openai]`: the organization costs endpoint and its admin key. The
-/// admin key is a credential of its own, never an inference key.
+/// admin key is a credential of its own, never an inference key, and only a `secret://`
+/// reference ([协调方按推荐裁定 2026-12-07：ruling 144]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OpenAiBillSection {
-    pub(crate) admin_key: SecretField,
+    #[serde(deserialize_with = "de_secret_ref")]
+    pub(crate) admin_key: SecretRef,
     #[serde(default = "default_costs_endpoint")]
     endpoint: String,
 }
@@ -3417,16 +4105,19 @@ impl SpendCaptureSection {
             return Ok(());
         };
         openai.endpoint()?;
-        if let SecretField::Inline(key) = &openai.admin_key
-            && key.expose().trim().is_empty()
-        {
-            return Err(invalid(
-                "alerting.spend_capture.openai.admin_key",
-                "must not be empty",
-            ));
-        }
         Ok(())
     }
+}
+
+const OPENAI_BILL_ADMIN_KEY: &str = "alerting.spend_capture.openai.admin_key";
+
+/// The resolved admin key of the spend capture check may not be blank; the error never carries
+/// the value.
+pub(crate) fn check_openai_bill_admin_key(key: &SecretValue) -> Result<(), ConfigError> {
+    if key.expose().trim().is_empty() {
+        return Err(invalid(OPENAI_BILL_ADMIN_KEY, "must not be empty"));
+    }
+    Ok(())
 }
 
 /// A byte count as `"512MiB"`: whole number and one of `KiB`, `MiB`, `GiB`, `TiB`.
@@ -3457,21 +4148,6 @@ impl GuardrailsSection {
                 "guardrails.default_timeout",
                 "must be at most 5 minutes",
             ));
-        }
-        if self.retrieval_originals_ttl.is_zero() {
-            return Err(invalid(
-                "guardrails.retrieval_originals_ttl",
-                "must not be zero",
-            ));
-        }
-        if self.retrieval_max_reruns == 0 {
-            return Err(invalid(
-                "guardrails.retrieval_max_reruns",
-                "must be at least 1",
-            ));
-        }
-        if self.retrieval_timeout.is_zero() {
-            return Err(invalid("guardrails.retrieval_timeout", "must not be zero"));
         }
         Ok(())
     }
@@ -3718,9 +4394,6 @@ fn is_name(text: &str, min: usize, max: usize, allowed: impl Fn(char) -> bool) -
 
 impl CacheSemanticSection {
     fn check(&self) -> Result<(), ConfigError> {
-        if self.embed_timeout.is_zero() {
-            return Err(invalid("cache.semantic.embed_timeout", "must not be zero"));
-        }
         match (self.backend, &self.qdrant) {
             (SemanticBackendKind::Qdrant, Some(qdrant)) => {
                 check_origin("cache.semantic.qdrant.url", &qdrant.url)?;
@@ -3966,6 +4639,46 @@ impl Default for PlatformRetentionSection {
     }
 }
 
+impl PlatformRetentionSection {
+    /// Every key is bounded, and the default body retention may not exceed the body retention cap:
+    /// a larger value is refused, never clamped to the cap ([协调方按推荐裁定 2026-12-07：ruling 144]).
+    fn check(&self) -> Result<(), ConfigError> {
+        within(
+            "retention.request_log_days",
+            self.request_log_days,
+            0,
+            MAX_RETENTION_DAYS,
+        )?;
+        for (key, days) in [
+            (
+                "retention.body_retention_cap_days",
+                self.body_retention_cap_days,
+            ),
+            (
+                "retention.autorouter_baseline_days",
+                self.autorouter_baseline_days,
+            ),
+            (
+                "retention.smart_rollup_event_days",
+                self.smart_rollup_event_days,
+            ),
+            (
+                "retention.telemetry_report_days",
+                self.telemetry_report_days,
+            ),
+        ] {
+            within(key, days, 1, MAX_RETENTION_DAYS)?;
+        }
+        if self.body_days > self.body_retention_cap_days {
+            return Err(invalid(
+                "retention.body_days",
+                "must not exceed retention.body_retention_cap_days",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `[prompts]` (plan P9 Task 54, design §8.23.1): the bounds of one template render.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -4125,12 +4838,19 @@ impl SmartRoutingSection {
 /// class (`rate_limited`, `timeout`, `server`, `overloaded`, `connection`; a class left out is not
 /// retried, `auth` is never retried by a search), the backoff doubles from `base_ms` up to
 /// `max_ms`, and the defaults are the router's own. A tool write that lists more fallbacks than
-/// `max_fallbacks` is refused, never shortened.
+/// `max_fallbacks` is refused, never shortened. `interception` registers the
+/// `websearch_interception` plugin (the reference's `callbacks: ["websearch_interception"]`;
+/// which providers and which search tool are the `websearch-interception` settings, ruling 262),
+/// and `interception_timeout` is how long it may hold one call, its searches and the model's
+/// follow-up calls included.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct SearchSection {
     retry: RouterRetryPolicy,
     max_fallbacks: usize,
+    pub(crate) interception: bool,
+    #[serde(deserialize_with = "de_duration")]
+    interception_timeout: Duration,
 }
 
 impl Default for SearchSection {
@@ -4138,6 +4858,8 @@ impl Default for SearchSection {
         SearchSection {
             retry: RouterRetryPolicy::default(),
             max_fallbacks: DEFAULT_MAX_FALLBACKS,
+            interception: false,
+            interception_timeout: DEFAULT_SEARCH_INTERCEPTION_TIMEOUT,
         }
     }
 }
@@ -4169,7 +4891,17 @@ impl SearchSection {
             self.max_fallbacks,
             0,
             MAX_FALLBACKS_LIMIT,
+        )?;
+        within(
+            "search.interception_timeout",
+            self.interception_timeout.as_secs(),
+            1,
+            MAX_SEARCH_INTERCEPTION_SECS,
         )
+    }
+
+    pub(crate) fn interception_timeout(&self) -> Duration {
+        self.interception_timeout
     }
 
     pub(crate) fn retry(&self) -> RouterRetryPolicy {
@@ -4184,6 +4916,8 @@ impl SearchSection {
 const MIN_SEARCH_RETRY_MS: u64 = 1;
 const MAX_SEARCH_RETRY_MS: u64 = 60_000;
 const MAX_SEARCH_RETRIES: u32 = 10;
+const DEFAULT_SEARCH_INTERCEPTION_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_SEARCH_INTERCEPTION_SECS: u64 = 3600;
 
 /// `[a2a]` (plan P9 Task 54, design §8.23.7): the bounds of the agent-to-agent routes. The routes
 /// need `server.public_base_url`, which the agent cards name; without it they are not mounted.
@@ -4280,8 +5014,10 @@ pub(crate) struct HarnessSection {
     runner_ca_file: Option<PathBuf>,
     #[serde(deserialize_with = "de_empty_path")]
     client_cert_file: Option<PathBuf>,
-    client_key: Option<SecretField>,
-    signing_key: Option<SecretField>,
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    client_key: Option<SecretRef>,
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    signing_key: Option<SecretRef>,
     signing_key_id: Option<String>,
     #[serde(deserialize_with = "de_empty_path")]
     envelope_public_key_file: Option<PathBuf>,
@@ -4316,8 +5052,8 @@ pub(crate) struct RunnerSettings<'a> {
     pub(crate) url: &'a Url,
     pub(crate) ca_file: &'a Path,
     pub(crate) cert_file: &'a Path,
-    pub(crate) client_key: &'a SecretField,
-    pub(crate) signing_key: &'a SecretField,
+    pub(crate) client_key: &'a SecretRef,
+    pub(crate) signing_key: &'a SecretRef,
     pub(crate) signing_key_id: Option<&'a str>,
     pub(crate) envelope_public_key_file: &'a Path,
     pub(crate) request_timeout: Duration,
@@ -4420,8 +5156,10 @@ pub(crate) struct SandboxClientSection {
     runner_ca_file: Option<PathBuf>,
     #[serde(deserialize_with = "de_empty_path")]
     client_cert_file: Option<PathBuf>,
-    client_key: Option<SecretField>,
-    signing_key: Option<SecretField>,
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    client_key: Option<SecretRef>,
+    #[serde(deserialize_with = "de_opt_secret_ref")]
+    signing_key: Option<SecretRef>,
     signing_key_id: Option<String>,
     #[serde(deserialize_with = "de_empty_path")]
     envelope_public_key_file: Option<PathBuf>,
@@ -4469,9 +5207,16 @@ impl Default for SandboxClientSection {
 }
 
 const MAX_SANDBOX_POOLED: u64 = 100_000;
+/// The ceilings a stdio spec may ask for are bounded themselves: 64 cores, 256 GiB of memory,
+/// 65536 processes and 1 TiB of scratch disk.
+const MAX_SANDBOX_CPU_MILLIS: u32 = 64_000;
+const MAX_SANDBOX_MEMORY_MIB: u32 = 256 * 1024;
+const MAX_SANDBOX_PIDS: u32 = 65_536;
+const MAX_SANDBOX_TMP_DISK_MIB: u32 = 1024 * 1024;
 
 impl SandboxClientSection {
     fn check(&self) -> Result<(), ConfigError> {
+        self.check_spec_ceilings()?;
         let Some(url) = &self.runner_url else {
             return Ok(());
         };
@@ -4531,6 +5276,43 @@ impl SandboxClientSection {
         Ok(())
     }
 
+    /// The resource ceilings of a stdio spec, checked with or without a runner because a spec can
+    /// be created before one is configured; out of range is refused, never clamped.
+    fn check_spec_ceilings(&self) -> Result<(), ConfigError> {
+        for (key, value, max) in [
+            (
+                "sandbox_client.max_cpu_millis",
+                self.max_cpu_millis,
+                MAX_SANDBOX_CPU_MILLIS,
+            ),
+            (
+                "sandbox_client.max_memory_mib",
+                self.max_memory_mib,
+                MAX_SANDBOX_MEMORY_MIB,
+            ),
+            ("sandbox_client.max_pids", self.max_pids, MAX_SANDBOX_PIDS),
+            (
+                "sandbox_client.max_tmp_disk_mib",
+                self.max_tmp_disk_mib,
+                MAX_SANDBOX_TMP_DISK_MIB,
+            ),
+        ] {
+            within(key, value, 1, max)?;
+        }
+        for (key, ttl) in [
+            ("sandbox_client.max_lifetime", self.max_lifetime),
+            ("sandbox_client.max_idle_ttl", self.max_idle_ttl),
+        ] {
+            within(
+                key,
+                ttl.as_secs(),
+                MIN_HARNESS_SECONDS,
+                MAX_HARNESS_TTL_SECONDS,
+            )?;
+        }
+        Ok(())
+    }
+
     /// The runner connection settings; `None` without `sandbox_client.runner_url`.
     pub(crate) fn runner(&self) -> Option<RunnerSettings<'_>> {
         Some(RunnerSettings {
@@ -4576,7 +5358,8 @@ impl SandboxClientSection {
 /// `[rag]` (plan P9 Task 54, design §8.23.8): how PDF text is extracted for a RAG ingest.
 /// `pdf_worker_path` names the `litellm-pdf-worker` program; with it a parse runs in a child that
 /// is killed when the time is up, without it the parse runs in a thread of the gateway that
-/// cannot be interrupted, so only the concurrency limits bound a hostile document.
+/// cannot be interrupted, so only the concurrency limits bound a hostile document; that mode must
+/// be acknowledged with `pdf_in_process = true`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct RagSection {
@@ -4585,6 +5368,11 @@ pub(crate) struct RagSection {
     pub(crate) pdf_max_concurrent_per_org: usize,
     #[serde(deserialize_with = "de_empty_path")]
     pub(crate) pdf_worker_path: Option<PathBuf>,
+    /// Accepts that, without `pdf_worker_path`, PDFs are parsed in a thread of the gateway that
+    /// cannot be interrupted and whose decompression is bounded only by the concurrency limits.
+    /// Startup is refused unless the worker is named or this is `true`, and refused when both are
+    /// set ([协调方按推荐裁定 2026-12-07：ruling 147] C4-04).
+    pub(crate) pdf_in_process: bool,
     pub(crate) pdf_worker_memory_mib: u64,
     pub(crate) pdf_worker_cpu_seconds: u64,
     /// The worker refuses to parse when the kernel cannot apply its landlock sandbox; `false`
@@ -4610,6 +5398,7 @@ impl Default for RagSection {
             pdf_max_concurrent: DEFAULT_PDF_EXTRACTIONS,
             pdf_max_concurrent_per_org: 1,
             pdf_worker_path: None,
+            pdf_in_process: false,
             pdf_worker_memory_mib: 1024,
             pdf_worker_cpu_seconds: 30,
             pdf_worker_require_sandbox: true,
@@ -4726,12 +5515,21 @@ impl RagSection {
             1,
             MAX_RAG_RERANK_TIMEOUT_SECONDS,
         )?;
-        match &self.pdf_worker_path {
-            Some(path) if !path.is_file() => Err(invalid(
+        match (&self.pdf_worker_path, self.pdf_in_process) {
+            (Some(path), _) if !path.is_file() => Err(invalid(
                 "rag.pdf_worker_path",
                 "is not a file; build `litellm-pdf-worker` and name it, or leave the key empty",
             )),
-            _ => Ok(()),
+            (Some(_), true) => Err(invalid(
+                "rag.pdf_in_process",
+                "must not be set together with rag.pdf_worker_path",
+            )),
+            (None, false) => Err(invalid(
+                "rag.pdf_in_process",
+                "name the `litellm-pdf-worker` program in rag.pdf_worker_path, or set \
+                 rag.pdf_in_process = true to accept parsing PDFs inside the gateway process",
+            )),
+            (Some(_), false) | (None, true) => Ok(()),
         }
     }
 
@@ -4803,6 +5601,45 @@ fn within<T: PartialOrd + fmt::Display + Copy>(
         ));
     }
     Ok(())
+}
+
+const MILLISECOND: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(86_400);
+const KIB_BYTES: u64 = 1 << 10;
+const MIB_BYTES: u64 = 1 << 20;
+const GIB_BYTES: u64 = 1 << 30;
+const PIB_BYTES: u64 = 1 << 50;
+/// Largest size of each `postgres.pools` pool: PostgreSQL's `max_connections` is shared by every
+/// instance, so a single pool of more than a thousand connections is a typo, not a plan.
+const MAX_POOL_CONNECTIONS: u64 = 1000;
+
+/// As [`within`] for a duration key, the range written in duration form (`"1s"`, `"10m"`).
+fn within_duration(
+    key: &str,
+    value: Duration,
+    min: Duration,
+    max: Duration,
+) -> Result<(), ConfigError> {
+    if value < min || value > max {
+        return Err(invalid(
+            key,
+            format_args!(
+                "must be between {} and {}",
+                format_duration(min),
+                format_duration(max)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A count as `u64` for [`within`]; a `usize` wider than `u64` reads as `u64::MAX`, above
+/// every maximum, so it is refused rather than wrapped.
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// `[compression]` (design §8.23.10): the `compression_interception` plugin. It compresses an
@@ -5003,6 +5840,9 @@ pub(crate) struct PrometheusSection {
     pub(crate) metrics: BTreeMap<String, PrometheusMetricSection>,
 }
 
+/// The most label sets one request counter may give a series of its own.
+const MAX_SERIES_PER_METRIC: usize = 1_000_000;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PrometheusMetricSection {
@@ -5035,6 +5875,8 @@ impl PrometheusSection {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct MetricsSection {
+    /// Port 0 lets the kernel pick a free port; the bound address is logged as
+    /// `metrics_listening` (field `addr`).
     pub(crate) listen: SocketAddr,
     #[serde(deserialize_with = "de_unset_secret_ref")]
     pub(crate) bearer_token_ref: Option<SecretRef>,
@@ -5083,9 +5925,10 @@ pub(crate) fn check_metrics_token(token: &SecretValue) -> Result<(), ConfigError
 
 impl MetricsSection {
     /// A listener open beyond the loopback needs a token and TLS, or the operator's explicit
-    /// word that the network in between is trusted (D30).
+    /// word that the network in between is trusted (D30). The address must differ from
+    /// `server.listen`, except on port 0, where the kernel gives each listener a port of its own.
     fn check(&self, main_listen: SocketAddr) -> Result<(), ConfigError> {
-        if self.listen == main_listen {
+        if self.listen == main_listen && self.listen.port() != 0 {
             return Err(invalid(
                 "telemetry.metrics.listen",
                 "must differ from server.listen",
@@ -5125,14 +5968,26 @@ fn de_unset_secret_ref<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SecretR
     parse_secret_ref(&raw).map(Some)
 }
 
+/// A table whose every value is a `secret://` reference; an inline value is refused.
+fn de_secret_ref_map<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, SecretRef>, D::Error> {
+    BTreeMap::<String, String>::deserialize(d)?
+        .into_iter()
+        .map(|(name, raw)| parse_secret_ref(&raw).map(|reference| (name, reference)))
+        .collect()
+}
+
 /// `[telemetry.otlp]`: the platform trace export (plan Task 36, design §8.19.7). The exporter is
-/// off while `endpoint` is empty. `headers` values are secrets, inline or `secret://`.
+/// off while `endpoint` is empty. `headers` values are secrets, `secret://` references only
+/// ([协调方按推荐裁定 2026-12-07：ruling 144]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct OtlpSection {
     endpoint: String,
     protocol: String,
-    headers: BTreeMap<String, SecretField>,
+    #[serde(deserialize_with = "de_secret_ref_map")]
+    headers: BTreeMap<String, SecretRef>,
     service_name: String,
     environment: String,
     metrics: bool,
@@ -5173,7 +6028,7 @@ fn otlp_invalid(error: &OtlpError) -> ConfigError {
 }
 
 impl OtlpSection {
-    pub(crate) fn headers(&self) -> &BTreeMap<String, SecretField> {
+    pub(crate) fn headers(&self) -> &BTreeMap<String, SecretRef> {
         &self.headers
     }
 
@@ -5207,22 +6062,22 @@ impl OtlpSection {
                 "required when telemetry.otlp.headers is set",
             ));
         }
-        for (name, source) in &self.headers {
-            let value = match source {
-                SecretField::Inline(value) => value.clone(),
-                SecretField::Reference(_) => SecretValue::new(String::new()),
-            };
-            OtlpHeaders::new([(name.clone(), value)]).map_err(|error| otlp_invalid(&error))?;
+        // The values are checked once resolved; the names are checked here.
+        for name in self.headers.keys() {
+            OtlpHeaders::new([(name.clone(), SecretValue::new(String::new()))])
+                .map_err(|error| otlp_invalid(&error))?;
         }
         self.config(OtlpHeaders::default()).map(|_| ())
     }
 }
 
-/// `[telemetry.sentry]`: error reporting (plan Task 36), off while `dsn` is unset or empty.
+/// `[telemetry.sentry]`: error reporting (plan Task 36), off while `dsn` is unset or empty. The DSN
+/// is a `secret://` reference ([协调方按推荐裁定 2026-12-07：ruling 144]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct SentrySection {
-    dsn: Option<SecretField>,
+    #[serde(deserialize_with = "de_unset_secret_ref")]
+    dsn: Option<SecretRef>,
     environment: String,
 }
 
@@ -5236,12 +6091,9 @@ impl Default for SentrySection {
 }
 
 impl SentrySection {
-    /// The DSN source; an empty inline value counts as unset.
-    pub(crate) fn dsn(&self) -> Option<&SecretField> {
-        match &self.dsn {
-            Some(SecretField::Inline(value)) if value.expose().is_empty() => None,
-            other => other.as_ref(),
-        }
+    /// The DSN reference; an empty value counts as unset.
+    pub(crate) fn dsn(&self) -> Option<&SecretRef> {
+        self.dsn.as_ref()
     }
 
     /// The client configuration once the DSN is resolved; the error never carries the DSN.
@@ -5254,10 +6106,7 @@ impl SentrySection {
         if self.environment.is_empty() {
             return Err(invalid("telemetry.sentry.environment", "must not be empty"));
         }
-        match self.dsn() {
-            Some(SecretField::Inline(dsn)) => self.config(dsn).map(|_| ()),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -5271,6 +6120,12 @@ const MAX_RESOURCE_CACHE_SECONDS: u64 = 3600;
 const MAX_RECONCILE_MINUTES: u64 = 24 * 60;
 const MAX_POLL_LEASE_MINUTES: u64 = 60;
 const MAX_RUN_INPUT_TTL_SECONDS: u64 = 24 * 3600;
+/// The largest per-organization cap of pending async jobs (ruling 212): a hundred times the
+/// default, so the count the admission takes under the organization's lock stays an index scan of
+/// bounded size.
+const MAX_ASYNC_PENDING_PER_ORG: u64 = 1_000_000;
+const MAX_BATCH_FILE_UPLOADS_PER_DAY: u64 = 1_000_000;
+const MAX_FILE_DOWNLOADS_PER_MINUTE: u64 = 100_000;
 const ACL_CACHE_TTL: Duration = Duration::from_secs(30);
 
 fn bounded<'de, D, T>(d: D, max: T, name: &'static str) -> Result<T, D::Error>
@@ -5381,8 +6236,9 @@ impl ResponsesSection {
 
 const WS_RESPONSES_IDLE: Duration = Duration::from_secs(600);
 
-/// `[realtime]` (plan Task 27, OD-6): the limits of a realtime session. `max_turns = 0` means no
-/// limit.
+/// `[realtime]` (plan Task 27, OD-6): the limits of a realtime session. `max_turns` is always a
+/// cap: 1000 by default, 1 to 1000000, `0` refused; there is no unlimited mode
+/// ([协调方按推荐裁定 2026-12-07：ruling 149]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct RealtimeSection {
@@ -5392,6 +6248,7 @@ pub(crate) struct RealtimeSection {
     idle_minutes: u64,
     #[serde(deserialize_with = "de_session_minutes")]
     max_turn_window_minutes: u64,
+    #[serde(deserialize_with = "de_max_turns")]
     max_turns: u32,
 }
 
@@ -5406,8 +6263,15 @@ impl Default for RealtimeSection {
     }
 }
 
+/// The most turns `realtime.max_turns` may name.
+const MAX_REALTIME_TURNS: u32 = 1_000_000;
+
 fn de_session_minutes<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     bounded(d, MAX_SESSION_MINUTES, "minutes")
+}
+
+fn de_max_turns<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    bounded(d, MAX_REALTIME_TURNS, "turns")
 }
 
 impl RealtimeSection {
@@ -5416,7 +6280,7 @@ impl RealtimeSection {
         SessionLimits {
             max_total: minutes(self.max_session_minutes),
             idle: minutes(self.idle_minutes),
-            max_turns: (self.max_turns != 0).then_some(self.max_turns),
+            max_turns: Some(self.max_turns),
             max_turn_window: minutes(self.max_turn_window_minutes),
         }
     }
@@ -5501,13 +6365,20 @@ pub(crate) struct JobsSection {
     /// 86400), unless the provider expires the run first.
     #[serde(deserialize_with = "de_run_input_ttl")]
     assistants_run_input_ttl: u64,
+    /// The async jobs one organization may have pending or being created at once (1 to
+    /// 1000000; design §8.7.1 积压隔离, ruling 212): a new one past it is refused with 429, never
+    /// admitted; synchronous calls are not affected. Out of range is refused, never clamped.
+    #[serde(deserialize_with = "de_async_pending_per_org")]
+    async_pending_per_org: u64,
 }
 
 impl Default for JobsSection {
     fn default() -> Self {
+        let jobs = JobsConfig::default();
         JobsSection {
             poll_lease_minutes: 2,
-            assistants_run_input_ttl: JobsConfig::default().assistants_run_input_ttl.as_secs(),
+            assistants_run_input_ttl: jobs.assistants_run_input_ttl.as_secs(),
+            async_pending_per_org: jobs.async_pending_per_org,
         }
     }
 }
@@ -5520,11 +6391,16 @@ fn de_run_input_ttl<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     bounded(d, MAX_RUN_INPUT_TTL_SECONDS, "assistants_run_input_ttl")
 }
 
+fn de_async_pending_per_org<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    bounded(d, MAX_ASYNC_PENDING_PER_ORG, "async_pending_per_org")
+}
+
 impl JobsSection {
     pub(crate) fn jobs_config(&self) -> JobsConfig {
         JobsConfig {
             poll_lease: Duration::from_secs(self.poll_lease_minutes.saturating_mul(60)),
             assistants_run_input_ttl: Duration::from_secs(self.assistants_run_input_ttl),
+            async_pending_per_org: self.async_pending_per_org,
             ..JobsConfig::default()
         }
     }
@@ -5542,6 +6418,10 @@ pub(crate) struct PassthroughSection {
     /// write by another instance reaches this one within it.
     #[serde(deserialize_with = "de_route_reload_seconds")]
     route_reload_seconds: u64,
+    /// The largest `body_limit_bytes` any endpoint may state, whoever writes it (1 MiB to 4 GiB,
+    /// at least the passthrough route default of `[uploads]`). A larger value is refused, never
+    /// lowered ([协调方按推荐裁定 2026-12-07：ruling 147] C4-03).
+    max_body_limit_bytes: NonZeroU64,
 }
 
 impl Default for PassthroughSection {
@@ -5550,6 +6430,8 @@ impl Default for PassthroughSection {
             builtin_routes_first: false,
             anonymous_per_minute: NonZeroU32::new(60).unwrap_or(NonZeroU32::MIN),
             route_reload_seconds: 30,
+            max_body_limit_bytes: NonZeroU64::new(DEFAULT_PASSTHROUGH_BODY_CEILING)
+                .unwrap_or(NonZeroU64::MIN),
         }
     }
 }
@@ -5570,10 +6452,51 @@ impl PassthroughSection {
     pub(crate) fn acl_cache_ttl(&self) -> Duration {
         ACL_CACHE_TTL
     }
+
+    /// The bounds of an endpoint's own body limit: the passthrough route default of the upload
+    /// table, which only a platform administrator may exceed, and the ceiling.
+    pub(crate) fn endpoint_body_limits(
+        &self,
+        uploads: &UploadsSection,
+    ) -> Result<litellm_app::admin::passthrough::EndpointBodyLimits, ConfigError> {
+        let route_default = uploads
+            .body_limits()?
+            .resolve(UploadRoute::Passthrough, None)
+            .file_bytes;
+        let ceiling = self.max_body_limit_bytes.get();
+        if !(MIN_PASSTHROUGH_BODY_CEILING..=MAX_PASSTHROUGH_BODY_CEILING).contains(&ceiling) {
+            return Err(invalid(
+                "passthrough.max_body_limit_bytes",
+                "must be between 1 MiB and 4 GiB",
+            ));
+        }
+        if ceiling < route_default {
+            return Err(invalid(
+                "passthrough.max_body_limit_bytes",
+                "must not be below uploads.file_bytes.passthrough",
+            ));
+        }
+        Ok(litellm_app::admin::passthrough::EndpointBodyLimits {
+            route_default,
+            ceiling,
+        })
+    }
 }
 
+const DEFAULT_PASSTHROUGH_BODY_CEILING: u64 = 256 * 1024 * 1024;
+const MIN_PASSTHROUGH_BODY_CEILING: u64 = 1024 * 1024;
+const MAX_PASSTHROUGH_BODY_CEILING: u64 = 4 * 1024 * 1024 * 1024;
+
 /// `[uploads]` (plan Task 27, design §8.18.2): the body limit table. A route listed in
-/// `file_bytes` has that many bytes per file instead of the table's default.
+/// `file_bytes` has that many bytes per file instead of the table's default. A route listed in
+/// `allowed_extensions` accepts only those extensions of its built-in table (ruling 152, old
+/// `allowed_file_extensions`); an empty list or an extension the route does not take is refused at
+/// startup. There is no blocklist form: the allowlist covers it. `max_batch_file_records` is the
+/// most lines a batch input file may have (old `max_batch_file_records`, design §8.18.6.4, ruling
+/// 173): 1 to 50,000, the default; a value outside is refused, never clamped.
+/// `max_batch_file_uploads_per_day` (1 to 1,000,000) and `max_file_downloads_per_minute` (1 to
+/// 100,000) are the per-caller file use limits of the old keys of the same names (ruling 182); an
+/// absent key is no limit, 0 or a value above the range is refused at startup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct UploadsSection {
@@ -5581,7 +6504,14 @@ pub(crate) struct UploadsSection {
     idle_timeout: Duration,
     #[serde(deserialize_with = "de_duration")]
     total_timeout: Duration,
+    #[serde(deserialize_with = "de_max_batch_file_records")]
+    max_batch_file_records: u64,
+    #[serde(deserialize_with = "de_max_batch_file_uploads_per_day")]
+    max_batch_file_uploads_per_day: Option<NonZeroU64>,
+    #[serde(deserialize_with = "de_max_file_downloads_per_minute")]
+    max_file_downloads_per_minute: Option<NonZeroU64>,
     file_bytes: UploadFileBytes,
+    allowed_extensions: UploadAllowedExtensions,
 }
 
 impl Default for UploadsSection {
@@ -5590,7 +6520,11 @@ impl Default for UploadsSection {
         UploadsSection {
             idle_timeout: defaults.idle_timeout,
             total_timeout: defaults.total_timeout,
+            max_batch_file_records: defaults.batch_file_max_lines(),
+            max_batch_file_uploads_per_day: None,
+            max_file_downloads_per_minute: None,
             file_bytes: UploadFileBytes::default(),
+            allowed_extensions: UploadAllowedExtensions::default(),
         }
     }
 }
@@ -5608,12 +6542,11 @@ struct UploadFileBytes {
     rag_ingest: Option<NonZeroU64>,
     videos: Option<NonZeroU64>,
     container_files: Option<NonZeroU64>,
-    vector_store_files: Option<NonZeroU64>,
     passthrough: Option<NonZeroU64>,
 }
 
 impl UploadFileBytes {
-    fn routes(&self) -> [(UploadRoute, Option<NonZeroU64>); 12] {
+    fn routes(&self) -> [(UploadRoute, Option<NonZeroU64>); 11] {
         [
             (UploadRoute::FilesCreate, self.files_create),
             (UploadRoute::FilesBatch, self.files_batch),
@@ -5625,8 +6558,47 @@ impl UploadFileBytes {
             (UploadRoute::RagIngest, self.rag_ingest),
             (UploadRoute::Videos, self.videos),
             (UploadRoute::ContainerFiles, self.container_files),
-            (UploadRoute::VectorStoreFiles, self.vector_store_files),
             (UploadRoute::Passthrough, self.passthrough),
+        ]
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct UploadAllowedExtensions {
+    files_create: Option<Vec<String>>,
+    files_batch: Option<Vec<String>>,
+    audio_transcription: Option<Vec<String>>,
+    audio_translation: Option<Vec<String>>,
+    image_edit: Option<Vec<String>>,
+    image_variation: Option<Vec<String>>,
+    ocr: Option<Vec<String>>,
+    rag_ingest: Option<Vec<String>>,
+    videos: Option<Vec<String>>,
+    container_files: Option<Vec<String>>,
+    passthrough: Option<Vec<String>>,
+}
+
+impl UploadAllowedExtensions {
+    fn routes(&self) -> [(UploadRoute, Option<&[String]>); 11] {
+        [
+            (UploadRoute::FilesCreate, self.files_create.as_deref()),
+            (UploadRoute::FilesBatch, self.files_batch.as_deref()),
+            (
+                UploadRoute::AudioTranscription,
+                self.audio_transcription.as_deref(),
+            ),
+            (
+                UploadRoute::AudioTranslation,
+                self.audio_translation.as_deref(),
+            ),
+            (UploadRoute::ImageEdit, self.image_edit.as_deref()),
+            (UploadRoute::ImageVariation, self.image_variation.as_deref()),
+            (UploadRoute::Ocr, self.ocr.as_deref()),
+            (UploadRoute::RagIngest, self.rag_ingest.as_deref()),
+            (UploadRoute::Videos, self.videos.as_deref()),
+            (UploadRoute::ContainerFiles, self.container_files.as_deref()),
+            (UploadRoute::Passthrough, self.passthrough.as_deref()),
         ]
     }
 }
@@ -5651,8 +6623,52 @@ impl UploadsSection {
                     .map_err(|error| invalid("uploads.file_bytes", error))?;
             }
         }
+        for (route, extensions) in self.allowed_extensions.routes() {
+            if let Some(extensions) = extensions {
+                limits
+                    .set_allowed_extensions(route, extensions)
+                    .map_err(|error| invalid("uploads.allowed_extensions", error))?;
+            }
+        }
+        limits
+            .set_batch_file_max_lines(self.max_batch_file_records)
+            .map_err(|error| invalid("uploads.max_batch_file_records", error))?;
         Ok(limits)
     }
+
+    /// The per-caller file use limits (ruling 182); an absent key is no limit.
+    pub(crate) fn file_use_limits(&self) -> FileUseLimits {
+        FileUseLimits {
+            batch_uploads_per_day: self.max_batch_file_uploads_per_day,
+            downloads_per_minute: self.max_file_downloads_per_minute,
+        }
+    }
+}
+
+fn de_max_batch_file_records<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    bounded(d, MAX_BATCH_LINES, "max_batch_file_records")
+}
+
+fn de_max_batch_file_uploads_per_day<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<NonZeroU64>, D::Error> {
+    bounded(
+        d,
+        MAX_BATCH_FILE_UPLOADS_PER_DAY,
+        "max_batch_file_uploads_per_day",
+    )
+    .map(NonZeroU64::new)
+}
+
+fn de_max_file_downloads_per_minute<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<NonZeroU64>, D::Error> {
+    bounded(
+        d,
+        MAX_FILE_DOWNLOADS_PER_MINUTE,
+        "max_file_downloads_per_minute",
+    )
+    .map(NonZeroU64::new)
 }
 
 fn de_route_reload_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -5722,6 +6738,9 @@ pub(crate) struct McpSection {
     /// §8.10.9 E-JWT-4). Zero is allowed: an upstream that does not cache the set.
     #[serde(deserialize_with = "de_duration_or_zero")]
     pub(crate) jwt_signer_jwks_cache: Duration,
+    /// The fields a member's server submission must state (legacy
+    /// `general_settings.mcp_required_fields`); none by default. An unknown name refuses the file.
+    pub(crate) submission_required_fields: Vec<litellm_app::mcp::servers::SubmissionField>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -5756,6 +6775,7 @@ impl Default for McpSection {
             semantic_filter_fetch_limit: 1000,
             semantic_filter_tools_header_max: 150,
             jwt_signer_jwks_cache: Duration::from_secs(10 * 60),
+            submission_required_fields: Vec::new(),
         }
     }
 }
@@ -5827,12 +6847,6 @@ impl McpSection {
             0,
             604_800,
         )?;
-        if self.semantic_filter_index_ttl.is_zero() {
-            return Err(invalid(
-                "mcp.semantic_filter_index_ttl",
-                "must be greater than zero",
-            ));
-        }
         for (key, list) in [
             ("mcp.allowed_hosts", &self.allowed_hosts),
             ("mcp.allowed_origins", &self.allowed_origins),
@@ -5916,13 +6930,24 @@ fn de_model_budgets<'de, D: Deserializer<'de>>(
 }
 
 /// `[admin]` (plan P10 Tasks 6 and 9, design §8.11): the management API's per-principal rate
-/// limits and the size bound of its bulk requests.
+/// limits and the size bound of its bulk requests. `[admin.required_capacity]` (ruling 186, old
+/// `general_settings.enforce_rpm_tpm_on_model_add`): the `rpm`/`tpm` a new or changed deployment
+/// must declare; absent, nothing is required. Its provider names are checked against the adapter
+/// registry when the model routes are built.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct AdminSection {
     pub(crate) rate_limit: AdminRateLimitSection,
     pub(crate) limits: AdminLimitsSection,
+    pub(crate) required_capacity: Option<RequiredCapacity>,
 }
+
+/// Most admin requests a principal may make per minute in any `[admin.rate_limit]` class.
+const MAX_ADMIN_PER_MINUTE: u64 = 100_000;
+/// Most items one bulk admin request may carry.
+const MAX_ADMIN_BULK_ITEMS: usize = 10_000;
+/// Most rows one admin export may stream.
+const MAX_ADMIN_EXPORT_ROWS: u64 = 100_000_000;
 
 impl AdminSection {
     fn check(&self) -> Result<(), ConfigError> {
@@ -5944,20 +6969,20 @@ impl AdminSection {
                 self.rate_limit.invitation_per_min,
             ),
         ] {
-            if value == 0 {
-                return Err(invalid(key, "must be at least 1"));
-            }
+            within(key, value, 1, MAX_ADMIN_PER_MINUTE)?;
         }
-        if self.limits.bulk_max_items == 0 {
-            return Err(invalid("admin.limits.bulk_max_items", "must be at least 1"));
-        }
-        if self.limits.export_max_rows == 0 {
-            return Err(invalid(
-                "admin.limits.export_max_rows",
-                "must be at least 1",
-            ));
-        }
-        Ok(())
+        within(
+            "admin.limits.bulk_max_items",
+            self.limits.bulk_max_items,
+            1,
+            MAX_ADMIN_BULK_ITEMS,
+        )?;
+        within(
+            "admin.limits.export_max_rows",
+            self.limits.export_max_rows,
+            1,
+            MAX_ADMIN_EXPORT_ROWS,
+        )
     }
 }
 
@@ -6079,44 +7104,99 @@ impl Default for RequestLogSection {
 
 impl RequestLogSection {
     fn check(&self) -> Result<(), ConfigError> {
-        for (key, value) in [
-            ("request_log.queue_capacity", self.queue_capacity),
-            ("request_log.batch_rows", self.batch_rows),
+        for (key, value, max) in [
+            (
+                "request_log.queue_capacity",
+                self.queue_capacity,
+                10_000_000,
+            ),
+            ("request_log.batch_rows", self.batch_rows, 100_000),
             (
                 "request_log.max_redaction_patterns",
                 self.max_redaction_patterns,
+                1000,
             ),
             (
                 "request_log.max_redaction_pattern_chars",
                 self.max_redaction_pattern_chars,
+                10_000,
             ),
         ] {
-            if value == 0 {
-                return Err(invalid(key, "must be at least 1"));
-            }
+            within(key, value, 1, max)?;
         }
-        for (key, value) in [
+        for (key, value, max) in [
             (
                 "request_log.auth_failure_per_second",
                 self.auth_failure_per_second,
+                100_000,
             ),
             (
                 "request_log.auth_failure_per_ip_per_minute",
                 self.auth_failure_per_ip_per_minute,
+                100_000,
             ),
-            ("request_log.rollup_days", self.rollup_days),
-            ("request_log.trace_max_spans", self.trace_max_spans),
-            ("request_log.health_check_days", self.health_check_days),
+            ("request_log.rollup_days", self.rollup_days, 3650),
+            ("request_log.trace_max_spans", self.trace_max_spans, 100_000),
+            (
+                "request_log.health_check_days",
+                self.health_check_days,
+                3650,
+            ),
         ] {
-            if value == 0 {
-                return Err(invalid(key, "must be at least 1"));
-            }
+            within(key, value, 1, max)?;
         }
-        if self.drop_warning_window.is_zero() {
-            return Err(invalid(
+        for (key, value, min, max) in [
+            (
+                "request_log.batch_interval",
+                self.batch_interval,
+                MILLISECOND,
+                MINUTE,
+            ),
+            (
+                "request_log.rollup_interval",
+                self.rollup_interval,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "request_log.statement_timeout",
+                self.statement_timeout,
+                MILLISECOND,
+                10 * MINUTE,
+            ),
+            (
+                "request_log.retry_backoff",
+                self.retry_backoff,
+                MILLISECOND,
+                MINUTE,
+            ),
+            ("request_log.alert_after", self.alert_after, SECOND, DAY),
+            (
+                "request_log.shutdown_grace",
+                self.shutdown_grace,
+                SECOND,
+                10 * MINUTE,
+            ),
+            (
+                "request_log.policy_refresh",
+                self.policy_refresh,
+                SECOND,
+                HOUR,
+            ),
+            (
+                "request_log.query_statement_timeout",
+                self.query_statement_timeout,
+                MILLISECOND,
+                10 * MINUTE,
+            ),
+            (
                 "request_log.drop_warning_window",
-                "must be greater than zero",
-            ));
+                self.drop_warning_window,
+                SECOND,
+                DAY,
+            ),
+        ] {
+            within_duration(key, value, min, max)?;
         }
         if self.batch_interval > self.shutdown_grace {
             return Err(invalid(
@@ -6124,7 +7204,18 @@ impl RequestLogSection {
                 "must not exceed request_log.shutdown_grace",
             ));
         }
-        Ok(())
+        within(
+            "request_log.write_retries",
+            self.write_retries,
+            0,
+            MAX_REQUEST_LOG_WRITE_RETRIES,
+        )?;
+        within(
+            "request_log.drop_warning_threshold",
+            self.drop_warning_threshold,
+            0,
+            MAX_DROP_WARNING_THRESHOLD,
+        )
     }
 
     pub(crate) fn pattern_limits(&self) -> litellm_domain::request_log::PatternLimits {
@@ -6148,6 +7239,11 @@ impl RequestLogSection {
     }
 }
 
+/// Retries of one failed request log batch write, as `inference.settle_retries` bounds its own.
+const MAX_REQUEST_LOG_WRITE_RETRIES: u32 = 10;
+/// Dropped records within one `request_log.drop_warning_window` before the warning fires.
+const MAX_DROP_WARNING_THRESHOLD: u64 = 100_000_000;
+
 const MAX_QUEUE_LEN: usize = 100_000;
 const MAX_QUEUE_TTL_SECONDS: u64 = 24 * 3600;
 const MAX_QUEUE_POLL_MS: u64 = 60_000;
@@ -6167,6 +7263,9 @@ pub(crate) struct RouterSection {
     tag_routing_enabled: bool,
     tag_filtering_match_any: bool,
     tag_routing_prefix: Option<String>,
+    /// `/v1/models` and `/v1/models/{id}` hide a model every deployment of which is cooling down
+    /// (legacy `general_settings.model_list_healthy_only`); presentation only, off by default.
+    pub(crate) model_list_healthy_only: bool,
 }
 
 impl Default for RouterSection {
@@ -6181,6 +7280,7 @@ impl Default for RouterSection {
             tag_routing_enabled: false,
             tag_filtering_match_any: true,
             tag_routing_prefix: None,
+            model_list_healthy_only: false,
         }
     }
 }
@@ -6302,6 +7402,18 @@ impl PolicySection {
             self.draft_cache_capacity,
             1,
             1_000_000,
+        )?;
+        within(
+            "policy.draft_cache_ttl",
+            self.draft_cache_ttl.as_secs(),
+            1,
+            3600,
+        )?;
+        within(
+            "policy.cel_deadline",
+            self.cel_deadline.as_millis(),
+            1,
+            10_000,
         )?;
         within("policy.cel_max_in_flight", self.cel_max_in_flight, 1, 4096)?;
         within(

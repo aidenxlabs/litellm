@@ -182,4 +182,10 @@ pub trait CompatQuirks: Send + Sync {
     fn wire_renames(&self, _cx: &QuirkCx<'_>) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+
+    /// Top-level request keys the upstream does not take: left out when the request is
+    /// serialized, after every check, so a key is only removed, never added or changed.
+    fn wire_omissions(&self, _cx: &QuirkCx<'_>) -> &'static [&'static str] {
+        &[]
+    }
 }

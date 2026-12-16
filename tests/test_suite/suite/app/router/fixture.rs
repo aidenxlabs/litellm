@@ -669,6 +669,7 @@ impl World {
                 kek: self.kek.clone(),
                 overrides_revision: 0,
                 price_overrides: None,
+                websearch_interception: Default::default(),
                 mcp: self.mcp_global.clone(),
                 guardrails: Default::default(),
                 policies: Default::default(),

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IdempotencyKey, Page, json_body};
 use super::{created, ok, parsed, path_id};
 use crate::session::PublicEdge;
 
@@ -202,10 +202,11 @@ where
         .collect()
 }
 
-#[utoipa::path(post, path = "/admin/v1/shadow-evals", tag = "shadow-evals", operation_id = "shadow_evals_start", request_body = ShadowEvalStartBody, responses((status = 201, body = ShadowEvalView), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "A target already has an active leg of this direction", body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/shadow-evals", tag = "shadow-evals", operation_id = "shadow_evals_start", request_body = ShadowEvalStartBody, params(("Idempotency-Key" = Option<String>, Header, description = "1 to 255 bytes; a retry of the same request answers the first job")), responses((status = 201, body = ShadowEvalView), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "A target already has an active leg of this direction", body = crate::admin::openapi::ErrorEnvelope), (status = 422, description = "idempotency_mismatch or validation_failed", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn start<Au: AdminAuthority, S: ShadowEvalFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -234,7 +235,10 @@ async fn start<Au: AdminAuthority, S: ShadowEvalFlows>(
         models: body.models,
         max_turns_given: body.max_turns.is_some(),
     };
-    let job = st.service.start(&caller.actor, spec).await?;
+    let job = st
+        .service
+        .start(&caller.actor, spec, idem.0.as_deref())
+        .await?;
     Ok(created(&job))
 }
 

@@ -10,7 +10,7 @@ There is no migration task. A one-off `db-init` task definition is created inste
 
 The task role has no permissions unless you list secrets in `runtime_secret_arns`. The execution role can read exactly the secrets you pass in, and decrypt with `secrets_kms_key_arn` when you give one. Every secret is a reference. No password or key appears in the module or in its variables.
 
-The server image has no shell, so a small config writer container renders the bootstrap file from the variables into a shared volume. The bootstrap file contains only `secret://env/...` references, never secret values. The config writer image is a variable and must be pinned by digest.
+The server container starts `litellm-server` directly on a read-only root file system, so a small config writer container renders the bootstrap file from the variables into a shared volume before it starts. The bootstrap file contains only `secret://env/...` references, never secret values. The config writer image is a variable and must be pinned by digest.
 
 ## First deployment
 
@@ -39,6 +39,10 @@ The storage defaults (`gp3`, 400 GiB) and the instance class were not checked ag
 Fargate's `stopTimeout` is the equivalent of `terminationGracePeriodSeconds`. The Amazon ECS API reference for ContainerDefinition (https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html, checked 2026-11-12) states that for Fargate the valid values are 2 to 120 seconds, the default is 30 seconds, and the parameter needs Linux platform version 1.3.0 or later.
 
 The gateway needs up to `2 x shutdown_grace + 5 + postgres close timeout + 5` seconds to stop, plus `drain_timeout` when drain is enabled. The validation on `stop_timeout_seconds` rejects any combination where that sum is above the value, and rejects a value above 120. With the defaults (30, 30) the worst case is 100 seconds, which fits with 20 seconds to spare at the default `stop_timeout_seconds = 120`. With drain enabled and the other defaults the worst case is 130 seconds, which does not fit, so lower `shutdown_grace_seconds`, `postgres_close_timeout_seconds` or `drain_timeout_seconds`. For example 25, 30 and 25 give 115 seconds. If you need longer than 120 seconds, use EKS and the Helm chart in `deploy/helm/litellm`.
+
+## PDF parsing
+
+The bootstrap names the PDF worker the image ships (`rag.pdf_worker_path = "/litellm-pdf-worker"`), so a RAG ingest parses each PDF in a child process that is killed when its time is up. The child shares the task memory (`task_memory`, default 3072 MiB: the gateway baseline of 1024 MiB plus the workers): in the worst case `rag.pdf_max_concurrent` children (default 2) each use up to `rag.pdf_worker_memory_mib` of address space (default 1024 MiB). The child sandboxes itself with landlock and refuses to parse when the kernel or the seccomp profile does not allow it (`rag.pdf_worker_require_sandbox`, default true). Whether landlock is available on this platform has not been checked; run `/litellm-pdf-worker --check-sandbox` in the image on the target platform before you open RAG ingest.
 
 ## Other notes
 

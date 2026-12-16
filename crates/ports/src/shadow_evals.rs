@@ -178,12 +178,15 @@ pub trait ShadowEvalAdminRepo: Send + Sync {
 
     /// Stops the legs that are past their end or have no budget left, then writes the job: its
     /// legs, their funnel rows and their budget accounts, in one transaction. `ActiveLeg` when a
-    /// target still has an active leg of the direction.
+    /// target still has an active leg of the direction. With `idem` the claim, the job and the
+    /// completed record are one transaction: a retry of the same request answers the group id the
+    /// first attempt started and writes nothing (§8.11).
     fn start(
         &self,
         audit: &AuditEntry,
         job: &NewJob,
-    ) -> impl Future<Output = Result<(), ShadowEvalStoreError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<Ulid>, ShadowEvalStoreError>> + Send;
 
     /// The legs of the jobs `visible` allows, grouped by job and ordered by job id after
     /// `after`; at most `limit` jobs.

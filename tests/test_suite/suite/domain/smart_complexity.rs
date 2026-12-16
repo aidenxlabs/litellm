@@ -577,3 +577,218 @@ fn fuse_efficient_tier_is_used_within_the_quality_gap() {
     assert!(close(calibrated.capable, 0.9));
     assert_eq!(calibrated.signals.last().unwrap(), "llm-v2:calibration=c1");
 }
+
+#[test]
+fn pattern_work_of_classes_options_exact_repeats_flags_and_alternations() {
+    let table = [
+        // A bracketed class costs one plus its members: three listed, one alone, two for a set
+        // operation.
+        ("[abc]", 5),
+        ("[a]", 3),
+        ("[a-z&&[^q]]", 4),
+        // The empty pattern is one step; a flag group costs nothing.
+        ("", 1),
+        ("(?i)ab", 3),
+        // a? is two choices: 1 + 1 + 2; a{3} one choice: 1 + 3 + 1.
+        ("a?", 5),
+        ("a{3}", 6),
+        // An alternation counts its branches plus each branch's own sequence (2 and 3).
+        ("a|bc", 8),
+    ];
+    for (pattern, work) in table {
+        assert_eq!(pattern_work(pattern), Ok(work), "{pattern:?}");
+    }
+}
+
+fn complexity_cfg(extra: Value) -> litellm_domain::smart_routing::profile::ComplexityCfg {
+    let mut value = json!({"tiers": {
+        "SIMPLE": "fast", "MEDIUM": "mid", "COMPLEX": "strong", "REASONING": "deep"
+    }});
+    if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+        value.extend(extra.clone());
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn a_profile_keyword_list_replaces_the_default_list() {
+    let cfg =
+        HeuristicCfg::from_profile(&complexity_cfg(json!({"code_keywords": ["widget"]}))).unwrap();
+    // "widget" is now a code keyword and the default "api" is not.
+    let scored = score(&padded("widget api "), &cfg);
+    assert_eq!(dim(&scored.dims, "codePresence").score, 0.5);
+    assert!(close(scored.total, 0.15));
+}
+
+#[test]
+fn a_keyword_or_pattern_that_cannot_compile_fails_the_scorer() {
+    // An escaped keyword is always valid syntax; one this long compiles past the 10 MiB program
+    // limit of the regex engine. A custom pattern fails on its syntax.
+    let huge = "a".repeat(1_000_000);
+    for field in [
+        "code_keywords",
+        "reasoning_keywords",
+        "technical_keywords",
+        "simple_keywords",
+    ] {
+        let cfg = complexity_cfg(json!({ field: [huge.clone()] }));
+        assert_eq!(
+            HeuristicCfg::from_profile(&cfg).unwrap_err().to_string(),
+            "Compiled regex exceeds size limit of 10485760 bytes.",
+            "{field}"
+        );
+    }
+    let bad_pattern = complexity_cfg(json!({"custom_dimensions": [
+        {"name": "broken", "weight": 0.1, "patterns": ["("]}
+    ]}));
+    let syntax = HeuristicCfg::from_profile(&bad_pattern)
+        .unwrap_err()
+        .to_string();
+    assert!(syntax.contains("unclosed group"), "{syntax}");
+}
+
+#[test]
+fn the_built_in_scorer_reports_the_default_boundaries_and_four_multi_step_patterns() {
+    use litellm_domain::smart_routing::complexity::heuristic_v1::multi_step_pattern_count;
+    assert_eq!(built_in().boundaries(), &TierBoundaries::default());
+    assert_eq!(multi_step_pattern_count(), 4);
+}
+
+#[test]
+fn keywords_with_compatibility_halfwidth_or_supplementary_cjk_match_as_substrings() {
+    for keyword in ["\u{F900}", "\u{FF71}", "\u{20000}"] {
+        let matcher = KeywordMatcher::new(keyword).unwrap();
+        // Inside a run of word characters, where a word boundary never fires.
+        assert!(matcher.matches(&format!("abc{keyword}def")), "{keyword}");
+    }
+}
+
+#[test]
+fn custom_keywords_append_after_the_base_list_once_each() {
+    use litellm_domain::smart_routing::complexity::keywords::append_custom;
+    let base = vec!["api".to_owned(), "SQL".to_owned()];
+    let custom = vec![
+        "sql".to_owned(),
+        "Graph".to_owned(),
+        "New".to_owned(),
+        "graph".to_owned(),
+    ];
+    // A custom keyword already in the base list is dropped; a later spelling of a custom
+    // duplicate replaces the earlier one in its place.
+    assert_eq!(
+        append_custom(&base, Some(custom.as_slice())),
+        ["api", "SQL", "graph", "New"]
+    );
+    let empty: Vec<String> = Vec::new();
+    assert_eq!(append_custom(&base, Some(empty.as_slice())), base);
+    assert_eq!(append_custom(&base, None), base);
+}
+
+#[test]
+fn a_tier_artifact_of_another_schema_version_is_unreadable() {
+    let other = artifact_json(json!({"schema_version": 2}));
+    assert_eq!(
+        TierArtifact::parse(&other).unwrap_err(),
+        ArtifactError::Unreadable
+    );
+}
+
+#[test]
+fn a_fuse_preset_without_text_or_source_is_incomplete() {
+    use litellm_domain::smart_routing::complexity::fuse::{PresetError, parse};
+    let model = |text: &str, sources: Value| json!({"id": "m", "label": "M", "text": text, "sources": sources, "model": "x"});
+    let harness = |text: &str, sources: Value| json!({"id": "h", "label": "H", "text": text, "sources": sources});
+    let catalogue = |models: Value, harnesses: Value| {
+        json!({"version": "v", "models": models, "harnesses": harnesses}).to_string()
+    };
+    assert!(parse(&catalogue(json!([model("ok", json!(["s"]))]), json!([]))).is_ok());
+    for (models, harnesses) in [
+        (json!([model("  ", json!(["s"]))]), json!([])),
+        (json!([model("ok", json!([]))]), json!([])),
+        (
+            json!([model("x".repeat(4001).as_str(), json!(["s"]))]),
+            json!([]),
+        ),
+        (json!([]), json!([harness("ok", json!([]))])),
+        (json!([]), json!([harness("", json!(["s"]))])),
+    ] {
+        assert_eq!(
+            parse(&catalogue(models, harnesses)),
+            Err(PresetError::Incomplete)
+        );
+    }
+}
+
+#[test]
+fn fuse_signals_name_every_demand_and_verification_value() {
+    let table = [
+        ("routine", "localized", "clear", "relevant"),
+        ("open_ended", "broad", "ambiguous", "unavailable"),
+        ("unknown", "unknown", "unknown", "unknown"),
+        ("multistep", "coupled", "clear", "partial"),
+    ];
+    for (reasoning, scope, specification, verification) in table {
+        let verdict = json!({
+            "crux": "the hard part",
+            "demands": {"reasoning": reasoning, "scope": scope, "specification": specification},
+            "verification": verification,
+            "forecasts": {
+                "efficient": {"likely_failure": "misses an edge", "p_solve": 0.5},
+                "capable": {"likely_failure": "none", "p_solve": 0.6}
+            }
+        });
+        let decision = decide(
+            &parse_verdict(&verdict.to_string()).unwrap(),
+            &v2_cfg(0.1, None),
+        );
+        for expected in [
+            format!("llm-v2:reasoning={reasoning}"),
+            format!("llm-v2:scope={scope}"),
+            format!("llm-v2:specification={specification}"),
+            format!("llm-v2:verification={verification}"),
+        ] {
+            assert!(decision.signals.contains(&expected), "{expected}");
+        }
+    }
+}
+
+#[test]
+fn the_fuse_classifier_prompt_resolves_presets_and_appends_the_schema_in_json_object_mode() {
+    use litellm_domain::smart_routing::complexity::fuse::{
+        SYSTEM_PROMPT, classifier_system_prompt, response_format,
+    };
+    use litellm_domain::smart_routing::profile::ResponseFormat;
+    let cfg = |efficient: &str, capable: &str, harness: &str| -> LlmV2Cfg {
+        serde_json::from_value(json!({
+            "efficient_profile_preset": efficient,
+            "capable_profile_preset": capable,
+            "harness_preset": harness,
+            "max_quality_gap": 0.1,
+            "response_format": "json_object"
+        }))
+        .unwrap()
+    };
+    let prompt = classifier_system_prompt(
+        &cfg("claude-sonnet-5-v1", "claude-sonnet-5-v1", "claude-code-v1"),
+        "small-model",
+        "large-model",
+    )
+    .unwrap();
+    assert!(prompt.starts_with(SYSTEM_PROMPT));
+    assert!(prompt.contains("\"prompt_version\":\"llm-v2-1\""));
+    assert!(prompt.contains("\"model\":\"small-model\""));
+    assert!(prompt.contains("\"model\":\"large-model\""));
+    assert!(prompt.contains("\n\nResponse JSON schema:\n{"));
+    // A preset the catalogue does not have leaves no prompt, for each of the three profiles.
+    for unresolved in [
+        cfg("no-such-preset", "claude-sonnet-5-v1", "claude-code-v1"),
+        cfg("claude-sonnet-5-v1", "no-such-preset", "claude-code-v1"),
+        cfg("claude-sonnet-5-v1", "claude-sonnet-5-v1", "no-such-preset"),
+    ] {
+        assert_eq!(classifier_system_prompt(&unresolved, "a", "b"), None);
+    }
+    assert_eq!(
+        response_format(ResponseFormat::JsonObject),
+        json!({"type": "json_object"})
+    );
+}

@@ -1140,6 +1140,7 @@ async fn management_reads_of_an_invisible_run_are_not_found_and_keys_need_the_re
                     key: ApiKeyId::new(Ulid::new()),
                     scopes: scopes.iter().copied().collect(),
                     owner_user: None,
+                    jwt_subject: None,
                 },
                 grants.clone(),
             )
@@ -1336,6 +1337,7 @@ async fn own_object_reads_are_limited_to_the_teams_whose_grants_allow_them() {
                 key,
                 scopes: BTreeSet::from([KeyScope::Inference]),
                 owner_user: Some(me),
+                jwt_subject: None,
             },
             vec![grant(Role::Member, RoleScope::Team(team_a))],
         );

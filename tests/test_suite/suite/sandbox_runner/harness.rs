@@ -19,6 +19,7 @@ use litellm_sandbox_runner::harness::workspace;
 use litellm_sandbox_runner::harness::{HarnessConfig, HarnessError};
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::runner_harness::{capture_logs, fixture, process_alive};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -647,7 +648,7 @@ async fn stop_reasons_map_as_the_reference() {
         .unwrap()
         .into_stream();
     let collected = tokio::spawn(async move { stream.collect::<Vec<_>>().await });
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await; // scenario sleep: the scripted harness process is launched and holding before the interrupt cuts the live turn
     rig.sessions.interrupt(rig.org, id).unwrap();
     assert_eq!(
         finished(&collected.await.unwrap()).stop,
@@ -1496,7 +1497,14 @@ async fn expired_session_volume_is_reclaimed_and_resume_is_state_lost() {
     rig.create(id, "claude_code", "full").await.unwrap();
     assert_eq!(rig.sessions.reap_expired().await, 0);
     assert!(rig.volume(id).exists());
-    tokio::time::sleep(Duration::from_millis(3200)).await;
+    // The session was last used no later than now; it is expired once the TTL has passed since,
+    // in the whole seconds of the system clock the harness reads.
+    let used_by = jiff::Timestamp::now().as_second();
+    let ttl = i64::try_from(rig.cfg.session_ttl_secs).unwrap();
+    wait::until("the session TTL to pass", Duration::from_secs(10), || {
+        std::future::ready(jiff::Timestamp::now().as_second() - used_by >= ttl)
+    })
+    .await;
     assert_eq!(rig.sessions.reap_expired().await, 1);
     assert!(!rig.volume(id).exists());
     let orphan = Ulid::new();
@@ -2070,4 +2078,140 @@ async fn a_failed_turn_neither_logs_nor_returns_the_callback_token_from_stderr()
         "{}",
         logs.text()
     );
+}
+
+/// The CLI harnesses with the real CLIs installed (plan P9 Tasks 23 and 24, Task 56 Step 3): one
+/// read-only turn per harness through the production adapter, the session's model calls going to a
+/// real gateway at `LITELLM_TEST_HARNESS_GATEWAY_URL` under a session callback key of that
+/// gateway. Without the variables a case is skipped and recorded in `skipped.tsv`; each is a debt
+/// in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use litellm_test_suite::live;
+
+    use super::{
+        HarnessCreateBody, HarnessSessions, HarnessTurnBody, OrgId, SecretValue, StopReason,
+        StreamExt, Ulid, WireResources, config, dist_dir, finished, max_resources,
+    };
+
+    const VARS: [&str; 4] = [
+        "LITELLM_TEST_HARNESS_BIN_DIR",
+        "LITELLM_TEST_HARNESS_GATEWAY_URL",
+        "LITELLM_TEST_HARNESS_SESSION_KEY",
+        "LITELLM_TEST_HARNESS_MODEL",
+    ];
+    const PROMPT: &str = "Reply with the single word: ready";
+
+    /// Runs one turn of `harness` with the installed CLI and asserts it finished with text.
+    async fn one_turn(case: &str, harness: &str, env: &BTreeMap<String, String>) {
+        let dir = dist_dir(&case.replace("::", "_")).unwrap();
+        let origin = env["LITELLM_TEST_HARNESS_GATEWAY_URL"]
+            .trim_end_matches('/')
+            .to_owned();
+        let mut cfg = config(
+            &dir,
+            &PathBuf::from(&env["LITELLM_TEST_HARNESS_BIN_DIR"]),
+            &origin,
+        );
+        cfg.allow_plain_http = origin.starts_with("http://");
+        let sessions = HarnessSessions::new(cfg, max_resources()).unwrap();
+        let org = OrgId::new(Ulid::new());
+        let id = Ulid::new();
+        let body = HarnessCreateBody {
+            session_id: id.to_string(),
+            org,
+            harness: harness.to_owned(),
+            model: env["LITELLM_TEST_HARNESS_MODEL"].clone(),
+            permissions: "read-only".to_owned(),
+            instructions: None,
+            disable_tools: Vec::new(),
+            max_turns: None,
+            max_turn_seconds: 300,
+            resources: WireResources {
+                cpu_millis: 2000,
+                memory_mib: 2048,
+                pids: 2048,
+                tmp_disk_mib: 512,
+                max_lifetime_secs: 900,
+                idle_ttl_secs: 600,
+            },
+            egress: Vec::new(),
+            callback_base_url: format!("{origin}/harness"),
+            resume: false,
+            secrets: String::new(),
+        };
+        sessions
+            .create(
+                &body,
+                SecretValue::new(env["LITELLM_TEST_HARNESS_SESSION_KEY"].clone()),
+            )
+            .await
+            .unwrap();
+        let events: Vec<_> = sessions
+            .start_turn(
+                org,
+                id,
+                &HarnessTurnBody {
+                    prompt: PROMPT.to_owned(),
+                    max_turns: None,
+                    timeout_secs: Some(300),
+                },
+            )
+            .await
+            .unwrap()
+            .into_stream()
+            .collect()
+            .await;
+        let done = finished(&events);
+        assert_eq!(done.stop, StopReason::Done, "{harness}: {events:?}");
+        assert!(!done.text.trim().is_empty(), "{harness}: no text");
+        sessions.delete(org, id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn claude_code_cli_completes_a_turn_through_the_gateway() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        one_turn(&case, "claude_code", &env).await;
+    }
+
+    #[tokio::test]
+    async fn codex_cli_completes_a_turn_through_the_gateway() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        one_turn(&case, "codex", &env).await;
+    }
+
+    #[tokio::test]
+    async fn opencode_cli_completes_a_turn_through_the_gateway() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        one_turn(&case, "opencode", &env).await;
+    }
+
+    #[tokio::test]
+    async fn pi_cli_completes_a_turn_through_the_gateway() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        one_turn(&case, "pi", &env).await;
+    }
+
+    #[tokio::test]
+    async fn deepagents_cli_completes_a_turn_through_the_gateway() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        one_turn(&case, "deepagents", &env).await;
+    }
 }

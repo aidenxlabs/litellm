@@ -232,12 +232,12 @@ async fn read_identity_token(path: &Path) -> Result<SecretValue, CloudAuthError>
     let unreadable = || token_error("the identity token file cannot be read");
     let file = tokio::fs::File::open(path)
         .await
-        .map_err(|_| unreadable())?;
+        .map_err(|e| litellm_ports::cause::unexpected("workload_identity", &e, unreadable()))?;
     let mut raw = Vec::new();
     file.take(MAX_IDENTITY_TOKEN_BYTES + 1)
         .read_to_end(&mut raw)
         .await
-        .map_err(|_| unreadable())?;
+        .map_err(|e| litellm_ports::cause::unexpected("workload_identity", &e, unreadable()))?;
     if u64::try_from(raw.len()).map_or(true, |len| len > MAX_IDENTITY_TOKEN_BYTES) {
         return Err(token_error("the identity token file is too large"));
     }

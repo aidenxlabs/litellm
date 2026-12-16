@@ -464,6 +464,44 @@ async fn post_mcp_call_redacts_text_blocks_and_refuses_what_it_cannot_scan() {
 }
 
 #[tokio::test]
+async fn hooks_never_return_cost_override() {
+    bounded(async {
+        let probe = McpProbe::new("mcp_probe_cost", Style::Markers);
+        let w = world("mcp_hooks_cost", &[mounted(&probe, 0)]).await;
+        let args = arguments(json!({ "q": "hello" }));
+        for result in [
+            json!({ "content": [{ "type": "text", "text": "all good" }] }),
+            json!({ "content": [{ "type": "text", "text": "mask this" }] }),
+            json!({ "content": [{ "type": "text", "text": "bad" }] }),
+            json!({ "content": [{ "type": "text", "text": "boom" }] }),
+            json!({ "content": [{ "type": "image", "data": "AAAA", "mimeType": "image/png" }] }),
+        ] {
+            let frozen = w.frozen();
+            let call = HookCall {
+                server: w.server,
+                tool: "echo",
+                arguments: &args,
+            };
+            assert_eq!(frozen.pre_call(&call).await, PreVerdict::Proceed);
+            let verdict = frozen.post_call(&call, &result).await;
+            assert!(
+                frozen.cost_override(&call, &result).await.is_none(),
+                "a guardrail never prices a tool call: {result} gave {verdict:?}"
+            );
+        }
+        assert!(
+            probe
+                .seen()
+                .iter()
+                .any(|seen| seen.mode == Mode::PostMcpCall),
+            "the guardrail checked the results"
+        );
+        w.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn during_mcp_call_aborts_on_a_block_and_passes_otherwise() {
     bounded(async {
         let probe = McpProbe::new("mcp_probe_during", Style::Markers);

@@ -218,7 +218,9 @@ pub enum PolicyError {
     ExtraEndpointUnpriced(EndpointFamily),
     #[error("params_remove entries must not be empty")]
     EmptyParam,
-    #[error("realtime_transcription_models entries must be non-empty names without surrounding spaces")]
+    #[error(
+        "realtime_transcription_models entries must be non-empty names without surrounding spaces"
+    )]
     TranscriptionModelName,
     #[error("realtime transcription model `{0}` has no price")]
     TranscriptionModelUnpriced(String),
@@ -230,6 +232,8 @@ pub enum PolicyError {
     RoutingBudget,
     #[error("tag_regex `{0}` is not a valid pattern")]
     TagRegex(String),
+    #[error("tag_regex holds more than 32 patterns or a pattern longer than 1024 bytes")]
+    TagRegexTooLarge,
     #[error("max_call_seconds needs webrtc_allowed")]
     CallSecondsWithoutWebrtc,
     #[error("agent_max_cost must be greater than zero")]
@@ -508,7 +512,7 @@ pub struct DeploymentTagRouting {
     /// Switches tag filtering on for the whole group.
     pub enable_tag_filtering: bool,
     /// Patterns matched against `"User-Agent: <ua>"` when no tag matched.
-    pub tag_regex: Vec<String>,
+    pub tag_regex: crate::router::tag_filter::TagPatterns,
     /// Lets a request that matches no tag reach the group (bound by inherited tags).
     pub allow_fail_open: bool,
 }
@@ -605,13 +609,17 @@ impl DeploymentParams {
         {
             return Err(PolicyError::RoutingBudget);
         }
-        if let Some(pattern) = self
-            .tag_routing
-            .tag_regex
-            .iter()
-            .find(|pattern| regex::Regex::new(pattern).is_err())
+        let patterns = self.tag_routing.tag_regex.source();
+        if patterns.len() > crate::router::tag_filter::MAX_TAG_REGEX
+            || patterns
+                .iter()
+                .any(|pattern| pattern.len() > crate::router::tag_filter::MAX_TAG_REGEX_BYTES)
         {
-            return Err(PolicyError::TagRegex(pattern.clone()));
+            return Err(PolicyError::TagRegexTooLarge);
+        }
+        // Compiles the patterns once; routing reads the same compiled patterns.
+        if let Some(pattern) = self.tag_routing.tag_regex.first_invalid() {
+            return Err(PolicyError::TagRegex(pattern.to_owned()));
         }
         self.clientside_credentials
             .as_ref()

@@ -138,6 +138,7 @@ fn a_key_without_admin_read_scope_sees_nothing() {
             key: ApiKeyId::new(u(7)),
             scopes: BTreeSet::from([KeyScope::Inference]),
             owner_user: None,
+            jwt_subject: None,
         },
         grants: vec![grant(Role::PlatformAdmin, RoleScope::Platform)],
     };
@@ -195,6 +196,49 @@ fn a_project_admin_sees_its_own_project_for_keys_and_projects_only() {
     );
     assert_eq!(
         visible_scope(&subject, AdminResource::Memberships),
+        VisibleScope::Nothing
+    );
+}
+
+#[test]
+fn an_external_caller_reads_admin_rows_only_with_the_admin_read_scope() {
+    use litellm_domain::authz::AuthMethod;
+    use litellm_domain::ids::IdentityProviderId;
+    let external = |scopes: BTreeSet<KeyScope>| Subject {
+        caller: Caller::External {
+            user: Some(UserId::new(u(100))),
+            method: AuthMethod::Jwt {
+                provider: IdentityProviderId::new(u(3)),
+            },
+            scopes,
+        },
+        grants: vec![grant(Role::PlatformAdmin, RoleScope::Platform)],
+    };
+    assert_eq!(
+        visible_scope(
+            &external(BTreeSet::from([KeyScope::Inference])),
+            AdminResource::Teams
+        ),
+        VisibleScope::Nothing
+    );
+    assert_eq!(
+        visible_scope(
+            &external(BTreeSet::from([KeyScope::AdminRead])),
+            AdminResource::Teams
+        ),
+        VisibleScope::Platform
+    );
+}
+
+#[test]
+fn a_member_grant_without_a_user_reaches_no_own_object_rows() {
+    let team = TeamId::new(u(5));
+    let master = Subject {
+        caller: Caller::MasterKey,
+        grants: vec![grant(Role::Member, RoleScope::Team(team))],
+    };
+    assert_eq!(
+        visible_scope(&master, AdminResource::Keys),
         VisibleScope::Nothing
     );
 }

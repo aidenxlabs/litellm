@@ -1,5 +1,6 @@
 # Zerogpu (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): sources tried: https://zerogpu.ai/ (redirects to herogpu.com), https://docs.herogpu.com/api-reference/chat-completions.md (the request schema has only model, messages and metadata, no cap field), https://docs.herogpu.com/api-reference/responses.md, https://docs.herogpu.com/docs/text-generation.md (examples only). Conclusion: no public evidence that the cap is enforced (2026-12-11), output_cap_enforced stays false, matrix unverified.
 schema_version = 1
 id = "zerogpu"
 display_name = "Zerogpu"

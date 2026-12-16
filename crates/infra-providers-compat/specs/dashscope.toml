@@ -1,5 +1,8 @@
 # DashScope (plan P5 Task 33a, batch D4). Evidence: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope (checked 2026-11-15, doc, not recorded) for POST {base}/chat/completions, Bearer auth, the parameters and the enable_thinking, thinking_budget and preserve_thinking switches, completion_tokens_details.reasoning_tokens and the final usage chunk of stream_options.include_usage.
-# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the Anthropic-shaped /apps/anthropic endpoint and embeddings (no page read), the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10143-10148 picks DashScopeAnthropicMessagesConfig, dashscope/messages/transformation.py:87-96 posts the Anthropic body untranslated to {origin}/apps/anthropic/v1/messages (common_utils.py:23 and 133), the origin taken from any DashScope base, with the key as x-api-key and anthropic-version 2023-06-01 (the native Anthropic config). The path is declared from the root of the deployment's host (endpoint.host_root_protocols), so the compatible-mode base of every region and workspace keeps working for chat. Where this differs: the reference serves the route only when the deployment's base names /apps/anthropic or a bare DashScope origin (messages/transformation.py:40, common_utils.py:145) and otherwise bridges through chat; here every DashScope deployment serves messages natively. Messages are priced from the catalog by their token counts like chat; streamed usage is estimated.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the page says generation stops at max_tokens with finish_reason length, but for most models max_tokens is "the maximum number of tokens for the model response (excluding the chain of thought)"; reasoning is not bounded by the cap the spec sends (max_completion_tokens renamed to max_tokens). output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
+# Output cap (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions, max_tokens: "This parameter will be deprecated. For new integrations, use max_completion_tokens instead."; max_completion_tokens: "The maximum length of the model output, including the chain of thought and the model response. When the model output exceeds this value, generation stops early and the returned finish_reason is length." The chat cap is sent as max_completion_tokens, so the chat cap is enforced and reasoning_in_cap is true. Messages has no such text and is listed in output_cap_unenforced (矩阵未核实).
 schema_version = 1
 id = "dashscope"
 display_name = "DashScope"
@@ -9,9 +12,12 @@ trust = "builtin"
 [endpoint]
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 base_url_override = "deployment"
+host_root_protocols = ["messages"]
 
 [endpoint.paths]
 chat = "/chat/completions"
+messages = "/apps/anthropic/v1/messages"
+embeddings = "/embeddings"
 videos = "/api/v1/services/aigc/video-generation/video-synthesis"
 image_generations = "/api/v1/services/aigc/multimodal-generation/generation"
 image_edits = "/api/v1/services/aigc/multimodal-generation/generation"
@@ -23,17 +29,30 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
+[auth.messages]
+header = "x-api-key"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
 [protocols.chat]
 stream = true
 stream_usage = "stream_options"
 
+[protocols.messages]
+stream = true
+stream_usage = "none"
+
+# Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/dashscope/embed/transformation.py, the compatible-mode route): POST {base}/embeddings with the Bearer key, OpenAI shaped. dimensions, encoding_format and user are passed (the reference names no other), any other field is refused before sending. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.embeddings]
+dimensions = true
+encoding_formats = ["float", "base64"]
+
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "response_format", "seed", "presence_penalty", "reasoning_effort",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 content = "preserve_cache_control"
 
 [params.chat.extra.enable_thinking]
@@ -46,6 +65,14 @@ min = 0
 [params.chat.extra.preserve_thinking]
 type = "boolean"
 
+[params.messages]
+supported = [
+  "stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice", "metadata",
+]
+
+[params.embeddings]
+supported = ["dimensions", "encoding_format", "user"]
+
 [usage]
 source = "upstream"
 mapping = "openai_chat"
@@ -57,14 +84,15 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# The chat output cap is enforced and bounds the chain of thought (header, checked 2026-12-12); messages is not documented.
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
+output_cap_unenforced = ["messages"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
-reasoning_in_cap = false
+reasoning_in_cap = true
 server_tools = "unbounded"
 file_input = "unbounded"
 

@@ -4,7 +4,7 @@
 //! refuses every other key before dispatch.
 
 use litellm_infra_providers_compat::BUILTIN_SPECS;
-use litellm_infra_providers_compat::services::{SERVICE_IMPLS, ServiceImpl as _};
+use litellm_infra_providers_compat::services::SERVICE_IMPLS;
 use litellm_infra_providers_compat::spec::{ProviderSpec, SpecError, SpecProtocol};
 use litellm_infra_providers_compat::validate::{SpecSet, validate};
 use litellm_infra_tokenizer::builtin_names;
@@ -79,7 +79,10 @@ fn a_nested_key_below_a_field_the_type_does_not_name_fails_validation() {
         .iter()
         .find(|(id, _)| *id == "openai")
         .unwrap();
-    let text = text.replace(r#"nested = ["tools.custom"]"#, r#"nested = ["bogus.custom", "tools"]"#);
+    let text = text.replace(
+        r#"nested = ["tools.custom"]"#,
+        r#"nested = ["bogus.custom", "tools"]"#,
+    );
     let spec = ProviderSpec::from_toml(&text).unwrap();
     let errors = validate(
         spec,

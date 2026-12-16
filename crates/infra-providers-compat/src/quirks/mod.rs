@@ -19,6 +19,7 @@ mod friendliai;
 mod github_copilot;
 mod groq;
 mod hosted_vllm;
+mod huggingface;
 mod mistral;
 mod moonshot;
 mod ovhcloud;
@@ -26,6 +27,7 @@ mod perplexity;
 mod snowflake;
 mod tencent;
 mod together_ai;
+mod volcengine;
 mod xai;
 mod zai;
 
@@ -56,6 +58,8 @@ pub static BUILTIN_QUIRKS: QuirkRegistry = phf::phf_map! {
     "text-completion-codestral" => &codestral_fim::CODESTRAL_FIM,
     "github_copilot" => &github_copilot::GITHUB_COPILOT,
     "chatgpt" => &chatgpt::CHATGPT,
+    "volcengine" => &volcengine::VOLCENGINE,
+    "huggingface" => &huggingface::HUGGINGFACE,
 };
 
 pub fn builtin_registry() -> &'static QuirkRegistry {

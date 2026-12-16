@@ -3,6 +3,7 @@
 
 use http::{Method, StatusCode};
 use jiff::Timestamp;
+use litellm_domain::authz::Role;
 use litellm_domain::limits::account::{AccountKey, account_id};
 use litellm_domain::limits::{BudgetPeriod, LimitScope, ScopeKind, period_start};
 use serde_json::{Value, json};
@@ -223,4 +224,90 @@ async fn scope_me_lists_only_the_callers_own_accounts_and_resource_kind_filters(
         .send(&rig.app)
         .await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A billing administrator adjusts budgets and reads balances, and cannot create or edit an
+/// organization or a team (plan P10 Task 13b; design §6.2: billing_admin has `adjust_budget`,
+/// no tenancy writes): every such write is refused and leaves the tenants as they were.
+#[tokio::test]
+async fn billing_admin_may_adjust_but_not_edit_tenants() {
+    let rig = AdminRig::new("budgets_billing_admin").await;
+    rig.bootstrap().await;
+    account(&rig).await;
+    let billing = rig
+        .browser_with("billing@example.test", Some(Role::BillingAdmin), false)
+        .await;
+    let (status, adjusted) = post(&rig, &billing, Some("ba-1"), &body(&rig, "0.50")).await;
+    assert_eq!(status, StatusCode::CREATED, "{adjusted}");
+    let balances = billing
+        .get(&format!(
+            "/admin/v1/budget-balances?scope_type=team&scope_id={}",
+            rig.base.team
+        ))
+        .send(&rig.app)
+        .await;
+    assert_eq!(balances.status(), StatusCode::OK);
+    assert_eq!(body_json(balances).await["items"][0]["adjustments"], "0.50");
+
+    let admin = rig.admin_browser().await;
+    let read = |uri: String| {
+        let admin = &admin;
+        let app = &rig.app;
+        async move {
+            let resp = admin.get(&uri).send(app).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            body_json(resp).await
+        }
+    };
+    let team_uri = format!("/admin/v1/teams/{}", rig.base.team);
+    let org_uri = format!("/admin/v1/organizations/{}", rig.base.org);
+    let (team, org) = (read(team_uri.clone()).await, read(org_uri.clone()).await);
+    let version = |v: &Value| v["version"].as_u64().unwrap();
+    let writes = [
+        (
+            Method::POST,
+            "/admin/v1/organizations".to_owned(),
+            None,
+            json!({"name": "billing-org"}),
+        ),
+        (
+            Method::PATCH,
+            org_uri.clone(),
+            Some(version(&org)),
+            json!({"name": "renamed-by-billing"}),
+        ),
+        (
+            Method::POST,
+            "/admin/v1/teams".to_owned(),
+            None,
+            json!({"org_id": rig.base.org.to_string(), "name": "billing-team"}),
+        ),
+        (
+            Method::PATCH,
+            team_uri.clone(),
+            Some(version(&team)),
+            json!({"name": "renamed-by-billing"}),
+        ),
+    ];
+    for (method, uri, if_match, payload) in writes {
+        let mut req = billing.write(method.clone(), &uri).json(&payload);
+        if let Some(v) = if_match {
+            req = req.header("if-match", &format!("\"{v}\""));
+        }
+        let resp = req.send(&rig.app).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(code(&body_json(resp).await), "forbidden", "{method} {uri}");
+    }
+    assert_eq!(read(team_uri).await, team, "the team is unchanged");
+    assert_eq!(read(org_uri).await, org, "the organization is unchanged");
+    for (list, name) in [
+        ("/admin/v1/teams", "billing-team"),
+        ("/admin/v1/organizations", "billing-org"),
+    ] {
+        let page = read(list.to_owned()).await;
+        assert!(
+            !page.to_string().contains(name),
+            "nothing was created: {page}"
+        );
+    }
 }

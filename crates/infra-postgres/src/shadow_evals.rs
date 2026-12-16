@@ -9,6 +9,7 @@ use litellm_domain::ids::{ApiKeyId, ModelGroupId, OrgId, ShadowEvalJobId, UserId
 use litellm_domain::limits::account::{AccountKey, account_id};
 use litellm_domain::limits::{BudgetPeriod, LimitScope, ScopeKind};
 use litellm_domain::smart_routing::profile::{ReferenceRole, RouterKind, RouterProfileConfig};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::shadow_evals::{
     ActiveLeg, AttemptCell, JobVisibility, LegFunnel, LegOutcomes, LegRow, NewAttempt, NewJob,
@@ -19,6 +20,7 @@ use sqlx::PgPool;
 use ulid::Ulid;
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::pools::PgPools;
 use crate::tenancy::{Audited, write_audit_details};
@@ -200,8 +202,23 @@ impl ShadowEvalAdminRepo for PgShadowEvalAdminRepo {
         Ok(orgs.into_iter().map(org).collect())
     }
 
-    async fn start(&self, audit: &AuditEntry, job: &NewJob) -> Result<(), ShadowEvalStoreError> {
+    async fn start(
+        &self,
+        audit: &AuditEntry,
+        job: &NewJob,
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<Ulid>, ShadowEvalStoreError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<Ulid>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent shadow eval job id"));
+            }
+        }
         let spent = spent_legs(&mut tx).await?;
         sqlx::query!(
             "UPDATE shadow_eval_jobs j SET stopped_at = now()
@@ -281,7 +298,11 @@ impl ShadowEvalAdminRepo for PgShadowEvalAdminRepo {
         )
         .await
         .map_err(db)?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &job.group_id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Guarded::New(job.group_id))
     }
 
     async fn list(

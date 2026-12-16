@@ -65,6 +65,7 @@ async fn member(case: &str) -> (AdminRig, UserId, Browser) {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -192,6 +193,7 @@ async fn other_users_keys_are_never_revoked() {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -201,6 +203,62 @@ async fn other_users_keys_are_never_revoked() {
     issue(&rig, &browser, base.team).await;
     assert_eq!(live_playground_keys(&rig, user).await, 1);
     assert_eq!(live_playground_keys(&rig, other).await, 1);
+}
+
+/// A retried issue under its `Idempotency-Key` never mints or reveals a second secret: it answers
+/// 409 `secret_already_issued` with the first key, which stays live; another body under the key
+/// is 422 `idempotency_mismatch` (design §8.11, D28).
+#[tokio::test]
+async fn a_retry_under_the_same_key_is_secret_already_issued_and_another_body_a_mismatch() {
+    let (rig, user, browser) = member("playground_idempotent").await;
+    let base = &rig.base;
+    let second = base
+        .tenancy
+        .create_team(
+            &base.root,
+            NewTeam {
+                org: base.org,
+                name: "second".to_owned(),
+                limit_policy: None,
+                allowed_models: None,
+            },
+        )
+        .await
+        .unwrap();
+    base.tenancy
+        .add_membership(
+            &base.root,
+            NewMembership {
+                user,
+                org: base.org,
+                team: Some(second),
+                project: None,
+                role: Role::Member,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let keyed = |team: TeamId| request(&browser, team).header("idempotency-key", "pg-1");
+    let first = keyed(base.team).send(&rig.app).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let first = body_json(first).await;
+    let replay = keyed(base.team).send(&rig.app).await;
+    assert_eq!(replay.status(), StatusCode::CONFLICT);
+    let replay = body_json(replay).await;
+    assert_eq!(code(&replay), "secret_already_issued");
+    assert!(
+        !replay
+            .to_string()
+            .contains(first["secret"].as_str().unwrap()),
+        "a replay never carries the secret"
+    );
+    let other = keyed(second).send(&rig.app).await;
+    assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(code(&body_json(other).await), "idempotency_mismatch");
+    assert_eq!(live_playground_keys(&rig, user).await, 1);
+    let first_id = first["key_id"].as_str().unwrap();
+    assert_eq!(key_row(&base.pool, first_id).await.state, "active");
 }
 
 #[tokio::test]

@@ -11,9 +11,12 @@ use litellm_infra_postgres::pool_auth::{
     DbEndpoint, DbToken, DbTokenSource, PgCredential, RdsIamConfig,
 };
 use litellm_infra_postgres::pool_watchdog::{PoolWatchdog, RebuildReason, WatchdogConfig};
-use litellm_infra_postgres::pools::{PgPools, PoolName, PoolSizes, PoolsConfig, check_iam_url};
+use litellm_infra_postgres::pools::{
+    MAX_STATEMENT_TIMEOUT, PgPools, PoolName, PoolSizes, PoolsConfig, check_iam_url,
+};
 use litellm_test_suite::live;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use ulid::Ulid;
@@ -130,6 +133,33 @@ async fn admission_pool_applies_its_own_statement_timeout() {
     .await;
 }
 
+/// Design A.3.14 `database_extra_connection_params`: extra connection parameters ride on
+/// `postgres.url` and reach the session of every pool, beside the pools' own settings.
+#[tokio::test]
+async fn connection_parameters_of_the_url_reach_every_pool() {
+    bounded(async {
+        let db = TestDb::fresh("pools_url_parameters").unwrap();
+        let mut url = Url::parse(&db.url()).unwrap();
+        url.query_pairs_mut()
+            .append_pair("options", "-c lock_timeout=1234ms");
+        let mut cfg = config(&db);
+        cfg.url = SecretValue::new(url.to_string());
+        let pools = PgPools::connect(&cfg).await.unwrap();
+        for pool in [
+            pools.auth(),
+            pools.admission(),
+            pools.admin(),
+            pools.jobs(),
+            pools.analytics(),
+        ] {
+            assert_eq!(setting(pool, "lock_timeout").await, "1234ms");
+            assert_eq!(setting(pool, "synchronous_commit").await, "on");
+        }
+        pools.close().await.unwrap();
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn pooled_sessions_never_lower_synchronous_commit() {
     bounded(async {
@@ -237,6 +267,49 @@ async fn zero_timeouts_are_rejected() {
         cfg.admission_statement_timeout = Duration::ZERO;
         let err = PgPools::connect(&cfg).await.unwrap_err();
         assert!(matches!(err, PoolError::Config(_)), "{err:?}");
+    })
+    .await;
+}
+
+/// A statement timeout under one millisecond would reach PostgreSQL as `statement_timeout = 0`,
+/// "no limit"; one above PostgreSQL's `int` of milliseconds fails every connection. Both are
+/// refused before a connection is opened, naming the setting.
+#[tokio::test]
+async fn statement_timeouts_under_a_millisecond_or_above_the_postgres_int_are_refused() {
+    bounded(async {
+        let db = TestDb::fresh("pools_statement_timeout_range").unwrap();
+        let too_long = MAX_STATEMENT_TIMEOUT + Duration::from_millis(1);
+        for timeout in [Duration::from_micros(500), too_long] {
+            let mut cfg = config(&db);
+            cfg.analytics_statement_timeout = timeout;
+            let err = PgPools::connect(&cfg).await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    PoolError::Config(
+                        "analytics_statement_timeout must be between 1ms and 2147483647ms"
+                    )
+                ),
+                "{timeout:?}: {err:?}"
+            );
+            let mut cfg = config(&db);
+            cfg.admission_statement_timeout = timeout;
+            let err = PgPools::connect(&cfg).await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    PoolError::Config(
+                        "admission_statement_timeout must be between 1ms and 2147483647ms"
+                    )
+                ),
+                "{timeout:?}: {err:?}"
+            );
+        }
+        let mut cfg = config(&db);
+        cfg.analytics_statement_timeout = Duration::from_millis(1);
+        cfg.admission_statement_timeout = Duration::from_millis(1);
+        let pools = PgPools::connect(&cfg).await.unwrap();
+        pools.close().await.unwrap();
     })
     .await;
 }
@@ -368,10 +441,10 @@ async fn rds_iam_pools_open_each_connection_with_the_current_token_and_keep_open
             return;
         }
         let role = format!("lgw_t_{}_iam", Ulid::new().to_string().to_lowercase());
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN PASSWORD 'iam-token-0'; GRANT CONNECT ON DATABASE {} TO {role};",
             db.name()
-        ))
+        )))
         .execute(&admin)
         .await
         .unwrap();
@@ -422,7 +495,7 @@ async fn rds_iam_pools_open_each_connection_with_the_current_token_and_keep_open
             .unwrap();
         assert_eq!(user, role);
         pools.close().await.unwrap();
-        sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP OWNED BY {role}; DROP ROLE {role};")))
             .execute(&admin)
             .await
             .unwrap();
@@ -537,7 +610,12 @@ async fn dropping_every_handle_of_a_pool_set_stops_its_token_refresh() {
         .await;
         let issued = source.issued();
         // Without the stop a refresh would run every second (3 s tokens replaced 2 s early).
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        wait::holds_for(
+            "no token issued after the last handle dropped",
+            Duration::from_secs(3),
+            || std::future::ready(source.issued() == issued),
+        )
+        .await;
         assert_eq!(
             source.issued(),
             issued,

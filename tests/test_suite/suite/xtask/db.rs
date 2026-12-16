@@ -73,8 +73,8 @@ fn repository_has_no_migration_artifacts() {
         packages.iter().all(|p| p["name"] != "sqlx-migrate"),
         "sqlx-migrate is in the dependency graph"
     );
-    // `sqlx-macros-core` unconditionally turns on `migrate` in sqlx-core and the driver crates
-    // (sqlx 0.8.6 Cargo.toml), so those internals always carry it. What decides whether the
+    // `sqlx-macros-core` unconditionally turns on `migrate` in the driver crates, which turn it on
+    // in sqlx-core (sqlx 0.9.1 Cargo.toml), so those internals always carry it. What decides whether the
     // `migrate!`/`Migrator` API is reachable are the crates that expose it, which must stay off.
     let mut checked = Vec::new();
     for node in meta["resolve"]["nodes"].as_array().unwrap() {

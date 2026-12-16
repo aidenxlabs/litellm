@@ -31,7 +31,7 @@ use litellm_ports::billing::{OperationKey, SettleItem};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::guardrail::{Metering, PiiVault};
 
-use super::billing::{Reserved, priced_bound, settle_reserved};
+use super::billing::{CheckSize, Reserved, priced_bound, settle_reserved};
 use super::binder::{
     CallerFacts, RequestModelsFactory, effective_in_spend, facts_of, instance_of, params_of,
 };
@@ -367,11 +367,19 @@ impl GuardrailApplier {
             chars.min(u64::try_from(max).unwrap_or(u64::MAX))
         });
         let priced_at = self.p.clock.now();
-        let (bound, unboundable) =
-            match priced_bound(&snapshot, (price, priced_at), &metering, (chars, 0)) {
-                Ok(bound) => (bound, None),
-                Err(reason) => (zero_bound(price), Some(reason)),
-            };
+        let (bound, unboundable) = match priced_bound(
+            &snapshot,
+            (price, priced_at),
+            &metering,
+            &[CheckSize {
+                chars,
+                images: 0,
+                checks: 1,
+            }],
+        ) {
+            Ok(bound) => (bound, None),
+            Err(reason) => (zero_bound(price), Some(reason)),
+        };
         let in_spend = effective_in_spend(&named.row, &named.row.params, metering.in_spend);
         let key = OperationKey {
             request_id,

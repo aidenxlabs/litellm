@@ -1,5 +1,7 @@
 # Synthetic (plan P5 Task 26, batch C3). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/synthetic (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): Y1 = https://dev.synthetic.new/docs/openai/chat-completions. max_tokens: "Maximum number of tokens to generate"; max_completion_tokens: "Maximum tokens for completion (including reasoning tokens)" [Y1]. No text says generation stops at the cap, and this spec renames max_completion_tokens to max_tokens, so output_cap_enforced stays false (matrix unverified).
+# Output cap send name (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://dev.synthetic.new/docs/openai/chat-completions, max_completion_tokens: "Maximum tokens for completion (including reasoning tokens)"; max_tokens: "Maximum number of tokens to generate". The chat cap is sent as max_completion_tokens, the field the page says bounds reasoning. No text says generation stops at it: output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "synthetic"
 display_name = "Synthetic"
@@ -25,13 +27,13 @@ stream = true
 stream_usage = "none"
 
 [params.chat]
-output_cap = "max_tokens"
+output_cap = "max_completion_tokens"
 supported = [
-  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "max_completion_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "tools", "tool_choice",
   "parallel_tool_calls", "response_format", "seed", "user", "logprobs", "top_logprobs", "logit_bias",
   "presence_penalty", "frequency_penalty",
 ]
-renames = { max_completion_tokens = "max_tokens" }
+renames = { max_tokens = "max_completion_tokens" }
 
 [usage]
 source = "upstream"

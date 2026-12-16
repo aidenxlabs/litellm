@@ -89,11 +89,15 @@ impl RawInvitation {
     }
 }
 
+/// The invitations matching the given columns with an id above `after`, at most `limit`, in id
+/// order (the keyset of the list, ruling 144 C1).
 async fn select_rows(
     pool: &PgPool,
     id: Option<Uuid>,
     org: Option<Uuid>,
     token: Option<&[u8]>,
+    after: Option<Uuid>,
+    limit: u32,
 ) -> Result<Vec<InvitationRow>, IdentityRepoError> {
     sqlx::query_as!(
         RawInvitation,
@@ -106,10 +110,14 @@ async fn select_rows(
              FROM invitations i
             WHERE ($1::uuid IS NULL OR i.id = $1) AND ($2::uuid IS NULL OR i.org_id = $2)
               AND ($3::bytea IS NULL OR i.token_sha256 = $3)
-            ORDER BY i.created_at DESC, i.id DESC"#,
+              AND ($4::uuid IS NULL OR i.id > $4)
+            ORDER BY i.id
+            LIMIT $5"#,
         id,
         org,
-        token
+        token,
+        after,
+        i64::from(limit)
     )
     .fetch_all(pool)
     .await
@@ -330,25 +338,44 @@ impl InvitationRepo for PgInvitationRepo {
         &self,
         token_sha256: &[u8; 32],
     ) -> Result<Option<InvitationRow>, IdentityRepoError> {
-        Ok(
-            select_rows(&self.auth, None, None, Some(token_sha256.as_slice()))
-                .await?
-                .into_iter()
-                .next(),
+        Ok(select_rows(
+            &self.auth,
+            None,
+            None,
+            Some(token_sha256.as_slice()),
+            None,
+            1,
         )
+        .await?
+        .into_iter()
+        .next())
     }
 
     async fn get(&self, id: InvitationId) -> Result<Option<InvitationRow>, IdentityRepoError> {
         Ok(
-            select_rows(&self.auth, Some(to_uuid(id.ulid())), None, None)
+            select_rows(&self.auth, Some(to_uuid(id.ulid())), None, None, None, 1)
                 .await?
                 .into_iter()
                 .next(),
         )
     }
 
-    async fn list(&self, org: OrgId) -> Result<Vec<InvitationRow>, IdentityRepoError> {
-        select_rows(&self.auth, None, Some(to_uuid(org.ulid())), None).await
+    async fn list(
+        &self,
+        org: OrgId,
+        after: Option<InvitationId>,
+        limit: u32,
+    ) -> Result<Vec<InvitationRow>, IdentityRepoError> {
+        let after = after.map(|id| to_uuid(id.ulid()));
+        select_rows(
+            &self.auth,
+            None,
+            Some(to_uuid(org.ulid())),
+            None,
+            after,
+            limit,
+        )
+        .await
     }
 
     async fn revoke(&self, audit: &AuditEntry, id: InvitationId) -> Result<(), IdentityRepoError> {

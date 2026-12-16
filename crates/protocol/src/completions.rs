@@ -51,6 +51,19 @@ pub struct Request {
 }
 
 impl Request {
+    /// The completions the upstream generates and bills (design §17 matrix [O3], §7.4.5 ①): per
+    /// prompt, `best_of` candidates server-side when it is above `n`, else `n`; an array prompt
+    /// generates them for each of its prompts. Saturates at `u32::MAX`.
+    pub fn generated_choices(&self) -> u32 {
+        let per_prompt = self.n.unwrap_or(1).max(self.best_of.unwrap_or(1));
+        let prompts = match &self.prompt {
+            Prompt::Text(_) | Prompt::Tokens(_) => 1,
+            Prompt::Texts(texts) => texts.len(),
+            Prompt::TokenArrays(arrays) => arrays.len(),
+        };
+        per_prompt.saturating_mul(u32::try_from(prompts.max(1)).unwrap_or(u32::MAX))
+    }
+
     /// Every field this type names (§7.4.3 rule 4).
     pub const KNOWN_FIELDS: &'static [&'static str] = &[
         "model",

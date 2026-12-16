@@ -194,11 +194,142 @@ pub struct DeploymentCapacity {
     pub ptu_count: Option<u32>,
 }
 
-/// One dimension of a group's capacity.
+fn both_capacity_dims() -> BTreeSet<CapacityDim> {
+    BTreeSet::from([CapacityDim::Rpm, CapacityDim::Tpm])
+}
+
+/// The capacity fields a new or changed deployment must declare (`[admin.required_capacity]`,
+/// the old `general_settings.enforce_rpm_tpm_on_model_add`,
+/// `P/management_helpers/model_quota_policy.py`, ruling 186). The entry of the deployment's model
+/// group name wins (the exact name, else the most specific `*` pattern), then the entry of its
+/// provider, then `default` (both fields when not stated). An empty set requires nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredCapacity {
+    #[serde(default = "both_capacity_dims")]
+    pub default: BTreeSet<CapacityDim>,
+    #[serde(default)]
+    pub providers: BTreeMap<String, BTreeSet<CapacityDim>>,
+    #[serde(default)]
+    pub models: BTreeMap<String, BTreeSet<CapacityDim>>,
+}
+
+impl RequiredCapacity {
+    /// The fields a deployment of `group` served by `provider` must declare.
+    pub fn required(&self, group: &str, provider: &str) -> &BTreeSet<CapacityDim> {
+        self.models
+            .get(group)
+            .or_else(|| most_specific_pattern(&self.models, group))
+            .or_else(|| self.providers.get(provider))
+            .unwrap_or(&self.default)
+    }
+
+    /// The fields `after` must declare and does not: for a new deployment (`before` is `None`)
+    /// every required field; for a change, the fields the change newly requires (as the
+    /// reference's `after - before`, so a deployment stored before the rule is not blocked from an
+    /// unrelated edit) and, stricter than the reference, a required field the change clears.
+    pub fn missing(
+        &self,
+        before: Option<&CapacityWrite<'_>>,
+        after: &CapacityWrite<'_>,
+    ) -> Vec<CapacityDim> {
+        let now = self.required(after.group, after.provider);
+        let earlier = before.map(|b| (self.required(b.group, b.provider), &b.capacity));
+        now.iter()
+            .copied()
+            .filter(|dim| after.capacity.of(*dim).is_none())
+            .filter(|dim| match earlier {
+                None => true,
+                Some((required, capacity)) => {
+                    !required.contains(dim) || capacity.of(*dim).is_some()
+                }
+            })
+            .collect()
+    }
+}
+
+/// A deployment as a capacity rule sees it: its model group's name, its provider, its capacity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityWrite<'a> {
+    pub group: &'a str,
+    pub provider: &'a str,
+    pub capacity: DeploymentCapacity,
+}
+
+/// The `*` pattern of `entries` that matches `name` and is the most specific, as the reference
+/// ranks its router patterns: by the length of the pattern's regular expression, then by the
+/// number of regex metacharacters in it; equal patterns resolve to the first in key order.
+fn most_specific_pattern<'a, V>(entries: &'a BTreeMap<String, V>, name: &str) -> Option<&'a V> {
+    entries
+        .iter()
+        .filter(|(pattern, _)| pattern.contains('*') && wildcard_matches(pattern, name))
+        .fold(None::<((usize, usize), &V)>, |best, (pattern, value)| {
+            let rank = pattern_specificity(pattern);
+            match best {
+                Some((held, _)) if held >= rank => best,
+                _ => Some((rank, value)),
+            }
+        })
+        .map(|(_, value)| value)
+}
+
+/// Whether `name` matches `pattern` as the reference's `re.match` of the escaped pattern with
+/// `*` as `(.*)`: anchored at the start, not at the end.
+fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(head) = parts.next() else {
+        return true;
+    };
+    let Some(mut rest) = name.strip_prefix(head) else {
+        return false;
+    };
+    for part in parts {
+        match rest.find(part) {
+            Some(at) => rest = rest.get(at + part.len()..).unwrap_or_default(),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The characters Python's `re.escape` escapes.
+const REGEX_ESCAPED: &str = "()[]{}?*+-|^$\\.&~# \t\n\r\u{b}\u{c}";
+/// The characters the reference counts as regex complexity.
+const REGEX_COMPLEXITY: &str = "*+?\\^$|()";
+
+/// `(length, complexity)` of the reference's regular expression for `pattern`
+/// (`re.escape(pattern).replace("\\*", "(.*)")`), counted in characters.
+fn pattern_specificity(pattern: &str) -> (usize, usize) {
+    pattern.chars().fold((0, 0), |(length, complexity), c| {
+        if c == '*' {
+            // `(.*)`: four characters, three of them metacharacters.
+            (length + 4, complexity + 3)
+        } else if REGEX_ESCAPED.contains(c) {
+            let own = usize::from(REGEX_COMPLEXITY.contains(c));
+            (length + 2, complexity + 1 + own)
+        } else {
+            (length + 1, complexity)
+        }
+    })
+}
+
+/// One dimension of a group's capacity; also a capacity field an administrator may require a
+/// deployment to declare (`RequiredCapacity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CapacityDim {
     Rpm,
     Tpm,
+}
+
+impl CapacityDim {
+    /// The deployment field of this dimension.
+    pub fn name(self) -> &'static str {
+        match self {
+            CapacityDim::Rpm => "rpm",
+            CapacityDim::Tpm => "tpm",
+        }
+    }
 }
 
 impl DeploymentCapacity {

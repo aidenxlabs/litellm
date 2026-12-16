@@ -1,33 +1,45 @@
 //! The console in a real browser (plan P10 Task 45; D13, OD-9): Playwright specs against a real
-//! gateway process serving the built console. Without `LITELLM_TEST_BROWSER=1`, the installed
+//! gateway process serving the built console. Without `browser = true`, the installed
 //! Chromium, `node` and `npm` a case is skipped in `local` mode (recorded in `skipped.tsv`) and
 //! fails in `release` and `record` mode.
+
+use std::sync::OnceLock;
 
 use litellm_test_suite::console::{
     console_dir, ensure_browser_ready, playwright_available, run_playwright,
 };
 use litellm_test_suite::live::{TestMode, evaluate};
-use serial_test::serial;
 
 use super::gateway_seed::seed;
 use crate::server::p6_wiring::with_master_key;
 use crate::server::{Fixture, STARTUP, set};
+
+/// Builds the console once per test process: a build empties `console/dist` before it writes
+/// it again, and the gateways of the batches running beside it serve that directory from disk,
+/// so a build per batch made their pages miss `index.html` for a moment.
+fn build_console() {
+    static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let build = std::process::Command::new("npm")
+            .args(["run", "build"])
+            .current_dir(console_dir())
+            .output()
+            .map_err(|error| error.to_string())?;
+        if build.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&build.stderr).into_owned())
+        }
+    });
+    assert!(built.is_ok(), "{built:?}");
+}
 
 /// Builds the console and runs the specs named `file` against a gateway that serves it.
 async fn run_batch(test: &str, file: &str, expected: &[&str]) {
     if !ensure_browser_ready(test).unwrap() {
         return;
     }
-    let build = std::process::Command::new("npm")
-        .args(["run", "build"])
-        .current_dir(console_dir())
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    build_console();
     let fx = Fixture::new(test);
     let mut config = with_master_key(&fx);
     let dist = console_dir().join("dist");
@@ -62,8 +74,8 @@ async fn run_batch(test: &str, file: &str, expected: &[&str]) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn shell() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "shell.spec.ts",
@@ -77,8 +89,8 @@ async fn shell() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn session_flow_with_real_cookies() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "shell.spec.ts",
@@ -88,8 +100,8 @@ async fn session_flow_with_real_cookies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn aria() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "aria.spec.ts",
@@ -99,8 +111,8 @@ async fn aria() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn api_keys_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "api-keys.spec.ts",
@@ -113,8 +125,8 @@ async fn api_keys_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn change_password_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "change-password.spec.ts",
@@ -124,8 +136,8 @@ async fn change_password_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn prompts_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "prompts.spec.ts",
@@ -135,8 +147,8 @@ async fn prompts_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn credentials_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "credentials.spec.ts",
@@ -146,8 +158,8 @@ async fn credentials_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn cost_tracking_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "cost-tracking.spec.ts",
@@ -157,8 +169,8 @@ async fn cost_tracking_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn logs_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "logs.spec.ts",
@@ -168,8 +180,8 @@ async fn logs_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn spend_export_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "spend-export.spec.ts",
@@ -180,19 +192,22 @@ async fn spend_export_page() {
 
 #[test]
 fn missing_browser_skips_in_local_mode_and_fails_in_release_mode() {
-    let missing = ["LITELLM_TEST_BROWSER", "playwright_browsers"];
+    let missing = [litellm_test_suite::live::BROWSER, "playwright_browsers"];
     let log = std::env::temp_dir().join("console_e2e_skip.tsv");
     assert!(!evaluate(TestMode::Local, "console_e2e::probe", &missing, &log).unwrap());
     assert!(evaluate(TestMode::Release, "console_e2e::probe", &missing, &log).is_err());
     assert!(evaluate(TestMode::Record, "console_e2e::probe", &missing, &log).is_err());
     // The probe the cases use names exactly what is missing, or nothing.
-    if let Err(names) = playwright_available() {
-        assert!(
-            names.iter().all(
-                |n| ["LITELLM_TEST_BROWSER", "playwright_browsers", "node", "npm"].contains(n)
-            )
-        );
-    }
+    let names = playwright_available().unwrap();
+    assert!(names.iter().all(|n| {
+        [
+            litellm_test_suite::live::BROWSER,
+            "playwright_browsers",
+            "node",
+            "npm",
+        ]
+        .contains(n)
+    }));
 }
 
 /// The case title of a page batch's spec: one per batch, see `console/e2e/support/pages.ts`.
@@ -201,8 +216,8 @@ fn batch_case(batch: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn top() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "top.spec.ts",
@@ -212,8 +227,8 @@ async fn top() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn tenancy() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "tenancy.spec.ts",
@@ -223,8 +238,8 @@ async fn tenancy() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn admin_panel() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "admin-panel.spec.ts",
@@ -234,8 +249,8 @@ async fn admin_panel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn models() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "models.spec.ts",
@@ -245,8 +260,8 @@ async fn models() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn usage() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "usage.spec.ts",
@@ -256,8 +271,8 @@ async fn usage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn integrations() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "integrations.spec.ts",
@@ -267,8 +282,8 @@ async fn integrations() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn platform() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "platform.spec.ts",
@@ -278,8 +293,8 @@ async fn platform() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn csp_has_zero_violations_on_every_route() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "routes.spec.ts",
@@ -289,8 +304,8 @@ async fn csp_has_zero_violations_on_every_route() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn color_contrast_and_focus_visibility() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "routes.spec.ts",
@@ -300,8 +315,8 @@ async fn color_contrast_and_focus_visibility() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn three_states_for_every_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
         &litellm_test_suite::test_id!(),
         "routes.spec.ts",

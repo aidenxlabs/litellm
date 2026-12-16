@@ -1,5 +1,5 @@
-//! Deployment health FSM (§8.3, §6.6): a circuit breaker, separate from the admin state in
-//! `state::deployment`. Times are epoch milliseconds supplied by the caller.
+//! Deployment health FSM (§8.3, §6.6): a circuit breaker, separate from the admin state (the
+//! deployment's `enabled` flag). Times are epoch milliseconds supplied by the caller.
 
 use crate::state::InvalidTransition;
 

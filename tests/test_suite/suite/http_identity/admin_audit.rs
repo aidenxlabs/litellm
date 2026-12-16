@@ -41,6 +41,7 @@ pub(super) async fn member_of_fixture_team(rig: &AdminRig, email: &str, role: Ro
                 project: None,
                 role,
             },
+            None,
         )
         .await
         .unwrap();

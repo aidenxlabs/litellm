@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credentials (id, name, credential_kind, allowed_origins, ciphertext, wrapped_dek, kek_id)\n             VALUES ($1, $2, 'webhook_url', ARRAY['https://hooks.example.com'], '\\x00'::bytea, '\\x00'::bytea, 'k1')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb4af2303878097fa40e335e08ca89bdd27b890f1131f7b1da2963424a774e50"
+}

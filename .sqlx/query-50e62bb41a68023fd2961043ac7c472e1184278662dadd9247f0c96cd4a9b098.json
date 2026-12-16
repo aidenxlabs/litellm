@@ -6,77 +6,167 @@
       {
         "ordinal": 0,
         "name": "id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "id"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "org_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "org_id"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "path",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "path"
+          }
+        }
       },
       {
         "ordinal": 3,
         "name": "target",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "target"
+          }
+        }
       },
       {
         "ordinal": 4,
         "name": "inject_credential_id",
-        "type_info": "Uuid"
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "inject_credential_id"
+          }
+        }
       },
       {
         "ordinal": 5,
         "name": "auth",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "auth"
+          }
+        }
       },
       {
         "ordinal": 6,
         "name": "cost_per_request",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "cost_per_request"
+          }
+        }
       },
       {
         "ordinal": 7,
         "name": "max_cost_per_request",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "max_cost_per_request"
+          }
+        }
       },
       {
         "ordinal": 8,
         "name": "usage_parser",
-        "type_info": "Jsonb"
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "usage_parser"
+          }
+        }
       },
       {
         "ordinal": 9,
         "name": "body_limit_bytes",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "body_limit_bytes"
+          }
+        }
       },
       {
         "ordinal": 10,
         "name": "allow_streaming",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "allow_streaming"
+          }
+        }
       },
       {
         "ordinal": 11,
         "name": "methods!",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "methods"
+          }
+        }
       },
       {
         "ordinal": 12,
         "name": "include_subpath",
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "include_subpath"
+          }
+        }
       },
       {
         "ordinal": 13,
         "name": "allowed_headers!",
-        "type_info": "TextArray"
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "allowed_headers"
+          }
+        }
       },
       {
         "ordinal": 14,
         "name": "version",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "passthrough_endpoints",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

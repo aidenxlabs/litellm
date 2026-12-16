@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use litellm_domain::admission::models::{
@@ -13,6 +14,7 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_ports::config::{GroupSettings, ModelGroupRow, SnapshotError, SnapshotSource};
+use litellm_ports::telemetry::PlatformMetrics;
 use litellm_test_suite::pg::{TestDb, sqlstate, test_pool_sizes};
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
 use litellm_util::secret::SecretValue;
@@ -24,6 +26,42 @@ use url::Url;
 use super::bounded;
 use crate::domain::router::policy::{full_deployment_params, full_routing_policy, k8s_endpoint};
 use crate::support::capture_logs;
+
+/// Counts the configuration entries a snapshot load isolates, by kind.
+#[derive(Default)]
+struct Isolations(Mutex<BTreeMap<&'static str, u32>>);
+
+impl Isolations {
+    fn counts(&self) -> BTreeMap<&'static str, u32> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl PlatformMetrics for Isolations {
+    fn price_missing(&self, _count: u64) {}
+
+    fn admission_took(&self, _took: Duration) {}
+
+    fn settlement_took(&self, _took: Duration) {}
+
+    fn lock_wait(&self, _took: Duration) {}
+
+    fn config_notify_latency(&self, _took: Duration) {}
+
+    fn config_listen_reconnect(&self) {}
+
+    fn config_entry_isolated(&self, kind: &'static str) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(kind)
+            .or_default() += 1;
+    }
+}
 
 struct Harness {
     _db: TestDb,
@@ -361,7 +399,17 @@ async fn invalid_policy_json_isolates_entry() {
             .await,
         ];
 
-        let full = h.source.load_full().await.unwrap();
+        let isolations = Arc::new(Isolations::default());
+        let source = h
+            .source
+            .clone()
+            .with_metrics(Arc::clone(&isolations) as Arc<dyn PlatformMetrics>);
+        let full = source.load_full().await.unwrap();
+        assert_eq!(
+            isolations.counts(),
+            BTreeMap::from([("deployment", 4), ("model_group", 6)]),
+            "each isolated entry is counted once by its kind"
+        );
         let available: Vec<ModelGroupId> = full
             .global
             .model_groups
@@ -421,14 +469,18 @@ async fn invalid_policy_json_isolates_entry() {
             .iter()
             .for_each(|d| isolated(d.ulid().to_string()));
 
-        let partial = h
-            .source
+        let partial = source
             .load_scopes(&[litellm_ports::config::ConfigScope::Global].into())
             .await
             .unwrap();
         let global = partial.global.unwrap();
         assert_eq!(global.model_groups, full.global.model_groups);
         assert_eq!(global.deployments.len(), 1);
+        assert_eq!(
+            isolations.counts(),
+            BTreeMap::from([("deployment", 7), ("model_group", 12)]),
+            "a scoped load counts the global entries it isolates again"
+        );
         h.close().await;
     })
     .await;
@@ -474,8 +526,8 @@ async fn insert_spend_event(
          part_index, slot, role, origin, org_id, team_id, resource_kind, resource_id, \
          charge_policy, status, catalog_version_id, overrides_revision, cost, price_missing, \
          detail, cost_breakdown, kind, adjusts_event_id) \
-         VALUES (now(), $1, $2, $3, 0, 0, 0, 'primary', 'request', $4, $5, 'model_group', $6, \
-         'charge', 'settled', $7, 0, 0, false, '{}', '{}', $8, $9)",
+         VALUES (now(), $1, $2, $3, 0, 0, 0, 'primary', 'user', $4, $5, 'model_group', $6, \
+         'billable', 'settled', $7, 0, 0, false, '{}', '{}', $8, $9)",
         to_uuid(Ulid::new()),
         to_uuid(Ulid::new()),
         to_uuid(Ulid::new()),

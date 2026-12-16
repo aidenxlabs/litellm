@@ -18,7 +18,7 @@ use sqlx::{Postgres, Transaction};
 use super::{Statements, persistence};
 use crate::ids::{from_uuid, to_uuid};
 
-fn failed(e: impl Display) -> AdmitError {
+pub(super) fn failed(e: impl Display) -> AdmitError {
     AdmitError::Persistence(e.to_string())
 }
 

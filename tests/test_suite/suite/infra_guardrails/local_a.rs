@@ -926,16 +926,43 @@ async fn mcp_security_registers_the_gateway_alias_location_exactly() {
 #[tokio::test]
 async fn mcp_security_registrations_need_a_valid_location() {
     let driver = McpSecurityDriver::new();
-    for bad in [
-        json!({ "registered_servers": [{"label": "a"}] }),
-        json!({ "registered_servers": [{"label": "a", "url": "file:///x"}] }),
-        json!({ "registered_servers": [{"label": "a", "url": "https://u:p@a.test/"}] }),
-        json!({ "registered_servers": [{"label": "a", "url": "https://a.test/#f"}] }),
-        json!({ "registered_servers": [{"label": "a", "connector_id": " x"}] }),
-        json!({ "registered_servers": [{"label": "a", "url": "https://a.test/", "extra": 1}] }),
-        json!({ "registered_servers": ["a"] }),
+    for (bad, path) in [
+        (
+            json!({ "registered_servers": [{"label": "a"}] }),
+            "registered_servers.0",
+        ),
+        (
+            json!({ "registered_servers": [{"label": "a", "url": "file:///x"}] }),
+            "registered_servers.0",
+        ),
+        (
+            json!({ "registered_servers": [{"label": "a", "url": "https://u:p@a.test/"}] }),
+            "registered_servers.0",
+        ),
+        (
+            json!({ "registered_servers": [{"label": "a", "url": "https://a.test/#f"}] }),
+            "registered_servers.0",
+        ),
+        (
+            json!({ "registered_servers": [{"label": "a", "connector_id": " x"}] }),
+            "registered_servers.0",
+        ),
+        (
+            json!({ "registered_servers": [{"label": "a", "url": "https://a.test/", "extra": 1}] }),
+            "registered_servers[0].extra",
+        ),
+        (
+            json!({ "registered_servers": ["a"] }),
+            "registered_servers[0]",
+        ),
     ] {
-        assert!(driver.validate(&cfg(bad.clone())).await.is_err(), "{bad}");
+        assert_eq!(
+            driver.validate(&cfg(bad.clone())).await,
+            Err(ConfigError::InvalidField {
+                path: path.to_owned()
+            }),
+            "{bad}"
+        );
     }
 }
 

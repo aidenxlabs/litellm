@@ -5,6 +5,7 @@
 mod evaluator;
 mod gate;
 mod jobs;
+mod metrics;
 mod service;
 
 pub use evaluator::{LicenseEvaluator, LicenseHandle, LicenseSummary, LicenseWriter, Published};
@@ -13,6 +14,7 @@ pub use gate::{
     RuntimeGate,
 };
 pub use jobs::{LicenseClockTick, LicenseStateRecord, LicenseUsageReconcile};
+pub use metrics::LicenseSource;
 pub use service::{
     ImportReport, ImportStatus, LicenseAdminFlows, LicenseApi, LicenseService, LicenseView,
 };

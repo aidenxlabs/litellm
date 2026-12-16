@@ -13,12 +13,24 @@
 //! deployment's own endpoint (set by an administrator, never by a client) is signed as it is. A
 //! credential must be an OCI identity: a client key, a missing credential and the host's own
 //! identity are refused. NOT implemented: streaming, tools and tool results, images, `n`, `seed`,
-//! `response_format`, reasoning effort, embeddings and the reference's region discovery. An answer
+//! `response_format`, reasoning effort and the reference's region discovery. Embeddings
+//! [协调方按推荐裁定 2026-12-07：ruling 153] are `/20231130/actions/embedText` (`embed`). An answer
 //! with tool calls, non-text parts or a finish reason other than `COMPLETE` and `MAX_TOKENS` is a
 //! failure, where the reference maps any other reason to a stop. A call with no output cap is sent
 //! the reference's default cap. `maxCompletionTokens` is used for `openai.*` models other than
 //! `openai.gpt-oss*`, the reference also consults the catalog's reasoning flag, which is not done
 //! here. The cap is not treated as enforced.
+//!
+//! Cost bound evidence (read 2026-12-11; the API reference pages at docs.oracle.com render nothing
+//! without JavaScript, so the source is the vendor's own SDK,
+//! https://github.com/oracle/oci-python-sdk `generic_chat_request.py` and
+//! `cohere_chat_request.py`): `maxTokens` "The maximum number of tokens that can be generated per
+//! output sequence. ... For on-demand inferencing, the response length is capped at 4,000 tokens
+//! for each run." (the Cohere shape: "The maximum number of output tokens that the model will
+//! generate for the response."), `maxCompletionTokens` "An upper bound for the number of tokens
+//! that can be generated for a completion, including visible output tokens and reasoning tokens."
+//! The cap stays not enforced (matrix unverified): reasoning in `maxTokens` is undeclared, and a
+//! call without a cap is sent `DEFAULT_CAP`, which the shared bound does not read.
 
 use std::sync::Arc;
 
@@ -33,8 +45,9 @@ use serde_json::{Map, Value, json};
 
 use crate::prompt::text_of;
 use crate::rest::{
-    Attempt, Backend, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter, Request, Rest, RestDeps,
-    Signing, json_of, malformed, model_url, refused, unexpressible,
+    Attempt, Backend, EmbedJob, Embedded, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter,
+    Request, Rest, RestDeps, Signing, float_vectors, json_of, malformed, model_url, refused,
+    unexpressible,
 };
 
 pub const PROVIDER_ID: &str = "oci";
@@ -77,6 +90,19 @@ const REALM_DOMAINS: [&str; 19] = [
     "oraclecloud42.com",
     "oraclecloud51.com",
     "oraclecloud52.com",
+];
+/// The embeddings parameters (reference `OCIEmbedConfig`): `dimensions` and the vendor's
+/// `input_type` and `truncate`.
+const EMBED_PARAMS: [&str; 3] = ["dimensions", "input_type", "truncate"];
+/// Texts per `embedText` call (reference `OCI_EMBED_BATCH_LIMIT`).
+const EMBED_MAX_BATCH: usize = 96;
+const DEFAULT_TRUNCATE: &str = "END";
+const TRUNCATIONS: [&str; 3] = ["NONE", "START", "END"];
+const INPUT_TYPES: [(&str, &str); 4] = [
+    ("search_document", "SEARCH_DOCUMENT"),
+    ("search_query", "SEARCH_QUERY"),
+    ("classification", "CLASSIFICATION"),
+    ("clustering", "CLUSTERING"),
 ];
 const SUPPORTED: [&str; 5] = [
     "max_tokens",
@@ -394,21 +420,7 @@ impl Backend for Oci {
         job: Job<'a>,
     ) -> BoxFuture<'a, Result<Generation, UpstreamError>> {
         Box::pin(async move {
-            if !matches!(attempt.credentials, ResolvedCredentials::OciSignature(_)) {
-                tracing::error!("oci_call_without_an_oci_identity");
-                return Err(refused(UpstreamErrorClass::Auth));
-            }
-            let d = attempt.deployment;
-            if !signable(d) {
-                tracing::error!(deployment = %d.row.id, "oci_endpoint_is_not_signable");
-                return Err(refused(UpstreamErrorClass::Server));
-            }
-            let (Some(compartment), Some(mode)) =
-                (field(d, PARAM_COMPARTMENT_ID), serving_mode(d, job.model))
-            else {
-                tracing::error!(deployment = %d.row.id, "oci_deployment_is_misconfigured");
-                return Err(refused(UpstreamErrorClass::Server));
-            };
+            let (compartment, mode) = target(attempt, job.model)?;
             let chat_request = if is_cohere(job.model) {
                 cohere_request(&job)?
             } else {
@@ -419,29 +431,134 @@ impl Backend for Oci {
                 "servingMode": mode,
                 "chatRequest": chat_request,
             });
-            let request = Request {
-                method: Method::POST,
-                url: model_url(d.base_url, &[API_VERSION, "actions", "chat"])?,
-                content_type: Some(JSON),
-                headers: Vec::new(),
-                body: serde_json::to_vec(&body)
-                    .map_err(|_| refused(UpstreamErrorClass::Server))?
-                    .into(),
-            };
-            let signing = Signing {
-                service: SERVICE,
-                region: d
-                    .base_url
-                    .host_str()
-                    .and_then(region_of_host)
-                    .unwrap_or_default()
-                    .to_owned(),
-            };
-            let bytes = rest
-                .exchange_signed(attempt, request, signing, MAX_RESPONSE_BYTES)
-                .await?;
+            let bytes = signed_action(rest, attempt, "chat", &body).await?;
             let reply: Reply = serde_json::from_value(json_of(&bytes)?).map_err(|_| malformed())?;
             generation(reply)
         })
     }
+
+    fn serves_embeddings(&self) -> bool {
+        true
+    }
+
+    fn embedding_params(&self, _model: &str) -> &'static [&'static str] {
+        &EMBED_PARAMS
+    }
+
+    fn embedding_batch(&self, _model: &str) -> Option<usize> {
+        Some(EMBED_MAX_BATCH)
+    }
+
+    /// `POST {base}/20231130/actions/embedText` (reference `oci/embed/transformation.py`),
+    /// signed and scoped like chat: `{compartmentId, servingMode, inputs, truncate}` with
+    /// `dimensions` as `outputDimensions` and the request's `input_type` (the OpenAI style lower
+    /// case names or the vendor's) as `inputType`. The input tokens are the sum of
+    /// `inputTextTokenCounts`, else `usage.promptTokens`; with neither the call settles on the
+    /// gateway's estimate, where the reference reports zero.
+    fn embed<'a>(
+        &'a self,
+        rest: &'a Rest,
+        attempt: &'a Attempt<'a>,
+        job: EmbedJob<'a>,
+    ) -> BoxFuture<'a, Result<Embedded, UpstreamError>> {
+        Box::pin(async move {
+            let (compartment, mode) = target(attempt, job.model)?;
+            let count = job.texts.len();
+            let mut body = Map::from_iter([
+                ("compartmentId".to_owned(), json!(compartment)),
+                ("servingMode".to_owned(), mode),
+                ("inputs".to_owned(), json!(job.texts)),
+            ]);
+            let truncate = match job.extra.get("truncate") {
+                None => DEFAULT_TRUNCATE,
+                Some(value) => value
+                    .as_str()
+                    .filter(|choice| TRUNCATIONS.contains(choice))
+                    .ok_or_else(|| unexpressible(PROVIDER_ID, "truncate"))?,
+            };
+            body.insert("truncate".to_owned(), json!(truncate));
+            if let Some(value) = job.extra.get("input_type") {
+                body.insert("inputType".to_owned(), json!(input_type(value)?));
+            }
+            if let Some(dimensions) = job.dimensions {
+                body.insert("outputDimensions".to_owned(), json!(dimensions));
+            }
+            let bytes = signed_action(rest, attempt, "embedText", &Value::Object(body)).await?;
+            let reply = json_of(&bytes)?;
+            let vectors = float_vectors(reply.get("embeddings").ok_or_else(malformed)?, count)?;
+            let prompt_tokens = match reply.get("inputTextTokenCounts") {
+                Some(Value::Array(counts)) => counts.iter().try_fold(0u64, |sum, tokens| {
+                    tokens.as_u64().and_then(|tokens| sum.checked_add(tokens))
+                }),
+                _ => reply.pointer("/usage/promptTokens").and_then(Value::as_u64),
+            };
+            Ok(Embedded {
+                vectors,
+                prompt_tokens,
+            })
+        })
+    }
+}
+
+/// The OCI `inputType` of a request's `input_type`: the reference's four lower case names, or the
+/// vendor's own upper case ones.
+fn input_type(value: &Value) -> Result<&'static str, UpstreamError> {
+    let name = value
+        .as_str()
+        .ok_or_else(|| unexpressible(PROVIDER_ID, "input_type"))?;
+    INPUT_TYPES
+        .iter()
+        .find(|(lower, upper)| *lower == name || *upper == name)
+        .map(|(_, upper)| *upper)
+        .ok_or_else(|| unexpressible(PROVIDER_ID, "input_type"))
+}
+
+/// The compartment and serving mode of a call that may be signed: an OCI identity, an endpoint
+/// this adapter may sign for and a configured compartment.
+fn target(attempt: &Attempt<'_>, model: &str) -> Result<(String, Value), UpstreamError> {
+    if !matches!(attempt.credentials, ResolvedCredentials::OciSignature(_)) {
+        tracing::error!("oci_call_without_an_oci_identity");
+        return Err(refused(UpstreamErrorClass::Auth));
+    }
+    let d = attempt.deployment;
+    if !signable(d) {
+        tracing::error!(deployment = %d.row.id, "oci_endpoint_is_not_signable");
+        return Err(refused(UpstreamErrorClass::Server));
+    }
+    let (Some(compartment), Some(mode)) = (field(d, PARAM_COMPARTMENT_ID), serving_mode(d, model))
+    else {
+        tracing::error!(deployment = %d.row.id, "oci_deployment_is_misconfigured");
+        return Err(refused(UpstreamErrorClass::Server));
+    };
+    Ok((compartment.to_owned(), mode))
+}
+
+/// The signed `POST {base}/20231130/actions/{action}` of `body`.
+async fn signed_action(
+    rest: &Rest,
+    attempt: &Attempt<'_>,
+    action: &str,
+    body: &Value,
+) -> Result<bytes::Bytes, UpstreamError> {
+    let d = attempt.deployment;
+    let request = Request {
+        method: Method::POST,
+        url: model_url(d.base_url, &[API_VERSION, "actions", action])?,
+        content_type: Some(JSON),
+        headers: Vec::new(),
+        body: serde_json::to_vec(body)
+            .map_err(|_| refused(UpstreamErrorClass::Server))?
+            .into(),
+    };
+    let signing = Signing {
+        service: SERVICE,
+        region: d
+            .base_url
+            .host_str()
+            .and_then(region_of_host)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    rest.exchange_signed(attempt, request, signing, MAX_RESPONSE_BYTES)
+        .await
 }

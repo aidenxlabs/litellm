@@ -15,7 +15,7 @@ use litellm_domain::platform::subscription::{
     fixed_cost, validate,
 };
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 pub use litellm_ports::subscription::{AccountDraft, AccountRow};
 use litellm_ports::subscription::{
     AccountVisibility, SubscriptionAdminRepo, SubscriptionStoreError,
@@ -34,8 +34,8 @@ use crate::admin::tenancy::audit_entry;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Created {
     New(Box<AccountRow>),
-    /// The same request already ran: what it answered.
-    Replay(Value),
+    /// The same request already ran: what it created, read again.
+    Replay(Box<AccountRow>),
 }
 
 /// The fields of an account a PATCH changes; `None` leaves a field alone, the inner `None` of the
@@ -179,24 +179,18 @@ fn digest_of(draft: &AccountDraft) -> [u8; 32] {
 }
 
 /// The management use cases of the accounts.
-pub struct SubscriptionAccountAdmin<R, I, G> {
+pub struct SubscriptionAccountAdmin<R, G> {
     repo: R,
-    idempotency: I,
     ids: G,
 }
 
-impl<R, I, G> SubscriptionAccountAdmin<R, I, G>
+impl<R, G> SubscriptionAccountAdmin<R, G>
 where
     R: SubscriptionAdminRepo,
-    I: IdempotencyLedger,
     G: IdGen,
 {
-    pub fn new(repo: R, idempotency: I, ids: G) -> Self {
-        Self {
-            repo,
-            idempotency,
-            ids,
-        }
+    pub fn new(repo: R, ids: G) -> Self {
+        Self { repo, ids }
     }
 
     /// A write to a missing account and to one the caller cannot see are both refused alike,
@@ -351,40 +345,17 @@ where
             key: idem_key.to_owned(),
             request_sha256: digest_of(&draft),
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of an account create failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Fresh) => {}
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => return Ok(Created::Replay(body)),
-            Ok(IdemOutcome::Replay { body: None, .. }) => return Err(AdminFailure::Persistence),
-        }
         let id = SubscriptionAccountId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        match self.repo.create(&audit, id, &draft).await {
-            Ok(row) => {
-                if let Err(error) = self
-                    .idempotency
-                    .complete(&record, 201, &account_json(&row))
-                    .await
-                {
-                    tracing::error!(%error, "the idempotency record of an account create was not completed");
-                }
-                Ok(Created::New(Box::new(row)))
-            }
-            Err(error) => {
-                if let Err(release) = self.idempotency.abandon(&record).await {
-                    tracing::error!(error = %release, "an idempotency record could not be released");
-                }
-                Err(store_failure(error))
-            }
+        match self
+            .repo
+            .create(&audit, id, &draft, &record)
+            .await
+            .map_err(store_failure)?
+        {
+            Guarded::New(row) => Ok(Created::New(Box::new(row))),
+            Guarded::Replay(row) => Ok(Created::Replay(Box::new(row))),
+            Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
         }
     }
 
@@ -474,10 +445,9 @@ pub trait SubscriptionAccountFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
 }
 
-impl<R, I, G> SubscriptionAccountFlows for SubscriptionAccountAdmin<R, I, G>
+impl<R, G> SubscriptionAccountFlows for SubscriptionAccountAdmin<R, G>
 where
     R: SubscriptionAdminRepo + 'static,
-    I: IdempotencyLedger + 'static,
     G: IdGen + 'static,
 {
     async fn list(

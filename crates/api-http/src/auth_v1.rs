@@ -88,7 +88,10 @@ where
             service: state.sessions,
             edge: state.edge,
         });
-    browser.merge(local).merge(logout)
+    browser
+        .merge(local)
+        .merge(logout)
+        .route_layer(axum::middleware::from_fn(crate::inbound::public_body))
 }
 
 fn sso_code(error: &SsoError) -> &'static str {
@@ -377,7 +380,10 @@ async fn saml_metadata<A: SsoFlows>(
         }
         Err(SsoError::UnknownProvider) => error_reply(StatusCode::NOT_FOUND, "not_found"),
         Err(SsoError::LicenseRequired(_)) => error_reply(StatusCode::FORBIDDEN, "license_required"),
-        Err(_) => error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Err(error) => {
+            tracing::warn!(event = "saml_metadata_unavailable", %error);
+            error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+        }
     }
 }
 
@@ -521,6 +527,9 @@ async fn logout<C: SessionFlows>(State(st): State<Surface<C>>, parts: Parts) -> 
             };
             with_cleared_cookies(json_reply(StatusCode::OK, &body), &st.edge)
         }
-        Err(_) => error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Err(error) => {
+            tracing::warn!(event = "logout_failed", %error);
+            error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+        }
     }
 }

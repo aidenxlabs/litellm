@@ -7,10 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use ::xtask::XtaskError;
 use ::xtask::bench_outbox::{DEFAULT_RATE, OutboxArgs, TargetPolicy, check_target};
 use ::xtask::bench_upstream;
 use ::xtask::k6_quantiles;
-use ::xtask::ttfb_probe::{ProbeArgs, ProbeConfig, run, samples_path, write_report};
+use ::xtask::ttfb_probe::{
+    ProbeArgs, ProbeConfig, read_api_key_file, run, samples_path, write_report,
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -361,8 +364,8 @@ fn start_upstream_on_own_runtime() -> SocketAddr {
 async fn ttfb_probe_charges_probe_stalls_from_the_scheduled_tick() {
     let addr = start_upstream_on_own_runtime();
     tokio::spawn(async {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        std::thread::sleep(Duration::from_millis(400));
+        tokio::time::sleep(Duration::from_millis(700)).await; // scenario sleep: the stall starts mid-run, after the probe has scheduled ticks
+        std::thread::sleep(Duration::from_millis(400)); // scenario sleep: the injected 400 ms stall blocks the probe's current-thread runtime
     });
     let probe = run_probe(&probe_config(addr, addr), "bench_g3_ttfb_stall").await;
 
@@ -420,20 +423,67 @@ fn ttfb_probe_args_reject_incomplete_or_invalid_input() {
         "o.json",
     ];
     assert!(ProbeArgs::parse(&args(&base)).is_ok());
-    assert!(
-        ProbeArgs::parse(&args(&base[..8])).is_err(),
-        "missing --out"
-    );
+    let bench_message = |flags: &[String]| match ProbeArgs::parse(flags) {
+        Err(XtaskError::Bench(message)) => message,
+        other => panic!("expected a benchmark tool error: {other:?}"),
+    };
+    assert_eq!(bench_message(&args(&base[..8])), "missing `--out`");
     let replaced = |flag: &str, value: &str| {
         let mut list = args(&base);
         let at = list.iter().position(|a| a == flag).unwrap();
         list[at + 1] = value.to_owned();
         list
     };
-    assert!(ProbeArgs::parse(&replaced("--rate", "0")).is_err());
-    assert!(ProbeArgs::parse(&replaced("--rate", "2000000000")).is_err());
-    assert!(ProbeArgs::parse(&replaced("--duration", "soon")).is_err());
-    assert!(ProbeArgs::parse(&replaced("--gateway", "https://gw/x")).is_err());
+    assert_eq!(
+        bench_message(&replaced("--rate", "0")),
+        "rate 0 is outside 1..=10000 requests/s"
+    );
+    assert_eq!(
+        bench_message(&replaced("--rate", "2000000000")),
+        "rate 2000000000 is outside 1..=10000 requests/s"
+    );
+    let duration = bench_message(&replaced("--duration", "soon"));
+    assert!(
+        duration.starts_with("invalid duration `soon`: "),
+        "{duration}"
+    );
+    assert_eq!(
+        bench_message(&replaced("--gateway", "https://gw/x")),
+        "`https://gw/x` is not a plain http URL (TLS terminates in front of the gateway, \
+         adr_007 §2)"
+    );
+}
+
+#[test]
+fn ttfb_probe_reads_its_key_from_a_file_and_never_echoes_it() {
+    let dir = dist_dir("ttfb_probe_key_file").unwrap();
+    let file = dir.join("key");
+    std::fs::write(&file, "sk-probe-3f1a\n").unwrap();
+    let parsed = ProbeArgs::parse(&args(&[
+        "--gateway",
+        "http://gw/v1/chat/completions",
+        "--direct",
+        "http://mock/v1/chat/completions",
+        "--rate",
+        "20",
+        "--duration",
+        "10s",
+        "--out",
+        "o.json",
+        "--api-key-file",
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert_eq!(parsed.api_key_file.as_deref(), Some(file.as_path()));
+    assert_eq!(read_api_key_file(&file).unwrap(), "sk-probe-3f1a");
+    std::fs::write(&file, "\n").unwrap();
+    let empty = read_api_key_file(&file).unwrap_err().to_string();
+    assert!(empty.ends_with("is empty"), "{empty}");
+    assert!(read_api_key_file(&dir.join("absent")).is_err());
+    assert!(
+        ProbeArgs::parse(&args(&["--api-key-env", "VAR"])).is_err(),
+        "the environment variable flag is gone (ruling 248)"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -443,7 +493,15 @@ async fn ttfb_probe_rejects_an_out_of_range_rate_without_panicking() {
         rate: 2_000_000_000,
         ..probe_config(addr, addr)
     };
-    assert!(run(&config).await.is_err());
+    let err = run(&config).await.unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Bench(message)
+                if message == "rate 2000000000 is outside 1..=10000 requests/s"
+        ),
+        "{err:?}"
+    );
 }
 
 fn outbox_url(name: &str) -> url::Url {
@@ -595,15 +653,23 @@ fn k6_quantiles_refuse_a_run_without_sampling_window_points() {
         k6_point("e2e_stream_ms", "sample", 1.0),
         k6_point("e2e_stream_direct_ms", "direct_stream", 1.0),
     ];
-    assert!(k6_quantiles::compute(std::io::Cursor::new(lines.join("\n"))).is_err());
+    let err = k6_quantiles::compute(std::io::Cursor::new(lines.join("\n"))).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Bench(message)
+                if message == "no samples for overhead_nonstream_ms{scenario=sample}"
+        ),
+        "{err:?}"
+    );
 }
 
 /// 10 s at 10 req/s of the G3 k6 script through a gateway whose compat deployment points at the
 /// benchmark upstream. It checks that the tooling runs end to end on a wired server; the run is
 /// `non_conforming` (this machine is not the adr_007 §2 environment) and yields no verdict.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn g3_k6_smoke() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     const TEST: &str = "bench_g3::g3_k6_smoke";
     let k6_found = std::process::Command::new("k6")
         .arg("version")
@@ -764,14 +830,32 @@ fn k6_shape_quantiles_count_failures_as_infinite() {
 fn k6_shape_quantiles_refuse_a_run_without_sample_points() {
     let warmup_only: Vec<String> =
         shape_lines(|shape| vec![k6_point(&format!("shape_{shape}_ms"), "warmup", 1.0)]);
-    assert!(k6_quantiles::compute_shapes(std::io::Cursor::new(warmup_only.join("\n"))).is_err());
+    let err =
+        k6_quantiles::compute_shapes(std::io::Cursor::new(warmup_only.join("\n"))).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Bench(message)
+                if message == "no samples for shape_call_nonstream_ms{scenario=sample}"
+        ),
+        "{err:?}"
+    );
     let missing_one: Vec<String> = shape_lines(|shape| {
         if shape == "resource_get" {
             return Vec::new();
         }
         vec![k6_point(&format!("shape_{shape}_ms"), "sample", 1.0)]
     });
-    assert!(k6_quantiles::compute_shapes(std::io::Cursor::new(missing_one.join("\n"))).is_err());
+    let err =
+        k6_quantiles::compute_shapes(std::io::Cursor::new(missing_one.join("\n"))).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            XtaskError::Bench(message)
+                if message == "no samples for shape_resource_get_ms{scenario=sample}"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use litellm_app::OsSecretRng;
-use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::admin::failure::AdminFailure;
+use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::oauth::grants::{
     GrantService, IssuedTokens, NewGrant, OAuthClientAdmin, OAuthClientFlows,
 };
@@ -55,13 +55,13 @@ fn redis_down() -> RedisFlowStore {
     )
 }
 
-struct Env {
+pub(super) struct Env {
     db: TestDb,
-    pool: PgPool,
-    pools: PgPools,
+    pub(super) pool: PgPool,
+    pub(super) pools: PgPools,
 }
 
-async fn env(case: &str) -> Env {
+pub(super) async fn env(case: &str) -> Env {
     let db = TestDb::fresh(case).unwrap();
     let pool = db.pool().await.unwrap();
     let pools = PgPools::connect(&PoolsConfig {
@@ -80,7 +80,7 @@ async fn env(case: &str) -> Env {
 }
 
 impl Env {
-    async fn org(&self, name: &str) -> OrgId {
+    pub(super) async fn org(&self, name: &str) -> OrgId {
         let id = Ulid::new();
         sqlx::query!(
             "INSERT INTO organizations (id, name) VALUES ($1, $2)",
@@ -93,7 +93,7 @@ impl Env {
         OrgId::new(id)
     }
 
-    async fn team(&self, org: OrgId, name: &str) -> TeamId {
+    pub(super) async fn team(&self, org: OrgId, name: &str) -> TeamId {
         let id = TeamId::new(Ulid::new());
         sqlx::query!(
             "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)",
@@ -107,7 +107,7 @@ impl Env {
         id
     }
 
-    async fn user(&self) -> UserId {
+    pub(super) async fn user(&self) -> UserId {
         let id = UserId::new(Ulid::new());
         sqlx::query!(
             "INSERT INTO users (id, email) VALUES ($1, 'creator@example.test')",
@@ -119,7 +119,7 @@ impl Env {
         id
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.pool.close().await;
         self.pools.close().await.unwrap();
         drop(self.db);
@@ -391,9 +391,7 @@ async fn oauth_grants_are_listed_and_revoked_by_their_user_and_a_platform_admin_
             .unwrap();
         assert_eq!(revocation_audits(&e.pool).await, 2);
         assert_eq!(
-            admin
-                .revoke(&owner, OAuthGrantId::new(Ulid::new()))
-                .await,
+            admin.revoke(&owner, OAuthGrantId::new(Ulid::new())).await,
             Err(AdminFailure::NotFound)
         );
         e.close().await;

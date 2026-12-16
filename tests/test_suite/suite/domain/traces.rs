@@ -87,6 +87,7 @@ fn a_key_without_the_admin_read_scope_sees_only_its_own_key_never_its_owners_oth
             key,
             owner_user: Some(user),
             scopes: BTreeSet::from([KeyScope::Inference]),
+            jwt_subject: None,
         },
         grants: grants.clone(),
     };
@@ -96,6 +97,7 @@ fn a_key_without_the_admin_read_scope_sees_only_its_own_key_never_its_owners_oth
             key,
             owner_user: Some(user),
             scopes: BTreeSet::from([KeyScope::AdminRead]),
+            jwt_subject: None,
         },
         grants,
     };
@@ -149,4 +151,39 @@ fn page_size_and_cursor_are_bounded() {
     assert_eq!(page_size(Some(PAGE_MAX)), Ok(PAGE_MAX));
     assert!(page_size(Some(0)).is_err());
     assert!(page_size(Some(PAGE_MAX + 1)).is_err());
+}
+
+#[test]
+fn a_span_failed_unless_its_outcome_is_success() {
+    use litellm_domain::platform::traces::SpanSummary;
+
+    let span = |outcome: &str| SpanSummary {
+        span_id: "req_01JD8Z6K3Q4M5N6P7R8S9T0V1W".to_owned(),
+        trace_id: "trace-checkout-42".to_owned(),
+        started_at: Timestamp::from_second(1_800_000_000).unwrap(),
+        duration_ms: Some(812),
+        ttft_ms: Some(240),
+        surface: "openai".to_owned(),
+        route_family: "chat".to_owned(),
+        http_status: Some(200),
+        outcome: outcome.to_owned(),
+        error_code: None,
+        error_message: None,
+        upstream_status: Some(200),
+        org_id: None,
+        team_id: None,
+        user_id: None,
+        key_id: None,
+        agent_id: None,
+        session_id: None,
+        served_group_id: None,
+        deployment_id: None,
+        provider: Some("openai".to_owned()),
+        attempts: Some(1),
+        mcp_server_id: None,
+        tool_name: None,
+    };
+    assert!(!span("success").failed());
+    assert!(span("error").failed());
+    assert!(span("cancelled").failed());
 }

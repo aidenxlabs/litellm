@@ -40,7 +40,8 @@ const components: Readonly<Record<string, () => ReactElement>> = {
   telemetry: () => <FlagPage id="telemetry" fn="not_applicable_notice" />,
 };
 
-/** The page's element, or undefined when it is not built here (another task owns it). */
+/** The page's element, or undefined for an id no component or spec builds (pageRegistry.test.tsx
+ * asserts every registered page is built). */
 export function pageElement(entry: PageEntry): ReactElement | undefined {
   const component = components[entry.id];
   if (component !== undefined) return component();

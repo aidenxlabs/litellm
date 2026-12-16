@@ -36,6 +36,7 @@ fn parts(compression: bool, skills: bool, interception: bool) -> GatewayPluginPa
             ids: Arc::new(UlidGen),
             timeout: TIMEOUT,
         }),
+        websearch: None,
     }
 }
 
@@ -91,6 +92,7 @@ async fn the_compression_plugin_acts_through_the_chain() {
     let bindings = gateway_bindings(parts(true, false, false));
     let chain = PluginChain::new(bindings, false).unwrap();
     let mut view = CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
             team_id: Some(TeamId::new(Ulid::new())),
@@ -109,6 +111,7 @@ async fn the_compression_plugin_acts_through_the_chain() {
 
 fn scoped_view(principal: &litellm_app::auth::Principal) -> CallContextView {
     CallContextView {
+        providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: principal.key.unwrap_or_else(|| ApiKeyId::new(Ulid::nil())),
             team_id: Some(principal.team),

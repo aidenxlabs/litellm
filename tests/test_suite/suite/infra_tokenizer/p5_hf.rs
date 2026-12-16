@@ -1,6 +1,5 @@
-//! Pinned Hugging Face tokenizers (plan P5 Task 6). The `tokenizer.json` files are not in the tree:
-//! `LITELLM_TEST_HF_TOKENIZER_DIR` names the directory that holds `gpt2/tokenizer.json`
-//! (`fixtures/tokenizer/hf/gpt2/SOURCE.md`).
+//! Pinned Hugging Face tokenizers (plan P5 Task 6). The pinned `gpt2/tokenizer.json` is committed
+//! under `fixtures/tokenizer/hf` (`fixtures/tokenizer/hf/gpt2/SOURCE.md`, ruling 270).
 
 use std::path::PathBuf;
 
@@ -9,24 +8,18 @@ use litellm_infra_tokenizer::{
 };
 use litellm_ports::tokenizer::Tokenizer;
 
-const DIR_VAR: &str = "LITELLM_TEST_HF_TOKENIZER_DIR";
-
-fn pinned_dir(test: &str) -> Option<PathBuf> {
-    litellm_test_suite::live::require(test, &[DIR_VAR])
-        .unwrap()
-        .map(|vars| PathBuf::from(&vars[DIR_VAR]))
+/// The directory that holds the pinned files, as `HfTokenizer::load` and `load_builtin` read it.
+fn pinned_dir() -> PathBuf {
+    litellm_test_suite::fixture_path("tokenizer/hf")
 }
 
-fn gpt2(test: &str) -> Option<HfTokenizer> {
-    let dir = pinned_dir(test)?;
-    Some(HfTokenizer::load(&HF_TOKENIZERS[0], &dir).unwrap())
+fn gpt2() -> HfTokenizer {
+    HfTokenizer::load(&HF_TOKENIZERS[0], &pinned_dir()).unwrap()
 }
 
 #[test]
 fn hf_count_matches_the_golden_file() {
-    let Some(tokenizer) = gpt2(&litellm_test_suite::test_id!()) else {
-        return;
-    };
+    let tokenizer = gpt2();
     let text = std::fs::read_to_string(litellm_test_suite::fixture_path(
         "tokenizer/hf/gpt2/texts.jsonl",
     ))
@@ -49,9 +42,7 @@ fn hf_count_matches_the_golden_file() {
 
 #[test]
 fn hf_counts_hold_byte_level_bpe_properties() {
-    let Some(tokenizer) = gpt2(&litellm_test_suite::test_id!()) else {
-        return;
-    };
+    let tokenizer = gpt2();
     assert_eq!(tokenizer.count("").unwrap(), 0);
     for text in [
         "你好，世界",
@@ -72,17 +63,13 @@ fn hf_counts_hold_byte_level_bpe_properties() {
 
 #[test]
 fn special_token_spelling_counts_as_ordinary_text() {
-    let Some(tokenizer) = gpt2(&litellm_test_suite::test_id!()) else {
-        return;
-    };
+    let tokenizer = gpt2();
     assert!(tokenizer.count("<|endoftext|>").unwrap() > 1);
 }
 
 #[test]
 fn hf_load_rejects_a_file_with_the_wrong_sha256() {
-    let Some(dir) = pinned_dir(&litellm_test_suite::test_id!()) else {
-        return;
-    };
+    let dir = pinned_dir();
     let pin = &HF_TOKENIZERS[0];
     let tampered = litellm_test_suite::dist_dir("hf_wrong_sha256").unwrap();
     let target = tampered.join(pin.file);
@@ -95,6 +82,29 @@ fn hf_load_rejects_a_file_with_the_wrong_sha256() {
         panic!("a file that is not the pinned one must not load");
     };
     assert!(message.contains("sha256"), "{message}");
+}
+
+/// Any file but the pinned one is refused, whatever it holds; no download is needed to show it.
+#[test]
+fn a_file_that_is_not_the_pinned_one_is_refused_and_named_by_its_digest() {
+    let pin = &HF_TOKENIZERS[0];
+    let dir = litellm_test_suite::dist_dir("hf_unpinned_file").unwrap();
+    let target = dir.join(pin.file);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, br#"{"version":"1.0","model":{"type":"BPE"}}"#).unwrap();
+
+    let Err(TokenizerError::Encode(message)) = HfTokenizer::load(pin, &dir) else {
+        panic!("a file that is not the pinned one must not load");
+    };
+
+    assert!(message.starts_with("gpt2: sha256: "), "{message}");
+    assert!(
+        message.ends_with(&format!("is not the pinned {}", pin.sha256)),
+        "{message}"
+    );
+    let loaded = load_builtin(Some(&dir)).unwrap();
+    assert!(!loaded.tokenizers.contains_key(pin.name));
+    assert_eq!(loaded.unavailable.len(), 1);
 }
 
 #[test]
@@ -122,14 +132,26 @@ fn hf_load_missing_file_fails_closed_not_to_o200k() {
 fn builtin_names_is_the_single_source_for_spec_validation_and_startup() {
     let names = builtin_names();
     assert_eq!(names, ["o200k_base", "cl100k_base", "gpt2"]);
-    let Some(dir) = pinned_dir(&litellm_test_suite::test_id!()) else {
-        return;
-    };
-    let loaded = load_builtin(Some(&dir)).unwrap();
+    let loaded = load_builtin(Some(&pinned_dir())).unwrap();
     assert!(loaded.unavailable.is_empty());
     let mut served: Vec<_> = loaded.tokenizers.keys().copied().collect();
     let mut listed = names;
     served.sort_unstable();
     listed.sort_unstable();
     assert_eq!(served, listed);
+}
+
+/// `hello world` is `[31373, 995]` in the publisher's own test (`fixtures/tokenizer/hf/gpt2/SOURCE.md`);
+/// decoding gives the text back, and an id the vocabulary lacks is refused, never skipped.
+#[test]
+fn hf_encode_gives_the_documented_ids_and_decode_reverses_them() {
+    let tokenizer = gpt2();
+    let ids = tokenizer.encode("hello world").unwrap();
+    assert_eq!(ids, [31373, 995]);
+    assert_eq!(tokenizer.decode(&ids).unwrap(), "hello world");
+    let unknown = u32::MAX;
+    assert!(matches!(
+        tokenizer.decode(&[31373, unknown]),
+        Err(TokenizerError::UnknownToken(id)) if id == unknown
+    ));
 }

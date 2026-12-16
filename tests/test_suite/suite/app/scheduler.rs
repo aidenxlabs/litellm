@@ -3,15 +3,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use litellm_app::SystemClock;
+use litellm_app::alerting::{JOB_FAILED_AFTER, JobFailureWatch};
 use litellm_app::jobs::{DynJob, Job, JobScheduler, Schedule};
 use litellm_domain::ids::InstanceId;
+use litellm_infra_postgres::alerting::PgAlerts;
 use litellm_infra_postgres::ids::{to_uuid, ts_from_micros, ts_to_micros};
+use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_infra_postgres::jobs::{PgJobLock, PgJobRunRepo, fence};
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_ports::clock::Clock;
 use litellm_ports::jobs::{JobError, JobLock, JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::ops::Role;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use tokio::sync::{Notify, mpsc};
@@ -147,8 +151,8 @@ impl Job for FencedJob {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn job_runs_only_on_the_leader() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_only_leader").unwrap();
         let pool = db.pool().await.unwrap();
@@ -249,8 +253,8 @@ impl Job for SleepyJob {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn lock_loss_cancels_running_job_and_reelects() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_lock_loss").unwrap();
         let pool = db.pool().await.unwrap();
@@ -286,8 +290,8 @@ async fn lock_loss_cancels_running_job_and_reelects() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn data_plane_does_not_elect_admin_jobs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_data_plane").unwrap();
         let pool = db.pool().await.unwrap();
@@ -300,7 +304,12 @@ async fn data_plane_does_not_elect_admin_jobs() {
             runs: Arc::clone(&runs),
         };
         let instance = start_instance(&db, Role::DataPlane, job).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        wait::holds_for(
+            "no admin job run on the data plane",
+            Duration::from_secs(1),
+            || std::future::ready(runs.load(Ordering::SeqCst) == 0),
+        )
+        .await;
         instance.stop().await;
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         let rows = sqlx::query_scalar!(
@@ -347,8 +356,8 @@ impl Job for FailingJob {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn failure_is_recorded_and_loop_continues() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_failure").unwrap();
         let pool = db.pool().await.unwrap();
@@ -387,8 +396,8 @@ async fn failure_is_recorded_and_loop_continues() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn blocked_election_does_not_block_shutdown() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_blocked_election").unwrap();
         let pool = db.pool().await.unwrap();
@@ -456,8 +465,8 @@ async fn blocked_election_does_not_block_shutdown() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn new_leader_keeps_the_period_of_the_previous_one() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_keeps_period").unwrap();
         let pool = db.pool().await.unwrap();
@@ -498,7 +507,17 @@ async fn new_leader_keeps_the_period_of_the_previous_one() {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        wait::holds_for(
+            "one run of the stale job and none of the recent one",
+            Duration::from_secs(1),
+            || {
+                std::future::ready(
+                    stale_runs.load(Ordering::SeqCst) == 1
+                        && recent_runs.load(Ordering::SeqCst) == 0,
+                )
+            },
+        )
+        .await;
         instance.stop().await;
 
         assert_eq!(stale_runs.load(Ordering::SeqCst), 1);
@@ -594,8 +613,8 @@ async fn daily_starts(
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn daily_job_runs_at_its_slot_across_leaders() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_daily_at").unwrap();
         let slot = jiff::Timestamp::now()
@@ -693,8 +712,8 @@ impl Job for UsurpedJob {
 /// job is fenced: the instance gives the lease up and only a new election runs the job again,
 /// under a higher epoch; nothing of the fenced runs is recorded.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn fenced_bookkeeping_gives_the_lease_up() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_fenced_bookkeeping").unwrap();
         let pool = db.pool().await.unwrap();
@@ -764,8 +783,8 @@ impl Job for FlakyContinuousJob {
 /// A continuous job runs again as soon as a run ends well, and one election interval after a
 /// failed run.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn continuous_job_backs_off_only_after_a_failure() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_continuous_backoff").unwrap();
         let (started_tx, mut started) = mpsc::unbounded_channel();
@@ -794,19 +813,21 @@ async fn continuous_job_backs_off_only_after_a_failure() {
     .await;
 }
 
-/// Panics in its first run (a job defect); later runs succeed.
+/// Panics in each of its first `panicking` runs (a job defect); later runs succeed.
 struct PanickingJob {
+    name: JobName,
+    panicking: u32,
     runs: AtomicU32,
     started: mpsc::UnboundedSender<u32>,
 }
 
 impl Job for PanickingJob {
     fn name(&self) -> JobName {
-        JobName("panicking_job")
+        self.name
     }
 
     fn schedule(&self) -> Schedule {
-        HOURLY
+        EVERY_200MS
     }
 
     fn admin_only(&self) -> bool {
@@ -816,21 +837,44 @@ impl Job for PanickingJob {
     async fn run_once(&self, _lease: &LeaderLease) -> Result<(), JobError> {
         let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
         self.started.send(run).unwrap();
-        assert!(run > 1, "a defect in the job's first run");
+        assert!(run > self.panicking, "a defect in the job's run {run}");
         Ok(())
     }
 }
 
-/// A job task that panics does not take the scheduler down: the slot keeps its lease and the
-/// job runs again one election interval later (not a full period), and that run is recorded.
+/// The `job_runs` failure columns of `name`.
+async fn failures(pool: &PgPool, name: JobName) -> (i32, i64, Option<String>, bool) {
+    let row = sqlx::query!(
+        "SELECT consecutive_failures, total_failures, last_error, \
+                last_success_at IS NOT NULL AS \"succeeded!\" \
+           FROM job_runs WHERE job_name = $1",
+        name.0
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (
+        row.consecutive_failures,
+        row.total_failures,
+        row.last_error,
+        row.succeeded,
+    )
+}
+
+/// A job run that panics does not take the scheduler down: it is recorded as the job's failure
+/// with the panic's message, the slot keeps its lease and the job runs again on its schedule, and
+/// that run's success is recorded.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
-async fn panicking_job_is_retried_after_the_election_interval() {
+async fn a_panicking_run_is_recorded_as_a_failure_and_the_job_runs_again_on_its_schedule() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("scheduler_panicking_job").unwrap();
         let pool = db.pool().await.unwrap();
         let (started_tx, mut started) = mpsc::unbounded_channel();
+        let name = JobName("panicking_job");
         let job = PanickingJob {
+            name,
+            panicking: 1,
             runs: AtomicU32::new(0),
             started: started_tx,
         };
@@ -842,24 +886,78 @@ async fn panicking_job_is_retried_after_the_election_interval() {
                 .unwrap();
             assert_eq!(run, expected);
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let success = sqlx::query_scalar!(
-                "SELECT last_success_at IS NOT NULL AS \"done!\" FROM job_runs \
-                 WHERE job_name = 'panicking_job'"
-            )
-            .fetch_one(&pool)
+        wait::until(
+            "the retry's success is recorded",
+            Duration::from_secs(5),
+            || {
+                let pool = pool.clone();
+                async move { failures(&pool, name).await.3 }
+            },
+        )
+        .await;
+        let (consecutive, total, last_error, _) = failures(&pool, name).await;
+        assert_eq!(total, 1, "the panicking run is one recorded failure");
+        assert_eq!(consecutive, 0, "the later success ends the failure streak");
+        let last_error = last_error.unwrap();
+        assert!(
+            last_error.starts_with("job panicked: a defect in the job's run 1"),
+            "{last_error}"
+        );
+        instance.stop().await;
+        pool.close().await;
+    })
+    .await;
+}
+
+/// A job that panics on every run accumulates consecutive failures like any failing job, so the
+/// failure watch raises `job_failed` for it once the streak reaches its threshold.
+#[tokio::test]
+async fn a_job_panicking_on_every_run_raises_the_job_failed_alert() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let db = TestDb::fresh("scheduler_always_panicking_job").unwrap();
+        let pool = db.pool().await.unwrap();
+        let (started_tx, mut started) = mpsc::unbounded_channel();
+        let name = JobName("always_panicking_job");
+        let job = PanickingJob {
+            name,
+            panicking: u32::MAX,
+            runs: AtomicU32::new(0),
+            started: started_tx,
+        };
+        let instance = start_instance(&db, Role::All, job).await;
+        // The job's `job_runs` row exists once its first run has started (the election writes it
+        // before `run_once`), so the failure columns are read only after that.
+        let first = tokio::time::timeout(Duration::from_secs(5), started.recv())
             .await
+            .unwrap()
             .unwrap();
-            if success {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the retry was not recorded"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert_eq!(first, 1);
+        let threshold = i32::try_from(JOB_FAILED_AFTER).unwrap();
+        wait::until(
+            "the panics reach the failure threshold",
+            Duration::from_secs(10),
+            || {
+                let pool = pool.clone();
+                async move { failures(&pool, name).await.0 >= threshold }
+            },
+        )
+        .await;
+        let ops = Arc::new(PgOpsAlertWriter::new(
+            &instance.pools,
+            Arc::new(SystemClock) as Arc<dyn Clock>,
+        ));
+        let watch = JobFailureWatch::new(Arc::new(PgAlerts::new(&instance.pools)), ops);
+        assert_eq!(watch.check().await, 1);
+        let raised = sqlx::query_scalar!(
+            r#"SELECT metadata->>'summary' AS "summary!" FROM event_outbox
+                WHERE kind = 'ops' AND metadata->>'alert_type' = 'job_failed'"#
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(raised.len(), 1);
+        assert!(raised[0].contains(name.0), "{}", raised[0]);
         instance.stop().await;
         pool.close().await;
     })

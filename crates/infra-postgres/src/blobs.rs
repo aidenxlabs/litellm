@@ -56,7 +56,7 @@ impl<S: ChunkSealer> Writer<'_, S> {
             .sealer
             .seal(self.team, &aad, plain)
             .await
-            .map_err(|_| BlobError::Seal)?;
+            .map_err(|e| litellm_ports::cause::unexpected("blobs", &e, BlobError::Seal))?;
         let chunk_no = i32::try_from(self.next).map_err(db)?;
         sqlx::query!(
             "INSERT INTO blobs (blob_id, chunk_no, data, sealed_by_team) VALUES ($1, $2, $3, $4)",
@@ -146,7 +146,7 @@ impl<S: ChunkSealer> BlobStore for PgBlobStore<S> {
                 .sealer
                 .open(team, &aad(id, state.next, last), &sealed)
                 .await
-                .map_err(|_| BlobError::Seal)?;
+                .map_err(|e| litellm_ports::cause::unexpected("blobs", &e, BlobError::Seal))?;
             state.next += 1;
             state.done = last;
             state.ahead = Some(following);

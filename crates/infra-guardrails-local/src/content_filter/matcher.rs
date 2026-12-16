@@ -213,15 +213,66 @@ fn pattern_error(name: &str, reason: impl ToString) -> FilterError {
     }
 }
 
+/// The largest pattern a tenant may write, in bytes.
+pub(crate) const MAX_TENANT_PATTERN_BYTES: usize = 4096;
+/// The most patterns one tenant list (a filter's `patterns`, a competitor signal list) may hold.
+pub(crate) const MAX_TENANT_PATTERNS: usize = 256;
+/// The compiled size and lazy DFA limit of a tenant pattern (design l.4877: 1 MiB).
+const TENANT_REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// A pattern a tenant wrote, compiled case-insensitively (design l.4877, [协调方按推荐裁定
+/// 2026-12-07：ruling 147] C4-05). It must compile with the `regex` crate within
+/// [`MAX_TENANT_PATTERN_BYTES`] and the 1 MiB size limit, so lookaround and backreferences are
+/// refused; `fancy_regex` then hands such a pattern whole to `regex`, so it runs in linear time and
+/// never backtracks. Only the built-in data (`data::compile`) may use lookaround.
+pub(crate) fn compile_tenant(name: &str, pattern: &str) -> Result<FancyRegex, FilterError> {
+    if pattern.len() > MAX_TENANT_PATTERN_BYTES {
+        return Err(pattern_error(
+            name,
+            format!("the pattern is longer than {MAX_TENANT_PATTERN_BYTES} bytes"),
+        ));
+    }
+    let source = format!("(?i){pattern}");
+    regex::RegexBuilder::new(&source)
+        .size_limit(TENANT_REGEX_SIZE_LIMIT)
+        .dfa_size_limit(TENANT_REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|_| {
+            pattern_error(
+                name,
+                "the pattern is not a linear-time regex (no lookaround or backreference) \
+                 within the 1 MiB size limit",
+            )
+        })?;
+    fancy_regex::RegexBuilder::new(&source)
+        .delegate_size_limit(TENANT_REGEX_SIZE_LIMIT)
+        .delegate_dfa_size_limit(TENANT_REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| pattern_error(name, e))
+}
+
+/// Refuses a tenant list longer than [`MAX_TENANT_PATTERNS`].
+pub(crate) fn tenant_count(name: &str, count: usize) -> Result<(), FilterError> {
+    if count > MAX_TENANT_PATTERNS {
+        return Err(pattern_error(
+            name,
+            format!("more than {MAX_TENANT_PATTERNS} patterns"),
+        ));
+    }
+    Ok(())
+}
+
 struct Wildcards {
     plain: Regex,
     bounded: Regex,
 }
 
-/// A keyword as detection looks for it: a plain substring, or a regex when it holds `*`.
+/// A keyword as detection looks for it: a plain substring, or a regex when it holds `*`. Its
+/// masking regex is compiled once, when the filter is built, never per request (C4-08).
 struct Needle {
     text: String,
     wildcards: Option<Wildcards>,
+    masking: Regex,
 }
 
 impl Needle {
@@ -239,9 +290,12 @@ impl Needle {
         } else {
             None
         };
+        let masking = Regex::new(&format!("(?i){}", keyword_regex_source(keyword)))
+            .map_err(|e| pattern_error(keyword, e))?;
         Ok(Needle {
             text: keyword.to_owned(),
             wildcards,
+            masking,
         })
     }
 
@@ -254,10 +308,8 @@ impl Needle {
         }
     }
 
-    fn mask(&self, text: &str, tag: &str) -> Result<String, FilterError> {
-        let source = format!("(?i){}", keyword_regex_source(&self.text));
-        let regex = Regex::new(&source).map_err(|e| pattern_error(&self.text, e))?;
-        Ok(regex.replace_all(text, NoExpand(tag)).into_owned())
+    fn mask(&self, text: &str, tag: &str) -> String {
+        self.masking.replace_all(text, NoExpand(tag)).into_owned()
     }
 }
 
@@ -538,7 +590,10 @@ fn compile_pattern(
             (name, *action, pattern.clone(), None, false)
         }
     };
-    let regex = compile(&name, &source)?;
+    let regex = match spec {
+        PatternSpec::Prebuilt { .. } => compile(&name, &source)?,
+        PatternSpec::Regex { .. } => compile_tenant(&name, &source)?,
+    };
     let keyword = keyword_source
         .map(|keyword| compile(&name, &keyword))
         .transpose()?;
@@ -601,6 +656,7 @@ impl Filter {
             .into_iter()
             .map(|preset| (preset.name.clone(), preset))
             .collect();
+        tenant_count("patterns", spec.patterns.len())?;
         let patterns = spec
             .patterns
             .iter()
@@ -849,7 +905,7 @@ impl Filter {
             });
         }
         for (_, hit) in &category_hits {
-            text = hit.needle.mask(&text, &self.keyword_redaction_tag)?;
+            text = hit.needle.mask(&text, &self.keyword_redaction_tag);
         }
 
         for pattern in &self.patterns {
@@ -900,7 +956,7 @@ impl Filter {
                     });
                 }
                 Action::Mask => {
-                    text = word.needle.mask(&text, &self.keyword_redaction_tag)?;
+                    text = word.needle.mask(&text, &self.keyword_redaction_tag);
                     lowered = text.to_lowercase();
                 }
             }

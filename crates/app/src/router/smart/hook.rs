@@ -16,6 +16,7 @@ use litellm_domain::admission::models::{ModelGroupKind, Resolution, ResolvedMode
 use litellm_domain::billing::UsageOrigin;
 use litellm_domain::ids::{DeploymentId, ModelGroupId, RequestId};
 use litellm_domain::money::Money;
+use litellm_domain::smart_routing::adaptive::bandit::InvalidFloor;
 use litellm_domain::smart_routing::decision::{Cause, ClassifierFailureReason, RoutingDecision};
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 use litellm_domain::smart_routing::text::Message;
@@ -39,8 +40,16 @@ pub enum SmartFailure {
     /// The router cannot be used at all: its profile does not load, no strategy serves its kind,
     /// or the endpoint is not one a router serves. The group is unavailable (503).
     Unavailable,
-    /// No target the caller may use (403 `smart_route_target_forbidden`).
+    /// No target the caller may use (403 `smart_route_target_forbidden`); the router's own
+    /// fallback may still serve the call.
     TargetForbidden,
+    /// The caller set a quality floor no model it may use reaches: 403
+    /// `smart_route_target_forbidden`, and the router's fallback, which does not read the floor,
+    /// never serves the call (ruling 208).
+    BelowFloor,
+    /// The caller's quality floor is not an integer (400 `invalid_request` naming the field,
+    /// ruling 208).
+    InvalidFloor(InvalidFloor),
 }
 
 /// What the pipeline gives step 0.
@@ -244,6 +253,25 @@ pub enum SmartError {
     /// Every target the strategy may pick is one the caller may not use.
     #[error("no target the caller may use")]
     Forbidden,
+    /// No model the caller may use reaches the caller's quality floor.
+    #[error("no model reaches the quality floor")]
+    BelowFloor,
+    /// The caller's quality floor is not an integer.
+    #[error("{0}")]
+    InvalidFloor(InvalidFloor),
+}
+
+impl SmartError {
+    /// The strategy's classifier failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`SmartError::NoDefaultTarget`] (the profile picks no target).
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> SmartError {
+        litellm_ports::cause::report(
+            "smart_router",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        SmartError::NoDefaultTarget
+    }
 }
 
 /// What a strategy reads of the request and the caller.
@@ -541,6 +569,8 @@ impl SmartRouting for SmartRuntime {
                     SmartError::Forbidden | SmartError::NoDefaultTarget => {
                         SmartFailure::TargetForbidden
                     }
+                    SmartError::BelowFloor => SmartFailure::BelowFloor,
+                    SmartError::InvalidFloor(field) => SmartFailure::InvalidFloor(field),
                     SmartError::Config => SmartFailure::Unavailable,
                 })?,
             };

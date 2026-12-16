@@ -2,8 +2,8 @@
 //! provider budget scopes.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -19,12 +19,15 @@ use litellm_ports::budget_window::{
     BudgetWindow, BudgetWindowError, DeploymentSpend, NewProviderBudget, ProviderBudgetRepo,
     ProviderBudgetRepoError, ProviderBudgetSettings, SettledSpend, StoredProviderBudget,
 };
+use litellm_ports::telemetry::{LoopName, ScrapeSource};
 use litellm_ports::tenancy::AuditEntry;
 use rust_decimal::Decimal;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use ulid::Ulid;
 
 use super::fixture::{FixedClock, World, ask};
-use crate::support::bounded;
+use crate::support::{RecordedLoops, bounded};
 
 const NOW_MS: i64 = 1_793_491_200_000;
 
@@ -42,6 +45,8 @@ fn window_of(period: &BudgetPeriod) -> i64 {
 struct Counters {
     values: Mutex<HashMap<CounterKey, Decimal>>,
     down: AtomicBool,
+    /// How many times the windows read the counters (once per refresh).
+    reads: AtomicUsize,
 }
 
 impl BudgetWindow for Counters {
@@ -62,6 +67,7 @@ impl BudgetWindow for Counters {
         keys: &'a [CounterKey],
     ) -> BoxFuture<'a, Result<Vec<Decimal>, BudgetWindowError>> {
         Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             if self.down.load(Ordering::SeqCst) {
                 return Err(BudgetWindowError::Unavailable);
             }
@@ -81,7 +87,9 @@ impl ProviderBudgetRepo for Budgets {
         &self,
         _: &AuditEntry,
         _: &NewProviderBudget,
-    ) -> Result<StoredProviderBudget, ProviderBudgetRepoError> {
+        _: Option<&litellm_ports::idempotency::IdempotencyKey>,
+    ) -> Result<litellm_ports::idempotency::Guarded<StoredProviderBudget>, ProviderBudgetRepoError>
+    {
         Err(ProviderBudgetRepoError::Db("read only".to_owned()))
     }
 
@@ -100,7 +108,9 @@ impl ProviderBudgetRepo for Budgets {
         &self,
         _: &litellm_ports::platform::AdminReach,
     ) -> Result<Vec<StoredProviderBudget>, ProviderBudgetRepoError> {
-        Err(ProviderBudgetRepoError::Db("the router never lists for an administrator".to_owned()))
+        Err(ProviderBudgetRepoError::Db(
+            "the router never lists for an administrator".to_owned(),
+        ))
     }
 
     async fn update(
@@ -173,6 +183,8 @@ struct Rig {
     fx: super::fixture::Fx,
     counters: std::sync::Arc<Counters>,
     windows: BudgetWindows,
+    /// The calls' task tracker the counter updates run on.
+    tasks: TaskTracker,
 }
 
 async fn rig(mut w: World, case: &str) -> Rig {
@@ -181,12 +193,14 @@ async fn rig(mut w: World, case: &str) -> Rig {
     let handle = w.publish().await;
     let mut fx = w.start(case).await;
     let counters = std::sync::Arc::new(Counters::default());
-    let windows = BudgetWindows::new(counters.clone(), handle, clock);
+    let tasks = TaskTracker::new();
+    let windows = BudgetWindows::new(counters.clone(), handle, clock, tasks.clone());
     fx.router = fx.router.with_budget_windows(windows.clone());
     Rig {
         fx,
         counters,
         windows,
+        tasks,
     }
 }
 
@@ -215,6 +229,55 @@ async fn deployment_at_or_over_budget_is_filtered_and_all_filtered_is_the_named_
             r.fx.route(&ask(g)).await,
             Err(RouterError::NoDeploymentsWithProviderBudgetRouting)
         ));
+    })
+    .await;
+}
+
+/// The refresh loop runs in a task set that owns it: it refreshes every period, ends once its stop
+/// token is cancelled (so shutdown joins it), and refreshes nothing afterwards.
+#[tokio::test]
+async fn the_budget_sync_refreshes_every_period_and_ends_when_stopped() {
+    bounded(async {
+        let mut w = World::new();
+        let g = w.group("gpt", Default::default());
+        w.deployment_with(g, "openai", |row| row.params = own_budget(10));
+        let r = rig(w, "router_budget_window_sync_stop").await;
+        let stop = CancellationToken::new();
+        let mut set = tokio::task::JoinSet::new();
+        let loops = Arc::new(RecordedLoops::default());
+        set.spawn(r.windows.clone().sync(
+            Budgets(Vec::new()),
+            Duration::from_millis(10),
+            Arc::clone(&loops) as Arc<dyn litellm_ports::telemetry::LoopMetrics>,
+            stop.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while r.counters.reads.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the loop refreshes every period");
+        loops.reported(LoopName::BudgetWindowSync, 1, 0).await;
+        assert_eq!(loops.failures_of(LoopName::BudgetWindowSync), 0);
+        // Unreadable counters skip the filter: a failed pass (§8.9).
+        r.counters.down.store(true, Ordering::SeqCst);
+        loops.reported(LoopName::BudgetWindowSync, 1, 1).await;
+        r.counters.down.store(false, Ordering::SeqCst);
+
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), set.join_next())
+            .await
+            .expect("the loop ends once stopped")
+            .expect("the set held the loop")
+            .expect("the loop did not panic");
+        let after = r.counters.reads.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await; // scenario sleep: five refresh periods in which a stopped loop must not read
+        assert_eq!(
+            r.counters.reads.load(Ordering::SeqCst),
+            after,
+            "nothing is refreshed after the stop"
+        );
     })
     .await;
 }
@@ -297,6 +360,56 @@ async fn redis_unavailable_skips_the_filter_with_an_alert() {
 }
 
 #[tokio::test]
+async fn remaining_budget_gauge_covers_platform_provider_budgets_only() {
+    bounded(async {
+        let mut w = World::new();
+        let org = w.org;
+        let global_group = w.group("gpt", Default::default());
+        w.deployment(global_group, "openai");
+        w.deployment(global_group, "anthropic");
+        let private_group = w.private_group(Some(org), "private");
+        w.deployment(private_group, "openai");
+        let r = rig(w, "router_budget_window_gauge").await;
+        spend(&r.counters, provider_key(None, "openai"), 30);
+        spend(&r.counters, provider_key(Some(org), "openai"), 4);
+        r.windows
+            .refresh(&Budgets(vec![
+                provider_budget(None, "openai", Some(100)),
+                provider_budget(None, "anthropic", None),
+                provider_budget(Some(org), "openai", Some(10)),
+            ]))
+            .await;
+
+        // Only the platform budget with a limit has a series: the unlimited one has no
+        // remainder, and an organization's budget is tenant data (design 8.9, 8.19.7).
+        let samples = r.windows.collect().await;
+        type Series<'a> = (&'a str, Vec<(&'a str, String)>, f64);
+        let series: Vec<Series<'_>> = samples
+            .iter()
+            .map(|s| (s.name, s.labels.clone(), s.value))
+            .collect();
+        assert_eq!(
+            series,
+            vec![(
+                "litellm_provider_remaining_budget_metric",
+                vec![("provider", "openai".to_owned())],
+                70.0
+            )]
+        );
+
+        r.counters.down.store(true, Ordering::SeqCst);
+        r.windows
+            .refresh(&Budgets(vec![provider_budget(None, "openai", Some(100))]))
+            .await;
+        assert!(
+            r.windows.collect().await.is_empty(),
+            "unreadable counters report no remainder rather than a guessed one"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn counters_are_added_after_settlement_success_only() {
     bounded(async {
         let mut w = World::new();
@@ -325,12 +438,10 @@ async fn counters_are_added_after_settlement_success_only() {
                 amount: Decimal::new(4, 0),
             },
         ]);
-        for _ in 0..50 {
-            if r.counters.values.lock().unwrap().len() >= 3 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // The updates run on the calls' task tracker: once it is closed and drained, as shutdown
+        // drains it, every counter has been added.
+        r.tasks.close();
+        r.tasks.wait().await;
         let values = r.counters.values.lock().unwrap();
         assert_eq!(
             values.get(&deployment_key(global)),

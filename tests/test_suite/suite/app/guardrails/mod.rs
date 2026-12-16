@@ -15,3 +15,6 @@ mod view;
 /// The `[guardrails] output_chars_per_token` default (user ruling 2026-12-06, ruling 73), the
 /// value these cases build the guardrail bound with.
 pub(in crate::app) const OUTPUT_CHARS_PER_TOKEN: u64 = 64;
+
+mod admin_edges;
+mod content_lists_edges;

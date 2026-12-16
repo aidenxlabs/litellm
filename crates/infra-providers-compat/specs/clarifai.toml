@@ -1,4 +1,8 @@
 # Clarifai (plan P5 follow-up to Task 31). Evidence: litellm/llms/clarifai/chat/transformation.py (reference gateway, read 2026-11-25, not recorded) for the base https://api.clarifai.com/v2/ext/openai/v1, Bearer PAT auth and the supported parameter list. The reference turns user.app.model into https://clarifai.com/<user>/<app>/models/<model>: here the deployment names the upstream model by that URL, nothing rewrites it. The reference rewrites the response model to clarifai/<model>, the gateway reports its own model name instead.
+# Model listing [协调方按推荐裁定 2026-12-07：ruling 189]: the reference registers ClarifaiConfig as the model info (git a713ed6bab, litellm/utils.py:10509-10510) and ClarifaiConfig inherits OpenAIGPTConfig.get_models (openai/chat/gpt_transformation.py:921-957), a Bearer GET that reads data[].id. That inherited call keeps only the scheme and host of the base and appends /v1/models (with no base it would ask api.openai.com); here the listing is GET {base}/models on the deployment's OpenAI-compatible base, the key never leaves the deployment's host, and which of the two paths Clarifai answers is the live case.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Sources tried: https://docs.clarifai.com/compute/inference/open-ai and
+# https://docs.clarifai.com/llms.txt: unreachable (the host did not resolve when fetched). Conclusion: no public evidence
+# read (2026-12-11), every cell stays conservative (matrix unverified).
 schema_version = 1
 id = "clarifai"
 display_name = "Clarifai"
@@ -11,6 +15,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+models = "/models"
 
 [auth]
 kind = "header"
@@ -50,3 +55,6 @@ file_input = "unbounded"
 
 [capabilities]
 tools = true
+
+[model_listing]
+kind = "openai_models"

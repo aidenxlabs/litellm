@@ -1,5 +1,12 @@
 # Chutes (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway); https://docs.chutes.ai/ does not describe the chat API (checked 2026-11-13).
 # Reference renames max_completion_tokens to max_tokens.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). U1 = https://chutes.ai/docs/inference/chat-completions/: max_tokens
+# "Maximum output length; reasoning may share this budget", "Token usage may be absent". U2 = https://chutes.ai/docs/inference/reasoning/:
+# "Reasoning can use part of the output-token budget". U3 = https://chutes.ai/docs/guides/error-handling/: 400 / 422 "Correct
+# the fields, types, or supported values", 401 "Check the API key or sign-in session", 402 "Check the account balance", 403
+# "Check scopes, ownership, and sharing", 404 "Check the model ID and endpoint path", 429 "Read the detail and reduce rate or
+# concurrency, or resolve the quota", 5xx "Check service status and whether work may already have started". No text says generation stops at max_tokens or that reasoning always counts, and the spec renames
+# max_completion_tokens to max_tokens (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning): not enforced (matrix unverified). No status is stated as unbilled.
 schema_version = 1
 id = "chutes"
 display_name = "Chutes"

@@ -49,3 +49,13 @@ async fn a_path_that_leaves_the_origin_is_refused_before_any_request() {
         .await;
     assert!(matches!(result, Err(ClientError::InvalidPath(_))));
 }
+
+#[test]
+fn a_url_without_a_host_is_not_loopback_and_is_refused_as_a_base() {
+    let hostless = Url::parse("unix:/run/gateway.sock").unwrap();
+    assert!(!litellm_client::is_loopback(&hostless));
+    assert!(matches!(
+        build("unix:/run/gateway.sock"),
+        Err(ClientError::InvalidBaseUrl(_))
+    ));
+}

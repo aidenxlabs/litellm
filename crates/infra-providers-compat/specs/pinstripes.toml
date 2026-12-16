@@ -1,6 +1,7 @@
 # Pinstripes (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Reference renames max_completion_tokens to max_tokens on chat.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://pinstripes.io/docs/, https://pinstripes.io/llms.txt. Conclusion: no public evidence (2026-12-11). The pages describe OpenAI SDK compatibility only and name no output cap parameter. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "pinstripes"
 display_name = "Pinstripes"

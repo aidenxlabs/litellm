@@ -4,6 +4,7 @@
 
 use litellm_domain::authz::{Action, AdminResource, Caller, Decision, Target, authorize};
 use litellm_domain::ids::UserId;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::spec_attestation::{
     ActiveSpecs, AttestationError, AttestationStates, NewAttestation, SpecAttestationRepo,
     SpecInfo, SpecTrust,
@@ -12,6 +13,7 @@ use litellm_ports::tenancy::Actor;
 use serde_json::{Value, json};
 
 use super::failure::{AdminFailure, FieldError};
+use super::idempotent::create_key;
 
 /// A spec as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,13 +128,15 @@ where
 
     /// Vouches for `spec_hash_hex` of `spec_id`. The hash must be the hash of the spec in force
     /// (`VersionConflict` otherwise: the spec changed since the caller read it), and the spec must
-    /// be an appended one.
+    /// be an appended one. With `idem_key` a retry of the same request answers as the first did
+    /// and writes nothing; another request under the key is a mismatch (§8.11).
     pub async fn attest(
         &self,
         actor: &Actor,
         spec_id: &str,
         spec_hash_hex: &str,
         contract_evidence: Value,
+        idem_key: Option<&str>,
     ) -> Result<SpecView, AdminFailure> {
         permitted(actor, Action::Write(AdminResource::ProviderSpecs))?;
         let user = attesting_user(actor)?;
@@ -152,13 +156,27 @@ where
         if current.hash != hash {
             return Err(AdminFailure::VersionConflict);
         }
-        self.attestations
-            .attest(NewAttestation {
-                spec_id: spec_id.to_owned(),
-                spec_hash: hash,
-                attested_by: user,
-                contract_evidence,
-            })
+        let idem = create_key(
+            actor,
+            "provider-spec-attestations-create",
+            idem_key,
+            &json!({
+                "spec_id": spec_id,
+                "spec_hash": spec_hash_hex,
+                "contract_evidence": contract_evidence,
+            }),
+        )?;
+        let written = self
+            .attestations
+            .attest(
+                NewAttestation {
+                    spec_id: spec_id.to_owned(),
+                    spec_hash: hash,
+                    attested_by: user,
+                    contract_evidence,
+                },
+                idem.as_ref(),
+            )
             .await
             .map_err(|error| match error {
                 AttestationError::EvidenceMissing => invalid(
@@ -170,6 +188,9 @@ where
                     unavailable(&error)
                 }
             })?;
+        if written == Guarded::Mismatch {
+            return Err(AdminFailure::IdempotencyMismatch);
+        }
         Ok(SpecView {
             attested: true,
             breach_pending: false,
@@ -191,6 +212,7 @@ pub trait ProviderSpecFlows: Send + Sync + 'static {
         spec_id: &str,
         spec_hash_hex: &str,
         contract_evidence: Value,
+        idem_key: Option<&str>,
     ) -> impl std::future::Future<Output = Result<SpecView, AdminFailure>> + Send;
 }
 
@@ -209,7 +231,16 @@ where
         spec_id: &str,
         spec_hash_hex: &str,
         contract_evidence: Value,
+        idem_key: Option<&str>,
     ) -> Result<SpecView, AdminFailure> {
-        ProviderSpecsAdmin::attest(self, actor, spec_id, spec_hash_hex, contract_evidence).await
+        ProviderSpecsAdmin::attest(
+            self,
+            actor,
+            spec_id,
+            spec_hash_hex,
+            contract_evidence,
+            idem_key,
+        )
+        .await
     }
 }

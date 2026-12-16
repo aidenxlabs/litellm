@@ -222,7 +222,10 @@ where
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
             Err(reply(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large").into())
         }
-        Err(_) => Err(reply(StatusCode::BAD_REQUEST, "unreadable_body").into()),
+        Err(error) => {
+            tracing::debug!(event = "mcp_body_unreadable", %error);
+            Err(reply(StatusCode::BAD_REQUEST, "unreadable_body").into())
+        }
     }
 }
 
@@ -235,7 +238,9 @@ async fn authorize<S: McpSessionStore, B>(
     let record = sessions
         .load(sid)
         .await
-        .map_err(|_| Refusal::from(store_unavailable()))?
+        .map_err(|e| {
+            litellm_ports::cause::transient("mcp_ownership", &e, Refusal::from(store_unavailable()))
+        })?
         .ok_or_else(|| Refusal::from(foreign_session()))?;
     if record.owner_fp != origin.owner_fp {
         return Err(foreign_session().into());
@@ -243,7 +248,9 @@ async fn authorize<S: McpSessionStore, B>(
     let alive = sessions
         .touch(sid, manager.config().idle_timeout)
         .await
-        .map_err(|_| Refusal::from(store_unavailable()))?;
+        .map_err(|e| {
+            litellm_ports::cause::transient("mcp_ownership", &e, Refusal::from(store_unavailable()))
+        })?;
     alive
         .then_some(())
         .ok_or_else(|| Refusal::from(foreign_session()))

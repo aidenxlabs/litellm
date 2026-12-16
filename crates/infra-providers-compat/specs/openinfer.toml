@@ -1,5 +1,6 @@
 # Openinfer (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://openinfer.ai/, https://openinfer.ai/docs, https://openinfer.ai/llms.txt (script-rendered pages with no parameter text), https://docs.openinfer.ai (could not be reached). Conclusion: no public evidence (2026-12-11). No page names an output cap parameter. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "openinfer"
 display_name = "Openinfer"

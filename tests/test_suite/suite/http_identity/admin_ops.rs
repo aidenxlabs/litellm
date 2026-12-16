@@ -253,11 +253,14 @@ async fn egress_ips_are_readable_with_system_read_or_mcp_server_write_and_refuse
             .send(&rig.app)
             .await;
         assert_eq!(read.status(), StatusCode::OK, "{who}");
-        assert_eq!(body_json(read).await["items"], json!(["203.0.113.7"]), "{who}");
+        assert_eq!(
+            body_json(read).await["items"],
+            json!(["203.0.113.7"]),
+            "{who}"
+        );
     }
     let plain = rig.browser_with("plain@example.test", None, false).await;
-    let team_admin =
-        member_of_fixture_team(&rig, "ta3@example.test", Role::TeamAdmin).await;
+    let team_admin = member_of_fixture_team(&rig, "ta3@example.test", Role::TeamAdmin).await;
     let member = member_of_fixture_team(&rig, "m3@example.test", Role::Member).await;
     for (who, caller) in [
         ("plain", &plain),
@@ -431,6 +434,7 @@ async fn provider_connection_routes_list_start_poll_delete_and_never_show_the_to
                 project: None,
                 role: litellm_domain::authz::Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -527,6 +531,7 @@ async fn provider_connection_routes_list_start_poll_delete_and_never_show_the_to
                 project: None,
                 role: litellm_domain::authz::Role::Member,
             },
+            None,
         )
         .await
         .unwrap();

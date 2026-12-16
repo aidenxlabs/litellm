@@ -9,7 +9,7 @@ mod search_tool;
 mod service;
 
 pub use admin::{SkillAdmin, SkillAdminError, SkillAdminFlows};
-pub use edge::{GateVerdict, SkillEdge, SkillsGate, SkillsThrottle};
+pub use edge::SkillEdge;
 pub use injection::{
     CallerResolver, PLUGIN_ID as SKILLS_PLUGIN_ID, SKILL_ID_PREFIX, ServiceSkills, SkillBundle,
     SkillSource, SkillSourceError, SkillsInjectionPlugin,

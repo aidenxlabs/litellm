@@ -61,6 +61,51 @@ async fn array_prompt_makes_one_chat_call_per_prompt_and_merges_the_answers_in_o
     .await;
 }
 
+/// §7.4.5 ①: admission reserves output tokens for every completion the upstream generates, so the
+/// plan of an array prompt counts each prompt's choices, and `best_of` above `n` counts its
+/// server-side candidates.
+#[tokio::test]
+async fn admission_plan_counts_the_choices_of_every_prompt_and_best_of() {
+    use litellm_app::inference::CallEndpoint;
+    use litellm_protocol::completions;
+
+    let generated = |body: Value| {
+        let request: completions::Request = serde_json::from_value(body).unwrap();
+        <CompletionsEndpoint as CallEndpoint>::generated_choices(&request)
+    };
+    assert_eq!(generated(json!({"model": "m", "prompt": "a"})), 1);
+    assert_eq!(
+        generated(json!({"model": "m", "prompt": "a", "best_of": 3})),
+        3
+    );
+    assert_eq!(
+        generated(json!({"model": "m", "prompt": "a", "n": 4, "best_of": 3})),
+        4
+    );
+    assert_eq!(
+        generated(json!({"model": "m", "prompt": ["a", "b"], "n": 2, "best_of": 3})),
+        6
+    );
+    assert_eq!(
+        generated(json!({"model": "m", "prompt": [[1], [2], [3]]})),
+        3
+    );
+
+    bounded(async {
+        let mut rig = Rig::open("cmp_fan_plan_n", Setup::default()).await;
+        chat_only_group(&mut rig).await;
+        run(
+            &rig,
+            json!({ "model": "cmp", "prompt": ["a", "b", "c"], "max_tokens": 5 }),
+        )
+        .await;
+        let plan = rig.plans.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((plan.max_output, plan.n), (5, 3), "{plan:?}");
+        rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn streamed_array_prompt_reaches_the_client_in_prompt_order_with_one_done() {
     bounded(async {

@@ -6,17 +6,30 @@
       {
         "ordinal": 0,
         "name": "sealed",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "event_payloads",
+            "name": "sealed"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "redaction_version",
-        "type_info": "Int4"
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "event_payloads",
+            "name": "redaction_version"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "expires_us!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {

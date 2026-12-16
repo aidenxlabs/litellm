@@ -286,7 +286,7 @@ async fn membership(
         project: None,
         role,
     };
-    h.tenancy.add_membership(&h.root, m).await.unwrap()
+    h.tenancy.add_membership(&h.root, m, None).await.unwrap()
 }
 
 async fn grant(h: &Harness, group: ModelGroupId, grantee: Grantee) -> GrantId {
@@ -294,7 +294,7 @@ async fn grant(h: &Harness, group: ModelGroupId, grantee: Grantee) -> GrantId {
         model_group: group,
         grantee,
     };
-    h.tenancy.grant(&h.root, g).await.unwrap()
+    h.tenancy.grant(&h.root, g, None).await.unwrap()
 }
 
 async fn grant_count(pool: &PgPool, id: GrantId) -> i64 {
@@ -425,6 +425,7 @@ async fn delete_team_with_revoke_cascade() {
                     name: "bot".to_owned(),
                     role: Role::Member,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1082,7 +1083,7 @@ async fn no_child_is_left_attached_to_a_deleted_parent() {
                 name: "late-bot".to_owned(),
                 role: Role::Member,
             };
-            children.create_service_account(&h.root, s).await
+            children.create_service_account(&h.root, s, None).await
         };
         let release = async {
             lock_waiters(&h.pool, 3).await;
@@ -1393,7 +1394,7 @@ async fn remove_member_racing_a_team_cascade_never_deadlocks() {
         insert_key(&h.pool, org, team, Owner::User(user)).await;
         // A later millisecond gives a larger id: the cascade locks the member's key first and
         // then waits on this one.
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        tokio::time::sleep(Duration::from_millis(3)).await; // scenario sleep: the next key id must fall in a later ULID millisecond so it sorts after the member's key
         let held = insert_key(&h.pool, org, team, Owner::User(other)).await;
         let (children_pools, children) = own_tenancy(&h, 1, false).await;
 
@@ -1451,7 +1452,7 @@ async fn grant_racing_an_org_cascade_never_deadlocks() {
                 model_group: private,
                 grantee: Grantee::Org(org),
             };
-            children.grant(&h.root, g).await
+            children.grant(&h.root, g, None).await
         };
         let release = async {
             lock_waiters(&h.pool, 2).await;
@@ -1491,6 +1492,7 @@ async fn disable_user_refuses_a_stale_authorized_org_set() {
             id: EventId::new(Ulid::new()),
             actor_kind: AuditActorKind::User,
             actor_id: h.root.audit_id.clone(),
+            jwt_subject: None,
         };
         assert_eq!(
             repo.disable_user(&audit, user, Some(&authorized), None)

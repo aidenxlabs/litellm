@@ -131,7 +131,10 @@ fn ui_plugin_proxy_forwards_only_allowlisted_headers() {
         ["Accept-Language", "Content-Type", "If-None-Match"]
     );
     let named_key = strip_request_headers(&pairs(&["accept"]), &["accept".to_owned()]);
-    assert!(names(&named_key).is_empty(), "a configured key header never goes on");
+    assert!(
+        names(&named_key).is_empty(),
+        "a configured key header never goes on"
+    );
 }
 
 #[test]
@@ -244,4 +247,13 @@ fn the_claim_header_is_never_sent_on() {
     assert_eq!(PLUGIN_CLAIM_HEADER, "x-litellm-plugin-claim");
     let kept = strip_request_headers(&pairs(&[PLUGIN_CLAIM_HEADER, "accept"]), &[]);
     assert_eq!(names(&kept), ["accept"]);
+}
+
+#[test]
+fn a_root_without_a_web_origin_refuses_every_path() {
+    // A file root has an opaque origin, which equals no other origin, not even its own copy.
+    assert_eq!(
+        proxy_target(&url("file:///srv/plugins/chart/"), "index.html", None),
+        Err(TargetRefusal::Path)
+    );
 }

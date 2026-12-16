@@ -96,7 +96,7 @@ impl Recording {
 
 impl AlertChannel for Recording {
     fn kind(&self) -> ChannelKind {
-        ChannelKind::Slack
+        ChannelKind::Webhook
     }
 
     fn send<'a>(
@@ -258,7 +258,7 @@ impl World {
     pub(crate) async fn add_channel(&self, owner: Option<Ulid>) -> ChannelId {
         let id = Ulid::new();
         sqlx::query!(
-            "INSERT INTO alert_channels (id, kind, owner_org, config) VALUES ($1, 'slack', $2, '{}')",
+            "INSERT INTO alert_channels (id, kind, owner_org, config) VALUES ($1, 'webhook', $2, '{}')",
             to_uuid(id),
             owner.map(to_uuid)
         )
@@ -712,7 +712,7 @@ async fn an_ops_alert_that_says_it_resolved_is_delivered_as_resolved() {
 }
 
 #[tokio::test]
-async fn each_of_the_47_types_is_delivered_once_at_its_default_level_and_a_repeat_inside_the_window_is_not()
+async fn every_alert_type_is_delivered_once_at_its_default_level_and_a_repeat_inside_the_window_is_not()
  {
     bounded(async {
         let w = World::open("alert_every_type").await;
@@ -735,7 +735,11 @@ async fn each_of_the_47_types_is_delivered_once_at_its_default_level_and_a_repea
         router.handle(&batch).await.unwrap();
         router.handle(&batch).await.unwrap();
         let sent = w.channel.to(channel);
-        assert_eq!(sent.len(), 47, "one delivery per type, none for the repeat");
+        assert_eq!(
+            sent.len(),
+            AlertType::ALL.len(),
+            "one delivery per type, none for the repeat"
+        );
         for t in AlertType::ALL {
             let mine: Vec<&RenderedAlert> = sent.iter().filter(|m| m.alert_type == t).collect();
             assert_eq!(mine.len(), 1, "{}", t.name());

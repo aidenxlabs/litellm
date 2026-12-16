@@ -199,7 +199,7 @@ family = "sinks"
 crate = "infra-integrations-sinks"
 driver = "s3::S3Driver"
 delivery = "event"
-consumes = ["usage", "usage_failed"]
+consumes = ["usage", "usage_failed", "admin_audit"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
 feature = "core"
@@ -240,6 +240,8 @@ type = "boolean"
 
 [integration.schema.properties.put_concurrency]
 type = "integer"
+minimum = 1
+maximum = 200
 
 [integration.schema.properties.sse]
 type = "string"
@@ -343,6 +345,8 @@ type = "string"
 
 [integration.schema.properties.sampling_rate]
 type = "number"
+minimum = 0.0
+maximum = 1.0
 
 [[integration]]
 id = "opik"
@@ -464,6 +468,8 @@ additionalProperties = { type = "string", enum = ["messages", "response", "model
 
 [integration.schema.properties.sampling_rate]
 type = "number"
+minimum = 0.0
+maximum = 1.0
 
 [[integration]]
 id = "arize"
@@ -1466,6 +1472,8 @@ enum = ["hourly", "daily"]
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "vantage"
@@ -1496,6 +1504,8 @@ enum = ["hourly", "daily"]
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "mavvrik"
@@ -1525,6 +1535,8 @@ type = "string"
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "ternary"
@@ -1554,6 +1566,8 @@ type = "string"
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "cloudzero"
@@ -1587,6 +1601,8 @@ enum = ["hourly", "daily"]
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "datadog_cost_management"
@@ -1620,6 +1636,8 @@ enum = ["hourly", "daily"]
 
 [integration.schema.properties.backfill_days]
 type = "integer"
+minimum = 0
+maximum = 31
 
 [[integration]]
 id = "internal"

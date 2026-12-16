@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
+use litellm_api_http::refusal_codes;
 use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::oauth::exchange::{
@@ -437,9 +438,15 @@ async fn token_exchange_idp_unavailable_is_temporarily_unavailable() {
 async fn unlicensed_exchange_is_blocked() {
     let s = setup(None, &[]).await;
     s.teach(ASSERTION, claims(&s.client, "jti-unlicensed"));
+    let refused = s.bearer(ASSERTION, None).await.unwrap_err().kind;
+    assert_eq!(refused, OAuthErrorKind::UnauthorizedClient);
     assert_eq!(
-        s.bearer(ASSERTION, None).await.unwrap_err().kind,
-        OAuthErrorKind::UnauthorizedClient
+        (refused.status(), refused.code()),
+        (
+            http::StatusCode::BAD_REQUEST,
+            refusal_codes::UNAUTHORIZED_CLIENT
+        ),
+        "an unlicensed grant answers the RFC 6749 unauthorized_client error"
     );
     let secret = SecretValue::new(SECRET);
     assert_eq!(

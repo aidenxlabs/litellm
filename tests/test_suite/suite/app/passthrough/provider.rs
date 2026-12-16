@@ -64,6 +64,29 @@ pub(crate) async fn equip(
     .unwrap();
 }
 
+/// Prices `model` for each of `providers` the way an operator prices it for a provider the catalog
+/// files no row of it under: a price override keyed `{provider}/{model}` at the rates of the
+/// model's own catalog row. Such a provider prices nothing otherwise (ruling 228, design §8.8).
+pub(crate) async fn price_for_providers(rig: &Rig, providers: &[&str], model: &str) {
+    let catalog: serde_json::Value =
+        serde_json::from_slice(litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG).unwrap();
+    let row = &catalog[model];
+    assert!(
+        row["input_cost_per_token"].is_number() && row["output_cost_per_token"].is_number(),
+        "{model} has no token rates in the catalog"
+    );
+    let rates = json!({
+        "input_cost_per_token": row["input_cost_per_token"],
+        "output_cost_per_token": row["output_cost_per_token"],
+    });
+    let overrides: serde_json::Map<String, serde_json::Value> = providers
+        .iter()
+        .map(|provider| (format!("{provider}/{model}"), rates.clone()))
+        .collect();
+    rig.publish_price_content(json!({ "model_price_overrides": overrides }))
+        .await;
+}
+
 fn at(capture: &Capture, path: &str) -> Url {
     Url::parse(&format!("{}{path}", capture.url())).unwrap()
 }
@@ -926,6 +949,14 @@ async fn openai_shaped_cloud_routes_send_the_deployments_upstream_model_and_its_
             .await;
         }
         republish(&mut w).await;
+        // openrouter, hosted_vllm and nvidia_nim file no catalog row of gpt-4o: the operator
+        // prices it for them (ruling 228).
+        price_for_providers(
+            &w.rig,
+            &["openrouter", "hosted_vllm", "nvidia_nim"],
+            "gpt-4o",
+        )
+        .await;
 
         let cases = [
             (

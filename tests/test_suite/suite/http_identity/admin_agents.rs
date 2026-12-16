@@ -219,10 +219,17 @@ impl AgentFlows for Shared {
     }
 
     async fn discover(&self, _: &Actor, _: DiscoverRequest) -> Result<Value, AgentError> {
+        self.0.forced()?;
         Ok(json!({"name": "remote"}))
     }
 
-    async fn grant(&self, _: &Actor, _: AgentId, _: Grantee) -> Result<GrantId, AgentError> {
+    async fn grant(
+        &self,
+        _: &Actor,
+        _: AgentId,
+        _: Grantee,
+        _: Option<&str>,
+    ) -> Result<GrantId, AgentError> {
         Ok(GrantId::new(Ulid::new()))
     }
 
@@ -619,6 +626,17 @@ async fn make_public_needs_if_match_delete_answers_no_content_and_refusals_keep_
             .send(&app)
             .await;
         assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        *stub.forced.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(AgentError::DiscoverFailed);
+        let undiscovered = Req::post("/admin/v1/agents/discover")
+            .json(&json!({"url": "https://agent.example.com/"}))
+            .send(&app)
+            .await;
+        assert_eq!(undiscovered.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            body_json(undiscovered).await["error"]["code"],
+            "discover_failed"
+        );
     })
     .await;
 }

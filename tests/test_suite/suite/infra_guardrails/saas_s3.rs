@@ -6,16 +6,17 @@
 
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::DriverFailure;
-use litellm_domain::guardrails::input::Direction;
+use litellm_domain::guardrails::input::{Direction, McpCall, McpPayload};
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_infra_guardrails_saas::akto::AktoDriver;
 use litellm_infra_guardrails_saas::repello::RepelloDriver;
+use litellm_infra_guardrails_saas::straiker::StraikerDriver;
 use litellm_ports::guardrail::{GuardrailDriver, ResolvedGuardrail};
 use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 
-use super::saas_s1::{at, base, body, keyed, run, run_with, with_extra};
+use super::saas_s1::{at, base, body, keyed, refused_at, run, run_mcp, run_with, with_extra};
 
 const KEY: &str = "test-only-vendor-key";
 
@@ -209,18 +210,20 @@ async fn akto_needs_its_own_host_and_numeric_ids() {
     let driver = AktoDriver::new();
     let mut no_base = akto_config(&vendor, &json!({}));
     no_base.as_object_mut().unwrap().remove("api_base");
-    assert!(driver.validate(&keyed(no_base)).await.is_err());
-    for extra in [
-        json!({ "account_id": "" }),
-        json!({ "account_id": "12a" }),
-        json!({ "vxlan_id": "-1" }),
-        json!({ "surprise": 1 }),
+    assert_eq!(
+        driver.validate(&keyed(no_base)).await,
+        refused_at("."),
+        "a missing api_base is named at the config root"
+    );
+    for (extra, path) in [
+        (json!({ "account_id": "" }), "account_id"),
+        (json!({ "account_id": "12a" }), "account_id"),
+        (json!({ "vxlan_id": "-1" }), "vxlan_id"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
-            driver
-                .validate(&keyed(akto_config(&vendor, &extra)))
-                .await
-                .is_err(),
+        assert_eq!(
+            driver.validate(&keyed(akto_config(&vendor, &extra))).await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -293,13 +296,20 @@ async fn repello_needs_an_asset_id() {
     let driver = RepelloDriver::new();
     let mut missing = repello_config(&vendor, &json!({}));
     missing.as_object_mut().unwrap().remove("asset_id");
-    assert!(driver.validate(&keyed(missing)).await.is_err());
-    for extra in [json!({ "asset_id": "" }), json!({ "policies": [] })] {
-        assert!(
+    assert_eq!(
+        driver.validate(&keyed(missing)).await,
+        refused_at("."),
+        "a missing asset_id is named at the config root"
+    );
+    for (extra, path) in [
+        (json!({ "asset_id": "" }), "asset_id"),
+        (json!({ "policies": [] }), "policies"),
+    ] {
+        assert_eq!(
             driver
                 .validate(&keyed(repello_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -343,8 +353,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );
@@ -407,6 +418,110 @@ async fn a_redirect_never_carries_the_key_of_a_driver_to_another_address() {
 }
 
 #[tokio::test]
+async fn akto_mcp_modes_use_mcp_input_and_output() {
+    let driver = AktoDriver::new();
+    let modes = driver.supported_modes();
+    assert!(modes.contains(Mode::PreMcpCall) && modes.contains(Mode::PostMcpCall));
+    assert!(
+        !modes.contains(Mode::DuringMcpCall),
+        "the reference checks an MCP call before and after it only"
+    );
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    vendor.always(Behavior::Json(guardrails(json!({
+        "requestResult": { "Allowed": false, "behaviour": "block" },
+        "responseResult": { "Allowed": false, "behaviour": "alert" },
+    }))));
+    let cfg = keyed(akto_config(&vendor, &json!({})));
+    let call = |payload: McpPayload| McpCall {
+        server: "srv-1".to_owned(),
+        tool: "read_file".to_owned(),
+        payload,
+    };
+    let arguments = json!({ "path": "/etc/passwd", "n": 3 });
+    let before = run_mcp(
+        &driver,
+        &vendor,
+        &cfg,
+        Mode::PreMcpCall,
+        call(McpPayload::Arguments(arguments.clone())),
+        &[("/path", "/etc/passwd")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        word(&before),
+        "block",
+        "the input is judged by requestResult"
+    );
+    let result = json!({
+        "content": [
+            { "type": "text", "text": "root:x:0:0" },
+            { "type": "image", "data": "SU1BR0VCWVRFUw==", "mimeType": "image/png" },
+        ],
+    });
+    let after = run_mcp(
+        &driver,
+        &vendor,
+        &cfg,
+        Mode::PostMcpCall,
+        call(McpPayload::Result(result)),
+        &[("/content/0/text", "root:x:0:0")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        word(&after),
+        "flag",
+        "the output is judged by responseResult"
+    );
+
+    let seen = vendor.requests();
+    assert_eq!(seen.len(), 2);
+    let parsed = |sent: &Value, key: &str| -> Value {
+        serde_json::from_str(sent[key].as_str().unwrap()).unwrap()
+    };
+    let input = body(&seen[0]);
+    assert_eq!(seen[0].path, at(&vendor, "api/http-proxy"));
+    assert_eq!(input["path"], "/mcp");
+    assert_eq!(
+        parsed(&input, "requestPayload"),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": arguments },
+            "id": 1,
+        }),
+        "the MCP input is the tool call with its arguments"
+    );
+    assert_eq!(parsed(&input, "responsePayload"), json!({ "body": "" }));
+    let tag = parsed(&input, "tag");
+    assert_eq!(tag["tool_name"], "read_file");
+    assert_eq!(tag["mcp_server_name"], "srv-1");
+    assert_eq!(tag["call_type"], "tool_call");
+
+    let output = body(&seen[1]);
+    assert_eq!(output["path"], "/mcp");
+    assert_eq!(
+        parsed(&output, "responsePayload"),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "content": [{ "type": "text", "text": "root:x:0:0" }] },
+        }),
+        "the MCP output is the text of the tool's result"
+    );
+    assert_eq!(
+        parsed(&output, "requestPayload")["params"],
+        json!({ "name": "read_file" })
+    );
+    let raw = String::from_utf8_lossy(&seen[1].body).into_owned();
+    assert!(
+        !raw.contains("SU1BR0VCWVRFUw=="),
+        "content that is not text never leaves the gateway"
+    );
+}
+
+#[tokio::test]
 async fn a_call_without_text_makes_no_vendor_call() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     vendor.always(Behavior::Json(json!({ "verdict": "blocked" })));
@@ -417,4 +532,218 @@ async fn a_call_without_text_makes_no_vendor_call() {
         }
     }
     assert!(vendor.requests().is_empty());
+}
+
+/// The onyx key travels in the URL path (§8.20.10), so no failure of the driver over the
+/// production egress may carry it into a log line, a span field or the error the caller sees. The
+/// vendor runs on a runtime of its own threads, so the capture holds only what the gateway side
+/// logged: the driver, the egress and the HTTP client with its connection tasks.
+#[test]
+fn onyx_key_in_url_path_never_appears_in_logs_errors_or_spans() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use litellm_domain::integrations::IntegrationScope;
+    use litellm_infra_guardrails_saas::onyx::OnyxDriver;
+    use litellm_infra_http::{HttpClients, HttpConfig};
+    use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
+    use litellm_ports::egress::EgressProvider;
+    use litellm_test_suite::spans::LogCapture;
+
+    use super::saas_s1::instance;
+
+    let vendor_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let vendor = vendor_rt.block_on(FakeGuardrailVendor::start()).unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let logs = LogCapture::install();
+    tracing::info!("onyx key probe: capture installed");
+    let client_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    client_rt.block_on(async {
+        let factory = EgressFactory::new(
+            Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
+            EgressConfig {
+                allow_private: vec!["127.0.0.0/8".parse().unwrap()],
+                request_timeout: Duration::from_millis(300),
+            },
+        );
+        let reachable = keyed(base(&vendor, &json!({})));
+        let egress = factory
+            .egress_for(&IntegrationScope::Global, &vendor.base().unwrap(), None)
+            .unwrap();
+        let check = |cfg: &ResolvedGuardrail, egress: &Arc<dyn litellm_ports::egress::Egress>| {
+            let cfg = cfg.clone();
+            let egress = Arc::clone(egress);
+            async move {
+                super::cloud_a::run(
+                    &OnyxDriver::new(),
+                    &cfg,
+                    egress.as_ref(),
+                    Direction::Request,
+                    Mode::PreCall,
+                    &["hello"],
+                )
+                .await
+            }
+        };
+
+        vendor.always(Behavior::Json(json!({ "allowed": true })));
+        assert!(matches!(
+            check(&reachable, &egress).await,
+            Ok(Verdict::Allow)
+        ));
+        assert!(
+            vendor.requests()[0].path.contains(KEY),
+            "the key went out in the path, so the probes below exercise it"
+        );
+        let failing = [
+            Behavior::Status(502),
+            Behavior::Status(401),
+            Behavior::Raw(b"not json".to_vec()),
+            Behavior::Json(json!({ "unexpected": true })),
+            Behavior::Delayed(
+                Duration::from_secs(2),
+                Box::new(Behavior::Json(json!({ "allowed": true }))),
+            ),
+            Behavior::Truncated,
+            Behavior::Redirect(format!("{}/elsewhere", vendor.base().unwrap())),
+        ];
+        for (index, behavior) in failing.into_iter().enumerate() {
+            vendor.always(behavior);
+            let result = check(&reachable, &egress).await;
+            assert!(result.is_err(), "failing answer {index}: {result:?}");
+            assert!(
+                !format!("{result:?}").contains(KEY),
+                "failing answer {index}"
+            );
+        }
+
+        let unreachable_base = url::Url::parse(&format!("http://{closed}/api")).unwrap();
+        let unreachable = keyed(base(
+            &vendor,
+            &json!({ "api_base": unreachable_base.as_str() }),
+        ));
+        let down = factory
+            .egress_for(&IntegrationScope::Global, &unreachable_base, None)
+            .unwrap();
+        let result = check(&unreachable, &down).await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(!format!("{result:?}").contains(KEY));
+
+        let invalid = instance(
+            base(&vendor, &json!({})),
+            Some(("api_key", "test-only/vendor-key")),
+        );
+        assert!(check(&invalid, &egress).await.is_err());
+    });
+    let text = logs.text();
+    assert!(
+        text.contains("onyx key probe"),
+        "the capture saw this thread's logs"
+    );
+    assert!(!text.contains(KEY), "{text}");
+    assert!(!text.contains("test-only/vendor-key"), "{text}");
+    drop(vendor);
+    vendor_rt.shutdown_timeout(Duration::from_secs(1));
+}
+
+/// Ruling 253: a Straiker control in detect mode fires into `controls` and leaves the decision at
+/// `NONE`; the gateway records the detection and never blocks on it (the reference's semantics).
+#[tokio::test]
+async fn straiker_detect_mode_only_records() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = keyed(base(&vendor, &json!({})));
+    let driver = StraikerDriver::new();
+    vendor.always(Behavior::Json(
+        json!({ "action": "NONE", "controls": ["email_address", "pii", "bad:label"] }),
+    ));
+    let Verdict::Flag(detection) = run(&driver, &vendor, &cfg, &["mail me at a@b.test"])
+        .await
+        .unwrap()
+    else {
+        panic!("a detect-mode control is recorded as a flag");
+    };
+    let categories: Vec<&str> = detection.categories.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        categories,
+        vec!["email_address", "pii", "straiker"],
+        "a control name that is no label is kept as the driver's category"
+    );
+    for quiet in [
+        json!({ "action": "NONE" }),
+        json!({ "action": "NONE", "controls": [] }),
+    ] {
+        vendor.always(Behavior::Json(quiet.clone()));
+        let verdict = run(&driver, &vendor, &cfg, &["x"]).await.unwrap();
+        assert_eq!(verdict, Verdict::Allow, "{quiet}");
+    }
+    for unreadable in [
+        json!({ "action": "NONE", "controls": "pii" }),
+        json!({ "action": "NONE", "controls": [1] }),
+    ] {
+        vendor.always(Behavior::Json(unreadable.clone()));
+        let result = run(&driver, &vendor, &cfg, &["x"]).await;
+        assert_eq!(result, Err(DriverFailure::Error), "{unreadable}");
+    }
+    vendor.always(Behavior::Json(
+        json!({ "action": "BLOCKED", "controls": ["pii"], "blocked_by": ["pii"] }),
+    ));
+    let blocked = run(&driver, &vendor, &cfg, &["x"]).await.unwrap();
+    assert!(matches!(blocked, Verdict::Block(_)), "only a block blocks");
+    assert!(driver.capabilities().flag);
+}
+
+/// Ruling 253 live acceptance: whether a Straiker v1 webhook answer names the detect-mode controls
+/// in `controls`. Skips without its environment; listed in `docs/parity/live_debts.toml`.
+mod live {
+    use litellm_domain::guardrails::input::RequestFacts;
+    use litellm_domain::integrations::IntegrationScope;
+    use litellm_ports::egress::EgressProvider;
+    use litellm_ports::guardrail::PiiVault;
+    use litellm_test_suite::fake_guardrail_vendor::PublicEgressProvider;
+    use url::Url;
+
+    use super::super::saas_s1::{input_of, instance, run_on};
+    use super::*;
+
+    #[tokio::test]
+    async fn straiker_detect_mode_roundtrip() {
+        let Some(env) = litellm_test_suite::live::require(
+            &litellm_test_suite::test_id!(),
+            &["LITELLM_TEST_STRAIKER_API_KEY"],
+        )
+        .unwrap() else {
+            return;
+        };
+        let base = "https://api.prod.straiker.ai";
+        let egress = PublicEgressProvider
+            .egress_for(&IntegrationScope::Global, &Url::parse(base).unwrap(), None)
+            .unwrap();
+        let cfg = instance(
+            json!({}),
+            Some(("api_key", &env["LITELLM_TEST_STRAIKER_API_KEY"])),
+        );
+        let input = input_of(Direction::Request, &["My email is someone@example.com"]);
+        let verdict = run_on(
+            egress.as_ref(),
+            &StraikerDriver::new(),
+            &cfg,
+            (Mode::PreCall, &input),
+            (&RequestFacts::default(), &PiiVault::default()),
+        )
+        .await;
+        assert!(
+            matches!(verdict, Ok(Verdict::Flag(_))),
+            "a tenant whose email control is in detect mode records the detection: {verdict:?}"
+        );
+    }
 }

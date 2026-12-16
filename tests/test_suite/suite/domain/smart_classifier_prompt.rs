@@ -179,3 +179,65 @@ fn the_preview_refuses_labels_and_sections_a_profile_would_refuse() {
         );
     }
 }
+
+#[test]
+fn the_non_reasoning_tier_has_criteria_in_the_shared_and_the_business_rubric() {
+    let with_tier = cfg(json!({"enable_non_reasoning_tier": true}));
+    let shared = system_prompt(&with_tier, &llm(json!({})));
+    assert!(
+        shared.contains("- NON_REASONING: operational requests whose whole job is to pass information along or put it in a requested shape: relaying or reformatting tool output,"),
+        "{shared}"
+    );
+    let business = system_prompt(
+        &with_tier,
+        &llm(json!({"classification_rubric": "business"})),
+    );
+    assert!(
+        business.contains("- NON_REASONING: operational requests whose whole job is to pass information along or put it in a requested shape: relaying or reformatting tool or system output,"),
+        "{business}"
+    );
+}
+
+#[test]
+fn a_custom_tier_set_answers_by_its_own_names() {
+    use litellm_domain::smart_routing::complexity::rubric::{resolve_label, wire_labels};
+    let custom = cfg(json!({
+        "tier_definitions": [{"name": "fast", "description": "quick"}, {"name": "slow", "description": "hard"}],
+        "tiers": {"fast": "s", "slow": "r"},
+    }));
+    assert_eq!(wire_labels(&custom), ["fast", "slow"]);
+    assert_eq!(resolve_label(&custom, " FAST ").as_deref(), Some("fast"));
+    assert_eq!(resolve_label(&custom, "SIMPLE"), None);
+}
+
+#[test]
+fn an_operator_instruction_on_the_legacy_rubric_carries_no_example_section() {
+    let prompt = system_prompt(
+        &cfg(json!({"classification_prompt": "Rate the effort."})),
+        &llm(json!({})),
+    );
+    assert!(
+        prompt.starts_with("Rate the effort.\n\nTiers:\n- SIMPLE: greetings"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Calibration examples:"), "{prompt}");
+}
+
+#[test]
+fn operator_examples_on_a_shipped_preset_keep_the_presets_instructions() {
+    let prompt = system_prompt(
+        &cfg(json!({"classification_examples": "- hi -> SIMPLE"})),
+        &llm(json!({"classification_rubric": "chat"})),
+    );
+    assert!(
+        prompt.starts_with(
+            "Classify the complexity of a user request into exactly one tier.\n\nJudge the intellectual difficulty of answering correctly, not how short, long, or technical-sounding the request is.\n\nTiers:\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Calibration examples:\n- hi -> SIMPLE"));
+    assert!(
+        !prompt.contains("capital of France"),
+        "the operator's examples replace the preset's"
+    );
+}

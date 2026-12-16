@@ -525,7 +525,24 @@ fn the_schema_vocabulary_is_closed_and_complete() {
         ),
         (
             "does not apply",
-            property("type = \"integer\"\nenum = [\"a\"]"),
+            property("type = \"integer\"\nminimum = 0\nmaximum = 1\nenum = [\"a\"]"),
+        ),
+        ("does not apply", property("type = \"string\"\nminimum = 0")),
+        (
+            "needs both a minimum and a maximum",
+            property("type = \"integer\""),
+        ),
+        (
+            "needs both a minimum and a maximum",
+            property("type = \"integer\"\nminimum = 0.5\nmaximum = 3"),
+        ),
+        (
+            "needs both a minimum and a maximum",
+            property("type = \"number\"\nmaximum = 1.0"),
+        ),
+        (
+            "is above its maximum",
+            property("type = \"integer\"\nminimum = 5\nmaximum = 4"),
         ),
         (
             "must be a table",
@@ -551,8 +568,8 @@ fn the_schema_vocabulary_is_closed_and_complete() {
         assert!(why.contains(needle), "{needle}: {why}");
     }
     let accepted = [
-        property("type = \"integer\""),
-        property("type = \"number\"\ndescription = \"a ratio\""),
+        property("type = \"integer\"\nminimum = 1\nmaximum = 200"),
+        property("type = \"number\"\nminimum = 0.0\nmaximum = 1.0\ndescription = \"a ratio\""),
         property("type = \"boolean\""),
         property("type = \"array\"\nitems = { type = \"string\" }"),
         BLOCK.replace(

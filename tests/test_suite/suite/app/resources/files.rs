@@ -7,6 +7,7 @@
 //! storage meter and the activation transaction run for real.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -20,7 +21,7 @@ use litellm_app::auth::Principal;
 use litellm_app::error::AppError;
 use litellm_app::jobs::batches::{BatchesConfig, BatchesEndpoint, BatchesService};
 use litellm_app::resources::files::{
-    ByteUpload, FileUpload, FilesConfig, FilesEndpoint, FilesService,
+    ByteUpload, FileUpload, FileUseLimits, FilesConfig, FilesEndpoint, FilesService,
 };
 use litellm_app::resources::{
     BindingTarget, Deleters, ManagedResourceService, ResourceEndpoint, ResourcesConfig,
@@ -441,14 +442,17 @@ impl F {
             Deleters::default().with(Arc::clone(&endpoint)),
             ResourcesConfig::default(),
         ));
-        let files = Arc::new(FilesService::new(
-            Arc::clone(&resources),
-            endpoint,
-            Arc::new(MultipartUploadParser),
-            w.rig.svc.snapshot.clone(),
-            Arc::clone(&w.rig.svc.clock),
-            cfg,
-        ));
+        let files = Arc::new(
+            FilesService::new(
+                Arc::clone(&resources),
+                endpoint,
+                Arc::new(MultipartUploadParser),
+                w.rig.svc.snapshot.clone(),
+                Arc::clone(&w.rig.svc.clock),
+                cfg,
+            )
+            .with_use_counter(w.rig.limiter()),
+        );
         F {
             w,
             files,
@@ -548,6 +552,138 @@ fn small(quota: u64) -> FilesConfig {
         owner_quota_bytes: quota,
         ..FilesConfig::default()
     }
+}
+
+fn use_limits(batch_uploads_per_day: u64, downloads_per_minute: u64) -> FilesConfig {
+    FilesConfig {
+        uses: FileUseLimits {
+            batch_uploads_per_day: NonZeroU64::new(batch_uploads_per_day),
+            downloads_per_minute: NonZeroU64::new(downloads_per_minute),
+        },
+        ..FilesConfig::default()
+    }
+}
+
+async fn read_all(files: &FilesService, id: &str, who: &Principal) -> Result<Vec<u8>, AppError> {
+    let mut body = files.download(id, who).await?;
+    let mut all = Vec::new();
+    while let Some(chunk) = body.next().await {
+        all.extend_from_slice(&chunk?);
+    }
+    Ok(all)
+}
+
+#[tokio::test]
+async fn batch_uploads_over_the_daily_limit_are_429_until_utc_midnight_and_reach_no_provider() {
+    bounded(async {
+        let f = F::open("files_batch_upload_limit", 2, use_limits(2, 0)).await;
+        let owner = f.w.owner().await;
+        let file = || batch_file(&[batch_line("c0", MODEL)]);
+        f.put(&owner, file()).await.unwrap();
+        f.put(&owner, file()).await.unwrap();
+        f.put(&owner, text_file(b"not a batch file")).await.unwrap();
+        let received = f.main().received().len();
+        let refused = f.put(&owner, file()).await.unwrap_err();
+        let (setting, limit, retry_after) = match refused {
+            AppError::FileUseLimited {
+                setting,
+                limit,
+                retry_after,
+            } => (setting, limit, retry_after),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((setting, limit), ("max_batch_file_uploads_per_day", 2));
+        assert!(!retry_after.is_zero() && retry_after <= Duration::from_secs(86_400));
+        assert_eq!(
+            f.main().received().len(),
+            received,
+            "the refused file reached no provider"
+        );
+        f.put(&owner, text_file(b"other purposes are not counted"))
+            .await
+            .unwrap();
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn downloads_over_the_minute_limit_are_429_per_file_and_internal_reads_are_not_counted() {
+    bounded(async {
+        let f = F::open("files_download_limit", 1, use_limits(0, 2)).await;
+        let owner = f.w.owner().await;
+        let content = b"the bytes of the file".repeat(4);
+        let first = f.put(&owner, text_file(&content)).await.unwrap();
+        let second = f.put(&owner, text_file(&content)).await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                read_all(&f.files, &first.id, &owner).await.unwrap(),
+                content
+            );
+        }
+        let refused = read_all(&f.files, &first.id, &owner).await.unwrap_err();
+        let (setting, limit, retry_after) = match refused {
+            AppError::FileUseLimited {
+                setting,
+                limit,
+                retry_after,
+            } => (setting, limit, retry_after),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((setting, limit), ("max_file_downloads_per_minute", 2));
+        assert!(!retry_after.is_zero() && retry_after <= Duration::from_secs(60));
+        assert_eq!(
+            read_all(&f.files, &second.id, &owner).await.unwrap(),
+            content,
+            "each file has its own count"
+        );
+        assert!(
+            f.files.content(&first.id, &owner).await.is_ok(),
+            "the batch runner reading an input file is not a download"
+        );
+        let unknown = read_all(&f.files, "file-lgw_unknown", &owner)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                unknown,
+                AppError::NotFound | AppError::InvalidRequest { .. }
+            ),
+            "an id that is not the caller's file is refused before it is counted: {unknown:?}"
+        );
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_use_limit_without_a_counter_refuses_instead_of_letting_the_use_through() {
+    bounded(async {
+        let f = F::open("files_use_limit_uncounted", 1, use_limits(0, 1)).await;
+        let owner = f.w.owner().await;
+        let stored = f.put(&owner, text_file(b"bytes")).await.unwrap();
+        let endpoint = Arc::new(FilesEndpoint::new(
+            Arc::clone(&f.registry),
+            Arc::clone(&f.w.rig.svc.credentials),
+            Timeouts::default(),
+            Duration::from_secs(60),
+        ));
+        let uncounted = FilesService::new(
+            Arc::clone(&f.resources),
+            endpoint,
+            Arc::new(MultipartUploadParser),
+            f.w.rig.svc.snapshot.clone(),
+            Arc::clone(&f.w.rig.svc.clock),
+            use_limits(0, 1),
+        );
+        let refused = read_all(&uncounted, &stored.id, &owner).await.unwrap_err();
+        assert!(
+            matches!(refused, AppError::LimiterUnavailable),
+            "{refused:?}"
+        );
+        f.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -18,11 +18,13 @@ use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use http::{HeaderValue, StatusCode, header};
 use litellm_app::policy::templates::{
-    EnrichEvent, EnrichRequest, Enriched, PolicyTemplateFlows, SuggestRequest, TemplateError,
+    ENRICH_BACKLOG, EnrichEvent, EnrichRequest, Enriched, PolicyTemplateFlows, SuggestRequest,
+    TemplateError,
 };
 use litellm_domain::platform::policy::templates::Template;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio_util::task::TaskTracker;
 
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group, json_body};
@@ -53,7 +55,13 @@ impl From<TemplateError> for AdminError {
     }
 }
 
-pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: PublicEdge, keepalive: Duration) -> Router
+/// `tasks` runs the streamed enrichments; the caller joins it on shutdown.
+pub fn router<Au, S>(
+    auth: Au,
+    service: Arc<S>,
+    edge: PublicEdge,
+    (keepalive, tasks): (Duration, TaskTracker),
+) -> Router
 where
     Au: AdminAuthority,
     S: PolicyTemplateFlows,
@@ -65,7 +73,7 @@ where
             "/admin/v1/policy-templates/enrich/stream",
             post(
                 move |state: State<St<Au, S>>, caller: AdminCaller, req: Request| {
-                    enrich_stream(state, caller, req, keepalive)
+                    enrich_stream(state, caller, req, (keepalive, tasks.clone()))
                 },
             ),
         )
@@ -169,7 +177,7 @@ fn event_frame(event: &EnrichEvent) -> Bytes {
 /// The events of an enrichment as they happen, with a comment frame every `keepalive` while the
 /// model is being waited for. The stream ends when the enrichment has reported its outcome.
 fn event_stream(
-    events: tokio::sync::mpsc::UnboundedReceiver<EnrichEvent>,
+    events: tokio::sync::mpsc::Receiver<EnrichEvent>,
     keepalive: Duration,
 ) -> BoxStream<'static, Result<Bytes, io::Error>> {
     let ticks = tokio::time::interval_at(tokio::time::Instant::now() + keepalive, keepalive);
@@ -186,7 +194,7 @@ async fn enrich_stream<Au: AdminAuthority, S: PolicyTemplateFlows>(
     State(st): State<St<Au, S>>,
     caller: AdminCaller,
     req: Request,
-    keepalive: Duration,
+    (keepalive, tasks): (Duration, TaskTracker),
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
     let body: EnrichBody = json_body(&parts.headers, body).await?;
@@ -194,11 +202,20 @@ async fn enrich_stream<Au: AdminAuthority, S: PolicyTemplateFlows>(
     // Ruling 130 and the reference (`_validate_enrichment_request` before `StreamingResponse`):
     // a refusal is answered with the one-shot route's status before the stream opens.
     st.service.check_enrich(&caller.actor, &request)?;
-    let (events, received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, received) = tokio::sync::mpsc::channel(ENRICH_BACKLOG);
     let service = Arc::clone(&st.service);
     let actor = caller.actor;
-    tokio::spawn(async move {
-        service.enrich_streamed(&actor, request, events).await;
+    // The enrichment runs on the route's task tracker, which shutdown waits for, and ends as soon
+    // as the reader of its stream is gone, so a client that leaves stops the model calls
+    // (ruling 145).
+    let reader = events.clone();
+    tasks.spawn(async move {
+        tokio::select! {
+            () = service.enrich_streamed(&actor, request, events) => {}
+            () = reader.closed() => {
+                tracing::debug!("the reader of an enrichment stream left; the enrichment stops");
+            }
+        }
     });
     let mut response = Response::new(Body::from_stream(event_stream(received, keepalive)));
     let headers = response.headers_mut();

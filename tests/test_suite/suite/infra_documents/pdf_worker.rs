@@ -15,6 +15,7 @@ use litellm_infra_documents::{
     Enforcement, PdfTextExtractor, PdfWorker, SANDBOX_REFUSED_EXIT, SandboxMode,
 };
 use litellm_ports::documents::{DocError, PdfExtractor, PdfLimits};
+use litellm_test_suite::wait;
 use tokio::sync::Semaphore;
 use ulid::Ulid;
 
@@ -231,7 +232,10 @@ async fn one_organization_cannot_take_every_slot() {
         let org_a = Some(OrgId::new(Ulid::new()));
         let org_b = Some(OrgId::new(Ulid::new()));
         let slow = "sleep 3; printf '{\"ok\":\"done\"}'";
-        let extractor = Arc::new(PdfTextExtractor::new(4, 1).with_worker(shell(slow)));
+        let global = Arc::new(Semaphore::new(4));
+        let extractor = Arc::new(
+            PdfTextExtractor::with_permits(Arc::clone(&global), 1).with_worker(shell(slow)),
+        );
         let first = {
             let extractor = Arc::clone(&extractor);
             tokio::spawn(async move {
@@ -243,7 +247,14 @@ async fn one_organization_cannot_take_every_slot() {
                 .await
             })
         };
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The organization permit is taken before the global one, so a taken global permit
+        // means the first run holds its organization's only slot.
+        wait::until(
+            "the first run to hold its slots",
+            Duration::from_secs(5),
+            || std::future::ready(global.available_permits() == 3),
+        )
+        .await;
         assert_eq!(
             run(
                 &extractor,
@@ -273,7 +284,10 @@ async fn one_organization_cannot_take_every_slot() {
 async fn the_global_limit_holds_across_organizations() {
     bounded(async {
         let slow = "sleep 3; printf '{\"ok\":\"done\"}'";
-        let extractor = Arc::new(PdfTextExtractor::new(1, 4).with_worker(shell(slow)));
+        let global = Arc::new(Semaphore::new(1));
+        let extractor = Arc::new(
+            PdfTextExtractor::with_permits(Arc::clone(&global), 4).with_worker(shell(slow)),
+        );
         let first = {
             let extractor = Arc::clone(&extractor);
             tokio::spawn(async move {
@@ -285,7 +299,12 @@ async fn the_global_limit_holds_across_organizations() {
                 .await
             })
         };
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        wait::until(
+            "the first run to hold the global slot",
+            Duration::from_secs(5),
+            || std::future::ready(global.available_permits() == 0),
+        )
+        .await;
         assert_eq!(
             run(
                 &extractor,
@@ -462,16 +481,130 @@ fn a_required_sandbox_refuses_only_when_nothing_is_enforced() {
     assert_eq!(SandboxMode::from_flag(""), None);
 }
 
-/// Runs the real worker program the way the parent does (empty environment, `/` as the working
-/// directory) with `args` and nothing on stdin.
-fn worker_output(args: &[&str]) -> std::process::Output {
-    std::process::Command::new(real_worker().program)
+/// Runs the real worker program the way the parent does (empty environment) with `args` and
+/// `stdin` as its input. The working directory stays the test's own instead of the parent's `/`:
+/// the worker opens no file whatever its directory, and an instrumented build of it can write its
+/// profile there.
+fn worker_output(args: &[&str], stdin: &[u8]) -> std::process::Output {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new(real_worker().program)
         .args(args)
         .env_clear()
-        .current_dir("/")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let bytes = stdin.to_vec();
+    // A worker that refuses its arguments exits without reading, so the write may break the pipe.
+    let writer = std::thread::spawn(move || input.write_all(&bytes).is_ok());
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    out
+}
+
+/// The one JSON line the worker printed.
+fn answer_of(out: &std::process::Output) -> serde_json::Value {
+    assert!(out.status.success(), "{:?}", out.status);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn the_worker_program_answers_a_pdf_on_stdin_with_one_json_line() {
+    let parse = [
+        "--max-pages",
+        "10",
+        "--max-chars",
+        "1000",
+        "--sandbox",
+        "best_effort",
+    ];
+    let out = worker_output(&parse, &pdf(&["Hello worker", "Second page"]));
+    let answer = answer_of(&out);
+    let text = answer["ok"].as_str().unwrap();
+    assert!(text.find("Hello worker").unwrap() < text.find("Second page").unwrap());
+    assert_eq!(
+        answer_of(&worker_output(&parse, b"not a pdf")),
+        serde_json::json!({"err": "malformed"})
+    );
+    let two_pages = [
+        "--max-pages",
+        "2",
+        "--max-chars",
+        "1000",
+        "--sandbox",
+        "best_effort",
+    ];
+    assert_eq!(
+        answer_of(&worker_output(&two_pages, &pdf(&["a", "b", "c"]))),
+        serde_json::json!({"err": "too_many_pages"})
+    );
+    let short = [
+        "--max-pages",
+        "10",
+        "--max-chars",
+        "5",
+        "--sandbox",
+        "best_effort",
+    ];
+    assert_eq!(
+        answer_of(&worker_output(&short, &pdf(&["a long line of text"]))),
+        serde_json::json!({"err": "text_too_long"})
+    );
+}
+
+#[test]
+fn the_worker_program_fails_without_both_limits_or_with_a_limit_that_is_not_a_number() {
+    for args in [
+        &["--max-pages", "10"][..],
+        &["--max-chars", "10"][..],
+        &["--max-pages", "ten", "--max-chars", "10"][..],
+        &["--max-pages", "10", "--max-chars", "-1"][..],
+        &["--max-pages", "10", "--max-chars"][..],
+    ] {
+        let out = worker_output(args, &pdf(&["Hello"]));
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_answer_of_the_worker_is_a_failure() {
+    bounded(async {
+        let extractor =
+            PdfTextExtractor::new(2, 2).with_worker(shell("printf '{\"err\":\"failed\"}'"));
+        assert_eq!(
+            run(
+                &extractor,
+                pdf(&["Hello"]),
+                limits(None, Duration::from_secs(20))
+            )
+            .await,
+            Err(DocError::Failed)
+        );
+    })
+    .await;
+}
+
+/// A child that closes its output before it exits is given the time to exit on its own, and its
+/// answer counts.
+#[tokio::test]
+async fn a_child_that_closes_its_output_before_exiting_is_waited_for_and_its_answer_counts() {
+    bounded(async {
+        let lingering = shell("printf '{\"ok\":\"late\"}'; exec >&-; sleep 0.3");
+        let extractor = PdfTextExtractor::new(2, 2).with_worker(lingering);
+        assert_eq!(
+            run(
+                &extractor,
+                pdf(&["Hello"]),
+                limits(None, Duration::from_secs(20))
+            )
+            .await,
+            Ok("late".to_owned())
+        );
+    })
+    .await;
 }
 
 #[test]
@@ -502,17 +635,20 @@ fn the_worker_program_refuses_a_repeated_value_flag_before_reading_anything() {
             "required",
         ],
     ] {
-        let out = worker_output(&args);
+        let out = worker_output(&args, b"");
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
     }
-    let out = worker_output(&[
-        "--check-sandbox",
-        "--sandbox",
-        "best_effort",
-        "--sandbox",
-        "required",
-    ]);
+    let out = worker_output(
+        &[
+            "--check-sandbox",
+            "--sandbox",
+            "best_effort",
+            "--sandbox",
+            "required",
+        ],
+        b"",
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
 }
@@ -548,7 +684,10 @@ async fn worker_args_that_repeat_a_fixed_flag_fail_the_parse_instead_of_loosenin
 
 #[test]
 fn the_worker_program_refuses_an_unknown_sandbox_flag_before_reading_anything() {
-    let out = worker_output(&["--max-pages", "1", "--max-chars", "1", "--sandbox", "off"]);
+    let out = worker_output(
+        &["--max-pages", "1", "--max-chars", "1", "--sandbox", "off"],
+        b"",
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
 }
@@ -556,7 +695,7 @@ fn the_worker_program_refuses_an_unknown_sandbox_flag_before_reading_anything() 
 #[cfg(target_os = "macos")]
 #[test]
 fn on_macos_the_worker_runs_without_a_sandbox_even_when_one_is_required() {
-    let out = worker_output(&["--check-sandbox", "--sandbox", "required"]);
+    let out = worker_output(&["--check-sandbox", "--sandbox", "required"], b"");
     assert!(out.status.success(), "{:?}", out.status);
     let report: litellm_infra_documents::SandboxReport =
         serde_json::from_slice(&out.stdout).unwrap();
@@ -569,19 +708,19 @@ fn on_macos_the_worker_runs_without_a_sandbox_even_when_one_is_required() {
 #[cfg(target_os = "linux")]
 #[test]
 fn on_linux_the_sandboxed_worker_cannot_read_write_or_connect_and_refuses_without_landlock() {
-    let out = worker_output(&["--check-sandbox", "--sandbox", "best_effort"]);
+    let out = worker_output(&["--check-sandbox", "--sandbox", "best_effort"], b"");
     assert!(out.status.success(), "{:?}", out.status);
     let report: litellm_infra_documents::SandboxReport =
         serde_json::from_slice(&out.stdout).unwrap();
     if report.enforcement == Enforcement::None {
         // A kernel without landlock: the default mode refuses before doing anything.
-        let required = worker_output(&["--check-sandbox"]);
+        let required = worker_output(&["--check-sandbox"], b"");
         assert_eq!(
             required.status.code(),
             Some(i32::from(SANDBOX_REFUSED_EXIT))
         );
         assert!(required.stdout.is_empty());
-        let parse = worker_output(&["--max-pages", "1", "--max-chars", "1"]);
+        let parse = worker_output(&["--max-pages", "1", "--max-chars", "1"], b"");
         assert_eq!(parse.status.code(), Some(i32::from(SANDBOX_REFUSED_EXIT)));
         assert!(parse.stdout.is_empty());
         return;
@@ -591,6 +730,92 @@ fn on_linux_the_sandboxed_worker_cannot_read_write_or_connect_and_refuses_withou
     if report.enforcement == Enforcement::Full {
         assert!(report.connect_denied, "{report:?}");
     }
-    let required = worker_output(&["--check-sandbox"]);
+    let required = worker_output(&["--check-sandbox"], b"");
     assert!(required.status.success(), "{:?}", required.status);
+}
+
+/// A one-page PDF whose content stream is `inflated` bytes of spaces (valid content that draws
+/// nothing), deflated to about a kilobyte per mebibyte.
+fn deflate_bomb_pdf(inflated: usize) -> Vec<u8> {
+    use std::io::Write as _;
+    let chunk = vec![b' '; 1 << 20];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    for _ in 0..inflated / chunk.len() {
+        encoder.write_all(&chunk).unwrap();
+    }
+    let stream = encoder.finish().unwrap();
+    let objects: Vec<Vec<u8>> = vec![
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>".to_vec(),
+        [
+            format!("<</Length {}/Filter/FlateDecode>>\nstream\n", stream.len()).as_bytes(),
+            &stream,
+            b"\nendstream",
+        ]
+        .concat(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 154] A deflate bomb (1 GiB of content in about a
+/// megabyte) parsed by the real worker under a 256 MiB address-space limit: the worker dies at its
+/// limit and the parse fails, the gateway process never inflates it. `ulimit -v` binds only on
+/// Linux, so elsewhere the case is skipped and recorded as live debt (docs/parity/live_debts.toml).
+#[tokio::test]
+async fn a_deflate_bomb_pdf_is_stopped_by_the_worker_memory_limit() {
+    let test = litellm_test_suite::test_id!();
+    if !cfg!(target_os = "linux") {
+        let ran = litellm_test_suite::live::evaluate(
+            litellm_test_suite::live::mode().unwrap(),
+            &test,
+            &["a Linux host (ulimit -v bounds the worker's address space only there)"],
+            litellm_test_suite::live::skip_log().unwrap(),
+        )
+        .unwrap();
+        assert!(!ran, "a missing dependency never lets the case run");
+        return;
+    }
+    let bomb = deflate_bomb_pdf(1 << 30);
+    assert!(
+        bomb.len() < 8 * 1024 * 1024,
+        "the bomb fits the upload limit: {} bytes",
+        bomb.len()
+    );
+    bounded(async {
+        let mut worker = real_worker();
+        worker.memory_limit_kib = 256 * 1024;
+        let extractor = PdfTextExtractor::new(2, 2).with_worker(worker);
+        let started = Instant::now();
+        let result = run(&extractor, bomb, limits(None, Duration::from_secs(30))).await;
+        assert_eq!(
+            result,
+            Err(DocError::Failed),
+            "the worker dies at its memory limit"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+    })
+    .await;
 }

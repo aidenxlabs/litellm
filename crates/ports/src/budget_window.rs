@@ -99,11 +99,16 @@ pub enum ProviderBudgetRepoError {
 /// Provider budgets in PostgreSQL. Every write bumps the configuration revision of its scope and
 /// records its audit entry in the same transaction.
 pub trait ProviderBudgetRepo: Send + Sync {
+    /// With `idem` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request reads the first budget again and writes nothing (design §8.11).
     fn create(
         &self,
         audit: &AuditEntry,
         new: &NewProviderBudget,
-    ) -> impl Future<Output = Result<StoredProviderBudget, ProviderBudgetRepoError>> + Send;
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<StoredProviderBudget>, ProviderBudgetRepoError>,
+    > + Send;
 
     fn get(
         &self,

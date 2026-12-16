@@ -3,19 +3,23 @@
 //! limited, routed and billed under the caller's scopes and hard budgets, and is never
 //! guardrailed again.
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use litellm_domain::billing::{Slot, UsageOrigin};
 use litellm_domain::ids::RequestId;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::billing::OperationKey;
 use litellm_ports::guardrail::{
     DecideReply, EmbedReply, ImageCallRequest, ModelCallError, ModelCallReply, ModelCallRequest,
     ModelCaller, PredicateQuestion,
 };
+use litellm_ports::provider::UpstreamError;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use super::binder::RequestModelsFactory;
 use super::runner::RequestModels;
@@ -27,8 +31,14 @@ use crate::inference::{
     ResponseBody,
 };
 use crate::platform::decisions::DecisionsEndpoint;
+use crate::request_log::RequestLogContext;
 use crate::subcall::internal_inbound;
 
+/// The longest a guardrail's model call may take. It is the latest end of the call's request
+/// budget ([`InternalCall::deadline`]), earlier when the check that makes the call ends before it
+/// ([`ModelCaller::bounded_by`]), so the adapter itself gives up there with a timeout and the call
+/// settles as a failed attempt (§8.7.1), never abandoned with its operation dispatched (user ruling
+/// 262).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Makes a [`ModelCaller`] per request over the pipeline services. The services hold the binder
@@ -64,6 +74,7 @@ impl<A: ApiAuthentication + 'static> RequestModelsFactory for PipelineModels<A> 
                 part_index: 0,
                 slot: Slot::PRIMARY,
             },
+            deadline: None,
         }))
     }
 }
@@ -72,6 +83,8 @@ struct RequestCaller<A: ApiAuthentication> {
     services: Weak<PipelineServices<A>>,
     principal: Arc<Principal>,
     parent: OperationKey,
+    /// The end of the check the calls are made for; `None` outside one.
+    deadline: Option<Instant>,
 }
 
 fn chat_request(group: &str, req: &ModelCallRequest) -> Value {
@@ -119,6 +132,18 @@ fn failure(error: &AppError) -> ModelCallError {
         AppError::Admission(_) | AppError::Auth(_) | AppError::Control(_) => {
             ModelCallError::Rejected
         }
+        AppError::Upstream(UpstreamError {
+            class: UpstreamErrorClass::Timeout,
+            ..
+        })
+        | AppError::UpstreamFallbacksSkipped {
+            error:
+                UpstreamError {
+                    class: UpstreamErrorClass::Timeout,
+                    ..
+                },
+            ..
+        } => ModelCallError::Timeout,
         AppError::ModelNotFound | AppError::ModelUnavailable { .. } | AppError::Routing(_) => {
             ModelCallError::Unavailable
         }
@@ -200,31 +225,72 @@ fn probabilities_of(response: &Value, questions: &[PredicateQuestion]) -> Option
     )
 }
 
+impl<A: ApiAuthentication> RequestCaller<A> {
+    /// The internal call a model call of this request is made as: a system-origin child of the
+    /// request, not guardrailed again, without plugins, its request budget ending
+    /// [`CALL_TIMEOUT`] from now or with the check it is made for, whichever comes first.
+    fn internal_call(&self, single_attempt: bool) -> InternalCall {
+        let now = Instant::now();
+        let latest = now.checked_add(CALL_TIMEOUT).unwrap_or(now);
+        InternalCall {
+            parent: Some(self.parent),
+            origin: UsageOrigin::System,
+            single_attempt,
+            part_index: 0,
+            guarded: false,
+            run_gateway_plugins: false,
+            job_budget: None,
+            deadline: Some(
+                self.deadline
+                    .map_or(latest, |check_end| check_end.min(latest)),
+            ),
+        }
+    }
+}
+
 impl<A: ApiAuthentication + 'static> RequestCaller<A> {
+    /// Runs `call` on a task of its own, in the request log context of the request, and waits for
+    /// it. A check that stops waiting (its instance's `timeout_ms`) drops only the wait: the call
+    /// runs on to the end of its request budget, which ends with the check, and settles there like
+    /// any failed attempt instead of being abandoned with its operation dispatched (user ruling
+    /// 262).
+    async fn detached<T: Send + 'static>(
+        services: &PipelineServices<A>,
+        call: impl Future<Output = Result<T, AppError>> + Send + 'static,
+    ) -> Result<T, ModelCallError> {
+        let log = RequestLogContext::current();
+        let task = services.tasks.spawn(
+            async move {
+                match log {
+                    Some(log) => log.scope(call).await,
+                    None => call.await,
+                }
+            }
+            .instrument(tracing::Span::current()),
+        );
+        task.await
+            .map_err(|error| {
+                tracing::error!(event = "guardrail_model_call_task_failed", %error);
+                ModelCallError::Unavailable
+            })?
+            .map_err(|error| failure(&error))
+    }
+
     /// One non-streamed chat call through the pipeline as a child of the request: admitted,
     /// limited, routed and billed under the caller's scopes, a model with no price refused.
     async fn chat(&self, body: Value) -> Result<ModelCallReply, ModelCallError> {
         let services = self.services.upgrade().ok_or(ModelCallError::Unavailable)?;
         let request = serde_json::from_value(body).map_err(|_| ModelCallError::Rejected)?;
-        let pipeline = CallPipeline::<ChatEndpoint, A>::new(services);
-        let run = pipeline.run_internal(
-            Arc::clone(&self.principal),
-            internal_inbound("/internal/guardrail-model-call", CancellationToken::new()),
-            request,
-            InternalCall {
-                parent: Some(self.parent),
-                origin: UsageOrigin::System,
-                single_attempt: false,
-                part_index: 0,
-                guarded: false,
-                run_gateway_plugins: false,
-                job_budget: None,
-            },
-        );
-        let CallResponse { body, .. } = tokio::time::timeout(CALL_TIMEOUT, run)
-            .await
-            .map_err(|_| ModelCallError::Timeout)?
-            .map_err(|error| failure(&error))?;
+        let pipeline = CallPipeline::<ChatEndpoint, A>::new(Arc::clone(&services));
+        let (principal, call) = (Arc::clone(&self.principal), self.internal_call(false));
+        let CallResponse { body, .. } = Self::detached(&services, async move {
+            let inbound =
+                internal_inbound("/internal/guardrail-model-call", CancellationToken::new());
+            pipeline
+                .run_internal(principal, inbound, request, call)
+                .await
+        })
+        .await?;
         let ResponseBody::Complete(response) = body else {
             return Err(ModelCallError::Unavailable);
         };
@@ -259,25 +325,16 @@ impl<A: ApiAuthentication + 'static> ModelCaller for RequestCaller<A> {
             let services = self.services.upgrade().ok_or(ModelCallError::Unavailable)?;
             let request = serde_json::from_value(embed_request(group, &inputs))
                 .map_err(|_| ModelCallError::Rejected)?;
-            let pipeline = CallPipeline::<EmbeddingsEndpoint, A>::new(services);
-            let run = pipeline.run_internal(
-                Arc::clone(&self.principal),
-                internal_inbound("/internal/guardrail-model-call", CancellationToken::new()),
-                request,
-                InternalCall {
-                    parent: Some(self.parent),
-                    origin: UsageOrigin::System,
-                    single_attempt: false,
-                    part_index: 0,
-                    guarded: false,
-                    run_gateway_plugins: false,
-                    job_budget: None,
-                },
-            );
-            let CallResponse { body, .. } = tokio::time::timeout(CALL_TIMEOUT, run)
-                .await
-                .map_err(|_| ModelCallError::Timeout)?
-                .map_err(|error| failure(&error))?;
+            let pipeline = CallPipeline::<EmbeddingsEndpoint, A>::new(Arc::clone(&services));
+            let (principal, call) = (Arc::clone(&self.principal), self.internal_call(false));
+            let CallResponse { body, .. } = Self::detached(&services, async move {
+                let inbound =
+                    internal_inbound("/internal/guardrail-model-call", CancellationToken::new());
+                pipeline
+                    .run_internal(principal, inbound, request, call)
+                    .await
+            })
+            .await?;
             let ResponseBody::Complete(response) = body else {
                 return Err(ModelCallError::Unavailable);
             };
@@ -301,25 +358,16 @@ impl<A: ApiAuthentication + 'static> ModelCaller for RequestCaller<A> {
             let services = self.services.upgrade().ok_or(ModelCallError::Unavailable)?;
             let request = serde_json::from_value(decide_request(group, &text, &questions))
                 .map_err(|_| ModelCallError::Rejected)?;
-            let pipeline = CallPipeline::<DecisionsEndpoint, A>::new(services);
-            let run = pipeline.run_internal(
-                Arc::clone(&self.principal),
-                internal_inbound("/internal/guardrail-model-call", CancellationToken::new()),
-                request,
-                InternalCall {
-                    parent: Some(self.parent),
-                    origin: UsageOrigin::System,
-                    single_attempt: true,
-                    part_index: 0,
-                    guarded: false,
-                    run_gateway_plugins: false,
-                    job_budget: None,
-                },
-            );
-            let CallResponse { body, .. } = tokio::time::timeout(CALL_TIMEOUT, run)
-                .await
-                .map_err(|_| ModelCallError::Timeout)?
-                .map_err(|error| failure(&error))?;
+            let pipeline = CallPipeline::<DecisionsEndpoint, A>::new(Arc::clone(&services));
+            let (principal, call) = (Arc::clone(&self.principal), self.internal_call(true));
+            let CallResponse { body, .. } = Self::detached(&services, async move {
+                let inbound =
+                    internal_inbound("/internal/guardrail-model-call", CancellationToken::new());
+                pipeline
+                    .run_internal(principal, inbound, request, call)
+                    .await
+            })
+            .await?;
             let ResponseBody::Complete(response) = body else {
                 return Err(ModelCallError::Unavailable);
             };
@@ -338,5 +386,14 @@ impl<A: ApiAuthentication + 'static> ModelCaller for RequestCaller<A> {
                 tokens_out: count("/usage/output_tokens"),
             })
         })
+    }
+
+    fn bounded_by(&self, deadline: Instant) -> Option<Arc<dyn ModelCaller>> {
+        Some(Arc::new(RequestCaller {
+            services: Weak::clone(&self.services),
+            principal: Arc::clone(&self.principal),
+            parent: self.parent,
+            deadline: Some(self.deadline.map_or(deadline, |own| own.min(deadline))),
+        }))
     }
 }

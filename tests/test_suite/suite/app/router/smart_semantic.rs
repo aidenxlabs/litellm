@@ -457,7 +457,11 @@ fn real_cfg() -> SemanticCfg {
     config
 }
 
-async fn insert_profile(rig: &Rig, owner: Option<OrgId>, config: &SemanticCfg) -> RouterProfileId {
+pub(in crate::app::router) async fn insert_profile(
+    rig: &Rig,
+    owner: Option<OrgId>,
+    config: &SemanticCfg,
+) -> RouterProfileId {
     let id = Ulid::new();
     let stored = RouterProfileConfig::Semantic(config.clone())
         .to_stored()

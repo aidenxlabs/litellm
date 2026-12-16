@@ -219,7 +219,7 @@ async fn uncertain_billing_operation(
         .first()
         .ok_or_else(|| "the admission returned no operation".to_owned())?;
     let lease = repo
-        .dispatch(&[op.id], InstanceId::new(Ulid::new()))
+        .dispatch(&[op.id], InstanceId::new(Ulid::new()), &[])
         .await
         .map_err(failed)?
         .lease;

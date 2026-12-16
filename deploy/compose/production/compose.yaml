@@ -1,0 +1,304 @@
+# Production stack on one Ubuntu 26.04 host; see ../production-deployment.md. Every image is built
+# on ubuntu:26.04 by bootstrap.sh, which passes the base image digests as build arguments from the
+# generated digests.yaml. Nothing is read from the environment.
+
+name: litellm
+
+x-gateway: &gateway
+  image: litellm-server:0.1.0
+  command: ["--config", "/etc/litellm/litellm.toml"]
+  restart: unless-stopped
+  stop_grace_period: 150s
+  read_only: true
+  tmpfs:
+    - /tmp
+  user: "65532:65532"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 3g
+  cpus: 3.0
+  ulimits:
+    nofile:
+      soft: 65536
+      hard: 65536
+  sysctls:
+    net.ipv4.ip_local_port_range: "10240 65535"
+    net.ipv4.tcp_slow_start_after_idle: 0
+  volumes:
+    - ./config:/etc/litellm:ro
+  secrets:
+    - litellm_pg_url
+    - litellm_redis_url
+    - litellm_kek_k1
+    - litellm_master_key
+    - litellm_drain_token
+    - litellm_metrics_token
+  depends_on:
+    db-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "/litellm-server", "--config", "/etc/litellm/litellm.toml", "healthcheck", "--ready"]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 60s
+
+x-postgres: &postgres
+  image: litellm-postgres:19-ubuntu26.04
+  restart: unless-stopped
+  stop_grace_period: 120s
+  shm_size: 1g
+  security_opt:
+    - no-new-privileges:true
+  ulimits:
+    nofile:
+      soft: 65536
+      hard: 65536
+  networks:
+    - data
+
+services:
+  nginx:
+    image: litellm-nginx:1.30.8-ubuntu26.04
+    build:
+      context: ./images/nginx
+    restart: unless-stopped
+    stop_grace_period: 60s
+    command: ["nginx", "-c", "/etc/nginx/litellm/nginx.conf", "-g", "daemon off;"]
+    mem_limit: 512m
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    sysctls:
+      net.core.somaxconn: 4096
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx:/etc/nginx/litellm:ro
+    secrets:
+      - tls_fullchain.pem
+      - tls_privkey.pem
+    depends_on:
+      gateway-1:
+        condition: service_started
+      gateway-2:
+        condition: service_started
+    networks:
+      edge:
+        ipv4_address: 172.30.0.10
+
+  gateway-1:
+    <<: *gateway
+    networks:
+      edge:
+        ipv4_address: 172.30.0.11
+      data: {}
+
+  gateway-2:
+    <<: *gateway
+    networks:
+      edge:
+        ipv4_address: 172.30.0.12
+      data: {}
+
+  db-init:
+    image: litellm-server:0.1.0
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/Dockerfile
+    command: ["db", "init", "--config", "/etc/litellm/litellm.toml"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./config:/etc/litellm:ro
+    secrets:
+      - litellm_pg_url
+      - litellm_redis_url
+      - litellm_kek_k1
+      - litellm_master_key
+      - litellm_drain_token
+      - litellm_metrics_token
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      pg-standby:
+        condition: service_healthy
+    networks:
+      - data
+
+  pg-primary:
+    <<: *postgres
+    build:
+      context: ./images/postgres
+    entrypoint: ["/usr/local/bin/primary-entrypoint.sh"]
+    mem_limit: 12g
+    volumes:
+      - pg_primary:/var/lib/postgresql
+      - ./postgres/conf:/etc/postgresql:ro
+    secrets:
+      - postgres_superuser_password
+      - postgres_gateway_password
+      - postgres_replication_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "--port=5432", "--username=postgres", "--dbname=postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  pg-standby:
+    <<: *postgres
+    entrypoint: ["/usr/local/bin/standby-entrypoint.sh"]
+    mem_limit: 4g
+    volumes:
+      - pg_standby:/var/lib/postgresql
+      - ./postgres/conf:/etc/postgresql:ro
+    secrets:
+      - postgres_replication_password
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "psql --no-psqlrc --tuples-only --no-align --username=postgres --dbname=postgres --command='SELECT status FROM pg_stat_wal_receiver' | grep -qx streaming"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 600s
+
+  redis:
+    image: litellm-redis:8.10.4-ubuntu26.04
+    build:
+      context: ./images/redis
+    restart: unless-stopped
+    stop_grace_period: 60s
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    mem_limit: 4g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    sysctls:
+      net.core.somaxconn: 1024
+    volumes:
+      - redis_data:/data
+      - ./redis:/usr/local/etc/redis:ro
+    secrets:
+      - redis_password
+      - redis_auth.conf
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$(cat /run/secrets/redis_password)\" ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - data
+
+  prometheus:
+    image: litellm-prometheus:3.16.0-ubuntu26.04
+    build:
+      context: ./images/prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.listen-address=0.0.0.0:9090
+    mem_limit: 1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - prometheus_data:/prometheus
+      - ./prometheus:/etc/prometheus:ro
+      - ../../prometheus/rules:/etc/prometheus-rules:ro
+    secrets:
+      - litellm_metrics_token
+    networks:
+      - edge
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  data:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
+
+volumes:
+  pg_primary:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/litellm/pg-primary
+  pg_standby:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/litellm/pg-standby
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/litellm/redis
+  prometheus_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/litellm/prometheus
+
+secrets:
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  postgres_gateway_password:
+    file: ./secrets/postgres_gateway_password
+  postgres_replication_password:
+    file: ./secrets/postgres_replication_password
+  litellm_pg_url:
+    file: ./secrets/litellm_pg_url
+  redis_password:
+    file: ./secrets/redis_password
+  redis_auth.conf:
+    file: ./secrets/redis_auth.conf
+  litellm_redis_url:
+    file: ./secrets/litellm_redis_url
+  litellm_kek_k1:
+    file: ./secrets/litellm_kek_k1
+  litellm_master_key:
+    file: ./secrets/litellm_master_key
+  litellm_drain_token:
+    file: ./secrets/litellm_drain_token
+  litellm_metrics_token:
+    file: ./secrets/litellm_metrics_token
+  tls_fullchain.pem:
+    file: ./secrets/tls_fullchain.pem
+  tls_privkey.pem:
+    file: ./secrets/tls_privkey.pem

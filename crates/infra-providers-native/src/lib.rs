@@ -43,7 +43,7 @@ pub fn all(
         sagemaker::adapter(rest.clone()).ports(),
         sap::adapter(rest.clone()).ports(),
         scaledown::adapter(rest.clone()).ports(),
-        watsonx::adapter(rest.clone()).ports(),
+        watsonx::ports(rest.clone()),
         watsonx::text_adapter(rest).ports(),
     ]
 }

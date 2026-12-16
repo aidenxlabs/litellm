@@ -1,3 +1,12 @@
+//! Black Forest Labs image generation and image edit (reference `litellm/llms/black_forest_labs`,
+//! `image_generation` and `image_edit`, git a713ed6bab): `POST {base}/v1/{model}` with `x-key`
+//! answers a polling URL in the deployment's origin, polled until `Ready`. An edit
+//! [协调方按推荐裁定 2026-12-07：ruling 142] sends its one uploaded image as base64 `input_image`
+//! in the JSON body with the prompt and the vendor's own parameters; the reference silently takes
+//! the first of several images and also reads a mask, here a second image or a mask is refused.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::provider::UpstreamError;
@@ -6,9 +15,41 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use super::edit_wire::edit_fields;
 use crate::exchange::{malformed, refused, sent_failure};
-use crate::services::{PollStep, PollTarget, ServiceImpl};
+use crate::services::{BufferedFile, PollStep, PollTarget, ServiceImpl};
 use crate::spec::SpecService;
+
+/// The edit models and their routes (reference `common_utils.py` `IMAGE_EDIT_MODELS`).
+const EDIT_MODELS: [&str; 4] = [
+    "flux-kontext-pro",
+    "flux-kontext-max",
+    "flux-pro-1.0-fill",
+    "flux-pro-1.0-expand",
+];
+/// The vendor parameters a generation forwards.
+const GENERATE_EXTRA: [&str; 5] = [
+    "seed",
+    "safety_tolerance",
+    "prompt_upsampling",
+    "raw",
+    "aspect_ratio",
+];
+/// The vendor parameters an edit forwards (reference `image_edit/transformation.py`
+/// `_BFL_REQUEST_PARAMS`, `output_format` being a field of the edit request).
+const EDIT_EXTRA: [&str; 11] = [
+    "seed",
+    "safety_tolerance",
+    "prompt_upsampling",
+    "aspect_ratio",
+    "steps",
+    "guidance",
+    "grow_mask",
+    "top",
+    "bottom",
+    "left",
+    "right",
+];
 
 const MODELS: [&str; 6] = [
     "flux-pro-1.1",
@@ -42,9 +83,10 @@ fn unsupported() -> UpstreamError {
     refused(UpstreamErrorClass::BadRequest)
 }
 
-fn model_name(model: &str) -> Result<String, UpstreamError> {
+/// The model `model` names, lowercased, when it is one of `models`.
+fn model_name(model: &str, models: &[&str]) -> Result<String, UpstreamError> {
     let lower = model.to_ascii_lowercase();
-    MODELS
+    models
         .contains(&lower.as_str())
         .then_some(lower)
         .ok_or_else(unsupported)
@@ -60,14 +102,23 @@ fn dimensions(size: &str) -> Result<(u32, u32), UpstreamError> {
     Ok((width, height))
 }
 
-fn forwarded(wire: &mut Map<String, Value>, extra: &Extra) -> Result<(), UpstreamError> {
+/// Writes the vendor parameters of `extra` into `wire`, each one of `accepted` with the type the
+/// vendor takes; any other name or type is refused.
+fn forwarded(
+    wire: &mut Map<String, Value>,
+    extra: &Extra,
+    accepted: &[&str],
+) -> Result<(), UpstreamError> {
     for (name, value) in extra {
-        let typed = match name.as_str() {
-            "seed" | "safety_tolerance" => value.is_i64() || value.is_u64(),
-            "prompt_upsampling" | "raw" => value.is_boolean(),
-            "aspect_ratio" => value.is_string(),
-            _ => false,
-        };
+        let typed = accepted.contains(&name.as_str())
+            && match name.as_str() {
+                "seed" | "safety_tolerance" | "steps" | "grow_mask" | "top" | "bottom" | "left"
+                | "right" => value.is_i64() || value.is_u64(),
+                "prompt_upsampling" | "raw" => value.is_boolean(),
+                "aspect_ratio" => value.is_string(),
+                "guidance" => value.is_number(),
+                _ => false,
+            };
         if !typed {
             return Err(unsupported());
         }
@@ -111,13 +162,7 @@ impl ServiceImpl for BlackForestLabsImages {
     }
 
     fn accepted_extra(&self) -> &'static [&'static str] {
-        &[
-            "seed",
-            "safety_tolerance",
-            "prompt_upsampling",
-            "raw",
-            "aspect_ratio",
-        ]
+        &GENERATE_EXTRA
     }
 
     fn bounded_by_request(&self) -> bool {
@@ -131,7 +176,7 @@ impl ServiceImpl for BlackForestLabsImages {
     fn request(&self, request: Value) -> Result<Value, UpstreamError> {
         let request: images::GenerateRequest =
             serde_json::from_value(request).map_err(|_| unsupported())?;
-        let ultra = model_name(&request.model)?.contains(ULTRA);
+        let ultra = model_name(&request.model, &MODELS)?.contains(ULTRA);
         let unsupported_field = request.stream == Some(true)
             || request
                 .response_format
@@ -176,7 +221,7 @@ impl ServiceImpl for BlackForestLabsImages {
             }
             Some(_) => return Err(unsupported()),
         }
-        forwarded(&mut wire, &request.extra)?;
+        forwarded(&mut wire, &request.extra, &GENERATE_EXTRA)?;
         Ok(Value::Object(wire))
     }
 
@@ -185,7 +230,7 @@ impl ServiceImpl for BlackForestLabsImages {
     }
 
     fn submit_path(&self, model: &str) -> Result<Vec<String>, UpstreamError> {
-        model_name(model).map(|name| vec![name])
+        model_name(model, &MODELS).map(|name| vec![name])
     }
 
     fn polling_url(&self, submitted: Bytes) -> Result<PollTarget, UpstreamError> {
@@ -218,5 +263,108 @@ impl ServiceImpl for BlackForestLabsImages {
             status if FAILED.contains(&status) => Err(sent_failure(UpstreamErrorClass::Server)),
             _ => Err(malformed()),
         }
+    }
+}
+
+pub(super) struct BlackForestLabsImageEdit;
+
+impl BlackForestLabsImageEdit {
+    /// The JSON body of an edit: the prompt, the one image as base64 `input_image`, the output
+    /// format (`png` when absent) and the vendor parameters. A field the vendor does not take, a
+    /// count other than one image, an answer as anything but a URL, or a second image is refused.
+    fn wire(request: images::EditRequest, image: &BufferedFile) -> Result<Value, UpstreamError> {
+        let unsupported_field = request.n.is_some_and(|n| n != 1)
+            || request.size.is_some()
+            || request.quality.is_some()
+            || request
+                .response_format
+                .as_deref()
+                .is_some_and(|format| format != "url")
+            || request.output_compression.is_some()
+            || request.background.is_some()
+            || request.input_fidelity.is_some()
+            || request.stream.is_some()
+            || request.partial_images.is_some()
+            || request.user.is_some()
+            || request.safety_identifier.is_some();
+        if unsupported_field {
+            return Err(unsupported());
+        }
+        let mut wire = Map::from_iter([
+            ("prompt".to_owned(), Value::String(request.prompt)),
+            (
+                "input_image".to_owned(),
+                Value::String(STANDARD.encode(&image.bytes)),
+            ),
+            (
+                "output_format".to_owned(),
+                Value::String(
+                    request
+                        .output_format
+                        .unwrap_or_else(|| DEFAULT_FORMAT.to_owned()),
+                ),
+            ),
+        ]);
+        forwarded(&mut wire, &request.extra, &EDIT_EXTRA)?;
+        Ok(Value::Object(wire))
+    }
+}
+
+impl ServiceImpl for BlackForestLabsImageEdit {
+    fn service(&self) -> SpecService {
+        SpecService::ImagesEdit
+    }
+
+    fn accepted_extra(&self) -> &'static [&'static str] {
+        &EDIT_EXTRA
+    }
+
+    fn bounded_by_request(&self) -> bool {
+        true
+    }
+
+    fn polls(&self) -> bool {
+        true
+    }
+
+    fn buffers_upload(&self) -> bool {
+        true
+    }
+
+    fn max_edit_images(&self) -> Option<usize> {
+        Some(1)
+    }
+
+    fn request(&self, _request: Value) -> Result<Value, UpstreamError> {
+        Err(unsupported())
+    }
+
+    fn edit_request(
+        &self,
+        fields: Value,
+        images: Vec<BufferedFile>,
+    ) -> Result<Value, UpstreamError> {
+        let request = edit_fields(fields)?;
+        model_name(&request.model, &EDIT_MODELS)?;
+        match images.as_slice() {
+            [image] => BlackForestLabsImageEdit::wire(request, image),
+            _ => Err(unsupported()),
+        }
+    }
+
+    fn response(&self, wire: Bytes) -> Result<Bytes, UpstreamError> {
+        BlackForestLabsImages.response(wire)
+    }
+
+    fn submit_path(&self, model: &str) -> Result<Vec<String>, UpstreamError> {
+        model_name(model, &EDIT_MODELS).map(|name| vec![name])
+    }
+
+    fn polling_url(&self, submitted: Bytes) -> Result<PollTarget, UpstreamError> {
+        BlackForestLabsImages.polling_url(submitted)
+    }
+
+    fn poll_result(&self, polled: Bytes) -> Result<PollStep, UpstreamError> {
+        BlackForestLabsImages.poll_result(polled)
     }
 }

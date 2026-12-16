@@ -1,5 +1,6 @@
 # Nadir (plan P5 Task 30, batch D1). Evidence: reference litellm/llms/nadir and litellm/constants.py (pre-rewrite gateway) for the base URL https://api.getnadir.com/v1 and the parameter list, the reference's provider page (checked 2026-11-16) for the OpenAI-compatible /chat/completions endpoint. No vendor page was found or readable: docs.getnadir.com does not resolve and a search returned nothing from the vendor.
 # The reference hook copies the response's nadir_metadata.cost.total_cost_usd into its own response-cost slot. A cost the upstream quotes never changes the settled amount here (OD-15), so there is nothing to copy and the spec is config only, the metadata field passes through unread. The parameter list is the reference's. The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: https://getnadir.com/docs/, https://getnadir.com/llms.txt. Conclusion: no public evidence (2026-12-11). Neither page names an output cap parameter. output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "nadir"
 display_name = "Nadir"

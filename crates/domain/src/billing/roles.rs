@@ -70,6 +70,8 @@ pub enum UsageOrigin {
     Estimator,
     Probe,
     PolicyTemplateAssist,
+    /// The safeguards classifier of `/v1/messages` (§8.18.11).
+    SafeguardClassifier,
     System,
 }
 
@@ -120,6 +122,7 @@ persisted_names!(UsageOrigin, name, {
     Estimator => "estimator",
     Probe => "probe",
     PolicyTemplateAssist => "policy_template_assist",
+    SafeguardClassifier => "safeguard_classifier",
     System => "system",
 });
 

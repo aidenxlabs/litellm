@@ -169,16 +169,23 @@ fn error_for(status: StatusCode, retry: Option<Duration>, api: ApiError) -> Clie
     }
 }
 
-async fn read_error_body(mut response: reqwest::Response) -> Vec<u8> {
+/// The error body of a refused call, at most `MAX_ERROR_BODY` bytes, and the transport failure
+/// that cut it short when its read failed.
+async fn read_error_body(mut response: reqwest::Response) -> (Vec<u8>, Option<String>) {
     let mut body = Vec::new();
+    let mut unread = None;
     while body.len() < MAX_ERROR_BODY {
         match response.chunk().await {
             Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-            Ok(None) | Err(_) => break,
+            Ok(None) => break,
+            Err(error) => {
+                unread = Some(describe(&error));
+                break;
+            }
         }
     }
     body.truncate(MAX_ERROR_BODY);
-    body
+    (body, unread)
 }
 
 impl Client {
@@ -265,14 +272,19 @@ impl Client {
             let wait = retry_after(response.headers());
             let request_id = header_text(response.headers(), REQUEST_ID_HEADER);
             let transient = matches!(status.as_u16(), 429 | 502 | 503 | 504);
-            let body_bytes = read_error_body(response).await;
+            let (body_bytes, unread) = read_error_body(response).await;
             if retryable && transient && retries < MAX_RETRIES {
                 let delay = wait.map_or_else(|| backoff(retries), |w| w.min(MAX_RETRY_AFTER));
                 tokio::time::sleep(delay).await;
                 retries += 1;
                 continue;
             }
-            let api = parse_api_error(status, request_id, &body_bytes);
+            let mut api = parse_api_error(status, request_id, &body_bytes);
+            if let Some(cause) = unread
+                && api.message.is_empty()
+            {
+                api.message = format!("the error body could not be read: {cause}");
+            }
             return Err(error_for(status, wait, api));
         }
     }

@@ -241,6 +241,7 @@ where
             id: EventId::new(self.ids.ulid()),
             actor_kind: AuditActorKind::User,
             actor_id: actor.audit_id.clone(),
+            jwt_subject: None,
         };
         self.sessions
             .repo()

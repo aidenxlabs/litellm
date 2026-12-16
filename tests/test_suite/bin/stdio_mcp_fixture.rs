@@ -40,6 +40,14 @@ fn tool_result(name: &str, arguments: &Value) -> Value {
 fn respond(message: &Value) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message["method"].as_str()?;
+    let params = &message["params"];
+    if method == "tools/call" && params["name"] == "rpc_error" {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32001, "message": "tool exploded", "data": { "step": 2 } },
+        }));
+    }
     let result = match method {
         "initialize" => json!({
             "protocolVersion": "2025-06-18",
@@ -56,9 +64,21 @@ fn respond(message: &Value) -> Option<Value> {
             { "name": "crash", "inputSchema": { "type": "object" } },
         ] }),
         "tools/call" => tool_result(
-            message["params"]["name"].as_str().unwrap_or_default(),
-            &message["params"]["arguments"],
+            params["name"].as_str().unwrap_or_default(),
+            &params["arguments"],
         ),
+        "prompts/list" => json!({ "prompts": [{ "name": "greet" }], "nextCursor": "prompts-2" }),
+        "prompts/get" => json!({ "messages": [{ "role": "user", "content": {
+            "type": "text",
+            "text": format!("Hello {}", params["arguments"]["name"].as_str().unwrap_or("?")),
+        } }] }),
+        "resources/list" => {
+            json!({ "resources": [{ "uri": "file:///notes.txt", "name": "notes" }] })
+        }
+        "resources/templates/list" => json!({ "resourceTemplates": [
+            { "uriTemplate": "file:///{path}", "name": "files" },
+        ] }),
+        "resources/read" => json!({ "contents": [{ "uri": params["uri"], "text": "the notes" }] }),
         _ => json!({}),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))

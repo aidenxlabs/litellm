@@ -155,7 +155,7 @@ where
     Ok(Slot::Replayed(id))
 }
 
-fn cursor_state(name: &str) -> Result<CursorState, DbError> {
+pub(crate) fn cursor_state(name: &str) -> Result<CursorState, DbError> {
     match name {
         "active" => Ok(CursorState::Active),
         "stalled" => Ok(CursorState::Stalled),

@@ -656,7 +656,7 @@ impl<A: ApiAuthentication> ApiAuthentication for Arc<A> {
     }
 }
 
-fn ip_reason(layer: DeniedLayer) -> &'static str {
+pub(crate) fn ip_reason(layer: DeniedLayer) -> &'static str {
     match layer {
         DeniedLayer::Platform => "ip_not_allowed_platform",
         DeniedLayer::Org => "ip_not_allowed_org",
@@ -895,7 +895,10 @@ fn allowed_headers(
 
 fn selected(principal: WebhookPrincipal) -> Selected {
     match principal {
-        WebhookPrincipal::Key(key) => Selected::Key(key),
+        WebhookPrincipal::Key(key) => Selected::Key {
+            key,
+            jwt_subject: None,
+        },
         WebhookPrincipal::UserTeam(user, team) => Selected::User {
             user,
             team: Some(team),

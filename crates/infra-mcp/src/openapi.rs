@@ -26,8 +26,8 @@ pub use litellm_domain::mcp::openapi::{OpenApiSpec, SpecError, SpecLimits};
 use litellm_domain::mcp::server::{McpServerDef, UpstreamTransport};
 use litellm_domain::mcp::session::UpstreamRef;
 use litellm_infra_http::{
-    ClientTimeouts, Egress, HttpClients, HttpError, OutboundResponse, PoolKey, TlsProfile,
-    UrlPolicy,
+    ClientTimeouts, Egress, HttpClients, HttpError, OutboundResponse, PoolKey, TargetScope,
+    TlsProfile, UrlPolicy,
 };
 use litellm_ports::mcp::{
     CallContext, ConnectError, ItemPage, RequestSigner, ResolvedCredential, ToolPage, ToolResume,
@@ -97,7 +97,6 @@ impl<R: OpenApiSpecRepo + 'static> OpenApiSpecSource for RepoSpecSource<R> {
 #[derive(Debug, Clone)]
 pub struct OpenApiConfig {
     pub global_policy: UrlPolicy,
-    pub org_policy: UrlPolicy,
     pub spec_limits: SpecLimits,
     pub max_response_bytes: usize,
     pub request_timeout: Duration,
@@ -151,7 +150,9 @@ impl OpenApiConnector {
                 let stored = source
                     .load(id)
                     .await
-                    .map_err(|_| LoadFailure::Store)?
+                    .map_err(|e| {
+                        litellm_ports::cause::transient("mcp_openapi", &e, LoadFailure::Store)
+                    })?
                     .ok_or(LoadFailure::Missing)?;
                 OpenApiSpec::parse(stored.content.as_bytes(), limits)
                     .map(Arc::new)
@@ -192,15 +193,14 @@ impl OpenApiConnector {
         if credentialed && server.url.is_none() {
             return Err(ConnectError::Blocked);
         }
-        let (policy, egress) = match server.owner_org {
-            None => (self.cfg.global_policy.clone(), Egress::Configured),
-            Some(_) => (
-                self.cfg.org_policy.clone(),
-                self.clients
-                    .org_egress(&base)
-                    .map_err(|_| ConnectError::Blocked)?,
-            ),
+        let target = match server.owner_org {
+            None => TargetScope::Platform(self.cfg.global_policy.clone()),
+            Some(_) => TargetScope::Tenant,
         };
+        let (policy, egress) = self
+            .clients
+            .egress_for(&target, &base)
+            .map_err(|_| ConnectError::Blocked)?;
         policy.check_url(&base).map_err(|_| ConnectError::Blocked)?;
         let mut credential_names = BTreeSet::new();
         let mut headers = Vec::new();
@@ -405,10 +405,13 @@ impl OpenApiClient {
             .body(payload)
             .map_err(|_| HttpError::Request("invalid upstream request".to_owned()))?;
         if credentialed && let Some(signer) = &self.signer {
-            signer
-                .sign(&mut request)
-                .await
-                .map_err(|_| HttpError::Request("request signing failed".to_owned()))?;
+            signer.sign(&mut request).await.map_err(|e| {
+                litellm_ports::cause::unexpected(
+                    "mcp_openapi",
+                    &e,
+                    HttpError::Request("request signing failed".to_owned()),
+                )
+            })?;
         }
         client.send(request).await
     }

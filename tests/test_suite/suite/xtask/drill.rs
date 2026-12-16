@@ -62,44 +62,71 @@ fn drill_refuses_every_target_outside_its_policy() {
 #[test]
 fn drill_refuses_a_missing_wrong_or_unconfirmed_attestation() {
     let target = url(DRILL_DB);
+    let refusal =
+        |attestation: &PathBuf, confirm: &str| match check_target(&target, attestation, confirm) {
+            Err(XtaskError::Drill(message)) => message,
+            other => panic!("expected a drill refusal: {other:?}"),
+        };
     let missing = dist_dir("drill_policy_missing")
         .unwrap()
         .join("absent.toml");
-    assert!(check_target(&target, &missing, DRILL_DB).is_err());
+    let unreadable = refusal(&missing, DRILL_DB);
+    assert!(
+        unreadable.starts_with("the attestation file cannot be read: "),
+        "{unreadable}"
+    );
 
     let good = attest("drill_policy_confirm", &attestation_for(DRILL_DB));
-    assert!(
-        check_target(&target, &good, "litellm_drill_other").is_err(),
-        "a confirmation that is not the database name"
+    assert_eq!(
+        refusal(&good, "litellm_drill_other"),
+        "the confirmation is not the database name"
     );
-    assert!(check_target(&target, &good, "").is_err());
+    assert_eq!(
+        refusal(&good, ""),
+        "the confirmation is not the database name"
+    );
 
     let other_db = attest(
         "drill_policy_other_db",
         &attestation_for("litellm_drill_redis"),
     );
-    assert!(check_target(&target, &other_db, DRILL_DB).is_err());
+    assert_eq!(
+        refusal(&other_db, DRILL_DB),
+        "the attestation names a different database"
+    );
 
     let not_disposable = attest(
         "drill_policy_not_disposable",
         &attestation_for(DRILL_DB).replace("disposable = true", "disposable = false"),
     );
-    assert!(check_target(&target, &not_disposable, DRILL_DB).is_err());
+    assert_eq!(
+        refusal(&not_disposable, DRILL_DB),
+        "the attestation does not declare the target disposable"
+    );
 
     let nobody = attest(
         "drill_policy_nobody",
         &attestation_for(DRILL_DB).replace("drill-owner", " "),
     );
-    assert!(check_target(&target, &nobody, DRILL_DB).is_err());
+    assert_eq!(
+        refusal(&nobody, DRILL_DB),
+        "the attestation has no attester or no date"
+    );
 
     let unknown_key = attest(
         "drill_policy_unknown_key",
         &format!("{}surprise = 1\n", attestation_for(DRILL_DB)),
     );
-    assert!(check_target(&target, &unknown_key, DRILL_DB).is_err());
+    assert_eq!(
+        refusal(&unknown_key, DRILL_DB),
+        "the attestation file is not valid"
+    );
 
     let garbage = attest("drill_policy_garbage", "not toml = = =");
-    assert!(check_target(&target, &garbage, DRILL_DB).is_err());
+    assert_eq!(
+        refusal(&garbage, DRILL_DB),
+        "the attestation file is not valid"
+    );
 }
 
 #[test]

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE license_usage SET value = CASE name WHEN 'idp_users' THEN 50 WHEN 'orgs' THEN 40\n                                                         WHEN 'teams' THEN 30 WHEN 'users' THEN 99\n                                                         ELSE value END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "426076c8525c3da39a063f71f1818f9a7999e4d5bc20f54e06446b086fb686dc"
+}

@@ -271,7 +271,7 @@ async fn token_errors_carry_no_urls() {
     // Contacts the Azure token endpoint, so it needs network access.
     if live::require(
         "infra_cloud_auth::azure::token_errors_carry_no_urls",
-        &["LITELLM_TEST_NETWORK"],
+        &[litellm_test_suite::live::NETWORK],
     )
     .unwrap()
     .is_none()

@@ -2,9 +2,12 @@
 //! once, the lifecycle routes, and the owner ceiling, over the real authentication chain.
 
 use http::{Method, StatusCode};
+use litellm_app::admin::idempotent::request_digest;
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{TeamId, UserId};
+use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
+use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, PendingRecords};
 use litellm_ports::tenancy::NewMembership;
 use serde_json::{Value, json};
 
@@ -29,6 +32,7 @@ async fn member(rig: &AdminRig, email: &str) -> Member {
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -204,6 +208,10 @@ async fn rotate_claim_revoke_block_unblock_flow() {
             .status(),
         StatusCode::NO_CONTENT
     );
+    // A revoked key has no lifecycle left: blocking it is not a transition it allows.
+    let (status, refused) = send(&rig, post(format!("/admin/v1/keys/{next}/block"), None)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code(&refused), "invalid_transition");
     // An id that is not a key names nothing.
     assert_eq!(
         post("/admin/v1/keys/not-a-key/revoke".to_owned(), None)
@@ -376,6 +384,217 @@ async fn bulk_update_applies_each_item_alone_and_a_retry_cannot_apply_twice() {
         .send(&rig.app)
         .await;
     assert_eq!(mismatch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A replay is authorized as of now (design §8.11): an organization administrator who renamed a
+/// member's key in bulk and then lost the role gets 403 for the same request under the same
+/// idempotency key, never the stored per-item results.
+#[tokio::test]
+async fn replay_revalidates_current_permission() {
+    let rig = AdminRig::new("keys_bulk_replay_authz").await;
+    rig.bootstrap().await;
+    let alice = member(&rig, "alice@example.test").await;
+    let (_, key) = create(&rig, &alice, "a-1", &create_body(rig.base.team)).await;
+    let base = &rig.base;
+    let admin = base.user_with_password("oa@example.test", PASSWORD).await;
+    base.tenancy
+        .add_membership(
+            &base.root,
+            NewMembership {
+                user: admin,
+                org: base.org,
+                team: None,
+                project: None,
+                role: Role::OrgAdmin,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let org_admin = rig.login("oa@example.test", PASSWORD).await;
+    let body = json!({"items": [{"id": key["key_id"], "version": 1, "name": "renamed-by-admin"}]});
+    let send = || {
+        org_admin
+            .write(Method::POST, "/admin/v1/keys/bulk-update")
+            .header("idempotency-key", "bulk-replay")
+            .json(&body)
+    };
+    let first = send().send(&rig.app).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body_json(first).await;
+    assert_eq!(first["results"][0]["ok"], true, "{first}");
+    let held = send().send(&rig.app).await;
+    assert_eq!(
+        held.status(),
+        StatusCode::OK,
+        "the role is held: the replay answers"
+    );
+    assert_eq!(body_json(held).await, first);
+
+    sqlx::query!(
+        "DELETE FROM memberships WHERE user_id = $1",
+        to_uuid(admin.ulid())
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
+    let demoted = send().send(&rig.app).await;
+    assert_eq!(demoted.status(), StatusCode::FORBIDDEN);
+    let refused = body_json(demoted).await;
+    assert!(
+        !refused.to_string().contains("renamed-by-admin"),
+        "{refused}"
+    );
+}
+
+/// A key restricted to an address block issues keys only inside its own block: one asking for a
+/// wider block is refused as `network_exceeds_caller`, one asking for a scope the key lacks as
+/// `forbidden` (mint ceiling, ruling 257), before anything is stored.
+#[tokio::test]
+async fn a_restricted_key_issuing_a_wider_network_is_refused_as_network_exceeds_caller() {
+    let rig = AdminRig::new("keys_network_exceeds_caller").await;
+    rig.bootstrap().await;
+    rig.base.grant(&["scoped_ip_allowlist"]).await;
+    let org_admin = rig.browser_with("oa@example.test", None, true).await;
+    let team = rig.base.team.to_string();
+    let (status, restricted) = send(
+        &rig,
+        org_admin
+            .write(Method::POST, "/admin/v1/keys")
+            .header("idempotency-key", "restricted-1")
+            .json(&json!({
+                "team_id": team, "name": "restricted", "scopes": ["admin:write", "inference"],
+                "allowed_cidrs": ["203.0.113.0/24"],
+            })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{restricted}");
+    let secret = restricted["secret"].as_str().unwrap().to_owned();
+
+    let (status, refused) = send(
+        &rig,
+        super::Req::post("/admin/v1/keys")
+            .header("authorization", &format!("Bearer {secret}"))
+            .header("idempotency-key", "wide-1")
+            .json(&json!({
+                "team_id": team, "name": "wide", "scopes": ["inference"],
+                "allowed_cidrs": ["10.0.0.0/8"],
+            })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(code(&refused), "network_exceeds_caller");
+    let (status, refused) = send(
+        &rig,
+        super::Req::post("/admin/v1/keys")
+            .header("authorization", &format!("Bearer {secret}"))
+            .header("idempotency-key", "scope-1")
+            .json(&json!({
+                "team_id": team, "name": "wider-scope", "scopes": ["inference", "admin:read"],
+                "allowed_cidrs": ["203.0.113.0/25"],
+            })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        code(&refused),
+        "forbidden",
+        "a scope the key lacks is not a network refusal"
+    );
+    let issued = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM api_keys"#)
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap();
+    assert_eq!(issued, 1, "only the restricted key exists");
+}
+
+/// The route ACL of a key judges the management call by its raw path (design §8.21.9,
+/// `key_route_acl`): a query string does not change the route, and neither a query naming the
+/// allowed route, a trailing slash nor a route below the allowed one reaches past the list.
+#[tokio::test]
+async fn admin_key_route_acl_judges_the_raw_path_so_query_or_trailing_slash_cannot_widen_it() {
+    let rig = AdminRig::new("keys_admin_route_acl_raw_path").await;
+    rig.bootstrap().await;
+    rig.base.grant(&["key_route_acl"]).await;
+    let org_admin = rig.browser_with("oa@example.test", None, true).await;
+    let team = rig.base.team.to_string();
+    let (status, made) = send(
+        &rig,
+        org_admin
+            .write(Method::POST, "/admin/v1/keys")
+            .header("idempotency-key", "routed-1")
+            .json(&json!({
+                "team_id": team, "name": "routed", "scopes": ["admin:read"],
+                "allowed_routes": ["/admin/v1/keys"],
+            })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let bearer = format!("Bearer {}", made["secret"].as_str().unwrap());
+    let call = |uri: &str| super::Req::get(uri).header("authorization", &bearer);
+
+    let (status, listed) = send(&rig, call(&format!("/admin/v1/keys?team_id={team}"))).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a query leaves the route as it is: {listed}"
+    );
+    let key_path = format!("/admin/v1/keys/{}", made["key_id"].as_str().unwrap());
+    for uri in [
+        "/admin/v1/license?route=/admin/v1/keys",
+        "/admin/v1/license?/admin/v1/keys",
+        key_path.as_str(),
+    ] {
+        let (status, refused) = send(&rig, call(uri)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {refused}");
+    }
+    let trailing = call("/admin/v1/keys/").send(&rig.app).await.status();
+    assert_ne!(
+        trailing,
+        StatusCode::OK,
+        "a trailing slash is not the listed route"
+    );
+}
+
+/// A bulk edit whose idempotency slot another request claimed and has not finished is refused
+/// until that request completes; nothing is applied.
+#[tokio::test]
+async fn bulk_update_whose_key_is_still_running_is_refused_as_idempotency_in_progress() {
+    let rig = AdminRig::new("keys_bulk_in_progress").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let (_, one) = create(&rig, &alice, "a-1", &create_body(rig.base.team)).await;
+    let body = json!({"items": [{"id": one["key_id"], "version": 1, "name": "held"}]});
+    let held = IdempotencyKey {
+        principal_id: format!("user:{}", alice.user),
+        key: "bulk-held".to_owned(),
+        request_sha256: request_digest("keys-bulk-update", None, &body),
+    };
+    assert_eq!(
+        PgIdempotencyRepo::new(&rig.base.pools)
+            .hold(&held)
+            .await
+            .unwrap(),
+        IdemOutcome::Fresh
+    );
+
+    let (status, refused) = send(
+        &rig,
+        alice
+            .browser
+            .write(Method::POST, "/admin/v1/keys/bulk-update")
+            .header("idempotency-key", "bulk-held")
+            .json(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code(&refused), "idempotency_in_progress");
+    let (_, stored) = get_json(
+        &rig,
+        &alice.browser,
+        &format!("/admin/v1/keys/{}", one["key_id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(stored["name"], "ci", "the held request applied nothing");
 }
 
 /// The passthrough route ACL is a licensed feature: without the license a first or wider list is

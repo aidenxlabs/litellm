@@ -2,10 +2,9 @@
 //! /batches/{id}/cancel`, and the output and error files read row by row to sum the usage.
 
 use futures_util::StreamExt;
-use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::Usage;
 use litellm_infra_providers_core::deadline::stream_by;
-use litellm_infra_providers_core::exchange::{malformed, sent_failure};
+use litellm_infra_providers_core::exchange::{malformed, usage_unreadable};
 use litellm_infra_providers_core::stream::{Frame, ndjson_frames};
 use litellm_ports::provider::{
     BatchesProvider, Call, CancelAck, DeploymentView, JobPoll, ProviderFuture, ProviderJobRef,
@@ -32,7 +31,9 @@ struct RowResponse {
 }
 
 impl OpenAiFamilies {
-    /// Adds the usage of the 2xx rows of one batch file.
+    /// Adds the usage of the 200 rows of one batch file; an answered row without readable usage
+    /// fails the result (`usage::add_row`, ruling 207) with the error the poller alerts on (ruling
+    /// 207a).
     async fn sum_file(
         &self,
         ctx: &Ctx<'_>,
@@ -65,8 +66,7 @@ impl OpenAiFamilies {
                 .as_ref()
                 .and_then(|body| body.get("usage"))
                 .unwrap_or(&Value::Null);
-            usage::add_row(total, row_usage)
-                .ok_or_else(|| sent_failure(UpstreamErrorClass::Server))?;
+            usage::add_row(total, row_usage).ok_or_else(usage_unreadable)?;
         }
         Ok(())
     }

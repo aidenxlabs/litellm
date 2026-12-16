@@ -82,6 +82,19 @@ pub enum PluginError {
     Unavailable,
 }
 
+impl PluginError {
+    /// A key, a store or the key ring failed with `cause`: logged once (ruling 146 C1),
+    /// answered as [`PluginError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> PluginError {
+        litellm_ports::cause::report(
+            "ui_plugins",
+            litellm_ports::cause::Severity::Transient,
+            cause,
+        );
+        PluginError::Unavailable
+    }
+}
+
 /// A request of the plugin proxy, as the HTTP layer read it.
 #[derive(Debug, Clone)]
 pub struct ProxyRequest {
@@ -423,7 +436,7 @@ where
             .keys
             .open(credential)
             .await
-            .map_err(|_| PluginError::Unavailable)?;
+            .map_err(|e| PluginError::from_cause(&e))?;
         if digest(key.expose()) != digest(presented_key.expose()) {
             return Err(PluginError::Unauthorized);
         }

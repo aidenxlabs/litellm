@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use litellm_test_suite::drill_probe::{LedgerCheckArgs, LedgerFinding, run_ledger_check};
@@ -12,7 +11,7 @@ use litellm_test_suite::http_fixture::LocalHttp;
 use litellm_test_suite::live::{self, require};
 use litellm_test_suite::server::free_port;
 use litellm_test_suite::sql_checks::backlog;
-use litellm_test_suite::{SupportError, dist_dir, workspace_root};
+use litellm_test_suite::{SupportError, dist_dir};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -59,6 +58,7 @@ pub(super) fn require_drill(test: &str, extra: &[&str]) -> Option<BTreeMap<Strin
 
 fn seconds(name: &str, default: Duration) -> Duration {
     live::optional(name)
+        .unwrap()
         .and_then(|value| value.parse().ok())
         .map_or(default, Duration::from_secs)
 }
@@ -107,7 +107,7 @@ pub(super) async fn observe(
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let _load = live::optional(LOAD_CMD).map(|command| {
+    let _load = live::optional(LOAD_CMD).unwrap().map(|command| {
         tokio::process::Command::new("sh")
             .args(["-c", &command])
             .stdin(Stdio::null())
@@ -230,7 +230,7 @@ pub(super) async fn assert_backlog_settles(pool: &PgPool) {
             "the ledger did not settle: {}",
             counts.to_toml()
         );
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -321,6 +321,19 @@ impl OwnedRedis {
     pub(super) async fn restart_empty(&mut self) -> Result<(), SupportError> {
         self.kill()?;
         self.spawn().await
+    }
+
+    /// Makes this server a replica of a port nothing listens on, like a master demoted by a
+    /// failover: it keeps answering, and refuses every write with `READONLY`.
+    pub(super) async fn demote(&self) -> Result<(), SupportError> {
+        let client = ::redis::Client::open(self.url())?;
+        let mut conn = client.get_multiplexed_async_connection().await?;
+        ::redis::cmd("REPLICAOF")
+            .arg("127.0.0.1")
+            .arg(free_port()?)
+            .query_async::<()>(&mut conn)
+            .await?;
+        Ok(())
     }
 }
 
@@ -508,39 +521,17 @@ pub(super) fn recovered(rows: &[TimelineRow]) -> bool {
     matches!(rto_from_timeline(rows, STABLE_ROWS), Outage::Recovered(_))
 }
 
-/// The PostgreSQL client program `name`: in `[drills] pg_client_bin_dir` of
-/// `tests/test_suite/environment.toml` when that is set, otherwise the bare name, found on `PATH`.
+/// The PostgreSQL client program `name`: in `[drills] pg_client_bin_dir` of the test settings
+/// (`tests/test_suite/test-env.toml`) when that is set, otherwise the bare name, found on `PATH`.
 pub(super) fn pg_tool(name: &str) -> String {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let dir = DIR.get_or_init(|| {
-        let path = workspace_root().join("tests/test_suite/environment.toml");
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => panic!("{}: {e}", path.display()),
-        };
-        let settings: TestSuiteSettings =
-            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        settings.drills.pg_client_bin_dir
-    });
-    match dir {
+    match &litellm_test_suite::env::settings()
+        .unwrap()
+        .drills
+        .pg_client_bin_dir
+    {
         Some(dir) => dir.join(name).to_string_lossy().into_owned(),
         None => name.to_owned(),
     }
-}
-
-/// `tests/test_suite/environment.toml`: machine settings of the suite, every key optional.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TestSuiteSettings {
-    #[serde(default)]
-    drills: DrillSettings,
-}
-
-#[derive(Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DrillSettings {
-    pg_client_bin_dir: Option<PathBuf>,
 }
 
 /// Fails unless each of `tools` (PostgreSQL client programs, resolved by [`pg_tool`]) is of the

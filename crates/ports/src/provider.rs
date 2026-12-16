@@ -146,10 +146,22 @@ pub struct DeploymentView<'a> {
     pub captured_model: Option<&'a str>,
     /// `Endpoint::Url`'s base URL, or the Service URL chosen for a K8s endpoint.
     pub base_url: &'a Url,
+    /// `base_url` is the request's own (a BYOK `api_base`, §8.4.1.3), not the deployment's: it is
+    /// a tenant target whatever the deployment's owner (ruling 147, design §8.14).
+    pub client_base: bool,
     pub provider_params: &'a BTreeMap<String, String>,
     /// The catalog's flags of the model; `None` when the catalog has no entry for it (the spec's
     /// own unknown-model profile then applies).
     pub flags: Option<ModelFlags>,
+}
+
+impl DeploymentView<'_> {
+    /// Whether `base_url` was chosen by a tenant: an organization's deployment, or a request's own
+    /// `api_base` on any deployment. Only a gateway-wide deployment's own base is the platform's
+    /// (design §8.14, ruling 147).
+    pub fn tenant_target(&self) -> bool {
+        self.row.owner_org.is_some() || self.client_base
+    }
 }
 
 /// What the price catalog says a model can do, read-only for adapters and hooks. A flag the
@@ -175,6 +187,9 @@ pub struct UnsupportedFlags {
     pub adaptive_thinking: bool,
     pub function_calling: bool,
     pub response_schema: bool,
+    /// The model takes no system message inside the conversation
+    /// (`supports_mid_conversation_system: false`, or the deployment declares so).
+    pub mid_conversation_system: bool,
 }
 
 impl ModelFlags {
@@ -196,6 +211,7 @@ impl ModelFlags {
                 adaptive_thinking: lacks("adaptive_thinking"),
                 function_calling: lacks("function_calling"),
                 response_schema: lacks("response_schema"),
+                mid_conversation_system: lacks("mid_conversation_system"),
             },
         }
     }
@@ -489,6 +505,53 @@ pub struct UpstreamError {
     pub retry_after: Option<Duration>,
     /// Whether any request byte may have reached the upstream; `false` settles as not invoked.
     pub sent: bool,
+}
+
+/// The `provider_code` the gateway itself sets when a batch finalization finds an answered row
+/// whose usage it cannot read (ruling 207a). A provider's own code always comes with the HTTP
+/// status of its answer, so an error without a status carrying it is the gateway's.
+pub const BATCH_ROW_USAGE_UNREADABLE: &str = "batch_row_usage_unreadable";
+
+impl UpstreamError {
+    /// A batch finalization failed on an answered row without readable usage (ruling 207a): the
+    /// poller raises one `job_failed` alert per job for it.
+    pub fn is_batch_usage_unreadable(&self) -> bool {
+        self.status.is_none() && self.provider_code.as_deref() == Some(BATCH_ROW_USAGE_UNREADABLE)
+    }
+
+    /// The request was sent and the upstream failed before any byte of an answer it could bill
+    /// reached the gateway (user ruling 245): a 5xx answer, or a timeout or a connection reset
+    /// with no answer status. An error without a status in any other class is an answer the
+    /// gateway received and could not use (an unreadable body, a failure the body declares), and a
+    /// 4xx is the adapter's `proven_zero` question; neither is one.
+    pub fn failed_before_answer(&self) -> bool {
+        self.sent
+            && match self.status {
+                Some(status) => (500..600).contains(&status),
+                None => matches!(
+                    self.class,
+                    UpstreamErrorClass::Timeout | UpstreamErrorClass::Connection
+                ),
+            }
+    }
+
+    /// The request was sent and the upstream failed on its own side (user ruling 245): a 5xx, or a
+    /// server, overload, timeout or connection failure with or without a status, as an error event
+    /// inside a stream reports one. Before a stream's commit point (§8.3) no content of an answer
+    /// has reached the gateway, so there such a failure is one before any answer.
+    pub fn failed_upstream_side(&self) -> bool {
+        self.sent
+            && (self
+                .status
+                .is_some_and(|status| (500..600).contains(&status))
+                || matches!(
+                    self.class,
+                    UpstreamErrorClass::Server
+                        | UpstreamErrorClass::Overloaded
+                        | UpstreamErrorClass::Timeout
+                        | UpstreamErrorClass::Connection
+                ))
+    }
 }
 
 /// One item of a streamed response; the stream ends with its `Usage`.

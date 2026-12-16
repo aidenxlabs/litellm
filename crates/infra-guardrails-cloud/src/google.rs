@@ -80,7 +80,9 @@ pub(crate) async fn authorization(
         .map_err(|_| DriverFailure::Error)?
         .token()
         .await
-        .map_err(|_| DriverFailure::Error)?;
+        .map_err(|e| {
+            litellm_ports::cause::transient("google_guardrail", &e, DriverFailure::Error)
+        })?;
     Ok((AUTHORIZATION, bearer_header(&token)?))
 }
 

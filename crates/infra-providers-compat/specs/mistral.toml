@@ -1,5 +1,10 @@
 # Mistral AI (design §7.3.8 row 8, cost-bound matrix rows "mistral · chat" and "mistral · emb",
 # evidence M1 = https://docs.mistral.ai/api/endpoint/chat, checked 2026-11-02).
+# Cost-bound recheck (lane gap-costmatrix-recheck, ruling 252, checked 2026-12-12): M1 max_tokens: "The
+# maximum number of tokens to generate in the completion. The token count of your prompt plus max_tokens
+# cannot exceed the model's context length."; finish_reason is only an enum ("stop" | "length" |
+# "model_length" | "error" | "tool_calls"). No text that generation stops at the cap: output_cap_enforced
+# is false (矩阵未核实), a hard budget refuses the call.
 schema_version = 1
 id = "mistral"
 display_name = "Mistral AI"
@@ -58,11 +63,12 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# Matrix: input context_window; max_tokens enforced [M1]; reasoning not declared to count toward
-# the cap; images unbounded; files unboundable; tool types with undocumented billing.
+# Matrix: input context_window; max_tokens has no stop text [M1] (recheck 2026-12-12, 矩阵未核实);
+# reasoning not declared to count toward the cap; images unbounded; files unboundable; tool types with
+# undocumented billing.
 [cost_bound]
 input = "context_window"
-output_cap_enforced = true
+output_cap_enforced = false
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"

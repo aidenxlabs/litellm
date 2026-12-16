@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use litellm_test_suite::drill_probe::{ledger_check, parse_request_ids};
 use litellm_test_suite::server::run;
-use serial_test::serial;
+use litellm_test_suite::wait;
 use xtask::drill::TimelineRow;
 
 use super::support::{
@@ -27,8 +27,8 @@ const PROPOSED_RTO: Duration = Duration::from_secs(120);
 const AFTER_HOOK: Duration = Duration::from_secs(120);
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn pg_failover_under_load_meets_the_frozen_rto_and_rpo() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let test = &litellm_test_suite::test_id!();
     let Some(vars) = require_drill(test, &[CMD_VAR, ADMIN_VAR]) else {
         return;
@@ -102,8 +102,8 @@ async fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> boo
 /// connections and its sessions are terminated, which is what the gateway sees of a primary that
 /// went away, and then reopened. Only the database of this case is touched.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn pg_outage_on_a_case_database_refuses_billed_calls_and_recovers_with_the_ledger_intact() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let upstream = Upstream::start(Duration::ZERO).await;
     let gateway = Gateway::open_configured(
         "e2e_drills_pg_outage",
@@ -127,7 +127,7 @@ async fn pg_outage_on_a_case_database_refuses_billed_calls_and_recovers_with_the
         sampler.rows().iter().any(TimelineRow::healthy)
     })
     .await;
-    tokio::time::sleep(LOCAL_WARMUP).await;
+    tokio::time::sleep(LOCAL_WARMUP).await; // scenario sleep: the warm-up of healthy samples the outage bound is measured after
 
     let (closed, terminated) = gateway.db().close_to_new_connections().await.unwrap();
     let closed_ms = u64::try_from(sampling_started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -136,13 +136,18 @@ async fn pg_outage_on_a_case_database_refuses_billed_calls_and_recovers_with_the
         "the gateway held no connection to terminate"
     );
     // A call admitted just before the closure may still reach the upstream; none after it.
-    tokio::time::sleep(IN_FLIGHT_GRACE).await;
+    tokio::time::sleep(IN_FLIGHT_GRACE).await; // scenario sleep: the grace in which a call admitted before the closure may still reach the upstream
     let calls_while_closed = upstream.calls();
     wait_until("the first failed sample", Duration::from_secs(30), || {
         sampler.rows().iter().any(|row| !row.healthy())
     })
     .await;
-    tokio::time::sleep(LOCAL_OUTAGE).await;
+    wait::holds_for(
+        "no billed call reaching the upstream while PostgreSQL is closed",
+        LOCAL_OUTAGE,
+        || std::future::ready(upstream.calls() == calls_while_closed),
+    )
+    .await;
     assert_eq!(
         upstream.calls(),
         calls_while_closed,

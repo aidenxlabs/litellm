@@ -1,7 +1,8 @@
 //! Audit trail helpers and the `audit-logs` resource (design §8.9, §8.11.8; plan P10 Task 5b,
 //! D9): the redacted before/after diff a write records as `audit_log.details`, and the read use
-//! cases of the trail. Rows are append-only (the database refuses UPDATE, DELETE and TRUNCATE),
-//! so nothing here writes them.
+//! cases of the trail. Every stored `details` value is scrubbed of secret shapes at the one write
+//! seam (infra-postgres `audit::scrubbed`). Rows are append-only (the database refuses UPDATE,
+//! DELETE and TRUNCATE), so nothing here writes them.
 
 use std::future::Future;
 
@@ -12,7 +13,6 @@ use litellm_domain::ids::{EventId, OrgId};
 pub use litellm_ports::audit::AuditRow;
 use litellm_ports::audit::{AuditFilter, AuditReadRepo};
 use litellm_ports::tenancy::Actor;
-use litellm_util::redaction::SecretRedactor;
 use serde_json::{Map, Value};
 
 use super::failure::{AdminFailure, FieldError};
@@ -48,23 +48,6 @@ impl AuditDetails {
         let mut details = Map::new();
         details.insert("changes".to_owned(), Value::Object(changes));
         Value::Object(details)
-    }
-
-    /// `details` with every string passed through the secret redactor, so a secret shape in a
-    /// free-text value is removed even when its field name is harmless.
-    pub fn scrub(details: &Value, redactor: &SecretRedactor) -> Value {
-        match details {
-            Value::String(text) => Value::String(redactor.redact(text)),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|v| Self::scrub(v, redactor)).collect())
-            }
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), Self::scrub(v, redactor)))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
     }
 }
 
@@ -191,7 +174,7 @@ impl<R: AuditReadRepo + 'static> AuditFlows for AuditAdmin<R> {
         self.repo
             .list(&scope, &filter, after, limit)
             .await
-            .map_err(|_| AdminFailure::Persistence)
+            .map_err(|e| AdminFailure::from_cause(&e))
     }
 
     async fn get(&self, actor: &Actor, id: EventId) -> Result<AuditRow, AdminFailure> {
@@ -202,7 +185,7 @@ impl<R: AuditReadRepo + 'static> AuditFlows for AuditAdmin<R> {
         self.repo
             .get(&scope, id)
             .await
-            .map_err(|_| AdminFailure::Persistence)?
+            .map_err(|e| AdminFailure::from_cause(&e))?
             .ok_or(AdminFailure::NotFound)
     }
 }

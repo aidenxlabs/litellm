@@ -195,8 +195,8 @@ fn rate_of(format: &str, output: bool) -> u64 {
     }
 }
 
-/// The text of a `conversation.item.create` the session engine counts as one user text message
-/// (a `message` item of role `user` with an `input_text` part, the engine's `is_user_text`): its
+/// The text of a `conversation.item.create` that is one user text message (a `message` item of
+/// role `user` with an `input_text` part): its
 /// `input_text` parts joined as one Nova text input, so what goes upstream is what the turn bound
 /// counted. Any other item (another role, a tool result, audio only) is refused, never forwarded.
 fn user_text(event: &Value) -> Option<String> {
@@ -878,9 +878,13 @@ fn server_event(value: &Value) -> Result<UpstreamEvent, UpstreamError> {
 /// Sends `events` upstream in order, waiting while the bounded queue is full.
 async fn send_all(tx: &Sender<Bytes>, events: Vec<Value>) -> Result<(), UpstreamError> {
     for event in events {
-        tx.send(Bytes::from(event.to_string()))
-            .await
-            .map_err(|_| crate::sent_failure(UpstreamErrorClass::Connection))?;
+        tx.send(Bytes::from(event.to_string())).await.map_err(|e| {
+            litellm_ports::cause::transient(
+                "nova_sonic",
+                &e,
+                crate::sent_failure(UpstreamErrorClass::Connection),
+            )
+        })?;
     }
     Ok(())
 }

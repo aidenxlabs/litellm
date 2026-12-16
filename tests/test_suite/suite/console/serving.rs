@@ -11,7 +11,6 @@ use litellm_api_http::console::{
     Asset, AssetSource, ConsoleConfig, content_security_policy, router,
 };
 use serde_json::Value;
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -45,6 +44,64 @@ impl AssetSource for Dir {
             etag,
         })
     }
+}
+
+/// An asset source whose lookup blocks until it is released (at most five seconds), as a slow
+/// directory read would.
+struct Held {
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    released_in_time: std::sync::atomic::AtomicBool,
+}
+
+impl AssetSource for Held {
+    fn get(&self, _: &str) -> Option<Asset> {
+        let released = self
+            .release
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        self.released_in_time
+            .store(released, std::sync::atomic::Ordering::SeqCst);
+        Some(Asset {
+            bytes: b"held".to_vec(),
+            content_type: "text/javascript; charset=utf-8".to_owned(),
+            etag: "\"held\"".to_owned(),
+        })
+    }
+}
+
+/// On a single-threaded runtime a lookup that blocks would stall every other request until it
+/// gave up; the routes run it on the blocking pool, so another request is answered meanwhile and
+/// then releases it.
+#[tokio::test]
+async fn a_blocking_asset_lookup_runs_off_the_async_worker() {
+    let (release, held) = std::sync::mpsc::channel();
+    let source = Arc::new(Held {
+        release: std::sync::Mutex::new(held),
+        released_in_time: std::sync::atomic::AtomicBool::new(false),
+    });
+    let app = router(
+        Arc::clone(&source) as Arc<dyn AssetSource>,
+        ConsoleConfig::default(),
+    );
+    let pending = tokio::spawn({
+        let app = app.clone();
+        async move { get(&app, "/ui/assets/held.js").await }
+    });
+    tokio::task::yield_now().await;
+    let robots = get(&app, "/robots.txt").await;
+    assert_eq!(robots.status(), StatusCode::OK);
+    release.send(()).unwrap();
+    let held = pending.await.unwrap();
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(text(held).await, "held");
+    assert!(
+        source
+            .released_in_time
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the lookup was released by the request answered while it blocked"
+    );
 }
 
 struct Missing;
@@ -359,8 +416,8 @@ fn with_console(fx: &Fixture, dist: Option<&str>) -> toml::Table {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn server_serves_the_built_console_from_dist_dir_and_503_without_it() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("console_serving_dist");
     let dist = fixture("dist_min");
     let server = fx.spawn(
@@ -401,8 +458,8 @@ async fn server_serves_the_built_console_from_dist_dir_and_503_without_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn server_without_console_serves_no_ui_routes() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("console_serving_off");
     let mut config = with_console(&fx, None);
     set(&mut config, "console.enabled", toml::Value::Boolean(false));
@@ -415,8 +472,8 @@ async fn server_without_console_serves_no_ui_routes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn session_cookie_cannot_call_inference_and_admin_replies_are_no_store() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("console_serving_cookie");
     let server = fx.spawn("console_serving_cookie", &with_console(&fx, None), &[]);
     server.wait_ready(STARTUP).await.unwrap();

@@ -25,6 +25,7 @@ use litellm_domain::usage::Usage;
 use litellm_infra_catalog::embedded::EMBEDDED_PRICE_CATALOG;
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_test_suite::tenant::GroupPolicy;
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -187,8 +188,8 @@ const SOCKET_PATHS: [&str; 6] = [
 ];
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn unauthenticated_upgrade_is_refused_before_accept() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_unauth", false, |_| {}).await;
         for path in SOCKET_PATHS {
@@ -222,8 +223,8 @@ async fn unauthenticated_upgrade_is_refused_before_accept() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn upgrade_with_oversized_headers_is_refused_before_authentication() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_headers", false, |edge| edge.max_handshake_bytes = 2048).await;
         let mut req = format!("ws://{}/v1/realtime?model=realtime", w.addr)
@@ -249,8 +250,8 @@ async fn frame_limit_is_15_mib() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn oversized_frame_closes_1009() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_big_frame", false, |edge| {
             edge.max_frame_bytes = 64 * 1024
@@ -293,8 +294,8 @@ async fn oversized_frame_closes_1009() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn session_limit_sends_error_event_then_close_1008() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_limit", false, |edge| {
             edge.session.limits.max_total = Duration::from_millis(400);
@@ -314,8 +315,8 @@ async fn session_limit_sends_error_event_then_close_1008() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn session_that_cannot_open_is_refused_with_an_event_and_close_1008() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_unknown_model", false, |_| {}).await;
         let mut socket = connect(w.addr, "/v1/realtime?model=missing", Some(w.site.key()))
@@ -330,8 +331,8 @@ async fn session_that_cannot_open_is_refused_with_an_event_and_close_1008() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn vertex_live_route_maps_to_live_adapter() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_wires", false, |_| {}).await;
         let stub = &w.site.rig.stub_realtime;
@@ -384,8 +385,8 @@ fn post(
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn webrtc_calls_route_closed_unless_group_allows() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let closed = world("rt_calls_closed", false, |_| {}).await;
         let (status, _, _) = send(
@@ -432,8 +433,8 @@ async fn webrtc_calls_route_closed_unless_group_allows() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn webrtc_calls_count_requests_and_hold_no_permit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let setup = Setup {
             key_policy: Some(LimitPolicy {
@@ -468,8 +469,8 @@ async fn webrtc_calls_count_requests_and_hold_no_permit() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn webrtc_calls_requires_auth() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_calls_auth", true, |_| {}).await;
         for key in [None, Some("sk-not-a-real-key")] {
@@ -504,8 +505,8 @@ async fn webrtc_calls_requires_auth() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn webrtc_calls_settles_estimated_at_safety_factor() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_calls_settle", true, |_| {}).await;
         let (status, _, _) = send(
@@ -560,9 +561,63 @@ async fn webrtc_calls_settles_estimated_at_safety_factor() {
     .await;
 }
 
+/// User ruling 254: a call whose SDP exchange the upstream failed with a 5xx after it was sent
+/// settles on what the call was admitted on (no input: the media never passes the gateway),
+/// `partial_evidence` with its evidence, never uncertain; an answered call settles on its bound
+/// as before (`webrtc_calls_settles_estimated_at_safety_factor`).
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
+async fn a_webrtc_call_the_upstream_failed_before_answering_settles_partial_not_uncertain() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let w = world("rt_calls_unanswered", true, |_| {}).await;
+        *w.site
+            .rig
+            .stub_realtime
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(litellm_ports::provider::UpstreamError {
+                class: litellm_domain::router::UpstreamErrorClass::Server,
+                status: Some(502),
+                provider_code: None,
+                retry_after: None,
+                sent: true,
+            });
+        let (status, _, _) = send(
+            &w.site.app,
+            post(
+                "/v1/realtime/calls?model=realtime",
+                Some(w.site.key()),
+                "application/sdp",
+                SDP,
+            ),
+        )
+        .await;
+        assert_ne!(status, StatusCode::OK);
+        let rows = sqlx::query!(
+            "SELECT state, settlement_basis, evidence FROM billing_operations ORDER BY created_at"
+        )
+        .fetch_all(w.site.rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "settled");
+        assert_eq!(
+            rows[0].settlement_basis.as_deref(),
+            Some("partial_evidence")
+        );
+        let evidence = rows[0].evidence.clone().unwrap();
+        assert_eq!(evidence["reason"], "upstream_failed_before_answer");
+        assert_eq!(evidence["webrtc_call"]["max_call_seconds"], 60);
+        assert_eq!(w.site.rig.stack.in_state("uncertain").await, 0);
+        w.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn client_secrets_returned_value_is_not_logged() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let (logs, _guard) = capture_logs();
         let w = world("rt_secrets", true, |_| {}).await;
@@ -612,8 +667,8 @@ async fn client_secrets_returned_value_is_not_logged() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn helper_bodies_are_judged_as_the_one_document_the_upstream_reads() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_helper_bodies", true, |_| {}).await;
         for (path, body) in [
@@ -649,26 +704,60 @@ async fn helper_bodies_are_judged_as_the_one_document_the_upstream_reads() {
 /// depth) is refused with 400 naming the field before anything is admitted or sent; a body of
 /// documented fields goes upstream with only those fields.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn realtime_client_secret_unknown_session_key_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_helper_allowlist", true, |_| {}).await;
         w.site.rig.stub_realtime.set_helper_body("{}");
-        let mcp = json!([{"type": "mcp", "server_label": "x", "server_url": "https://example.com"}]);
+        let mcp =
+            json!([{"type": "mcp", "server_label": "x", "server_url": "https://example.com"}]);
         let refused = [
-            (SECRET_PATHS[0], json!({"session": {"model": GROUP, "prompt": {"id": "pmpt_1"}}}), "session.prompt"),
-            (SECRET_PATHS[0], json!({"session": {"model": GROUP, "tools": mcp}}), "session.tools[0]"),
-            (SECRET_PATHS[0], json!({"session": {"model": GROUP, "unknown": 1}}), "session.unknown"),
-            (SECRET_PATHS[0], json!({"model": GROUP, "extra": 1}), "extra"),
-            (SECRET_PATHS[1], json!({"session": {"model": GROUP},
-                "expires_after": {"anchor": "created_at", "seconds": 30, "extra": 1}}), "expires_after.extra"),
-            (SECRET_PATHS[2], json!({"model": GROUP, "session": {}}), "session"),
-            (SECRET_PATHS[3], json!({"model": GROUP, "tools": []}), "tools"),
+            (
+                SECRET_PATHS[0],
+                json!({"session": {"model": GROUP, "prompt": {"id": "pmpt_1"}}}),
+                "session.prompt",
+            ),
+            (
+                SECRET_PATHS[0],
+                json!({"session": {"model": GROUP, "tools": mcp}}),
+                "session.tools[0]",
+            ),
+            (
+                SECRET_PATHS[0],
+                json!({"session": {"model": GROUP, "unknown": 1}}),
+                "session.unknown",
+            ),
+            (
+                SECRET_PATHS[0],
+                json!({"model": GROUP, "extra": 1}),
+                "extra",
+            ),
+            (
+                SECRET_PATHS[1],
+                json!({"session": {"model": GROUP},
+                "expires_after": {"anchor": "created_at", "seconds": 30, "extra": 1}}),
+                "expires_after.extra",
+            ),
+            (
+                SECRET_PATHS[2],
+                json!({"model": GROUP, "session": {}}),
+                "session",
+            ),
+            (
+                SECRET_PATHS[3],
+                json!({"model": GROUP, "tools": []}),
+                "tools",
+            ),
         ];
         for (path, body, field) in &refused {
             let (status, _, answer) = send(
                 &w.site.app,
-                post(path, Some(w.site.key()), "application/json", &body.to_string()),
+                post(
+                    path,
+                    Some(w.site.key()),
+                    "application/json",
+                    &body.to_string(),
+                ),
             )
             .await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
@@ -687,7 +776,12 @@ async fn realtime_client_secret_unknown_session_key_is_refused() {
         });
         let (status, _, _) = send(
             &w.site.app,
-            post(SECRET_PATHS[0], Some(w.site.key()), "application/json", &documented.to_string()),
+            post(
+                SECRET_PATHS[0],
+                Some(w.site.key()),
+                "application/json",
+                &documented.to_string(),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -696,7 +790,10 @@ async fn realtime_client_secret_unknown_session_key_is_refused() {
         let mut expected = documented;
         expected["session"]["model"] = json!(MODEL);
         expected["session"]["max_output_tokens"] = json!(CAP);
-        assert_eq!(forwarded, expected, "only the documented fields go upstream");
+        assert_eq!(
+            forwarded, expected,
+            "only the documented fields go upstream"
+        );
         w.site.close().await;
     })
     .await;
@@ -732,8 +829,8 @@ const HELPER_PATHS: [(&str, &str, &str); 6] = [
 ];
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn every_helper_route_needs_auth_and_a_webrtc_allowed_group() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let closed = world("rt_helpers_closed", false, |_| {}).await;
         for (path, content_type, body) in HELPER_PATHS {
@@ -778,8 +875,8 @@ async fn every_helper_route_needs_auth_and_a_webrtc_allowed_group() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn responses_socket_frame_with_a_repeated_key_is_refused() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_ws_dup", false, |_| {}).await;
         let mut socket = connect(w.addr, "/v1/responses?model=resp-model", Some(w.site.key()))
@@ -816,8 +913,8 @@ const SECRET_PATHS: [&str; 4] = [
 ];
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn short_lived_key_requests_are_refused_unless_unambiguous_and_bounded() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_key_bodies", true, |_| {}).await;
         w.site.rig.stub_realtime.set_helper_body("{}");
@@ -904,8 +1001,8 @@ async fn short_lived_key_requests_are_refused_unless_unambiguous_and_bounded() {
 /// naming the range, never shortened or lengthened; nothing is admitted or sent. A key that states
 /// no lifetime lives the longest call.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_short_lived_key_outside_the_longest_call_is_refused_not_shortened() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_key_lifetime", true, |_| {}).await;
         w.site.rig.stub_realtime.set_helper_body("{}");
@@ -960,8 +1057,8 @@ async fn a_short_lived_key_outside_the_longest_call_is_refused_not_shortened() {
 /// Ruling 132: a transcription session that states no key lifetime gets the longest call (60
 /// seconds here) like a client secret, and one it states within the range goes as asked.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn a_transcription_session_without_a_lifetime_lives_the_longest_call() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_transcription_lifetime", true, |_| {}).await;
         w.site.rig.stub_realtime.set_helper_body("{}");
@@ -971,7 +1068,12 @@ async fn a_transcription_session_without_a_lifetime_lives_the_longest_call() {
         ] {
             let (status, _, _) = send(
                 &w.site.app,
-                post(SECRET_PATHS[2], Some(w.site.key()), "application/json", &body.to_string()),
+                post(
+                    SECRET_PATHS[2],
+                    Some(w.site.key()),
+                    "application/json",
+                    &body.to_string(),
+                ),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{body}");
@@ -988,15 +1090,18 @@ async fn a_transcription_session_without_a_lifetime_lives_the_longest_call() {
             sent[0]["client_secret"]["expires_at"],
             json!({"anchor": "created_at", "seconds": 60})
         );
-        assert_eq!(sent[1]["client_secret"]["expires_at"]["seconds"], 30, "sent as asked");
+        assert_eq!(
+            sent[1]["client_secret"]["expires_at"]["seconds"], 30,
+            "sent as asked"
+        );
         w.site.close().await;
     })
     .await;
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn key_helpers_without_a_declared_longest_call_fail_closed() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let uncapped = DeploymentParams {
             webrtc_allowed: true,
@@ -1005,12 +1110,24 @@ async fn key_helpers_without_a_declared_longest_call_fail_closed() {
         };
         let w = world_with("rt_key_uncapped", uncapped, |_| {}).await;
         for (path, content_type, body) in HELPER_PATHS {
-            let (status, _, _) = send(
+            let (status, _, bytes) = send(
                 &w.site.app,
                 post(path, Some(w.site.key()), content_type, body),
             )
             .await;
             assert!(!status.is_success(), "{path}: {status}");
+            if path.contains("/realtime/calls") {
+                // A call is admitted on its longest length; without one it has no bound.
+                let error: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{path}: {error}");
+                assert_eq!(error["error"]["code"], "cost_unbounded", "{path}");
+                let reason = "call_not_capped";
+                assert_eq!(
+                    error["error"]["message"],
+                    format!("cannot bound audio_seconds: {reason}"),
+                    "{path}"
+                );
+            }
         }
         assert!(w.site.rig.stub_realtime.helper_calls().is_empty());
         assert_eq!(operations(&w).await, 0);
@@ -1048,8 +1165,8 @@ fn refused_connect(result: Result<(Ws, http::HeaderMap), tungstenite::Error>) ->
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let (logs, _guard) = capture_logs();
         let w = world("rt_subprotocol_key", false, |_| {}).await;
@@ -1111,8 +1228,8 @@ async fn websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn websocket_header_key_wins_over_the_subprotocol_key() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let w = world("rt_header_wins", false, |_| {}).await;
         let key = w.site.key().to_owned();
@@ -1137,8 +1254,8 @@ async fn websocket_header_key_wins_over_the_subprotocol_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn a_native_websocket_with_the_sdk_subprotocols_opens_with_its_key() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let test = "api_http::realtime_routes::a_native_websocket_with_the_sdk_subprotocols_opens_with_its_key";
         if !litellm_test_suite::sdk::ensure_installed(test).unwrap() {
@@ -1180,8 +1297,8 @@ fn refusal_text(result: Result<(Ws, http::HeaderMap), tungstenite::Error>) -> St
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn websocket_never_echoes_a_presented_key_in_a_response_a_span_or_a_log_line() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let (traces, _guard) = capture_traces();
         let w = world("rt_key_never_echoed", false, |_| {}).await;
@@ -1243,8 +1360,8 @@ async fn websocket_never_echoes_a_presented_key_in_a_response_a_span_or_a_log_li
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn websocket_session_logs_one_record_on_close() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     use super::request_log_mw::{Recorder, hook, records};
     use litellm_domain::request_log::{Outcome, Surface};
     bounded(async {
@@ -1268,7 +1385,12 @@ async fn websocket_session_logs_one_record_on_close() {
             ))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "no record while the socket is open",
+            Duration::from_millis(300),
+            || std::future::ready(sink.0.lock().unwrap().is_empty()),
+        )
+        .await;
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "nothing is recorded while the socket is open"
@@ -1279,7 +1401,12 @@ async fn websocket_session_logs_one_record_on_close() {
             .unwrap();
         until_close(&mut socket).await;
         let seen = records(&sink, 1).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "exactly one record for the session",
+            Duration::from_millis(300),
+            || std::future::ready(sink.0.lock().unwrap().len() == 1),
+        )
+        .await;
         assert_eq!(
             sink.0.lock().unwrap().len(),
             1,

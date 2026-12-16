@@ -104,6 +104,7 @@ async fn member_of(
                 project: None,
                 role,
             },
+            None,
         )
         .await
         .unwrap();
@@ -151,6 +152,33 @@ async fn list_needs_a_window_of_at_most_31_days_and_a_selective_filter_beyond_7(
         .send(&rig.app)
         .await;
     assert_eq!(narrow.status(), StatusCode::OK);
+}
+
+/// A list that waits on a table another session holds is cut at the statement timeout and
+/// answered 503 `query_timeout`; the lock's release lets the next list answer.
+#[tokio::test]
+async fn a_list_cut_at_the_statement_timeout_is_503_query_timeout() {
+    use sqlx::Executor;
+    let rig = AdminRig::new("rl_http_query_timeout").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let now = jiff::Timestamp::now();
+    let from = now
+        .checked_sub(jiff::SignedDuration::from_hours(24))
+        .unwrap();
+    let uri = format!("/admin/v1/request-logs?from={from}&to={now}");
+
+    let mut tx = rig.base.pool.begin().await.unwrap();
+    tx.execute("LOCK TABLE request_logs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let cut = admin.get(&uri).send(&rig.app).await;
+    assert_eq!(cut.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(code(&body_json(cut).await), "query_timeout");
+    tx.rollback().await.unwrap();
+
+    let answered = admin.get(&uri).send(&rig.app).await;
+    assert_eq!(answered.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -425,6 +453,7 @@ async fn erasure_needs_an_idempotency_key_one_subject_and_an_org_admin_names_its
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .unwrap();
@@ -683,9 +712,9 @@ async fn each_documented_list_filter_selects_exactly_the_rows_that_match() {
             .execute(&base.pool)
             .await
             .unwrap();
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE request_logs SET {set} WHERE request_id = $1"
-            ))
+            )))
             .bind(id)
             .execute(&base.pool)
             .await
@@ -1351,7 +1380,7 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
             Some(dep2),
             502,
             false,
-            "vscode",
+            "cursor",
             0,
             8,
             8,
@@ -1363,7 +1392,7 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
             Some(dep1),
             200,
             false,
-            "vscode",
+            "cursor",
             0,
             1,
             0,
@@ -1410,8 +1439,8 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
     let guardrail = Ulid::new();
     sqlx::query!(
         r#"INSERT INTO guardrail_rollups (day, subject_kind, subject_id, org_id, team_id, decision, count, duration_ms_sum)
-           VALUES (current_date, 'guardrail', $1, $2, $3, 'block', 3, 30), (current_date, 'guardrail', $1, $2, $3, 'allow', 7, 70),
-                  (current_date, 'guardrail', $4, $2, $3, 'allow', 1, 10)"#,
+           VALUES (current_date, 'guardrail', $1, $2, $3, 'intervened', 3, 30), (current_date, 'guardrail', $1, $2, $3, 'success', 7, 70),
+                  (current_date, 'guardrail', $4, $2, $3, 'success', 1, 10)"#,
         to_uuid(guardrail),
         to_uuid(base.org.ulid()),
         to_uuid(base.team.ulid()),
@@ -1491,7 +1520,7 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
 
     let agents = get("user-agents").await;
     let activity = |kind: &str| find(&agents["activity"], "client_kind", kind).clone();
-    let (curl, vscode) = (activity("curl"), activity("vscode"));
+    let (curl, cursor) = (activity("curl"), activity("cursor"));
     assert_eq!(
         (
             curl["dau"].as_i64(),
@@ -1503,9 +1532,9 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
     );
     assert_eq!(
         (
-            vscode["dau"].as_i64(),
-            vscode["wau"].as_i64(),
-            vscode["mau"].as_i64()
+            cursor["dau"].as_i64(),
+            cursor["wau"].as_i64(),
+            cursor["mau"].as_i64()
         ),
         (Some(2), Some(2), Some(2))
     );
@@ -1555,7 +1584,7 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
         .collect();
     assert_eq!(
         decisions,
-        [("allow", 7), ("block", 3)],
+        [("success", 7), ("intervened", 3)],
         "one guardrail, most decisions first"
     );
 
@@ -2902,4 +2931,188 @@ async fn another_organizations_agent_never_appears_in_a_key_breakdown() {
         "and the other organization never sees this one's agent spend"
     );
     assert_eq!(theirs_view["total"], 0);
+}
+
+/// The detail of a request (design §8.26.5) carries its billing operations and spend events, the
+/// guardrail decisions recorded for it and the trace id the console turns into the trace link.
+#[tokio::test]
+async fn get_includes_operations_spend_events_guardrail_decisions_and_trace_link() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use litellm_domain::ids::GuardrailId;
+    use litellm_domain::request_log::Outcome;
+    use litellm_domain::request_log::record::GuardrailDecision;
+    use litellm_ports::request_log::RequestLogSink;
+
+    use crate::infra_postgres::request_log_writer::{Mask, fast, record, start_writer};
+
+    let rig = AdminRig::new("rl_http_detail_ledger").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let catalog = activate_embedded_catalog(&base._db).await;
+    let price = PriceVersion {
+        catalog: CatalogVersionId::new(from_uuid(catalog)),
+        overrides: OverridesRevision(0),
+    };
+    let ann = base.user_with_password("ann@example.test", PASSWORD).await;
+    let key = key_row(&rig, base.org, base.team, ann, "alpha").await;
+    let op = ledger_record(
+        price,
+        jiff::Timestamp::now(),
+        Use {
+            org: base.org,
+            team: base.team,
+            key,
+            owner: ann,
+            end_user: None,
+            group: ModelGroupId::new(Ulid::new()),
+            origin: "user",
+            charge: "billable",
+            usage: tokens(1000, 0, 100),
+        },
+    );
+    import_ledger(&rig, std::slice::from_ref(&op)).await;
+    let guardrail = GuardrailId::new(Ulid::new());
+    let mut logged = record(Outcome::Success, 200);
+    logged.request_id = op.request_id;
+    logged.org_id = Some(base.org);
+    logged.team_id = Some(base.team);
+    logged.user_id = Some(ann);
+    logged.key_id = Some(ApiKeyId::new(key));
+    logged.guardrails = vec![GuardrailDecision {
+        guardrail_id: guardrail,
+        decision: "allow",
+        duration_ms: 4,
+    }];
+    let writer = start_writer(&base.pool, Arc::new(Mask), 10, fast());
+    writer.sink.try_record(logged.clone(), None);
+    let admin = rig.admin_browser().await;
+    let uri = format!("/admin/v1/request-logs/{}", logged.request_id);
+    let mut detail = Value::Null;
+    for _ in 0..100 {
+        let resp = admin.get(&uri).send(&rig.app).await;
+        if resp.status() == StatusCode::OK {
+            detail = body_json(resp).await;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    writer.stop.cancel();
+    writer.task.await.unwrap();
+    assert_eq!(
+        detail["request_id"],
+        logged.request_id.to_string(),
+        "{detail}"
+    );
+    assert_eq!(detail["trace_id"], "0af7651916cd43dd8448eb211c80319c");
+    let decisions = detail["guardrail_summary"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1, "{detail}");
+    assert_eq!(decisions[0]["decision"], "allow");
+    assert_eq!(decisions[0]["duration_ms"], 4);
+    let ledger: Vec<(String, String, bool)> = detail["ledger"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            (
+                line["kind"].as_str().unwrap().to_owned(),
+                line["id"].as_str().unwrap().to_owned(),
+                line["cost"].is_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ledger,
+        [
+            (
+                "operation".to_owned(),
+                op.operation_id.ulid().to_string(),
+                false
+            ),
+            (
+                "spend_event".to_owned(),
+                op.event_id.ulid().to_string(),
+                true
+            ),
+        ],
+        "the request's operation and the spend event its settlement wrote"
+    );
+}
+
+/// The detail of a request carries the ledger lines of that request and of no other (plan P10
+/// Task 30, `GET /request-logs/{request_id}`): its billing operation and the spend event it
+/// settled, with the event's cost.
+#[tokio::test]
+async fn get_includes_the_ledger_operations_and_spend_events_of_its_request() {
+    let rig = AdminRig::new("rl_http_detail_ledger_own").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let base = &rig.base;
+    let catalog = activate_embedded_catalog(&base._db).await;
+    let price = PriceVersion {
+        catalog: CatalogVersionId::new(from_uuid(catalog)),
+        overrides: OverridesRevision(0),
+    };
+    let owner = base
+        .user_with_password("ledger@example.test", PASSWORD)
+        .await;
+    let key = key_row(&rig, base.org, base.team, owner, "ledger").await;
+    let id = seed(&rig, plain(base.org, base.team, Some(owner))).await;
+    let at = jiff::Timestamp::now();
+    let use_of = || Use {
+        org: base.org,
+        team: base.team,
+        key,
+        owner,
+        end_user: None,
+        group: ModelGroupId::new(Ulid::new()),
+        origin: "user",
+        charge: "billable",
+        usage: tokens(1000, 0, 100),
+    };
+    let mut own = ledger_record(price, at, use_of());
+    own.request_id = id.parse::<RequestId>().unwrap();
+    let other = ledger_record(price, at, use_of());
+    let (own_operation, own_event, own_cost) =
+        (own.operation_id, own.event_id, own.amount.amount());
+    let (other_operation, other_event) = (other.operation_id, other.event_id);
+    import_ledger(&rig, &[own, other]).await;
+
+    let resp = admin
+        .get(&format!("/admin/v1/request-logs/{id}"))
+        .send(&rig.app)
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let detail = body_json(resp).await;
+    assert_eq!(detail["request_id"], id);
+    let ledger = detail["ledger"].as_array().unwrap();
+    assert_eq!(
+        ledger.len(),
+        2,
+        "one operation and its spend event: {detail}"
+    );
+    let line = |kind: &str| {
+        ledger
+            .iter()
+            .find(|l| l["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} line: {detail}"))
+    };
+    let operation = line("operation");
+    assert_eq!(operation["id"], own_operation.ulid().to_string());
+    assert_eq!(operation["state"], "settled");
+    assert!(operation["cost"].is_null());
+    let event = line("spend_event");
+    assert_eq!(event["id"], own_event.ulid().to_string());
+    assert_eq!(
+        event["cost"].as_str().unwrap().parse::<Decimal>().unwrap(),
+        own_cost
+    );
+    let text = detail.to_string();
+    for foreign in [other_operation.ulid(), other_event.ulid()] {
+        assert!(
+            !text.contains(&foreign.to_string()),
+            "another request's ledger line is not shown: {detail}"
+        );
+    }
 }

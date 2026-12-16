@@ -40,9 +40,7 @@ use litellm_ports::provider::{
     ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError, VideoProvider,
 };
 use litellm_ports::search::SearchProvider;
-use litellm_protocol::{
-    Extra, Nullable, chat, completions, embeddings, messages, models, responses,
-};
+use litellm_protocol::{Extra, Nullable, chat, completions, embeddings, messages, responses};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -63,8 +61,11 @@ use crate::spec::{
     ValidatedSpec, model_of,
 };
 
-/// Largest successful non-streaming response body read.
-pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// Largest successful non-streaming response body read unless `[providers] max_response_size_mb`
+/// says otherwise. A streamed response is not counted against it: each frame has its own cap.
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// The most `[providers] max_response_size_mb` may set; a larger value is refused, never clamped.
+pub const MAX_RESPONSE_BYTES_CEILING: usize = 256 * 1024 * 1024;
 /// Largest error body read for classification.
 pub const MAX_ERROR_BYTES: usize = 64 * 1024;
 const DEFAULT_DONE_MARKER: &str = "[DONE]";
@@ -74,6 +75,8 @@ const EVENT_STREAM: &str = "text/event-stream";
 pub(crate) const ANY_CONTENT: &str = "*/*";
 const COUNT_TOKENS_QUIRK: &str = "count_tokens";
 const MEDIA_GATE: &str = "compat";
+/// The deployment parameter naming the Fireworks account whose models are listed.
+const ACCOUNT_PARAM: &str = "account_id";
 
 /// The payload of a service call: JSON, or a multipart form with its `Content-Type`.
 pub(crate) enum ServiceBody {
@@ -104,6 +107,9 @@ pub struct CompatDeps {
     pub estimate_margin_permille: u32,
     /// Makes the boundary of a multipart request.
     pub ids: Arc<dyn IdGen>,
+    /// Largest successful non-streaming response body read, at most
+    /// [`MAX_RESPONSE_BYTES_CEILING`]; a larger body fails the attempt.
+    pub max_response_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -120,6 +126,7 @@ pub struct CompatAdapter {
     clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdGen>,
     bound: SpecCostBound,
+    max_response_bytes: usize,
     upstream: Upstream,
     betas: Option<BetaGate>,
 }
@@ -168,6 +175,7 @@ impl CompatAdapter {
             clock: deps.clock,
             ids: deps.ids,
             bound,
+            max_response_bytes: deps.max_response_bytes,
             upstream: Upstream { spec, hook },
             betas: None,
         })
@@ -218,8 +226,7 @@ impl CompatAdapter {
             .protocols
             .declared()
             .collect::<BTreeSet<_>>();
-        let listing =
-            self.upstream.spec.spec().model_listing.kind == ModelListingKind::OpenaiModels;
+        let listing = self.upstream.spec.spec().model_listing.kind != ModelListingKind::None;
         let counts = self
             .upstream
             .spec
@@ -310,8 +317,11 @@ impl CompatAdapter {
             tracing::error!(deployment = %d.row.id, spec = %spec.spec().id, "compat_base_url_override_refused");
             refused(UpstreamErrorClass::Server)
         })?;
+        if W::PROTOCOL == SpecProtocol::Embeddings {
+            embeddings_task_stated(spec, d)?;
+        }
         model.clone_into(req.model_mut());
-        let flags = spec.flags_of(d.flags);
+        let flags = spec.flags_of(d);
         let matrix = spec.param_matrix(W::PROTOCOL, &model, &d.row.params, flags);
         let policy = d.row.params.unsupported_params;
         let report = params::apply(
@@ -351,6 +361,7 @@ impl CompatAdapter {
         let streaming = req.streaming();
         let mut report = report;
         report.renamed.extend(self.upstream.wire_renames(&cx));
+        report.omitted.extend(self.upstream.wire_omissions(&cx));
         let body = params::to_upstream_json(&req, &report)
             .map_err(|_| refused(UpstreamErrorClass::Server))?;
         let mut headers = hook_headers;
@@ -428,9 +439,17 @@ impl CompatAdapter {
             tracing::error!(deployment = %d.row.id, spec = %spec.spec().id, "compat_base_url_override_refused");
             refused(UpstreamErrorClass::Server)
         })?;
-        let base = &server_root(service, base);
+        let derived = match self.native(service)? {
+            Some(native) => native.service_base(d, base)?,
+            None => None,
+        };
+        let base = &server_root(service, derived.as_ref().unwrap_or(base));
         let mut url = if let ResourcePath::Vendor(vendor) = target.path {
-            own_origin(vendor, base)?
+            let mut url = own_origin(vendor, base)?;
+            if !target.query.is_empty() {
+                url.query_pairs_mut().extend_pairs(target.query);
+            }
+            url
         } else {
             let (below_service, segments) =
                 target.path.resolve(declared.content_path.as_deref())?;
@@ -477,12 +496,21 @@ impl CompatAdapter {
                 Outgoing::from(build(method, &url, headers, upload)?)
             }
         };
-        let transport = Transport::new(self.http.clone(), self.global_policy.clone(), d, route)?;
+        // A derived host is the origin sent to, so the URL policy and the credential's pool bind it.
+        let sent_to = derived
+            .as_ref()
+            .map(|base_url| DeploymentView { base_url, ..*d });
+        let transport = Transport::new(
+            self.http.clone(),
+            self.global_policy.clone(),
+            sent_to.as_ref().unwrap_or(d),
+            route,
+        )?;
         Ok(Outbound {
             transport,
             request,
             model: model_of(d).into_owned(),
-            flags: self.upstream.spec.flags_of(d.flags),
+            flags: self.upstream.spec.flags_of(d),
             streaming,
         })
     }
@@ -558,7 +586,7 @@ impl CompatAdapter {
                 .success(sent.response, protocol, &out.model, out.flags)
                 .await?;
             response
-                .bytes_limited(MAX_RESPONSE_BYTES)
+                .bytes_limited(self.max_response_bytes)
                 .await
                 .map_err(|err| after_send(&err))
         };
@@ -735,7 +763,7 @@ impl CompatAdapter {
         let base = spec
             .base_url(d.base_url)
             .map_err(|_| refused(UpstreamErrorClass::Server))?;
-        let flags = spec.flags_of(d.flags);
+        let flags = spec.flags_of(d);
         let cx = QuirkCx {
             spec,
             protocol: protocol.protocol(),
@@ -785,21 +813,42 @@ impl CompatAdapter {
             .base_url(d.base_url)
             .map_err(|_| refused(UpstreamErrorClass::Server))?;
         let model = model_of(d).into_owned();
-        let flags = spec.flags_of(d.flags);
+        let flags = spec.flags_of(d);
         let cx = QuirkCx {
             spec,
             protocol: litellm_ports::provider::Protocol::Chat,
             model: &model,
             flags,
         };
-        let path = spec
-            .spec()
-            .endpoint
-            .paths
-            .models
-            .as_deref()
-            .unwrap_or("/models");
-        let mut url = self.upstream.url(&cx, path, base, &d.row.endpoint);
+        let listing = &spec.spec().model_listing;
+        let mut url = match listing.kind {
+            ModelListingKind::FireworksAccounts => {
+                let account = d
+                    .provider_params
+                    .get(ACCOUNT_PARAM)
+                    .filter(|account| !account.is_empty())
+                    .ok_or_else(|| {
+                        tracing::error!(deployment = %d.row.id, "model_listing_account_id_missing");
+                        refused(UpstreamErrorClass::Server)
+                    })?;
+                let mut url = self.upstream.url(&cx, "", base, &d.row.endpoint);
+                url.path_segments_mut()
+                    .map_err(|()| refused(UpstreamErrorClass::Server))?
+                    .pop_if_empty()
+                    .extend(["accounts", account.as_str(), "models"]);
+                url
+            }
+            ModelListingKind::OpenaiModels | ModelListingKind::None => {
+                let path = spec
+                    .spec()
+                    .endpoint
+                    .paths
+                    .models
+                    .as_deref()
+                    .unwrap_or("/models");
+                self.upstream.url(&cx, path, base, &d.row.endpoint)
+            }
+        };
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static(JSON));
         self.authorize(&mut headers, &mut url, credentials, None)?;
@@ -824,14 +873,39 @@ impl CompatAdapter {
         let bytes = self
             .exchange(out, Some(Protocol::Chat), &timeouts, budget)
             .await?;
-        let list: models::ModelList = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        Ok(list
-            .data
+        let listed: Vec<ListedModel> = match listing.kind {
+            ModelListingKind::FireworksAccounts => {
+                let list: AccountModels =
+                    serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+                list.models
+                    .into_iter()
+                    .map(|m| ListedModel {
+                        id: m.name,
+                        created: None,
+                        owned_by: None,
+                    })
+                    .collect()
+            }
+            ModelListingKind::OpenaiModels | ModelListingKind::None => {
+                let list: UpstreamModels =
+                    serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+                list.data
+                    .into_iter()
+                    .map(|m| ListedModel {
+                        id: m.id,
+                        created: m.created.and_then(|c| i64::try_from(c).ok()),
+                        owned_by: m.owned_by,
+                    })
+                    .collect()
+            }
+        };
+        Ok(listed
             .into_iter()
-            .map(|m| ListedModel {
-                id: m.id,
-                created: m.created.and_then(|c| i64::try_from(c).ok()),
-                owned_by: m.owned_by,
+            .filter(|m| {
+                !listing
+                    .exclude_id_suffixes
+                    .iter()
+                    .any(|suffix| m.id.ends_with(suffix.as_str()))
             })
             .collect())
     }
@@ -899,10 +973,23 @@ impl Upstream {
         Ok((req, upstream.headers))
     }
 
-    /// The hook's per-model URL, else `base` + `path`, with the spec's fixed query.
+    /// The hook's per-model URL, else `base` + `path` (the host root + `path` for a protocol the
+    /// spec lists in `endpoint.host_root_protocols`), with the spec's fixed query.
     fn url(&self, cx: &QuirkCx<'_>, path: &str, base: &Url, endpoint: &Endpoint) -> Url {
         if let Some(url) = self.hook.and_then(|hook| hook.resolve_url(cx, endpoint)) {
             return url;
+        }
+        let from_root = SpecProtocol::of(cx.protocol).is_some_and(|protocol| {
+            self.spec
+                .spec()
+                .endpoint
+                .host_root_protocols
+                .contains(&protocol)
+        });
+        if from_root {
+            let mut root = base.clone();
+            root.set_path("");
+            return self.join(path, &root);
         }
         self.join(path, base)
     }
@@ -914,6 +1001,16 @@ impl Upstream {
             .unwrap_or_default()
             .iter()
             .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+            .collect()
+    }
+
+    /// The hook's top-level keys the upstream does not take.
+    fn wire_omissions(&self, cx: &QuirkCx<'_>) -> Vec<String> {
+        self.hook
+            .map(|hook| hook.wire_omissions(cx))
+            .unwrap_or_default()
+            .iter()
+            .map(|name| (*name).to_owned())
             .collect()
     }
 
@@ -971,7 +1068,7 @@ impl Upstream {
         let body = response
             .bytes_limited(MAX_ERROR_BYTES)
             .await
-            .map_err(|_| malformed())?;
+            .map_err(|e| litellm_ports::cause::transient("provider_adapter", &e, malformed()))?;
         if let Some(failure) = serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|value| hook.business_failure(cx, &value))
@@ -1015,10 +1112,16 @@ impl Upstream {
             flags,
         };
         let resp: W::Resp = self.typed(&cx, bytes)?;
-        let peek: Peek<'_> = serde_json::from_slice(bytes).map_err(|_| malformed())?;
-        let usage = match peek.usage {
-            Some(raw) => self.usage(W::PROTOCOL, &object_of(raw)?, peek.tier().as_deref())?,
-            None => Usage::estimated(),
+        let gateway_counted = W::PROTOCOL == SpecProtocol::Embeddings
+            && self.spec.spec().usage.embeddings_input == EmbeddingsInputSpec::Gateway;
+        let usage = if gateway_counted {
+            Usage::estimated()
+        } else {
+            let peek: Peek<'_> = serde_json::from_slice(bytes).map_err(|_| malformed())?;
+            match peek.usage {
+                Some(raw) => self.usage(W::PROTOCOL, &object_of(raw)?, peek.tier().as_deref())?,
+                None => Usage::estimated(),
+            }
         };
         let resp = match self.hook {
             None => resp,
@@ -1388,12 +1491,39 @@ fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Unread> {
     serde_json::from_value(value).map_err(|_| Unread::Unreadable)
 }
 
+/// The deployment provider parameter that names the task of a spec whose embeddings need one.
+const TASK_PARAM: &str = "task";
+
+/// [协调方按推荐裁定 2026-12-07：ruling 195] A spec whose embeddings name a task is served only for a
+/// deployment that names the same task; any other deployment is a configuration error, refused
+/// before anything is sent.
+fn embeddings_task_stated(
+    spec: &ValidatedSpec,
+    d: &DeploymentView<'_>,
+) -> Result<(), UpstreamError> {
+    let required = spec
+        .spec()
+        .protocols
+        .embeddings
+        .as_ref()
+        .and_then(|embeddings| embeddings.task.as_deref());
+    if let Some(task) = required
+        && d.provider_params.get(TASK_PARAM).map(String::as_str) != Some(task)
+    {
+        tracing::error!(deployment = %d.row.id, spec = %spec.spec().id, task, "compat_embeddings_task_not_stated");
+        return Err(refused(UpstreamErrorClass::Server));
+    }
+    Ok(())
+}
+
 /// Embeddings bill input only, counted in the field the spec names.
 fn embeddings_usage(value: Value, input: EmbeddingsInputSpec) -> Result<Usage, Unread> {
     let usage: embeddings::Usage = from_value(value)?;
     let input = match input {
         EmbeddingsInputSpec::PromptTokens => usage.prompt_tokens,
         EmbeddingsInputSpec::TotalTokens => usage.total_tokens,
+        // A gateway-counted spec never reads the answer's count (`CompatAdapter::parse`).
+        EmbeddingsInputSpec::Gateway => None,
     }
     .ok_or(Unread::Unreadable)?;
     Ok(Usage {
@@ -1979,6 +2109,31 @@ impl EmbeddingsProvider for CompatAdapter {
     ) -> BoxFuture<'a, Result<(embeddings::Response, Usage), UpstreamError>> {
         Box::pin(self.non_streaming(call))
     }
+}
+
+/// An `openai_models` answer: only `data[].id` is required, as the reference reads nothing else
+/// (OpenRouter's catalog carries no `object` field).
+#[derive(Deserialize)]
+struct UpstreamModels {
+    data: Vec<UpstreamModel>,
+}
+
+#[derive(Deserialize)]
+struct UpstreamModel {
+    id: String,
+    created: Option<u64>,
+    owned_by: Option<String>,
+}
+
+/// A `fireworks_accounts` answer: the resource name of each model of the account.
+#[derive(Deserialize)]
+struct AccountModels {
+    models: Vec<AccountModel>,
+}
+
+#[derive(Deserialize)]
+struct AccountModel {
+    name: String,
 }
 
 impl ModelListingProvider for CompatAdapter {

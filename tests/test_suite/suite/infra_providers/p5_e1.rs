@@ -19,10 +19,10 @@ use litellm_infra_providers_native::{
     gigachat, nlp_cloud, oci, petals, predibase, replicate, sagemaker, sap, triton, watsonx,
 };
 use litellm_ports::provider::{
-    ChatProvider, CompletionProvider, CostBoundProvider, FrozenBody, Outcome, Provider,
-    ResolvedCredentials, UpstreamError,
+    AudioProvider, ChatProvider, CompletionProvider, CostBoundProvider, FrozenBody, Outcome,
+    Provider, RerankProvider, ResolvedCredentials, Upload, UploadPart, UpstreamError,
 };
-use litellm_protocol::{chat, completions};
+use litellm_protocol::{audio, chat, completions, rerank};
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::http_fixture::generate_identity;
 use litellm_test_suite::recording_server::{Recorded, RecordingServer, Reply};
@@ -36,6 +36,9 @@ use super::azure_ai::{
 };
 use super::p5_services::frozen;
 use super::wire::price;
+use litellm_domain::cost::catalog::CatalogEntry;
+use litellm_domain::cost::version::PriceVersion;
+use litellm_ports::provider::{PriceLookup, ProviderId};
 
 fn deps() -> RestDeps {
     RestDeps {
@@ -690,10 +693,57 @@ fn an_upstream_whose_cap_is_not_documented_as_enforced_cannot_be_bounded() {
     let base = base_of(&row);
     let view = deployment_view(&row, &base);
     let request = frozen(FrozenBody::Chat(chat_request(json!({"max_tokens": 5}))));
-    let error = replicate::adapter(deps())
+    // The model is priced under `replicate/` in the catalog: the provider-aware lookup finds it, so
+    // the price check (ruling 118) passes and the unenforced cap is the reason.
+    let priced = RestDeps {
+        prices: Arc::new(super::wire::RealCatalog),
+        ..deps()
+    };
+    let error = replicate::adapter(priced)
         .bound(&view, &request, &price())
         .unwrap_err();
     assert_eq!(error.reason, "output_cap_not_enforced");
+}
+
+/// Prices every model as the catalog's `replicate` row of `meta/llama-2-13b-chat`, so a bound gets
+/// past the price check (ruling 118) to the cap.
+struct PricedAsReplicate;
+
+impl PriceLookup for PricedAsReplicate {
+    fn model(&self, version: &PriceVersion, _: &ProviderId, _: &str) -> Option<Arc<CatalogEntry>> {
+        super::wire::RealCatalog.model(
+            version,
+            &ProviderId("replicate".to_owned()),
+            "meta/llama-2-13b-chat",
+        )
+    }
+}
+
+/// The petals README and the third-party TGI schema behind predibase describe the cap parameter
+/// but state no hard ceiling (read 2026-12-11, coordinator's evidence standard of that day): a
+/// priced call to either is unboundable, and the cap is still required.
+#[test]
+fn petals_and_predibase_caps_are_not_documented_as_enforced() {
+    let priced = || RestDeps {
+        prices: Arc::new(PricedAsReplicate),
+        ..deps()
+    };
+    for (id, adapter) in [
+        ("petals", petals::adapter(priced())),
+        ("predibase", predibase::adapter(priced())),
+    ] {
+        let row = deployment_row(
+            id,
+            "http://127.0.0.1:1",
+            "some/model",
+            params(None, &[("tenant_id", "t1")]),
+        );
+        let base = base_of(&row);
+        let view = deployment_view(&row, &base);
+        let request = frozen(FrozenBody::Chat(chat_request(json!({"max_tokens": 5}))));
+        let error = adapter.bound(&view, &request, &price()).unwrap_err();
+        assert_eq!(error.reason, "output_cap_not_enforced", "{id}");
+    }
 }
 
 #[test]
@@ -976,15 +1026,19 @@ async fn triton_reads_an_error_in_a_200_body_and_an_http_error_as_failures() {
 }
 
 #[test]
-fn triton_serves_text_completion_only_and_an_unpriced_model_is_refused_for_its_price() {
+fn triton_serves_text_completion_and_embeddings_and_an_unpriced_model_is_refused_for_its_price() {
     let adapter = triton::adapter(deps());
     let row = deployment_row("triton", "http://127.0.0.1:1", "m", params(None, &[]));
     let base = base_of(&row);
     let view = deployment_view(&row, &base);
     let protocols: Vec<_> = adapter.capabilities(&view).native.iter().collect();
+    // [协调方按推荐裁定 2026-12-07：ruling 189] embeddings joined text completion.
     assert_eq!(
         protocols,
-        [litellm_ports::provider::Protocol::TextCompletion]
+        [
+            litellm_ports::provider::Protocol::TextCompletion,
+            litellm_ports::provider::Protocol::Embeddings
+        ]
     );
     assert!(triton::adapter(deps()).ports().chat.is_none());
     // Ruling 118: the catalog has no triton row, so the price is refused before the cap triton
@@ -3083,5 +3137,426 @@ async fn gigachat_trust_roots_are_a_global_deployments_valid_pem_and_never_an_or
             "{case}"
         );
         assert!(server.requests().is_empty(), "{case}");
+    }
+}
+
+fn watsonx_rerank_request(body: Value) -> rerank::Request {
+    let mut full = json!({"model": "client", "query": "q", "documents": ["a", {"text": "b"}]});
+    if let (Some(target), Value::Object(body)) = (full.as_object_mut(), body) {
+        target.extend(body);
+    }
+    serde_json::from_value(full).unwrap()
+}
+
+async fn watsonx_rerank(
+    server: &RecordingServer,
+    model: &str,
+    pairs: &[(&str, &str)],
+    request: rerank::Request,
+) -> Result<(rerank::Response, litellm_domain::usage::Usage), UpstreamError> {
+    let services = watsonx::services(deps());
+    let row = deployment_row("watsonx", &server.base_url(), model, params(None, pairs));
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let creds = services.credentials_for(&SecretValue::new(KEY)).unwrap();
+    let span = tracing::Span::none();
+    services.rerank(call(request, &view, &creds, &span)).await
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 189] The reference's `/ml/v1/text/rerank` body: `{text}`
+/// inputs, `top_n` and `return_documents` under `return_options`, `max_tokens_per_doc` as
+/// `truncate_input_tokens`; billed by `input_token_count`.
+#[tokio::test]
+async fn watsonx_rerank_posts_text_inputs_under_the_scope_and_bills_the_input_token_count() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(
+        200,
+        &json!({"id": "r1", "model_id": "m", "results": [
+            {"index": 1, "score": 0.9, "input": "b"}
+        ], "input_token_count": 12}),
+    ));
+    let (response, usage) = watsonx_rerank(
+        &server,
+        "cross-encoder/ms-marco-minilm-l-12-v2",
+        &[("project_id", "p1")],
+        watsonx_rerank_request(
+            json!({"top_n": 1, "return_documents": true, "max_tokens_per_doc": 64}),
+        ),
+    )
+    .await
+    .unwrap();
+    let sent = &server.requests()[0];
+    assert_eq!(
+        (
+            sent.method.as_str(),
+            sent.path.as_str(),
+            sent.query.as_deref()
+        ),
+        ("POST", "/ml/v1/text/rerank", Some("version=2024-03-13"))
+    );
+    assert_eq!(
+        sent.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model_id": "cross-encoder/ms-marco-minilm-l-12-v2", "project_id": "p1",
+            "query": "q", "inputs": [{"text": "a"}, {"text": "b"}],
+            "parameters": {"return_options": {"top_n": 1, "inputs": true}, "truncate_input_tokens": 64}
+        })
+    );
+    assert_eq!(response.id.as_deref(), Some("r1"));
+    assert_eq!(
+        (
+            response.results[0].index,
+            response.results[0].relevance_score
+        ),
+        (1, 0.9)
+    );
+    assert_eq!(response.results[0].document, Some(json!({"text": "b"})));
+    assert_eq!(
+        response
+            .meta
+            .and_then(|meta| meta.billed_units)
+            .and_then(|units| units.input_tokens),
+        Some(12)
+    );
+    assert_eq!(
+        (usage.input_uncached, usage.requests, usage.usage_source),
+        (12, 1, UsageSource::Upstream)
+    );
+    let ports = watsonx::ports(deps());
+    assert!(ports.families.rerank.is_some() && ports.families.audio.is_some());
+    assert!(ports.chat.is_some() && ports.embeddings.is_some());
+}
+
+#[tokio::test]
+async fn watsonx_rerank_refuses_what_the_reference_cannot_send_before_sending() {
+    for (model, body) in [
+        ("m", json!({"rank_fields": ["title"]})),
+        ("m", json!({"max_chunks_per_doc": 2})),
+        ("m", json!({"truncate": "END"})),
+        ("m", json!({"documents": [{"text": "a", "title": "t"}]})),
+        ("m", json!({"documents": [5]})),
+        ("m", json!({"documents": []})),
+        ("deployment/d1", json!({})),
+    ] {
+        let server = RecordingServer::start().await.unwrap();
+        let error = watsonx_rerank(
+            &server,
+            model,
+            &[("project_id", "p1")],
+            watsonx_rerank_request(body.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{model} {body}"
+        );
+        assert!(server.requests().is_empty(), "{model} {body}");
+    }
+}
+
+#[tokio::test]
+async fn watsonx_rerank_fails_closed_on_an_answer_it_cannot_map() {
+    for answer in [
+        json!({"results": [{"index": 2, "score": 0.5}], "input_token_count": 3}),
+        json!({"results": [{"index": 0, "score": 0.5, "input": 7}]}),
+        json!({"input_token_count": 3}),
+    ] {
+        let server = RecordingServer::start().await.unwrap();
+        server.queue(Reply::json(200, &answer));
+        let error = watsonx_rerank(
+            &server,
+            "m",
+            &[("space_id", "s1")],
+            watsonx_rerank_request(json!({})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::Server, true),
+            "{answer}"
+        );
+    }
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 189] The reference's transcription: the OpenAI multipart
+/// form at `/ml/v1/audio/transcriptions` with `model` and the scope as fields; the answer loses
+/// its `model` and is billed in the seconds it reports.
+#[tokio::test]
+async fn watsonx_transcription_posts_the_openai_form_with_model_and_scope_and_bills_the_seconds() {
+    let services = watsonx::services(deps());
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(
+        200,
+        &json!({"text": "hello", "duration": 3.5, "model": "whisper-large-v3-turbo"}),
+    ));
+    let row = deployment_row(
+        "watsonx",
+        &server.base_url(),
+        "whisper-large-v3-turbo",
+        params(None, &[("space_id", "s1")]),
+    );
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let creds = services.credentials_for(&SecretValue::new(KEY)).unwrap();
+    let span = tracing::Span::none();
+    let upload = Upload {
+        fields: serde_json::from_value::<audio::TranscriptionRequest>(json!({
+            "model": "client", "language": "en", "response_format": "verbose_json",
+            "temperature": 0.2, "timestamp_granularities": ["word"]
+        }))
+        .unwrap(),
+        files: vec![UploadPart {
+            field: "file".to_owned(),
+            filename: Some("a.wav".to_owned()),
+            content_type: Some("audio/wav".to_owned()),
+            body: futures_util::StreamExt::boxed(futures_util::stream::once(std::future::ready(
+                Ok(bytes::Bytes::from_static(b"RIFF")),
+            ))),
+        }],
+    };
+    let Outcome::Complete(response, usage) = services
+        .transcribe(call(upload, &view, &creds, &span))
+        .await
+        .unwrap()
+    else {
+        panic!("a transcription, not a stream");
+    };
+    let sent = &server.requests()[0];
+    assert_eq!(
+        (
+            sent.method.as_str(),
+            sent.path.as_str(),
+            sent.query.as_deref()
+        ),
+        (
+            "POST",
+            "/ml/v1/audio/transcriptions",
+            Some("version=2024-03-13")
+        )
+    );
+    assert!(
+        sent.header("content-type")
+            .is_some_and(|value| value.starts_with("multipart/form-data; boundary=")),
+        "{:?}",
+        sent.header("content-type")
+    );
+    let form = sent.text();
+    for field in [
+        "name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n",
+        "name=\"space_id\"\r\n\r\ns1\r\n",
+        "name=\"language\"\r\n\r\nen\r\n",
+        "name=\"response_format\"\r\n\r\nverbose_json\r\n",
+        "name=\"temperature\"\r\n\r\n0.2\r\n",
+        "name=\"timestamp_granularities\"\r\n\r\nword\r\n",
+        "name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n",
+    ] {
+        assert!(form.contains(field), "{field:?} not in {form:?}");
+    }
+    assert!(!form.contains("project_id") && !form.contains("model_id"));
+    assert_eq!(response.text, "hello");
+    assert!(!response.extra.contains_key("model"));
+    assert_eq!(
+        usage
+            .service
+            .get(&litellm_domain::usage::ServiceUnit::AudioInSeconds),
+        Some(&litellm_domain::money::Quantity::new(rust_decimal::Decimal::new(35, 1)).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn watsonx_transcription_refuses_streaming_foreign_fields_and_text_formats_before_sending() {
+    for (model, extra) in [
+        ("whisper-large-v3-turbo", json!({"stream": true})),
+        ("whisper-large-v3-turbo", json!({"response_format": "srt"})),
+        ("whisper-large-v3-turbo", json!({"include": ["logprobs"]})),
+        (
+            "whisper-large-v3-turbo",
+            json!({"chunking_strategy": "auto"}),
+        ),
+        ("whisper-large-v3-turbo", json!({"diarize": true})),
+        ("deployment/d1", json!({})),
+    ] {
+        let services = watsonx::services(deps());
+        let server = RecordingServer::start().await.unwrap();
+        let row = deployment_row(
+            "watsonx",
+            &server.base_url(),
+            model,
+            params(None, &[("project_id", "p1")]),
+        );
+        let base = base_of(&row);
+        let view = deployment_view(&row, &base);
+        let creds = services.credentials_for(&SecretValue::new(KEY)).unwrap();
+        let span = tracing::Span::none();
+        let mut fields = json!({"model": "client"});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let upload = Upload {
+            fields: serde_json::from_value::<audio::TranscriptionRequest>(fields).unwrap(),
+            files: vec![UploadPart {
+                field: "file".to_owned(),
+                filename: Some("a.wav".to_owned()),
+                content_type: None,
+                body: futures_util::StreamExt::boxed(futures_util::stream::once(
+                    std::future::ready(Ok(bytes::Bytes::from_static(b"RIFF"))),
+                )),
+            }],
+        };
+        let Err(error) = services
+            .transcribe(call(upload, &view, &creds, &span))
+            .await
+        else {
+            panic!("{model} {extra} was sent");
+        };
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{model} {extra}"
+        );
+        assert!(server.requests().is_empty(), "{model} {extra}");
+    }
+}
+
+/// Rerank is priced per input token, which the catalog does not state for any watsonx model:
+/// refused at admission (ruling 118). The whisper model is priced per second and bounded by the
+/// audio the pipeline measured.
+#[test]
+fn watsonx_services_refuse_an_unpriced_rerank_and_bound_a_transcription_by_its_seconds() {
+    use litellm_ports::media::{MediaBody, Staged, StagedFile};
+    // The catalog row is `watsonx/whisper-large-v3-turbo`: priced through the provider-qualified
+    // lookup the gateway uses (`litellm_app::catalog::lookup`), not a bare model name.
+    let services = watsonx::services(RestDeps {
+        prices: Arc::new(super::wire::RealCatalog),
+        ..deps()
+    });
+    let bound = |model: &str, body: MediaBody| {
+        let row = deployment_row("watsonx", "http://127.0.0.1:1", model, params(None, &[]));
+        let base = base_of(&row);
+        let view = deployment_view(&row, &base);
+        services
+            .bound(&view, &frozen(FrozenBody::Media(body)), &price())
+            .map(|bound| bound.amount.amount())
+    };
+    assert_eq!(
+        bound(
+            "cross-encoder/ms-marco-minilm-l-12-v2",
+            MediaBody::Rerank(watsonx_rerank_request(json!({})))
+        )
+        .unwrap_err()
+        .reason,
+        "price_missing"
+    );
+    let transcription = MediaBody::Transcription(Staged {
+        fields: serde_json::from_value(json!({"model": "whisper-large-v3-turbo"})).unwrap(),
+        files: vec![StagedFile {
+            field: "file".to_owned(),
+            filename: Some("a.wav".to_owned()),
+            content_type: Some("audio/wav".to_owned()),
+            data: bytes::Bytes::from_static(b"x"),
+            duration_seconds: Some(rust_decimal::Decimal::from(10)),
+            dimensions: None,
+        }],
+    });
+    assert_eq!(
+        bound("whisper-large-v3-turbo", transcription),
+        Ok(rust_decimal::Decimal::new(1, 3))
+    );
+}
+
+/// Plan P5 Task 35: the SAP AI Core service key's client secret is exchanged for a token at the
+/// key's own token endpoint and the token is the call's Bearer; neither the secret nor the token
+/// appears in any log line, span field, error or debug output, whether the exchange and the call
+/// succeed or are refused.
+#[tokio::test]
+async fn sap_service_key_never_reaches_logs() {
+    const CLIENT_SECRET: &str = "sap-service-key-secret-7d1e9a";
+    const ACCESS_TOKEN: &str = "sap-access-token-4b2c8f";
+    use litellm_infra_cloud_auth::client_credentials::ClientCredentialsAuth;
+    use litellm_infra_cloud_auth::token_http::TokenEgress;
+    use litellm_infra_http::TargetScope;
+
+    let (logs, _guard) = crate::support::capture_traces();
+    let egress = || TokenEgress::new(super::wire::http(), TargetScope::Platform(loopback()));
+    let auth_against = |server: &RecordingServer| {
+        ClientCredentialsAuth::new(
+            egress(),
+            url::Url::parse(&format!("{}/oauth/token", server.base_url())).unwrap(),
+            "sb-client-1".to_owned(),
+            SecretValue::new(CLIENT_SECRET),
+            None,
+        )
+        .unwrap()
+    };
+    let token_server = RecordingServer::start().await.unwrap();
+    token_server.queue(Reply::json(
+        200,
+        &json!({"access_token": ACCESS_TOKEN, "expires_in": 3600}),
+    ));
+    let auth = auth_against(&token_server);
+    let token = auth.token().await.unwrap();
+    assert_eq!(token.expose(), ACCESS_TOKEN);
+    assert!(token_server.requests()[0].text().contains(CLIENT_SECRET));
+
+    let refusing = RecordingServer::start().await.unwrap();
+    refusing.queue(Reply::json(
+        401,
+        &json!({"error": "invalid_client", "error_description": format!("bad secret {CLIENT_SECRET}")}),
+    ));
+    let refused_auth = auth_against(&refusing);
+    let refused = refused_auth.token().await.unwrap_err();
+
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(sap_reply(
+        json!("fine"),
+        json!("stop"),
+        json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}),
+    ));
+    server.queue(Reply::json(
+        401,
+        &json!({"error": {"message": format!("token {ACCESS_TOKEN} expired")}}),
+    ));
+    let adapter = sap::adapter(deps());
+    let row = deployment_row(
+        "sap",
+        &format!("{}/v2/inference/deployments/d1", server.base_url()),
+        "upstream-model",
+        with_provider_params(&[]),
+    );
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let creds = ResolvedCredentials::Header {
+        name: http::header::AUTHORIZATION,
+        value: SecretValue::new(format!("Bearer {}", token.expose())),
+    };
+    let span = tracing::Span::none();
+    adapter
+        .chat(call(chat_request(json!({})), &view, &creds, &span))
+        .await
+        .unwrap();
+    let failed = adapter
+        .chat(call(chat_request(json!({})), &view, &creds, &span))
+        .await
+        .expect_err("the upstream refused the token");
+    let sent = server.requests();
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {ACCESS_TOKEN}").as_str())
+    );
+
+    let text = format!(
+        "{} {refused} {refused:?} {failed} {failed:?} {auth:?} {refused_auth:?} {creds:?} {token:?}",
+        logs.text()
+    );
+    for secret in [CLIENT_SECRET, ACCESS_TOKEN] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
     }
 }

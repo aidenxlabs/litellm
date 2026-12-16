@@ -1,7 +1,9 @@
 // Package acceptance runs the provider against a real gateway with a real `terraform` binary.
-// The tests need TF_ACC=1, LITELLM_TF_ACC_BASE_URL and LITELLM_TF_ACC_API_KEY (a ServiceAccount key
-// with the admin:write scope); the Rust test `client::terraform::acceptance_against_a_real_gateway`
-// starts the gateway, mints that key and passes the three variables.
+// The tests need TF_ACC=1, LITELLM_TF_ACC_BASE_URL, LITELLM_TF_ACC_API_KEY (a ServiceAccount key
+// with the admin:write and inference scopes) and LITELLM_TF_ACC_TEAM_ID (that key's team: a key
+// mints keys only in its own team and within its own scopes, design §8.11.3); the Rust test
+// `client::terraform::acceptance_against_a_real_gateway` starts the gateway, mints that key and
+// passes the four variables.
 package acceptance
 
 import (
@@ -25,6 +27,7 @@ import (
 const (
 	baseURLVariable = "LITELLM_TF_ACC_BASE_URL"
 	apiKeyVariable  = "LITELLM_TF_ACC_API_KEY"
+	teamVariable    = "LITELLM_TF_ACC_TEAM_ID"
 )
 
 var providerFactories = map[string]func() (tfprotov6.ProviderServer, error){
@@ -33,7 +36,7 @@ var providerFactories = map[string]func() (tfprotov6.ProviderServer, error){
 
 func preCheck(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{baseURLVariable, apiKeyVariable} {
+	for _, name := range []string{baseURLVariable, apiKeyVariable, teamVariable} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s must be set for the acceptance tests", name)
 		}
@@ -44,7 +47,8 @@ func providerBlock() string {
 	return fmt.Sprintf("provider \"litellm\" {\n  endpoint = %q\n  api_key  = %q\n}\n", os.Getenv(baseURLVariable), os.Getenv(apiKeyVariable))
 }
 
-// keyConfig builds the tenancy a key needs (organization, team, service account) and the key.
+// keyConfig builds an organization and a team, and in the provider key's own team the service
+// account that owns the key and the key.
 func keyConfig(prefix, keyName string) string {
 	return providerBlock() + fmt.Sprintf(`
 resource "litellm_organization" "acc" {
@@ -59,16 +63,16 @@ resource "litellm_team" "acc" {
 resource "litellm_service_account" "acc" {
   name    = "%[1]s-sa"
   role    = "member"
-  team_id = litellm_team.acc.id
+  team_id = %[3]q
 }
 
 resource "litellm_key" "test" {
-  team_id                  = litellm_team.acc.id
+  team_id                  = %[3]q
   owner_service_account_id = litellm_service_account.acc.id
   name                     = %[2]q
   scopes                   = ["inference"]
 }
-`, prefix, keyName)
+`, prefix, keyName, os.Getenv(teamVariable))
 }
 
 // keyIsGone asks the gateway for every key of the state: a revoked key (the key route has no

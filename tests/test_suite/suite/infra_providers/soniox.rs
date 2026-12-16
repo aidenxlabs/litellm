@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable};
 use litellm_domain::cost::meter::{Meter, OutputUnit};
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage};
@@ -20,6 +21,7 @@ use litellm_ports::provider::{
 };
 use litellm_protocol::audio;
 use litellm_test_suite::recording_server::{Recorded, RecordingServer, Reply};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -598,7 +600,11 @@ async fn the_catalog_prices_the_seconds_on_the_output_side_and_the_bound_carries
 #[tokio::test]
 async fn an_unpriced_model_is_refused_at_admission() {
     let rig = Rig::new("stt-unpriced-v9").await;
-    assert!(rig.bound(Decimal::from(90)).is_err());
+    let refusal = Unboundable {
+        unit: "cost",
+        reason: PRICE_MISSING,
+    };
+    assert_eq!(rig.bound(Decimal::from(90)), Err(format!("{refusal:?}")));
 }
 
 const HELD: Duration = Duration::from_secs(300);
@@ -689,7 +695,12 @@ async fn a_call_cancelled_during_the_upload_lets_it_finish_then_deletes_only_the
         .queue(Reply::json(200, &json!({"id": "file-1"})).with_delay(UPLOAD_HELD));
     rig.server.queue(Reply::json(200, &json!({})));
     rig.cancel_after(1, 2).await;
-    tokio::time::sleep(SETTLED).await;
+    wait::holds_for(
+        "nothing more reaching the vendor after the delete",
+        SETTLED,
+        || std::future::ready(rig.server.requests().len() == 2),
+    )
+    .await;
     assert_eq!(
         rig.calls(),
         calls_of(&[("POST", "/v1/files"), ("DELETE", "/v1/files/file-1")])

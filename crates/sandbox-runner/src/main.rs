@@ -5,6 +5,7 @@
 
 use std::process::ExitCode;
 
+use litellm_infra_telemetry::{LogConfig, init_global};
 use litellm_sandbox_runner::backend::limits_helper::{self, SUBCOMMAND};
 use litellm_sandbox_runner::config::RunnerConfig;
 use litellm_sandbox_runner::server::start;
@@ -32,9 +33,15 @@ async fn run(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .init();
+    // The gateway's redacting JSON layer (one implementation): secret shapes and names in any
+    // field are removed before a line is written (security re-audit C1-4).
+    let _log = match init_global(&LogConfig::default()) {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("cannot start logging: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let handle = match start(config).await {
         Ok(handle) => handle,
         Err(e) => {

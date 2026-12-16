@@ -12,10 +12,9 @@ use litellm_util::secret::SecretValue;
 use serde_json::Value;
 use url::Url;
 
-use crate::live::{evaluate, mode, skip_log};
+use crate::live::{NETWORK, evaluate, mode, present, skip_log};
 use crate::{SupportError, check_case, workspace_root};
 
-const NETWORK_VAR: &str = "LITELLM_TEST_NETWORK";
 const STDERR_LIMIT: usize = 2_000;
 
 static INSTALLED: Mutex<bool> = Mutex::new(false);
@@ -35,10 +34,10 @@ fn available(program: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn missing_dependencies() -> Vec<&'static str> {
+fn missing_dependencies() -> Result<Vec<&'static str>, SupportError> {
     let mut missing = Vec::new();
-    if std::env::var(NETWORK_VAR).as_deref() != Ok("1") {
-        missing.push(NETWORK_VAR);
+    if !present(NETWORK)? {
+        missing.push(NETWORK);
     }
     if !available("node") {
         missing.push("node");
@@ -46,7 +45,7 @@ fn missing_dependencies() -> Vec<&'static str> {
     if !available("npm") {
         missing.push("npm");
     }
-    missing
+    Ok(missing)
 }
 
 fn install_is_current() -> bool {
@@ -89,10 +88,10 @@ fn truncated(bytes: &[u8]) -> String {
 }
 
 /// Installs the locked SDK packages once per process. Returns `false` when `test` is skipped:
-/// without `LITELLM_TEST_NETWORK=1`, `node` or `npm`, `Local` mode records the skip in
-/// `skipped.tsv` and the other modes fail.
+/// without `network = true` in the test settings, `node` or `npm`, `Local` mode records the skip
+/// in `skipped.tsv` and the other modes fail.
 pub fn ensure_installed(test: &str) -> Result<bool, SupportError> {
-    if !evaluate(mode()?, test, &missing_dependencies(), skip_log()?)? {
+    if !evaluate(mode()?, test, &missing_dependencies()?, skip_log()?)? {
         return Ok(false);
     }
     let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);

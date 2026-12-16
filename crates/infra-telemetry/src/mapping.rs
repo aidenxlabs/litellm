@@ -1,5 +1,5 @@
 //! The legacy Prometheus name mapping (design §8.19.7): which old metrics have no counterpart by
-//! design, which families belong to other phases, and the bounded tenant labels
+//! design, and the bounded tenant labels
 //! (`telemetry.prometheus`). Tenant labels are off by default. When on, a request counter carries
 //! them, at most `max_series_per_metric` distinct label sets get their own series, and any later
 //! set is counted under `other` so that a flood of new team, key or tag values cannot grow the
@@ -27,22 +27,13 @@ pub const ABSENT_BY_DESIGN: [&str; 11] = [
     "litellm_remaining_*_budget_metric",
     "*_max_budget_metric",
     "*_budget_remaining_hours_metric",
-    "litellm_provider_remaining_budget_metric",
     "litellm_remaining_requests_metric",
     "litellm_remaining_tokens_metric",
     "*_rate_limit_allowed_metric",
     "*_rate_limit_used_metric",
     "litellm_redis_circuit_breaker_*",
     "*_spend_update_queue_size",
-];
-
-/// What a family registered through `MetricsRegistry::register_family` may be called: the
-/// families whose emitters live in the managed resource and MCP phases.
-pub const RESERVED_FAMILY_PREFIXES: [&str; 4] = [
-    "litellm_mcp_",
-    "litellm_managed_file_",
-    "litellm_managed_batch_",
-    "litellm_check_batch_cost_",
+    "litellm_managed_file_size_bytes",
 ];
 
 const OTHER: &str = "other";
@@ -62,12 +53,6 @@ pub enum MappingError {
     UnknownMetric(String),
     #[error("{label} is not in tenant_labels, so {metric} cannot use it")]
     WidenedLabels { metric: String, label: String },
-    #[error("{0} is not a reserved family name")]
-    NotReserved(String),
-    #[error("{0} is already registered with other labels")]
-    FamilyLabelMismatch(String),
-    #[error("registering the family failed: {0}")]
-    Registry(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

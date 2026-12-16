@@ -13,7 +13,7 @@ use litellm_domain::license::feature::FeatureId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::prompts::PgPromptRepo;
 use litellm_ports::keys::{Issued, KeyError};
-use litellm_ports::platform::{PromptBindingRepo, PromptRepoError};
+use litellm_ports::platform::{PromptBindingRepo, PromptRepoError, TeamBinding};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
 use serde_json::json;
 
@@ -345,6 +345,7 @@ async fn a_stale_expectation_is_a_conflict_and_the_audit_holds_hashes_only() {
             id: litellm_domain::ids::EventId::new(ulid::Ulid::new()),
             actor_kind: AuditActorKind::System,
             actor_id: "test".to_owned(),
+            jwt_subject: None,
         };
         let stale = PgPromptRepo::new(&rig.fx.h.pools)
             .set_team_binding(&entry, team, &names(&["other"]), &names(&["x"]))
@@ -369,6 +370,58 @@ async fn a_stale_expectation_is_a_conflict_and_the_audit_holds_hashes_only() {
         assert!(!text.contains("secret-prompt-name"), "{text}");
         assert_eq!(rows[0]["hash_after"].as_str().map(str::len), Some(64));
         assert_eq!(rows[0]["count"], 2);
+        rig.stop().await;
+    })
+    .await;
+}
+
+/// The rig's prompt store, except that a binding write fails with `.1`: another write landed
+/// between the read and the write, the team went away, or the store failed.
+struct FailingWrites(PgPromptRepo, PromptRepoError);
+
+impl PromptBindingRepo for FailingWrites {
+    async fn team_binding(&self, team: TeamId) -> Result<Option<TeamBinding>, PromptRepoError> {
+        self.0.team_binding(team).await
+    }
+
+    async fn set_team_binding(
+        &self,
+        _audit: &AuditEntry,
+        _team: TeamId,
+        _before: &[String],
+        _after: &[String],
+    ) -> Result<(), PromptRepoError> {
+        Err(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_binding_write_the_store_refuses_is_a_conflict_a_missing_team_or_unavailable() {
+    bounded(async {
+        let rig = Rig::new("prompt_bind_store_refusals").await;
+        rig.grant(&LICENSED).await;
+        let admin = org_admin(&rig, "admin@example.test").await;
+        let team = rig.fx.team;
+        for (error, expected) in [
+            (PromptRepoError::VersionConflict, BindingError::Conflict),
+            (PromptRepoError::NotFound, BindingError::NotFound),
+            (
+                PromptRepoError::Db("connection reset".to_owned()),
+                BindingError::Unavailable,
+            ),
+        ] {
+            let svc = PromptBindings::new(
+                FailingWrites(PgPromptRepo::new(&rig.fx.h.pools), error.clone()),
+                rig.gate().clone(),
+                UlidGen,
+            );
+            assert_eq!(
+                svc.set(&admin, team, names(&["a"])).await,
+                Err(expected),
+                "{error}"
+            );
+        }
+        assert!(stored_binding(&rig, team).await.is_empty());
         rig.stop().await;
     })
     .await;

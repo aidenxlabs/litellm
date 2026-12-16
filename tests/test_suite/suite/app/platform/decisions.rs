@@ -1198,18 +1198,29 @@ async fn principal(rig: &Rig) -> Arc<litellm_app::auth::Principal> {
 async fn model_listing_exposes_mode_decisions_and_alias_evaluation_with_supported_endpoints() {
     bounded(async {
         let mut rig = Rig::open("dec_listing", Setup::default()).await;
-        for (group, model) in [
+        // Each deployment is of the provider whose own catalog row states the model (ruling 228):
+        // the listing reads `{provider}/{model}`, then the bare name.
+        for (group, provider, model) in [
             (
                 "listed-decisions",
-                "fireworks_ai/accounts/fireworks/models/rune",
+                "fireworks_ai",
+                "accounts/fireworks/models/rune",
             ),
-            ("listed-evaluation", DECISIONS_MODEL),
-            ("listed-extraction", EXTRACTION_MODEL),
-            ("listed-systemone", "laya/english"),
-            ("listed-endpoint", "gpt-6-luna"),
+            ("listed-evaluation", "perplexity", "pplx-decider-v1.2"),
+            ("listed-extraction", "cloudflare", "clairic"),
+            ("listed-systemone", "laya", "english"),
+            ("listed-endpoint", "openai", "gpt-6-luna"),
         ] {
-            media_group(&mut rig, group, model, 1).await;
+            let id = rig
+                .group(
+                    group,
+                    litellm_domain::admission::models::ModelGroupKind::Exact,
+                    litellm_test_suite::tenant::GroupPolicy::default(),
+                )
+                .await;
+            rig.deployment(id, provider, closed_base(), model).await;
         }
+        rig.publish().await;
         let p = principal(&rig).await;
         let models = Models::new(
             rig.services().snapshot.clone(),

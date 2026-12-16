@@ -10,7 +10,9 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
-use utoipa::openapi::schema::{Array, Object, ObjectBuilder, SchemaType, Type};
+use utoipa::openapi::schema::{
+    Array, KnownFormat, Object, ObjectBuilder, SchemaFormat, SchemaType, Type,
+};
 use utoipa::openapi::{Ref, RefOr, Schema};
 use utoipa::{OpenApi, ToSchema};
 
@@ -38,12 +40,14 @@ pub struct ErrorBody {
 #[derive(Serialize, ToSchema)]
 pub struct IssuedSecret {
     pub key_id: String,
+    #[schema(format = Password)]
     pub secret: String,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct PlaygroundKeyReply {
     pub key_id: String,
+    #[schema(format = Password)]
     pub secret: String,
     pub expires_at: String,
 }
@@ -51,10 +55,46 @@ pub struct PlaygroundKeyReply {
 #[derive(Serialize, ToSchema)]
 pub struct CliLoginKeyReply {
     pub key_id: String,
+    #[schema(format = Password)]
     pub secret: String,
     pub expires_at: String,
     pub scopes: Vec<String>,
     pub replaced_key_ids: Vec<String>,
+}
+
+/// `format: password`, the mark of a secret field in both documents: the generated client holds a
+/// marked field in its redacting `Secret` type (user ruling 155). A string field carries it as
+/// `#[schema(format = Password)]`; the two helpers below mark the shapes that attribute cannot.
+fn secret_format() -> Option<SchemaFormat> {
+    Some(SchemaFormat::KnownFormat(KnownFormat::Password))
+}
+
+/// A JSON document that holds secrets (a credential payload), marked as a secret as a whole.
+pub(crate) fn secret_document(nullable: bool, description: &str) -> Object {
+    let schema_type = if nullable {
+        SchemaType::from_iter([Type::Object, Type::Null])
+    } else {
+        SchemaType::from(Type::Object)
+    };
+    ObjectBuilder::new()
+        .schema_type(schema_type)
+        .format(secret_format())
+        .description(Some(description))
+        .build()
+}
+
+/// A map from names to secret values: the values are marked, the names are not (a utoipa format
+/// attribute on a map field would mark both).
+pub(crate) fn secret_values() -> Object {
+    ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .additional_properties(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .format(secret_format()),
+        ))
+        .property_names(Some(ObjectBuilder::new().schema_type(Type::String).build()))
+        .build()
 }
 
 /// A key as listed and shown: never its hash or secret.
@@ -74,6 +114,11 @@ pub struct KeyView {
     pub default_tags: Vec<String>,
     /// The agents the key may reach; null is unrestricted.
     pub allowed_agents: Option<Vec<String>>,
+    /// The vector stores the key may address; null is unrestricted.
+    pub allowed_vector_stores: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's.
+    pub enforced_params: Vec<String>,
     pub expires_at: Option<String>,
     pub origin: String,
     pub agent_id: Option<String>,
@@ -600,7 +645,6 @@ pub struct GrantBody {
         super::mcp_me::McpMissingVariablesView,
         super::mcp_me::McpOwnServerList,
         super::mcp_me::McpOwnServerView,
-        super::mcp_me::McpUserCredentialList,
         super::mcp_me::McpUserCredentialView,
         super::mcp_me::McpVariableStateList,
         super::mcp_me::McpVariableStateView,
@@ -983,7 +1027,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_budget",
         Request::Schema("ProviderBudgetCreateBody"),
         Reply::Created("ProviderBudgetView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -1082,7 +1126,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "grant",
         Request::Schema("GrantBody"),
         Reply::Created("GrantView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -1216,7 +1260,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "alert-silences",
         "list_silences",
         Request::None,
-        Reply::Data("AlertSilenceView"),
+        Reply::DataPage("AlertSilenceView"),
         NO_HEADERS,
     ),
     (
@@ -1649,7 +1693,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_group_link",
         Request::Schema("CreateGroupLinkBody"),
         Reply::Created("ScimGroupLinkView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -1940,6 +1984,15 @@ const TABLE_ROUTES: &[TableRoute] = &[
         NO_HEADERS,
     ),
     (
+        "GET",
+        "/admin/v1/jwt-key-mappings/{id}",
+        "jwt-key-mappings",
+        "get_jwt_mapping",
+        Request::None,
+        Reply::Ok("JwtKeyMappingView"),
+        NO_HEADERS,
+    ),
+    (
         "PATCH",
         "/admin/v1/jwt-key-mappings/{id}",
         "jwt-key-mappings",
@@ -2081,7 +2134,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_spec",
         Request::Schema("StdioSpecBody"),
         Reply::Created("StdioSpecView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -2126,7 +2179,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "open_claim",
         Request::Schema("ClaimBody"),
         Reply::Created("DomainClaimOpened"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "POST",
@@ -2414,7 +2467,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_attachment",
         Request::Schema("PolicyAttachmentBody"),
         Reply::Created("PolicyAttachmentView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "POST",
@@ -2657,7 +2710,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_profile",
         Request::Schema("SandboxProfileCreateBody"),
         Reply::Created("SandboxProfileView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -2702,7 +2755,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "grant",
         Request::Schema("GrantBody"),
         Reply::Created("GrantView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -2729,7 +2782,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_tool",
         Request::Schema("SandboxToolCreateBody"),
         Reply::Created("SandboxToolView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -2774,7 +2827,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_tool",
         Request::Schema("SearchToolCreateBody"),
         Reply::Created("SearchToolView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -2837,7 +2890,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "grant",
         Request::Schema("GrantBody"),
         Reply::Created("GrantView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -3098,7 +3151,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "add_org",
         Request::Schema("MemberAddBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "PATCH",
@@ -3215,7 +3268,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "add_team",
         Request::Schema("MemberAddBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "PATCH",
@@ -3305,7 +3358,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("UserCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3341,7 +3394,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "bulk_create",
         Request::Schema("UserBulkCreateBody"),
         Reply::Created("UserBulkCreateReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "POST",
@@ -3386,7 +3439,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("ServiceAccountCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3431,7 +3484,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("TagCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3476,7 +3529,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("EndUserCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3539,7 +3592,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("LimitTemplateCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3593,7 +3646,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("AccessGroupCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -3647,7 +3700,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create",
         Request::Schema("ModelGrantCreateBody"),
         Reply::Created("IdReply"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -4520,7 +4573,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "add_signing_key",
         Request::Schema("McpSigningKeyBody"),
         Reply::Created("McpSigningKeyList"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "POST",
@@ -4574,7 +4627,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "register_draft_client",
         Request::Schema("McpDraftClientBody"),
         Reply::Created("McpDraftClientView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "POST",
@@ -4592,7 +4645,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "register_server_client",
         Request::Schema("McpDraftClientBody"),
         Reply::Created("McpDraftClientView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -4610,7 +4663,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_spec",
         Request::Schema("McpOpenapiSpecBody"),
         Reply::Created("McpOpenapiSpecView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -4735,7 +4788,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "mcp-me",
         "list_user_credentials",
         Request::None,
-        Reply::Ok("McpUserCredentialList"),
+        Reply::Page("McpUserCredentialView"),
         NO_HEADERS,
     ),
     (
@@ -4781,7 +4834,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_grant",
         Request::Schema("McpGrantBody"),
         Reply::Created("McpGrantView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",
@@ -4862,7 +4915,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "create_toolset",
         Request::Schema("McpToolsetCreateBody"),
         Reply::Created("McpToolsetView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "GET",
@@ -5015,7 +5068,7 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "put_override",
         Request::Schema("ToolOverrideBody"),
         Reply::Created("ToolOverrideView"),
-        NO_HEADERS,
+        headers(Optional, No, false),
     ),
     (
         "DELETE",

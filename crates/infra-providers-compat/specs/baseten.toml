@@ -1,5 +1,15 @@
 # Baseten Model APIs (plan P5 Task 31, batch D2b). Evidence: https://docs.baseten.co/api-reference/openai and https://docs.baseten.co/inference/calling-your-model (checked 2026-11-15, doc, not recorded) for the shared Model APIs base https://inference.baseten.co/v1 with POST /chat/completions and Authorization: Bearer (the legacy Api-Key scheme is still accepted, not used).
 # A dedicated deployment's own URL (https://model-{MODEL_ID}.api.baseten.co/environments/production/sync/v1) is the deployment's base_url, set by an administrator, it is never derived from a model name or taken from a client. The supported parameters, the usage fields, streamed usage and the output cap are not stated on the pages read (they point at the Chat Completions reference), so the matrix is the smallest common set, usage is read as sent, stream_options is not sent, nothing settles at zero and the cap is not treated as enforced. The Responses and Messages routes of the Model APIs are not declared.
+# Model listing [协调方按推荐裁定 2026-12-07：ruling 189] per the reference (git a713ed6bab, litellm/utils.py:10478-10479 registers BasetenConfig as the model info, baseten/chat.py:110-128 lists GET {base without /v1}/v1/models with the Bearer key and reads data[].id): the base names /v1, so the path below it is /models.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). B1 = https://docs.baseten.co/reference/inference-api/chat-completions.md:
+# max_tokens "Maximum number of tokens to generate. If your request input plus `max_tokens` exceeds the model's context
+# length, `max_tokens` is truncated."; reasoning.max_tokens "Per-request reasoning token budget. Once the model has
+# generated this many reasoning tokens, it stops thinking" (a budget of its own, not part of max_tokens); stream_options
+# "Set `include_usage: true` to receive token usage statistics in the final chunk."; '400': "Bad request: invalid
+# parameters.", '401': "Unauthorized: invalid or missing API key.", '429': "Rate limit exceeded." max_tokens is
+# a definition, not a statement that generation stops at it (coordinator standard 2026-12-11: true needs text that generation stops at the cap or a hard cap, and proof that a renamed cap binds reasoning): not enforced (matrix unverified). No status is stated
+# as unbilled. Streamed usage stays estimated because stream_options is not in the parameter list.
+# Streamed usage (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://docs.baseten.co/reference/inference-api/chat-completions.md, stream_options: "Set `include_usage: true` to receive token usage statistics in the final chunk." and the stream response usage: "Only present when streaming with `stream_options.include_usage: true`." So chat stream_usage = "stream_options"; the gateway writes include_usage itself, so the line above saying streamed usage stays estimated is superseded.
 schema_version = 1
 id = "baseten"
 display_name = "Baseten"
@@ -12,6 +22,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+models = "/models"
 
 [auth]
 kind = "header"
@@ -20,7 +31,7 @@ format = "Bearer {key}"
 
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "stream_options"
 
 [params.chat]
 output_cap = "max_tokens"
@@ -46,3 +57,6 @@ tool_schema_overhead = "context_window"
 reasoning_in_cap = false
 server_tools = "unbounded"
 file_input = "unbounded"
+
+[model_listing]
+kind = "openai_models"

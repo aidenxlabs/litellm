@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use litellm_app::router::queue::QueueRuntime;
 use litellm_app::router::{RouteDecision, RouteRequest, RouterError};
 use litellm_domain::ids::ModelGroupId;
+use litellm_domain::router::health::HealthState;
 use litellm_domain::router::priority_queue::QueueLimits;
 use litellm_infra_redis::{KeySpace, RedisPriorityQueue};
 use tokio::sync::mpsc;
@@ -34,6 +35,17 @@ async fn queued(mut fx: Fx, limits: QueueLimits) -> Fx {
         "test".to_owned(),
     ));
     fx
+}
+
+/// The number of requests waiting in `group`'s queue (`pq:{group:<id>}`).
+async fn queue_len(fx: &Fx, group: ModelGroupId) -> usize {
+    let key = KeySpace::new(fx.redis.prefix()).scoped("pq", "group", &group.to_string(), &[]);
+    let mut conn = fx.redis.connection().await.unwrap();
+    redis::cmd("ZCARD")
+        .arg(key)
+        .query_async(&mut conn)
+        .await
+        .unwrap()
 }
 
 async fn wait(
@@ -85,7 +97,14 @@ async fn request_enters_the_queue_only_when_the_candidate_set_is_empty() {
         fx.cool(only, 60_000).await;
         // The view caches a key's state for 1 s (design §8.3 cooldown, line 1740), so a cooldown written
         // straight to the store after the first read becomes visible once that cache expires.
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let (view, key) = (&fx.view, fx.key(only));
+        let key = &key;
+        litellm_test_suite::wait::until(
+            "the router's view to see the cooldown",
+            Duration::from_secs(10),
+            move || async move { matches!(view.state(key).await, HealthState::CoolingDown { .. }) },
+        )
+        .await;
         let started = Instant::now();
         let refused = wait(&fx, g, 300, None, false).await;
         assert!(
@@ -131,7 +150,11 @@ async fn lower_priority_number_is_served_first_when_a_deployment_recovers() {
         let fx = Arc::new(queued(w.start("router_queue_order").await, limits(10, 10)).await);
         fx.cool(only, 700).await;
         let (done, mut finished) = mpsc::unbounded_channel();
-        for (label, priority) in [("background", "200"), ("urgent", "0")] {
+        for (arrived, (label, priority)) in [("background", "200"), ("urgent", "0")]
+            .into_iter()
+            .enumerate()
+        {
+            let queue = Arc::clone(&fx);
             let (fx, done) = (Arc::clone(&fx), done.clone());
             tokio::spawn(async move {
                 let outcome = wait(&fx, g, 4_000, Some(priority), false).await;
@@ -142,7 +165,15 @@ async fn lower_priority_number_is_served_first_when_a_deployment_recovers() {
                 drop(outcome);
             });
             // Arrival order is background first.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            litellm_test_suite::wait::until(
+                "the request to enter the queue",
+                Duration::from_secs(10),
+                move || {
+                    let queue = Arc::clone(&queue);
+                    async move { queue_len(&queue, g).await > arrived }
+                },
+            )
+            .await;
         }
         let first = tokio::time::timeout(Duration::from_secs(5), finished.recv())
             .await
@@ -165,7 +196,16 @@ async fn group_queue_cap_and_per_principal_cap_reject_with_429_without_enqueuein
             let fx = Arc::clone(&fx);
             tokio::spawn(async move { wait(&fx, g, 1_500, None, false).await.map(drop) })
         };
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the first request to enter the queue",
+            Duration::from_secs(10),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 1 }
+            },
+        )
+        .await;
         // The same principal already holds its one place: refused at once, nothing queued.
         let started = Instant::now();
         let second = wait(&fx, g, 1_000, None, false).await;
@@ -191,10 +231,28 @@ async fn client_cancel_removes_the_member_from_the_queue() {
             let fx = Arc::clone(&fx);
             tokio::spawn(async move { wait(&fx, g, 5_000, None, false).await.map(drop) })
         };
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the request to enter the queue",
+            Duration::from_secs(10),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 1 }
+            },
+        )
+        .await;
         waiting.abort();
         drop(waiting.await);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the cancelled request to leave the queue",
+            Duration::from_secs(10),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 0 }
+            },
+        )
+        .await;
         // The single place is free again: the next request waits instead of being refused.
         let next = wait(&fx, g, 300, None, false).await;
         assert!(matches!(next, Err(RouterError::Unavailable(u)) if u.status == 429));
@@ -360,7 +418,16 @@ async fn a_head_blocked_by_its_own_constraints_does_not_stall_a_satisfiable_wait
         // The gold request has the better priority and heads the queue, but only the cooling
         // gold deployment can serve it.
         let blocked = tagged(Arc::clone(&fx), "gold", "0");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the gold request to head the queue",
+            Duration::from_secs(10),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 1 }
+            },
+        )
+        .await;
         let satisfiable = tagged(Arc::clone(&fx), "silver", "200");
         let served = tokio::time::timeout(Duration::from_secs(3), satisfiable)
             .await
@@ -407,6 +474,115 @@ async fn an_entry_left_by_a_crashed_instance_expires_and_does_not_hold_the_head(
         // A live waiter with a worse priority sits behind it until it expires.
         let served = wait(&fx, g, 4_000, Some("200"), false).await;
         assert!(served.is_ok(), "the expired entry did not hold the head");
+    })
+    .await;
+}
+
+/// A queue whose store takes `delay` to answer an enqueue it has already carried out, as when the
+/// answer is still on its way back.
+struct SlowAnswer {
+    inner: RedisPriorityQueue,
+    delay: Duration,
+}
+
+impl litellm_ports::priority_queue::PriorityQueue for SlowAnswer {
+    fn enqueue<'a>(
+        &'a self,
+        entry: &'a litellm_ports::priority_queue::QueueEntry,
+        score: u64,
+        limits: &'a QueueLimits,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<
+            Result<(), litellm_domain::router::priority_queue::Refusal>,
+            litellm_ports::priority_queue::QueueError,
+        >,
+    > {
+        Box::pin(async move {
+            let answer = self.inner.enqueue(entry, score, limits).await;
+            tokio::time::sleep(self.delay).await;
+            answer
+        })
+    }
+
+    fn rank<'a>(
+        &'a self,
+        entry: &'a litellm_ports::priority_queue::QueueEntry,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<u64>, litellm_ports::priority_queue::QueueError>,
+    > {
+        self.inner.rank(entry)
+    }
+
+    fn remove<'a>(
+        &'a self,
+        entry: &'a litellm_ports::priority_queue::QueueEntry,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), litellm_ports::priority_queue::QueueError>>
+    {
+        self.inner.remove(entry)
+    }
+
+    fn notify<'a>(&'a self, group: ModelGroupId) -> futures_util::future::BoxFuture<'a, ()> {
+        self.inner.notify(group)
+    }
+
+    fn subscribe<'a>(
+        &'a self,
+        group: ModelGroupId,
+    ) -> futures_util::future::BoxFuture<'a, futures_util::stream::BoxStream<'static, ()>> {
+        self.inner.subscribe(group)
+    }
+}
+
+/// A request cancelled after the store queued it but before its answer arrived leaves no place
+/// behind: the place is removed at once, not when its time to live (30 s here) ends.
+#[tokio::test]
+async fn a_request_cancelled_while_its_place_is_being_taken_leaves_no_place_behind() {
+    bounded(async {
+        let mut w = World::new();
+        let g = w.group("gpt", Default::default());
+        let only = w.deployment(g, "openai");
+        let mut fx = w.start("router_queue_cancel_in_flight").await;
+        let inner =
+            RedisPriorityQueue::new(connect(&fx.redis).await, KeySpace::new(fx.redis.prefix()));
+        fx.router = fx.router.with_priority_queue(QueueRuntime::new(
+            Arc::new(SlowAnswer {
+                inner,
+                delay: Duration::from_secs(5),
+            }),
+            limits(1, 1),
+            "test".to_owned(),
+        ));
+        let fx = Arc::new(fx);
+        fx.cool(only, 60_000).await;
+        let waiting = {
+            let fx = Arc::clone(&fx);
+            tokio::spawn(async move { wait(&fx, g, 20_000, None, false).await.map(drop) })
+        };
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the store to queue the request",
+            Duration::from_secs(10),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 1 }
+            },
+        )
+        .await;
+        // The store's answer is still on its way: the request is cancelled before it arrives.
+        waiting.abort();
+        assert!(waiting.await.unwrap_err().is_cancelled());
+        let queue = Arc::clone(&fx);
+        litellm_test_suite::wait::until(
+            "the cancelled request to leave the queue",
+            Duration::from_secs(3),
+            move || {
+                let queue = Arc::clone(&queue);
+                async move { queue_len(&queue, g).await == 0 }
+            },
+        )
+        .await;
     })
     .await;
 }

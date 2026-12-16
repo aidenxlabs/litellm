@@ -10,12 +10,14 @@ use futures_util::future::BoxFuture;
 use http::HeaderMap;
 use litellm_app::auth::{KeyAdmission, KeyNetwork, Principal};
 use litellm_app::mcp::McpPrincipal;
-use litellm_app::mcp::call::{McpCallError, ToolCallOutcome, ToolCallRequest, ToolUsage};
+use litellm_app::mcp::call::{
+    ArgumentError, MAX_ARGUMENT_SCHEMA_DEPTH, McpCallError, Reauthorize, ToolCallOutcome,
+    ToolCallRequest, ToolUsage, check_arguments,
+};
 use litellm_app::mcp::catalog::CatalogTool;
 use litellm_app::mcp::features::{
-    ArgumentError, CALL_TOOL, FeatureError, PROXY_CALL_TOOL, ProxyIds, SEARCH_TOOL, ToolCatalog,
-    ToolInvoker, ToolSearch, VirtualCall, check_argument_limits, keyword_rank, tool_search_enabled,
-    validate_arguments,
+    CALL_TOOL, FeatureError, PROXY_CALL_TOOL, ProxyIds, SEARCH_TOOL, ToolCatalog, ToolInvoker,
+    ToolSearch, VirtualCall, keyword_rank, tool_search_enabled,
 };
 use litellm_domain::admission::scopes::{AllowedModels, EntityFacts, PrincipalFacts};
 use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Subject};
@@ -133,7 +135,10 @@ impl ToolInvoker for FakeInvoker {
             let server = McpServerId::new(Ulid::new());
             self.calls.lock().unwrap().push(request.clone());
             if denied.as_deref() == Some(request.name.as_str()) {
-                return Err(McpCallError::Unauthorized { server });
+                return Err(McpCallError::Unauthorized {
+                    server,
+                    reauthorize: Reauthorize::Unstated,
+                });
             }
             Ok(ToolCallOutcome {
                 content: json!({ "content": [{ "type": "text", "text": "done" }] }),
@@ -145,6 +150,7 @@ impl ToolInvoker for FakeInvoker {
                     cost: Money::ZERO,
                 },
                 diagnostics: None,
+                stopped_by: None,
             })
         })
     }
@@ -433,28 +439,74 @@ fn virtual_tool_argument_schema_depth_and_node_limits() {
     for _ in 0..40 {
         deep = json!({ "next": deep });
     }
-    assert_eq!(check_argument_limits(&deep), Err(ArgumentError::TooDeep));
     assert_eq!(
-        validate_arguments(&schema, &args(json!({ "a": deep }))),
+        check_arguments(&schema, &args(json!({ "a": deep }))),
         Err(ArgumentError::TooDeep)
     );
     let wide = json!({ "items": (0..20_000).collect::<Vec<u32>>() });
     assert_eq!(
-        check_argument_limits(&wide),
+        check_arguments(&schema, &args(wide)),
         Err(ArgumentError::TooManyNodes)
     );
     assert_eq!(
-        validate_arguments(&open_schema(), &args(json!({ "city": 5 }))),
+        check_arguments(&open_schema(), &args(json!({ "city": 5 }))),
         Err(ArgumentError::SchemaMismatch)
     );
     assert_eq!(
-        validate_arguments(&open_schema(), &args(json!({ "city": "Rome" }))),
+        check_arguments(&open_schema(), &args(json!({ "city": "Rome" }))),
         Ok(())
     );
     assert_eq!(
-        validate_arguments(&json!({ "type": 12 }), &args(json!({}))),
-        Err(ArgumentError::SchemaMismatch),
+        check_arguments(&json!({ "type": 12 }), &args(json!({}))),
+        Err(ArgumentError::SchemaRefused),
         "a schema that does not compile refuses the call"
+    );
+}
+
+#[tokio::test]
+async fn a_virtual_call_to_a_tool_whose_upstream_schema_is_too_deep_is_refused_before_the_pipeline()
+{
+    let mut deep = json!({ "type": "object" });
+    for _ in 0..MAX_ARGUMENT_SCHEMA_DEPTH {
+        deep = json!({ "allOf": [deep] });
+    }
+    let server = McpServerId::new(Ulid::new());
+    let hostile = catalog_tool(server, "hostile-run", "An upstream tool", deep);
+    let remote = catalog_tool(
+        server,
+        "hostile-fetch",
+        "An upstream tool",
+        json!({ "type": "object", "properties": { "a": { "$ref": "https://schemas.example.test/a.json" } } }),
+    );
+    let invoker = Arc::new(FakeInvoker::default());
+    let search = ToolSearch::new(
+        Arc::new(FakeCatalog(vec![hostile, remote])),
+        Arc::clone(&invoker),
+        Arc::new(ProxyIds::new(ring(1)).unwrap()),
+    );
+    let p = mcp_principal(TriState::On);
+    for name in ["hostile-run", "hostile-fetch"] {
+        let refused = search
+            .call(
+                &p,
+                &RouteScope::Aggregate,
+                &args(json!({ "name": name, "arguments": {} })),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                refused,
+                VirtualCall::InvalidArguments(ArgumentError::SchemaRefused)
+            ),
+            "{name}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        invoker.count.load(Ordering::SeqCst),
+        0,
+        "a schema the validator refuses never lets the call reach the pipeline"
     );
 }
 

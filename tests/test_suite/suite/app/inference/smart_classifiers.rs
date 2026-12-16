@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
+use litellm_app::error::AppError;
 use litellm_app::router::smart::complexity::ComplexityStrategy;
 use litellm_app::router::smart::complexity::classifier::{
     BreakerSetting, ClassifierCaller, ClassifierFailure, ClassifierReply, ClassifierRequest,
@@ -489,7 +490,10 @@ async fn a_model_classifier_without_classifier_calls_wired_is_unavailable() {
 
         let outcome = rig.call(ask(SIMPLE_WITH_SIGNAL), &[]).await;
 
-        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(AppError::ModelUnavailable { .. })),
+            "a profile no classifier call can serve is model_unavailable: {outcome:?}"
+        );
         rig.close().await;
     })
     .await;
@@ -531,6 +535,71 @@ async fn classifier_subcall_is_booked_as_router_classifier_with_one_attempt() {
         .unwrap()
         .n;
         assert_eq!(booked, 1, "one attempt, never retried");
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The classifier's sub-call is billed where it ran, on the classifier group's deployment, and
+/// the routed call on the target's; neither is booked to the other.
+#[tokio::test]
+async fn classifier_group_is_billed_to_the_classifier_group_not_the_target_group() {
+    bounded(async {
+        let mut rig = open(
+            "inf_cx_billed_to_classifier",
+            profile(json!({ "classifier_type": "llm", "classifier_fallback": "heuristic" })),
+            None,
+        )
+        .await;
+        let classifier_group = rig
+            .group_granted("cls", ModelGroupKind::Exact, GroupPolicy::default(), true)
+            .await;
+        let classifier_deployment = rig
+            .deployment(classifier_group, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        rig.publish().await;
+        let redis = TestRedis::new("cx_billed_to_classifier").unwrap();
+        let breaker = RedisSmartBreaker::new(connect(&redis).await, KeySpace::new(redis.prefix()));
+        let runner = crate::app::subcall::runner(&rig);
+        let classifiers = Classifiers::new(Arc::new(runner), Arc::new(breaker));
+        rig.smart.set(Arc::new(SmartRuntime::new(BTreeMap::from([(
+            RouterKind::Complexity,
+            Arc::new(ComplexityStrategy::new().with_classifiers(classifiers))
+                as Arc<dyn SmartStrategy>,
+        )]))));
+
+        let routed = rig.call(ask(SIMPLE_WITH_SIGNAL), &[]).await.unwrap();
+
+        let served = routed.headers.deployment;
+        assert!(served.is_some());
+        assert_ne!(
+            served,
+            Some(classifier_deployment),
+            "a tier group served the call"
+        );
+        let events = rig.events().await;
+        let on_classifier: Vec<_> = events
+            .iter()
+            .filter(|event| event.deployment == Some(classifier_deployment))
+            .collect();
+        assert_eq!(on_classifier.len(), 1, "{events:?}");
+        // Every attempt records where it was served; only the routed call carries the smart
+        // router's decision.
+        let smart_routed = |decision: &Option<Value>| {
+            decision
+                .as_ref()
+                .is_some_and(|decision| decision.get("router_group_id").is_some())
+        };
+        assert!(
+            !smart_routed(&on_classifier[0].routing_decision),
+            "the classifier call is its own request, not the routed one"
+        );
+        let routed_events: Vec<_> = events
+            .iter()
+            .filter(|event| smart_routed(&event.routing_decision))
+            .collect();
+        assert_eq!(routed_events.len(), 1, "{events:?}");
+        assert_eq!(routed_events[0].deployment, served);
         rig.close().await;
     })
     .await;
@@ -894,4 +963,164 @@ async fn an_oss_classifier_without_a_deployment_name_is_unavailable_and_asks_nob
         rig.close().await;
     })
     .await;
+}
+
+/// The model classifiers and the shadow-eval judge against a real model (plan P9 live table, real
+/// LLM classifier and judge; design §8.24.3, §8.24.7): the system role, response format and parser
+/// the production classifier and judge use, sent as one chat completion to an OpenAI-compatible
+/// endpoint over the production outbound client with public addresses only. The answer must parse
+/// with the production parser, and the parsed answer must be the one the question calls for.
+/// Without the variables a case is skipped and recorded in `skipped.tsv`; each is a debt in
+/// `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::collections::BTreeMap;
+
+    use bytes::Bytes;
+    use litellm_domain::smart_routing::complexity::{capability, rubric};
+    use litellm_domain::smart_routing::profile::{ClassifierLlmCfg, ComplexityCfg, ResponseFormat};
+    use litellm_domain::smart_routing::shadow::{
+        Outcome, judge_request, judge_user_prompt, parse_verdict,
+    };
+    use litellm_infra_http::{HttpClients, HttpConfig, PoolKey, TlsProfile, UrlPolicy};
+    use litellm_test_suite::live;
+    use serde_json::{Value, json};
+    use url::Url;
+
+    const VARS: [&str; 3] = [
+        "LITELLM_TEST_SMART_CLASSIFIER_API_BASE",
+        "LITELLM_TEST_SMART_CLASSIFIER_API_KEY",
+        "LITELLM_TEST_SMART_CLASSIFIER_MODEL",
+    ];
+    const MAX_REPLY_BYTES: usize = 1024 * 1024;
+    const SIMPLE: &str = "what is the capital of France";
+    const REASONING: &str = "Prove that there are infinitely many primes of the form 4k+3, \
+         reasoning step by step and checking each case of the argument carefully.";
+
+    /// Posts one chat completion to `{base}/chat/completions` and answers the reply's text.
+    async fn complete(case: &str, env: &BTreeMap<String, String>, mut body: Value) -> String {
+        body["model"] = json!(env[VARS[2]]);
+        let url = format!("{}/chat/completions", env[VARS[0]].trim_end_matches('/'));
+        let request = http::Request::post(url.as_str())
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", env[VARS[1]]))
+            .body(Bytes::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let parsed = Url::parse(&url).unwrap();
+        let key = PoolKey {
+            purpose: case.to_owned(),
+            origin: PoolKey::origin_of(&parsed).unwrap(),
+            tls: TlsProfile::Default,
+            credential: None,
+        };
+        let client = HttpClients::new(HttpConfig::default())
+            .unwrap()
+            .client(key, UrlPolicy::public_only())
+            .unwrap();
+        let response = client.send(request).await.unwrap();
+        let status = response.status;
+        let bytes = response.bytes_limited(MAX_REPLY_BYTES).await.unwrap();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, http::StatusCode::OK, "{case}: {reply}");
+        reply["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn tiers() -> ComplexityCfg {
+        serde_json::from_value(json!({"tiers": {
+            "SIMPLE": "s", "MEDIUM": "m", "COMPLEX": "c", "REASONING": "r"
+        }}))
+        .unwrap()
+    }
+
+    /// The tier the `llm` classifier reads from a real answer, as the production classifier reads
+    /// it: the first JSON object's `tier`, resolved against the profile's labels.
+    async fn tier_of(case: &str, env: &BTreeMap<String, String>, text: &str) -> String {
+        let cfg = tiers();
+        let llm: ClassifierLlmCfg = serde_json::from_value(json!({"model": env[VARS[2]]})).unwrap();
+        let body = json!({
+            "messages": [
+                {"role": "system", "content": rubric::system_prompt(&cfg, &llm)},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0,
+            "stream": false,
+            "response_format": rubric::response_format(&rubric::wire_labels(&cfg)),
+        });
+        let answer = complete(case, env, body).await;
+        let named: Value = serde_json::from_str(capability::extract_json(&answer)).unwrap();
+        let label = named["tier"].as_str().unwrap_or_default();
+        rubric::resolve_label(&cfg, label)
+            .unwrap_or_else(|| panic!("{case}: the answer names no tier: {answer}"))
+    }
+
+    #[tokio::test]
+    async fn llm_classifier_of_a_real_model_names_a_low_tier_for_a_lookup_and_a_high_one_for_a_proof()
+     {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        let simple = tier_of(&case, &env, SIMPLE).await;
+        assert!(
+            ["SIMPLE", "MEDIUM"].contains(&simple.as_str()),
+            "{case}: a lookup classified as {simple}"
+        );
+        let hard = tier_of(&case, &env, REASONING).await;
+        assert!(
+            ["COMPLEX", "REASONING"].contains(&hard.as_str()),
+            "{case}: a proof classified as {hard}"
+        );
+    }
+
+    #[tokio::test]
+    async fn capability_classifier_of_a_real_model_answers_a_verdict_the_parser_accepts() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        let format = ResponseFormat::JsonSchema;
+        let body = json!({
+            "messages": [
+                {"role": "system", "content": capability::system_prompt(format)},
+                {"role": "user", "content": REASONING},
+            ],
+            "temperature": 0,
+            "stream": false,
+            "response_format": capability::response_format(format),
+        });
+        let answer = complete(&case, &env, body).await;
+        let verdict = capability::parse_verdict(&answer)
+            .unwrap_or_else(|_| panic!("{case}: not a capability verdict: {answer}"));
+        assert!((0.0..=1.0).contains(&verdict.p_solve));
+    }
+
+    /// The blind pairwise judge prefers the correct answer whichever side it is shown on.
+    #[tokio::test]
+    async fn shadow_judge_of_a_real_model_prefers_the_correct_answer_on_either_side() {
+        let case = litellm_test_suite::test_id!();
+        let Some(env) = live::require(&case, &VARS).unwrap() else {
+            return;
+        };
+        let conversation = "user: What is 17 multiplied by 3?";
+        let (right, wrong) = ("17 multiplied by 3 is 51.", "17 multiplied by 3 is 41.");
+        for swapped in [false, true] {
+            let (a, b) = if swapped {
+                (wrong, right)
+            } else {
+                (right, wrong)
+            };
+            let prompt = judge_user_prompt(conversation, a, b, "");
+            let answer = complete(&case, &env, judge_request(&env[VARS[2]], &prompt)).await;
+            let verdict = parse_verdict(&answer, swapped)
+                .unwrap_or_else(|_| panic!("{case}: not a judge verdict: {answer}"));
+            assert_eq!(
+                verdict.outcome,
+                Outcome::Real,
+                "{case}: the correct (real) answer shown as {}",
+                if swapped { "B" } else { "A" }
+            );
+        }
+    }
 }

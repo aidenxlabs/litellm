@@ -1,7 +1,9 @@
 mod data_plane;
 pub(crate) mod fixture;
+mod generated_types;
 mod pipeline;
 mod sdk_replacement;
+mod secret_types;
 mod terraform;
 mod tls;
 mod transport;

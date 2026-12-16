@@ -104,7 +104,7 @@ fn padded(len: usize) -> Value {
 fn rule_table_is_static_per_field() {
     use Capability as C;
     use ControlField as F;
-    use ControlRule::{Narrow, Open, Rejected};
+    use ControlRule::{Narrow, Open};
     use GroupFlag as G;
     let expected = [
         (
@@ -145,7 +145,6 @@ fn rule_table_is_static_per_field() {
         (F::CacheNoStore, "cache.no_store", Open),
         (F::CacheTtl, "cache.ttl", Narrow),
         (F::CacheMaxAge, "cache.max_age", Open),
-        (F::CacheNamespace, "cache.namespace", Rejected),
         (F::Metadata, "metadata", Open),
         (F::SpendMetadata, "spend_metadata", Open),
         (F::TraceName, "trace.name", Open),
@@ -684,9 +683,7 @@ fn parse_accepts_every_field() {
         .filter(|f| {
             !matches!(
                 f,
-                ControlField::CacheNamespace
-                    | ControlField::LoggingRedactOptOut
-                    | ControlField::SemanticFilterOptOut
+                ControlField::LoggingRedactOptOut | ControlField::SemanticFilterOptOut
             )
         })
         .collect();
@@ -2053,4 +2050,18 @@ fn a_system_prompt_injected_by_the_request_is_refused() {
         "a system prompt is attached by a policy, never by the request"
     );
     assert_eq!(legacy::replacement_of("litellm_system_prompt"), None);
+}
+
+#[test]
+fn each_control_rule_displays_its_name() {
+    assert_eq!(ControlRule::Open.to_string(), "open");
+    assert_eq!(ControlRule::Narrow.to_string(), "narrow");
+    assert_eq!(
+        ControlRule::Capability(Capability::Mock).to_string(),
+        "capability `mock`"
+    );
+    assert_eq!(
+        ControlRule::GroupOpt(GroupFlag::RequestFallbacks).to_string(),
+        "group option `request_fallbacks`"
+    );
 }

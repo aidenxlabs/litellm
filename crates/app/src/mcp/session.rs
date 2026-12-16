@@ -149,6 +149,15 @@ pub enum McpFlowError {
     Features,
 }
 
+impl McpFlowError {
+    /// The tool catalog failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`McpFlowError::Features`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> McpFlowError {
+        litellm_ports::cause::report("mcp_flow", litellm_ports::cause::Severity::Transient, cause);
+        McpFlowError::Features
+    }
+}
+
 /// What every downstream MCP surface needs of the gateway.
 pub trait McpFlows: Send + Sync + 'static {
     /// The caller of one request: authentication with the gateway credentials of `creds`, then
@@ -352,7 +361,7 @@ where
             .search
             .list(principal, scope, self.presentation.default_on, &is_core)
             .await
-            .map_err(|_| McpFlowError::Features)?
+            .map_err(|e| McpFlowError::from_cause(&e))?
         {
             return Ok(ListedTools {
                 tools: listed,
@@ -405,7 +414,7 @@ where
                     .proxy_search(principal, scope, &request.arguments)
                     .await
                     .map(|found| found.map_or(ToolReply::InvalidArguments, ToolReply::Result))
-                    .map_err(|_| McpFlowError::Features);
+                    .map_err(|e| McpFlowError::from_cause(&e));
             }
             (RouteScope::Proxy, PROXY_SCHEMA_TOOL) => {
                 return self
@@ -413,7 +422,7 @@ where
                     .proxy_schema(principal, scope, &request.arguments)
                     .await
                     .map(ToolReply::Result)
-                    .map_err(|_| McpFlowError::Features);
+                    .map_err(|e| McpFlowError::from_cause(&e));
             }
             (RouteScope::Proxy, PROXY_CALL_TOOL) => {
                 self.search
@@ -427,7 +436,7 @@ where
                     .search(principal, scope, &request.arguments)
                     .await
                     .map(|found| found.map_or(ToolReply::InvalidArguments, ToolReply::Result))
-                    .map_err(|_| McpFlowError::Features);
+                    .map_err(|e| McpFlowError::from_cause(&e));
             }
             (_, CALL_TOOL) => {
                 self.search
@@ -464,7 +473,10 @@ where
                                 Timestamp::now(),
                             ) {
                                 Ok(value) => ToolReply::Result(value),
-                                Err(_) => ToolReply::Failed(McpCallError::Internal),
+                                Err(error) => {
+                                    tracing::error!(%error, "mcp_input_required_guard_failed");
+                                    ToolReply::Failed(McpCallError::Internal)
+                                }
                             }
                         }
                         Err(error) => ToolReply::Failed(error),
@@ -472,12 +484,14 @@ where
                 );
             }
         };
-        Ok(match virtual_call.map_err(|_| McpFlowError::Features)? {
-            VirtualCall::Outcome(outcome) => ToolReply::Result(outcome_value(&outcome)),
-            VirtualCall::Failed(error) => ToolReply::Failed(error),
-            VirtualCall::InvalidArguments(_) => ToolReply::InvalidArguments,
-            VirtualCall::UnknownTool => ToolReply::UnknownTool,
-        })
+        Ok(
+            match virtual_call.map_err(|e| McpFlowError::from_cause(&e))? {
+                VirtualCall::Outcome(outcome) => ToolReply::Result(outcome_value(&outcome)),
+                VirtualCall::Failed(error) => ToolReply::Failed(error),
+                VirtualCall::InvalidArguments(_) => ToolReply::InvalidArguments,
+                VirtualCall::UnknownTool => ToolReply::UnknownTool,
+            },
+        )
     }
 }
 

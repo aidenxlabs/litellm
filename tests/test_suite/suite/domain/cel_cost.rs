@@ -102,11 +102,15 @@ fn rejects_oversized_source_nodes_and_depth() {
     let shallow = format!("{}1{}", "size(".repeat(5), ")".repeat(5));
     assert!(check(&shallow).is_ok(), "{:?}", check(&shallow));
 
-    let chain = vec!["1"; 3_000].join("+");
-    assert!(matches!(
-        check(&chain),
-        Err(CelRejection::TooDeep | CelRejection::TooManyNodes)
-    ));
+    let chain = vec!["1"; 40].join("+");
+    assert_eq!(check(&chain), Err(CelRejection::TooDeep));
+
+    let past_the_parser = vec!["1"; 3_000].join("+");
+    assert_eq!(
+        check(&past_the_parser),
+        Err(CelRejection::Parse),
+        "the parser refuses nesting past its recursion limit before the tree is measured"
+    );
 }
 
 #[test]
@@ -286,4 +290,46 @@ fn regex_cost_follows_the_pattern_size() {
         check(&heavy),
         Err(CelRejection::CostExceeded { .. })
     ));
+}
+
+#[test]
+fn programs_outside_the_estimated_shapes_are_parse_errors() {
+    for src in [
+        "Msg{a: 1}",
+        "_helper(1)",
+        r#"size("a", "b")"#,
+        r#"text.lower("a", "b")"#,
+        r#"request.model.exists(c, c == "a")"#,
+        r#"input.texts.foo == "x""#,
+        r#"request.model[0] == "x""#,
+    ] {
+        assert_eq!(check(src), Err(CelRejection::Parse), "{src}");
+    }
+}
+
+#[test]
+fn a_comprehension_over_a_literal_list_costs_each_element_once() {
+    for src in ["[1, 2].exists(x, x == 1)", r#"[1, "a"].exists(x, x == 1)"#] {
+        assert_eq!(check(src), Ok(23), "{src}");
+    }
+}
+
+#[test]
+fn literal_bytes_and_whole_input_objects_are_sized_by_their_bounds() {
+    assert_eq!(check(r#"b"abc" == b"abc""#), Ok(6));
+    let base = CelLimits::default();
+    let mcp = 2 * 256 + 2 * base.json_arg_bytes;
+    assert_eq!(check("json.stringify(input.mcp)"), Ok(2 + mcp + 1));
+}
+
+#[test]
+fn a_schema_whose_subschema_is_a_boolean_is_supported() {
+    let schema = r#"{"properties": {"a": true}, "items": false}"#;
+    let src = format!(
+        "json.schema_valid({}, request.metadata)",
+        serde_json::to_string(schema).unwrap()
+    );
+    let base = CelLimits::default();
+    let schema_len = u64::try_from(schema.len()).unwrap();
+    assert_eq!(check(&src), Ok(3 + base.json_arg_bytes + schema_len + 1));
 }

@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT external_group, team_id, created_by,\n                              (extract(epoch from created_at) * 1000000)::bigint AS \"created_us!\"\n                         FROM scim_group_links WHERE provider_id = $1 AND external_group = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "external_group",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scim_group_links",
+            "name": "external_group"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "team_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "scim_group_links",
+            "name": "team_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scim_group_links",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_us!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "82b84fb46bc11b1c05a090584ed60c5815b7292df813faa8e6ca3056425fdb4b"
+}

@@ -512,3 +512,63 @@ fn session_record_debug_prints_no_payload_or_identity() {
         assert!(!shown.contains(marker), "{marker} leaked in {shown}");
     }
 }
+
+#[test]
+fn session_id_debug_shows_only_a_prefix() {
+    let id = SessionId::new("abcdefgh-the-rest-of-a-live-session-handle").unwrap();
+    let shown = format!("{id:?}");
+    assert_eq!(shown, "SessionId(abcdefgh…)");
+    assert!(!shown.contains("the-rest"));
+    assert_eq!(
+        format!("{:?}", SessionId::new("short").unwrap()),
+        "SessionId(short…)"
+    );
+}
+
+#[test]
+fn route_scope_kind_names_the_route_without_its_resource() {
+    for (scope, kind, tag) in [
+        (RouteScope::Aggregate, "aggregate", "aggregate"),
+        (
+            RouteScope::Server("github".into()),
+            "server",
+            "server:github",
+        ),
+        (
+            RouteScope::Toolset("triage".into()),
+            "toolset",
+            "toolset:triage",
+        ),
+        (RouteScope::Proxy, "proxy", "proxy"),
+    ] {
+        assert_eq!(scope.kind(), kind);
+        assert_eq!(scope.tag(), tag);
+    }
+}
+
+#[test]
+fn session_meta_and_origin_debug_print_no_identity() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use litellm_domain::mcp::session::SessionOrigin;
+
+    let meta = SessionMeta {
+        org: None,
+        user: None,
+        team: None,
+        key_alias: Some("secret-alias".into()),
+        client_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+    };
+    assert_eq!(format!("{meta:?}"), "SessionMeta(..)");
+    let origin = SessionOrigin {
+        owner_fp: owner_fingerprint(Some("key_1"), None, &RouteScope::Aggregate, None).unwrap(),
+        principal_ref: "principal-marker".into(),
+        config_generation: 3,
+        scope: RouteScope::Server("github".into()),
+        meta,
+    };
+    assert_eq!(
+        format!("{origin:?}"),
+        r#"SessionOrigin { scope: Server("github"), .. }"#
+    );
+}

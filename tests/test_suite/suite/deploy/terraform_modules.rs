@@ -1,6 +1,9 @@
 use std::process::{Command, Stdio};
 
-use super::{file_names, read_text, repo_path, require_live, worst_case_shutdown_seconds};
+use super::{
+    file_names, read_text, repo_path, require_live, required_memory_mib,
+    worst_case_shutdown_seconds,
+};
 
 const AWS: &str = "deploy/terraform/aws";
 const GCP: &str = "deploy/terraform/gcp";
@@ -121,6 +124,27 @@ fn upper_bound(block: &str, variable: &str) -> u64 {
         .collect::<String>()
         .parse()
         .unwrap()
+}
+
+/// The PDF workers run in the server container, so the default task memory covers the gateway
+/// baseline plus the workers; the bootstrap sets only `rag.pdf_worker_path`, so the worker keys
+/// are at their defaults ([协调方按推荐裁定 2026-12-07：ruling 168]).
+#[test]
+fn aws_default_task_memory_covers_the_baseline_and_the_pdf_workers() {
+    let text = tf_text(AWS);
+    // A setting is `key = value` in the bootstrap; the task_memory description names the keys.
+    for key in ["pdf_max_concurrent", "pdf_worker_memory_mib"] {
+        assert!(
+            !text.contains(&format!("{key} =")),
+            "the aws bootstrap sets {key}; check it here"
+        );
+    }
+    let memory = default_number(&variable_block(&text, "task_memory"));
+    assert!(
+        memory >= required_memory_mib(None),
+        "task_memory {memory} MiB is below {} MiB",
+        required_memory_mib(None)
+    );
 }
 
 #[test]

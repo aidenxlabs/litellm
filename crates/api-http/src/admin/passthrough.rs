@@ -292,7 +292,7 @@ async fn create<Au: AdminAuthority, P: PassthroughFlows>(
     let draft = body.draft()?;
     match st.service.create(&caller.actor, &idem, draft).await? {
         Created::New(row) => Ok(with_etag(created(&endpoint_json(&row)), row.version)),
-        Created::Replay(original) => Ok(ok(&original)),
+        Created::Replay(row) => Ok(with_etag(ok(&endpoint_json(&row)), row.version)),
     }
 }
 

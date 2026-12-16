@@ -246,11 +246,8 @@ async fn count_tokens_and_utils_routes_need_a_key_and_answer_in_their_shapes() {
         .await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
         assert_eq!(json_of(&body)["model"], "gem");
-        let (status, _, _) = send(
-            &site.app,
-            bearer("/v1/utils/supported_params", "GET", None),
-        )
-        .await;
+        let (status, _, _) =
+            send(&site.app, bearer("/v1/utils/supported_params", "GET", None)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         for (path, method) in [

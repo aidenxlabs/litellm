@@ -496,11 +496,36 @@ fn the_interactions_bound_is_the_window_in_and_the_cap_out_and_built_in_tools_ar
             &frozen_interaction(json!({"generation_config": {"max_output_tokens": 100}})),
             &price(),
         )
+        .unwrap();
+    assert_eq!(
+        units_of(&thinking).1,
+        Some(Quantity::from_u64(100)),
+        "Vertex counts thoughts in the cap (V5)"
+    );
+}
+
+/// An interaction with an image generation model is unboundable: its image tokens are outside
+/// `max_output_tokens` (Gemini API thinking page, read 2026-12-11).
+#[test]
+fn an_interaction_with_an_image_generation_model_is_unboundable() {
+    let gemini = joined_gemini();
+    let image_model = Target::of(row(
+        "gemini",
+        "http://127.0.0.1:1",
+        "gemini-2.5-flash-image",
+        &[],
+    ));
+    let error = gemini
+        .bound
+        .bound(
+            &image_model.view(),
+            &frozen_interaction(json!({"generation_config": {"max_output_tokens": 100}})),
+            &price(),
+        )
         .unwrap_err();
     assert_eq!(
-        (thinking.unit, thinking.reason),
-        ("output_reasoning", "reasoning_not_in_cap"),
-        "Vertex does not count thoughts in the cap"
+        (error.unit, error.reason),
+        ("output_image", "output_cap_not_enforced")
     );
 }
 

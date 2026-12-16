@@ -8,7 +8,8 @@ use std::time::Duration;
 use litellm_domain::ids::InstanceId;
 
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
-use litellm_ports::ops::{InstanceHeartbeat, InstanceRegistry, RegistryError};
+use litellm_ports::ops::{InstanceHeartbeat, InstanceRegistry, RegistryError, Role};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -37,7 +38,10 @@ impl HeartbeatLoop {
     /// or a KEK in use, it stays unregistered and `readiness` marks the KEK check
     /// `registration_refused` (not ready; ERROR `heartbeat_reregister_refused` when that state
     /// begins, DEBUG on later refusals) until a later registration succeeds. A failed beat or
-    /// registration is logged and retried on the next tick.
+    /// registration is logged and retried on the next tick. Every tick is reported to `loops`
+    /// as `instance_heartbeat` (§8.9): a success when the beat or the registration again was
+    /// written, a failure when it failed or was refused.
+    #[allow(clippy::too_many_arguments)] // the inputs of the heartbeat row and where it reports
     pub async fn run<R: InstanceRegistry>(
         registry: R,
         heartbeat: InstanceHeartbeat,
@@ -45,6 +49,7 @@ impl HeartbeatLoop {
         ready: watch::Receiver<bool>,
         readiness: Arc<ReadinessWriter>,
         interval: Duration,
+        loops: Arc<dyn LoopMetrics>,
         shutdown: CancellationToken,
     ) {
         let mut ticker = tokio::time::interval(interval.max(MIN_INTERVAL));
@@ -58,11 +63,11 @@ impl HeartbeatLoop {
             }
             let revisions = snapshot.load().revisions.clone();
             let is_ready = *ready.borrow();
-            match registry
+            let written = match registry
                 .beat(instance, &heartbeat.kek_ids, &revisions, is_ready)
                 .await
             {
-                Ok(()) => {}
+                Ok(()) => true,
                 Err(RegistryError::NotRegistered(_)) => {
                     let fresh = InstanceHeartbeat {
                         applied_revisions: revisions,
@@ -70,12 +75,71 @@ impl HeartbeatLoop {
                         ..heartbeat.clone()
                     };
                     let outcome = registry.register(&fresh).await;
+                    let registered = outcome.is_ok();
                     refused = record_registration(outcome, instance, refused, &readiness);
+                    registered
                 }
                 Err(error) => {
                     tracing::warn!(event = "heartbeat_failed", %instance, %error);
+                    false
                 }
+            };
+            loops.pass(LoopName::InstanceHeartbeat, written);
+        }
+    }
+}
+
+/// The number of live instances that admit requests, for the local rate limiter (§8.2, D8):
+/// read once before the instance takes traffic, then refreshed every heartbeat period.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveInstancesLoop;
+
+impl LiveInstancesLoop {
+    /// Reads the live heartbeats of the roles that admit requests into `tx` (at least 1); a
+    /// failed read keeps the last value. `true` when the read succeeded.
+    pub async fn refresh<R: InstanceRegistry>(
+        registry: &R,
+        ttl: Duration,
+        tx: &watch::Sender<u32>,
+    ) -> bool {
+        match registry.live_instances(ttl).await {
+            Ok(live) => {
+                let serving = live
+                    .iter()
+                    .filter(|beat| matches!(beat.role, Role::All | Role::DataPlane))
+                    .count();
+                let serving = u32::try_from(serving).unwrap_or(u32::MAX).max(1);
+                tx.send_replace(serving);
+                tracing::debug!(live_instances = serving, "live_instances_refreshed");
+                true
             }
+            Err(error) => {
+                tracing::warn!(%error, last = *tx.borrow(), "live_instances_unavailable");
+                false
+            }
+        }
+    }
+
+    /// Refreshes every `interval`, the first one interval after the call, until `shutdown`;
+    /// every refresh is reported to `loops` as `live_instances` (§8.9).
+    pub async fn run<R: InstanceRegistry>(
+        registry: R,
+        ttl: Duration,
+        interval: Duration,
+        tx: watch::Sender<u32>,
+        loops: Arc<dyn LoopMetrics>,
+        shutdown: CancellationToken,
+    ) {
+        let mut ticker = tokio::time::interval(interval.max(MIN_INTERVAL));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
+            let read = LiveInstancesLoop::refresh(&registry, ttl, &tx).await;
+            loops.pass(LoopName::LiveInstances, read);
         }
     }
 }

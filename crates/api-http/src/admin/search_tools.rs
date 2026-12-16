@@ -19,7 +19,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::openapi::{GrantList, GrantView, GranteeView};
 use super::{created, no_content, ok, path_id, shape};
 use crate::session::PublicEdge;
@@ -87,6 +89,8 @@ impl From<SearchToolError> for AdminError {
                 "a search tool of this owner already uses the name",
             ),
             SearchToolError::VersionConflict => AdminError::version_conflict(),
+            SearchToolError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
+            SearchToolError::IdempotencyKeyInvalid => AdminError::bad_request(&error.to_string()),
             SearchToolError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -192,6 +196,7 @@ async fn providers<Au: AdminAuthority, S: SearchToolFlows>(
 async fn create_tool<Au: AdminAuthority, S: SearchToolFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -209,6 +214,7 @@ async fn create_tool<Au: AdminAuthority, S: SearchToolFlows>(
                 info: body.info,
                 fallbacks: body.fallbacks,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(created(&tool_json(&tool)))
@@ -325,13 +331,17 @@ async fn grant<Au: AdminAuthority, S: SearchToolFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let id: SearchToolId = path_id(&id)?;
     let (parts, body) = req.into_parts();
     let body: GrantBody = json_body(&parts.headers, body).await?;
     let grantee = grantee_of(&body)?;
-    let grant = st.service.grant(&caller.actor, id, grantee).await?;
+    let grant = st
+        .service
+        .grant(&caller.actor, id, grantee, idem.0.as_deref())
+        .await?;
     Ok(created(&shape(&GrantView {
         id: grant.to_string(),
         grantee: grantee_view(grantee),

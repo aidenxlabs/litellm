@@ -27,6 +27,7 @@ use litellm_ports::guardrail::{
     GuardrailCx, GuardrailDriver, ModelCallError, ModelCallReply, ModelCallRequest, ModelCaller,
     ResolvedGuardrail, UnitMeter,
 };
+use litellm_ports::integration::ConfigError;
 use litellm_test_suite::fake_guardrail_vendor::{
     Behavior, FakeGuardrailVendor, LoopbackEgressProvider,
 };
@@ -747,27 +748,38 @@ async fn presets_set_their_own_keys_and_refuse_each_others() {
         );
         resolved(driver, config, &[])
     };
-    assert!(deepkeep.validate(&ok("deepkeep", json!({}))).await.is_err());
+    let refused = |path: &str| -> Result<(), ConfigError> {
+        Err(ConfigError::InvalidField {
+            path: path.to_owned(),
+        })
+    };
+    assert_eq!(
+        deepkeep.validate(&ok("deepkeep", json!({}))).await,
+        refused("firewall_id")
+    );
     assert!(
         deepkeep
             .validate(&ok("deepkeep", json!({"firewall_id": "fw"})))
             .await
             .is_ok()
     );
-    assert!(
+    assert_eq!(
         deepkeep
             .validate(&ok(
                 "deepkeep",
                 json!({"firewall_id": "fw", "tenant_id": TENANT})
             ))
-            .await
-            .is_err()
+            .await,
+        refused("tenant_id")
     );
-    assert!(reco.validate(&ok("reco", json!({}))).await.is_err());
-    assert!(
+    assert_eq!(
+        reco.validate(&ok("reco", json!({}))).await,
+        refused("tenant_id")
+    );
+    assert_eq!(
         reco.validate(&ok("reco", json!({"tenant_id": "not-a-uuid"})))
-            .await
-            .is_err()
+            .await,
+        refused("tenant_id")
     );
     assert!(
         reco.validate(&ok("reco", json!({"tenant_id": TENANT})))
@@ -775,11 +787,11 @@ async fn presets_set_their_own_keys_and_refuse_each_others() {
             .is_ok()
     );
     assert!(wingback.validate(&ok("wingback", json!({}))).await.is_ok());
-    assert!(
+    assert_eq!(
         wingback
             .validate(&ok("wingback", json!({"firewall_id": "fw"})))
-            .await
-            .is_err()
+            .await,
+        refused("firewall_id")
     );
     assert!(
         nexus
@@ -791,16 +803,17 @@ async fn presets_set_their_own_keys_and_refuse_each_others() {
     let preset_default = resolved("wingback", json!({}), &[]);
     assert!(wingback.validate(&preset_default).await.is_ok());
     let nexus_default = resolved("qostodian_nexus", json!({}), &[]);
-    assert!(
-        nexus.validate(&nexus_default).await.is_err(),
+    assert_eq!(
+        nexus.validate(&nexus_default).await,
+        refused("api_base"),
         "the default Nexus endpoint is plain http and needs allow_insecure_http"
     );
     let generic = GenericGuardrailApiDriver::new();
-    assert!(
+    assert_eq!(
         generic
             .validate(&resolved("generic_guardrail_api", json!({}), &[]))
-            .await
-            .is_err(),
+            .await,
+        refused("api_base"),
         "the generic driver has no default endpoint"
     );
 }

@@ -1007,7 +1007,12 @@ async fn made_character(
 
 async fn priced_for_input(c: &Clips) {
     c.w.rig
-        .publish_price_override(UPSTREAM, "input_cost_per_video_per_second", json!(0.05))
+        .publish_price_override(
+            STUB_RESPONSES,
+            UPSTREAM,
+            "input_cost_per_video_per_second",
+            json!(0.05),
+        )
         .await;
 }
 

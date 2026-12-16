@@ -139,8 +139,8 @@ async fn every_a41_replacement_endpoint_is_reachable_through_the_client() {
 /// Each data plane utility answers from the gateway's own model, tokenizer and catalog, and each
 /// management endpoint of the table answers under an administrator's credential.
 #[tokio::test(flavor = "multi_thread")]
-#[serial_test::serial(pg_heavy)]
 async fn every_a41_replacement_endpoint_answers_through_the_client_from_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     use crate::e2e::ollama::{Gateway, Group};
     use crate::server::p6_wiring::{ADMIN_EMAIL, MASTER};
     use litellm_client::{Auth, ClientBuilder, WriteOptions};
@@ -161,7 +161,11 @@ async fn every_a41_replacement_endpoint_answers_through_the_client_from_a_real_g
             crate::server::set(
                 config,
                 "auth.master_key",
-                toml::Value::String(MASTER.to_owned()),
+                toml::Value::String(crate::server::case_secret_ref(
+                    "client_sdk_replacement_real",
+                    "master_key",
+                    MASTER,
+                )),
             );
             crate::server::set(config, "auth.break_glass", toml::Value::Boolean(true));
         },
@@ -177,7 +181,10 @@ async fn every_a41_replacement_endpoint_answers_through_the_client_from_a_real_g
 
     // get_valid_models, get_model_info and supports_*.
     let models = data.models().await.unwrap();
-    assert!(models.data.iter().any(|model| model.id == "local"), "{models:?}");
+    assert!(
+        models.data.iter().any(|model| model.id == "local"),
+        "{models:?}"
+    );
     let model = data.model("local", true).await.unwrap();
     assert_eq!(model.id, "local");
     assert!(
@@ -226,17 +233,25 @@ async fn every_a41_replacement_endpoint_answers_through_the_client_from_a_real_g
     // get_supported_openai_params and get_optional_params.
     let params = utils.supported_params("local", None).await.unwrap();
     assert_eq!(params.model, "local");
-    assert!(params.union.iter().any(|name| name == "max_tokens"), "{params:?}");
+    assert!(
+        params.union.iter().any(|name| name == "max_tokens"),
+        "{params:?}"
+    );
     let transform: TransformRequest = serde_json::from_value(json!({
         "model": "local", "max_tokens": 7,
         "messages": [{"role": "user", "content": "hi"}]
     }))
     .unwrap();
     let preview = utils.transform_request(&transform).await;
-    // The preview needs the transform_debug capability (design 8.27.2); a plain key is refused
-    // with 403 by the served route, never a 404 of an unserved path.
+    // The preview needs the transform_debug capability (design 8.27.2); a plain key is refused as
+    // a control the key may not use (400 invalid_control, design A.4.1 write-back 2026-12-02) by
+    // the served route, never a 404 of an unserved path.
     assert!(
-        matches!(preview, Err(litellm_client::ClientError::Forbidden(_))),
+        matches!(
+            &preview,
+            Err(litellm_client::ClientError::Api(error))
+                if error.status == 400 && error.code == "invalid_control"
+        ),
         "{preview:?}"
     );
 
@@ -278,10 +293,9 @@ async fn every_a41_replacement_endpoint_answers_through_the_client_from_a_real_g
         .fetch_one(gateway.pool())
         .await
         .unwrap();
-    let deployment = litellm_domain::ids::DeploymentId::new(
-        litellm_infra_postgres::ids::from_uuid(deployment),
-    )
-    .to_string();
+    let deployment =
+        litellm_domain::ids::DeploymentId::new(litellm_infra_postgres::ids::from_uuid(deployment))
+            .to_string();
     let (saved, _) = admin
         .admin()
         .send(

@@ -31,7 +31,7 @@ use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::Usage;
 use litellm_infra_http::ws::tls_config;
-use litellm_infra_http::{PolicyViolation, UrlPolicy};
+use litellm_infra_http::{HttpClients, PolicyViolation, TargetScope, UrlPolicy};
 use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by};
 use litellm_infra_providers_core::error::transport_error;
 use litellm_infra_providers_core::search_only_vector_store;
@@ -77,6 +77,7 @@ const FIELDS_PER_DOCUMENT: usize = 4;
 
 /// The Valkey vector store adapter.
 pub struct ValkeyAdapter {
+    http: HttpClients,
     global_policy: UrlPolicy,
     /// `None` when the TLS configuration could not be built; a `rediss` deployment is then
     /// refused.
@@ -93,6 +94,7 @@ impl ValkeyAdapter {
             }
         };
         ValkeyAdapter {
+            http: deps.http.clone(),
             global_policy: deps.global_policy.clone(),
             tls,
         }
@@ -162,7 +164,7 @@ impl AsyncWrite for Capped {
 /// gateway-wide deployment reaching a loopback address or a private network its policy names.
 fn plain_allowed(d: &DeploymentView<'_>, policy: &UrlPolicy, ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    d.row.owner_org.is_none()
+    !d.tenant_target()
         && (ip.is_loopback() || policy.allow_private.iter().any(|net| net.contains(&ip)))
 }
 
@@ -253,17 +255,30 @@ impl ValkeyAdapter {
         let port = base.port().unwrap_or(DEFAULT_PORT);
         let judged = Url::parse(&format!("http://{host}:{port}/"))
             .map_err(|_| misconfigured("valkey endpoint"))?;
-        let policy = match d.row.owner_org {
-            None => self.global_policy.clone(),
-            Some(_) => UrlPolicy::public_only(),
+        // The gateway dials Valkey itself, so a gateway-wide endpoint is refused while an outbound
+        // proxy is configured, and names resolve through the clients' injected resolver.
+        let target = if d.tenant_target() {
+            TargetScope::Tenant
+        } else {
+            TargetScope::Platform(self.global_policy.clone())
         };
+        let policy = self
+            .http
+            .egress_rules()
+            .decide_dialed(&target, &judged)
+            .map_err(policy_refused)?;
         policy.check_url(&judged).map_err(policy_refused)?;
         let addresses: Vec<SocketAddr> = match judged.host() {
             Some(Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
             Some(Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
-            Some(Host::Domain(name)) => tokio::net::lookup_host((name, port))
+            Some(Host::Domain(name)) => self
+                .http
+                .policy_lookup(policy.clone())
+                .resolve(name)
                 .await
-                .map_err(|_| unreachable())?
+                .map_err(|e| litellm_ports::cause::transient("valkey", &e, unreachable()))?
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
                 .collect(),
             None => Vec::new(),
         };
@@ -295,7 +310,7 @@ impl ValkeyAdapter {
     ) -> Result<Capped, UpstreamError> {
         let tcp = TcpStream::connect(endpoint.address)
             .await
-            .map_err(|_| unreachable())?;
+            .map_err(|e| litellm_ports::cause::transient("valkey", &e, unreachable()))?;
         let inner: Box<dyn Duplex> = match endpoint.tls {
             None => Box::new(tcp),
             Some(name) => {

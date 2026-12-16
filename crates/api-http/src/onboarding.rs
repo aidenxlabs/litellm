@@ -54,6 +54,7 @@ where
     Router::new()
         .route("/onboarding/get_token", get(get_token::<O, T>))
         .route("/onboarding/claim_token", post(claim_token::<O, T>))
+        .route_layer(axum::middleware::from_fn(crate::inbound::public_body))
         .with_state(state)
 }
 

@@ -509,6 +509,13 @@ async fn a_prompt_with_an_external_source_is_created_without_a_template() {
         )
         .await;
         assert!(versions["items"].as_array().unwrap().is_empty());
+        let appended = Req::new(Method::PUT, &format!("/admin/v1/prompts/{id}"))
+            .header("if-match", "1")
+            .json(&json!({"template": {"content": "User: two"}}))
+            .send(&env.admin)
+            .await;
+        assert_eq!(appended.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code_of(appended).await, "source_not_authored");
 
         let refusals = [
             body(json!({"name": "a", "template": {"content": "x"}})),

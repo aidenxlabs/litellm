@@ -17,6 +17,7 @@ pub mod media;
 pub mod native_services;
 pub mod params;
 pub mod quirks;
+pub mod responses_search;
 pub mod retry_after;
 pub mod send;
 pub mod services;

@@ -1,27 +1,25 @@
 //! The OpenAI and Azure OpenAI adapters: the compat adapter of the provider's spec (request
-//! matrix, wire parsing, usage normalization, cost bound) behind the provider's addressing, its
-//! credential forms and the `service_tier` the upstream billed under.
+//! matrix, wire parsing, usage normalization, cost bound) behind the provider's addressing and its
+//! credential forms. The `service_tier` the upstream billed under is read by the compat adapter's
+//! usage normalization, the one path (an unknown tier settles estimated at Priority, plan P5 Task 3).
 
 use std::collections::BTreeSet;
-use std::future::ready;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
-use litellm_domain::router::UpstreamErrorClass;
-use litellm_domain::usage::{ServiceTier, Usage};
+use litellm_domain::usage::Usage;
 pub use litellm_infra_providers_core::adapter::BuildError;
 use litellm_infra_providers_core::adapter::{CompatAdapter, CompatDeps, build_builtin};
 use litellm_infra_providers_core::quirks::QuirkRegistry;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest, ListedModel,
-    ModelListingProvider, Outcome, Protocol, Provider, ProviderId, ProviderPorts,
-    ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError, upstream_model_of,
+    ModelListingProvider, Protocol, Provider, ProviderId, ProviderPorts, ResolvedCredentials,
+    ResponsesProvider, UpstreamError, upstream_model_of,
 };
-use litellm_protocol::{Nullable, chat, completions, embeddings, responses};
+use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_util::secret::SecretValue;
 use url::Url;
 
@@ -149,6 +147,7 @@ macro_rules! retarget {
         )?;
         let view = DeploymentView {
             base_url: &base,
+            client_base: false,
             ..*deployment
         };
         let mapped = S::credentials(credentials);
@@ -222,107 +221,12 @@ impl<S: Scheme> Provider for Adapter<S> {
     }
 }
 
-fn malformed_tier(tier: &str) -> UpstreamError {
-    tracing::warn!(tier, "openai_unknown_service_tier");
-    UpstreamError {
-        class: UpstreamErrorClass::Server,
-        status: None,
-        provider_code: None,
-        retry_after: None,
-        sent: true,
-    }
-}
-
-/// The tier the upstream reports. An unlisted tier would be billed at the wrong price.
-pub fn service_tier(raw: Option<&str>) -> Result<ServiceTier, UpstreamError> {
-    match raw {
-        None | Some("default" | "standard") => Ok(ServiceTier::Standard),
-        Some("flex") => Ok(ServiceTier::Flex),
-        Some("priority") => Ok(ServiceTier::Priority),
-        Some("batch") => Ok(ServiceTier::Batch),
-        Some(other) => Err(malformed_tier(other)),
-    }
-}
-
-fn with_tier<R, C>(
-    outcome: Outcome<R, C>,
-    of_response: fn(&R) -> Option<&str>,
-    of_chunk: fn(&C) -> Option<String>,
-) -> Result<Outcome<R, C>, UpstreamError>
-where
-    R: Send + 'static,
-    C: Send + 'static,
-{
-    match outcome {
-        Outcome::Complete(response, usage) => {
-            let usage = Usage {
-                service_tier: service_tier(of_response(&response))?,
-                ..usage
-            };
-            Ok(Outcome::Complete(response, usage))
-        }
-        Outcome::Stream(stream) => Ok(Outcome::Stream(
-            stream
-                .scan(None::<String>, move |seen, item| {
-                    ready(Some(match item {
-                        Ok(StreamItem::Event(chunk)) => {
-                            if let Some(tier) = of_chunk(&chunk) {
-                                *seen = Some(tier);
-                            }
-                            Ok(StreamItem::Event(chunk))
-                        }
-                        Ok(StreamItem::Usage(usage)) => {
-                            service_tier(seen.as_deref()).map(|service_tier| {
-                                StreamItem::Usage(Usage {
-                                    service_tier,
-                                    ..usage
-                                })
-                            })
-                        }
-                        Err(err) => Err(err),
-                    }))
-                })
-                .boxed(),
-        )),
-    }
-}
-
-fn chat_response_tier(response: &chat::Response) -> Option<&str> {
-    match &response.service_tier {
-        Nullable::Value(tier) => Some(tier),
-        Nullable::Absent | Nullable::Null => None,
-    }
-}
-
-fn chat_chunk_tier(chunk: &chat::Chunk) -> Option<String> {
-    match &chunk.service_tier {
-        Nullable::Value(tier) => Some(tier.clone()),
-        Nullable::Absent | Nullable::Null => None,
-    }
-}
-
-fn responses_response_tier(response: &responses::Response) -> Option<&str> {
-    response.extra.get("service_tier")?.as_str()
-}
-
-fn responses_event_tier(event: &responses::StreamEvent) -> Option<String> {
-    event
-        .data
-        .get("response")?
-        .get("service_tier")?
-        .as_str()
-        .map(str::to_owned)
-}
-
 impl<S: Scheme> ChatProvider for Adapter<S> {
     fn chat<'a>(
         &'a self,
         call: Call<'a, chat::Request>,
     ) -> CallResult<'a, chat::Response, chat::Chunk> {
-        Box::pin(async move {
-            let outcome = retarget!(self, call, Target::Deployment, chat)?;
-            with_tier(outcome, chat_response_tier, chat_chunk_tier)
-        })
+        Box::pin(async move { retarget!(self, call, Target::Deployment, chat) })
     }
 }
 
@@ -340,10 +244,7 @@ impl<S: Scheme> ResponsesProvider for Adapter<S> {
         &'a self,
         call: Call<'a, responses::Request>,
     ) -> CallResult<'a, responses::Response, responses::StreamEvent> {
-        Box::pin(async move {
-            let outcome = retarget!(self, call, Target::Responses, responses)?;
-            with_tier(outcome, responses_response_tier, responses_event_tier)
-        })
+        Box::pin(async move { retarget!(self, call, Target::Responses, responses) })
     }
 }
 
@@ -366,6 +267,7 @@ impl<S: Scheme> ModelListingProvider for Adapter<S> {
             let base = S::base_url(d, Target::Resource, c, None)?;
             let view = DeploymentView {
                 base_url: &base,
+                client_base: false,
                 ..*d
             };
             let mapped = S::credentials(c);

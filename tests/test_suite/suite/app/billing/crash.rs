@@ -17,6 +17,7 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::billing::{BillingRepo, SettleOutcome};
 use litellm_test_suite::billing::{ProbeFixture, StopAfter};
 use litellm_test_suite::process::wait_for_line;
+use litellm_test_suite::wait;
 use ulid::Ulid;
 
 use super::recovery::{
@@ -83,8 +84,8 @@ impl Probe {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kill_after_reserved_commit_cancels_safely() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_crash_reserved", 2).await;
         let deployment = l.deployment().await;
@@ -107,8 +108,8 @@ async fn kill_after_reserved_commit_cancels_safely() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kill_after_dispatched_commit_keeps_uncertain_reservation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_crash_dispatched", 2).await;
         let deployment = l.deployment().await;
@@ -123,7 +124,13 @@ async fn kill_after_dispatched_commit_keeps_uncertain_reservation() {
         // Past the TTL and the grace: uncertain, the reservation kept and counted.
         wait_state(&l, op, "uncertain", Duration::from_secs(10)).await;
         // A few more passes: recovery never moves it again and never dispatches it again.
-        tokio::time::sleep(INTERVAL * 3).await;
+        let ledger = &l;
+        wait::holds_for(
+            "the operation staying uncertain",
+            INTERVAL * 3,
+            move || async move { ledger.state(op).await == "uncertain" },
+        )
+        .await;
         recovery.stop().await;
         assert_eq!(l.state(op).await, "uncertain");
         assert_eq!(lease_row(&l, op).await, (2, dispatched_at));
@@ -136,8 +143,8 @@ async fn kill_after_dispatched_commit_keeps_uncertain_reservation() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn kill_after_upstream_completion_keeps_uncertain_reservation() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("app_crash_upstream_complete", 2).await;
         let deployment = l.deployment().await;
@@ -173,6 +180,7 @@ async fn kill_after_upstream_completion_keeps_uncertain_reservation() {
                 llm_detail(&l, deployment, usage.clone()),
                 cost.clone(),
                 serde_json::json!({ "source": "probe stdout" }),
+                None,
             )
         };
         assert_eq!(

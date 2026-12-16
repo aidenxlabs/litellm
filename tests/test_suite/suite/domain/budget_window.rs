@@ -136,3 +136,25 @@ fn only_a_tag_policy_may_carry_a_routing_budget_and_it_must_be_positive() {
     let plain = serde_json::to_value(LimitPolicy::default()).unwrap();
     assert!(plain.get("routing_budget").is_none());
 }
+
+#[test]
+fn the_longest_window_of_each_unit_and_the_counter_kind_names() {
+    use litellm_domain::router::budget_window::BudgetKind;
+    for (period, secs) in [
+        ("1s", 1),
+        ("90s", 90),
+        ("2m", 120),
+        ("3h", 10_800),
+        ("1d", 86_400),
+        ("2mo", 2 * 31 * 86_400),
+    ] {
+        assert_eq!(
+            BudgetPeriod::from_str(period).unwrap().max_secs(),
+            secs,
+            "{period}"
+        );
+    }
+    assert_eq!(BudgetKind::Provider.as_str(), "provider");
+    assert_eq!(BudgetKind::Deployment.as_str(), "deployment");
+    assert_eq!(BudgetKind::Tag.as_str(), "tag");
+}

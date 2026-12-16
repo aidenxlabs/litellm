@@ -1,0 +1,79 @@
+# Azure AI Foundry Agent Service, the Responses API of Foundry project agents
+# [协调方按推荐裁定 2026-12-07：ruling 202]. Evidence: the Python reference (git a713ed6bab)
+# litellm/utils.py:10340-10353 routes an azure_ai/agents/<name> model whose name is not a classic asst_ id
+# (common_utils.is_foundry_project_agent) to AzureAIAgentResponsesAPIConfig,
+# litellm/llms/azure_ai/responses/transformation.py:219: POST {project}/openai/v1/responses (the endpoint's
+# /api/projects/<name>, the adapter composes the base), Authorization: Bearer <key or Entra token of scope
+# https://ai.azure.com/.default>, the body without model and with agent_reference, instructions as a leading
+# system message, and the agent-owned parameters temperature, top_p, tools, text and reasoning left out of the
+# supported list (get_supported_openai_params). No vendor page was read; live case
+# e2e::provider_families_live::azure_ai_agents_responses. The hook azure_ai_agents (agents.rs) writes
+# agent_reference, omits model and clears the agent's instructions from the answer.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). Source read:
+# https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/responses lists max_output_tokens as "integer or
+# null" with no description. An agent call is bounded by the adapter (agent_chat::bound); the spec cells stay conservative
+# (matrix unverified).
+# proven_zero (user ruling 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution is not billed, design §7.3.8). Sources read 2026-12-12:
+# https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter 400 "Prompts that are
+# classified at a filtered category and severity level return an HTTP 400 error."; https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses?pivots=rest-api
+# lists "user_error Return code 400" among the Responses error types.
+schema_version = 1
+id = "azure_ai_agents"
+display_name = "Azure AI Foundry Agent Service (Responses of project agents)"
+family = "compat_quirks"
+quirks = "azure_ai_agents"
+trust = "builtin"
+
+[endpoint]
+base_url = "https://resource-name.services.ai.azure.com/api/projects/project-name/openai/v1"
+base_url_override = "deployment"
+
+[endpoint.paths]
+responses = "/responses"
+
+[auth]
+kind = "header"
+header = "Authorization"
+format = "Bearer {key}"
+
+[protocols.responses]
+stream = true
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tool_choice", "parallel_tool_calls",
+  "stream", "store", "include", "truncation", "user",
+]
+
+[usage]
+source = "upstream"
+mapping = "openai_chat"
+
+[errors]
+retry_after_headers = ["retry-after"]
+
+[[errors.rules]]
+status = 400
+body_contains = "content_filter"
+class = "ContentPolicy"
+
+[settlement]
+proven_zero = [400]
+
+# The adapter bounds a call itself (agent_chat::bound: the per-request and token prices required, a
+# token-billed agent unbounded for a hard budget); this table states the same: an agent caps nothing.
+[cost_bound]
+input = "context_window"
+output_cap_enforced = false
+default_output_cap = "catalog"
+image_input = "unbounded"
+tool_schema_overhead = "context_window"
+reasoning_in_cap = false
+server_tools = "unbounded"
+file_input = "unbounded"
+
+[capabilities]
+vision = true
+tools = true
+reasoning = true

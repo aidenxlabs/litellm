@@ -54,3 +54,25 @@ fn each_client_error_maps_to_its_documented_exit_code() {
     }
     assert_eq!(CliExit::Ok as u8, 0);
 }
+
+#[test]
+fn login_and_io_failures_map_to_exit_codes() {
+    use litellm_cli::exit::CliError;
+    use litellm_cli::oauth::AuthError;
+
+    let from_gateway = CliError::from(AuthError::Client(ClientError::Forbidden(api(403))));
+    assert_eq!(from_gateway.exit, CliExit::Forbidden);
+    assert_eq!(from_gateway.message, "forbidden: 403 (c): m");
+
+    let denied = CliError::from(AuthError::Denied);
+    assert_eq!(denied.exit, CliExit::Other);
+    assert_eq!(denied.message, "the login was denied");
+
+    let not_logged_in = CliError::from(AuthError::NotLoggedIn);
+    assert_eq!(not_logged_in.exit, CliExit::NotLoggedIn);
+
+    let io = CliError::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(io.exit, CliExit::Other);
+    assert_eq!(io.message, "io error: broken pipe");
+    assert_eq!(io.child_code, None);
+}

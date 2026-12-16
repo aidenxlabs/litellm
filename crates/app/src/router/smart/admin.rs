@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use litellm_domain::ids::{EventId, OrgId, RequestId, RouterProfileId, TeamId};
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::gate::GatedConfig;
+use litellm_domain::license::limits::LimitCounter;
 use litellm_domain::smart_routing::ConfigIssue;
 use litellm_domain::smart_routing::complexity::rubric::{self, PromptPreview};
 use litellm_domain::smart_routing::profile::{
@@ -27,12 +28,13 @@ use litellm_domain::smart_routing::profile::{
 };
 use litellm_domain::smart_routing::tiers::TierDefinitions;
 use litellm_ports::clock::IdGen;
-use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, IdempotencyLedger};
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::provider::Protocol;
 pub use litellm_ports::router_profiles::ProfileRow;
 use litellm_ports::router_profiles::{
-    ProfileDraft, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
+    CapabilityClaims, ProfileDraft, ProfileVisibility, RouterProfileAdminRepo,
+    RouterProfileStoreError,
 };
 use litellm_ports::tenancy::{Actor, LimitTarget, TenancyError, TenancyRepo};
 use serde_json::{Value, json};
@@ -77,8 +79,8 @@ pub struct ProfilePatch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Created {
     New(Box<ProfileRow>),
-    /// The same request already ran: what it answered.
-    Replay(Value),
+    /// The same request already ran: what it created, read again.
+    Replay(Box<ProfileRow>),
 }
 
 /// A profile as the API shows it.
@@ -226,28 +228,36 @@ fn digest_of(spec: &ProfileSpec) -> [u8; 32] {
     )
 }
 
+/// The `auto_router:<capability>` counters a write moves (§8.17.9, ruling 175a): one up per
+/// licensed capability `after` claims and `before` did not, one down per capability `before`
+/// claimed and `after` does not. They are accounting only: the `auto_router` license gate has
+/// decided before the write whether the profile may claim the capability.
+fn capability_claims(
+    before: &BTreeSet<&'static str>,
+    after: &BTreeSet<&'static str>,
+) -> CapabilityClaims {
+    let counter = |capability: &&'static str| LimitCounter::AutoRouter((*capability).to_owned());
+    CapabilityClaims {
+        claimed: after.difference(before).map(counter).collect(),
+        released: before.difference(after).map(counter).collect(),
+    }
+}
+
 /// The management use cases of the profiles.
-pub struct RouterProfileAdmin<R, I, G, L> {
+pub struct RouterProfileAdmin<R, G, L> {
     repo: R,
-    idempotency: I,
     ids: G,
     gate: Gate<L, G>,
 }
 
-impl<R, I, G, L> RouterProfileAdmin<R, I, G, L>
+impl<R, G, L> RouterProfileAdmin<R, G, L>
 where
     R: RouterProfileAdminRepo,
-    I: IdempotencyLedger,
     G: IdGen + 'static,
     L: LicenseRepo + 'static,
 {
-    pub fn new(repo: R, idempotency: I, ids: G, gate: Gate<L, G>) -> Self {
-        Self {
-            repo,
-            idempotency,
-            ids,
-            gate,
-        }
+    pub fn new(repo: R, ids: G, gate: Gate<L, G>) -> Self {
+        Self { repo, ids, gate }
     }
 
     /// The `auto_router` license gate (§8.17.4 table A): without the license a profile may not
@@ -460,6 +470,7 @@ where
             .await?;
         self.gate_capabilities(actor, BTreeSet::new(), &config, &spec.name, spec.org)
             .await?;
+        let claims = capability_claims(&BTreeSet::new(), &config.licensed_capabilities());
         let draft = ProfileDraft {
             org: spec.org,
             name: spec.name,
@@ -472,40 +483,17 @@ where
             key: idem_key.to_owned(),
             request_sha256: digest,
         };
-        match self.idempotency.begin(&record).await {
-            Err(error) => {
-                tracing::error!(%error, "the idempotency claim of a profile create failed");
-                return Err(AdminFailure::Persistence);
-            }
-            Ok(IdemOutcome::Fresh) => {}
-            Ok(IdemOutcome::Mismatch) => return Err(AdminFailure::IdempotencyMismatch),
-            Ok(IdemOutcome::Replay { status: 0, .. }) => {
-                return Err(AdminFailure::IdempotencyInProgress);
-            }
-            Ok(IdemOutcome::Replay {
-                body: Some(body), ..
-            }) => return Ok(Created::Replay(body)),
-            Ok(IdemOutcome::Replay { body: None, .. }) => return Err(AdminFailure::Persistence),
-        }
         let id = RouterProfileId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        match self.repo.create(&audit, id, &draft).await {
-            Ok(row) => {
-                if let Err(error) = self
-                    .idempotency
-                    .complete(&record, 201, &profile_json(&row))
-                    .await
-                {
-                    tracing::error!(%error, "the idempotency record of a profile create was not completed");
-                }
-                Ok(Created::New(Box::new(row)))
-            }
-            Err(error) => {
-                if let Err(release) = self.idempotency.abandon(&record).await {
-                    tracing::error!(error = %release, "an idempotency record could not be released");
-                }
-                Err(store_failure(error))
-            }
+        match self
+            .repo
+            .create(&audit, id, &draft, &record, &claims)
+            .await
+            .map_err(store_failure)?
+        {
+            Guarded::New(row) => Ok(Created::New(Box::new(row))),
+            Guarded::Replay(row) => Ok(Created::Replay(Box::new(row))),
+            Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
         }
     }
 
@@ -536,14 +524,10 @@ where
         let config = self
             .checked(current.draft.org, kind, stored, default_target.as_deref())
             .await?;
-        self.gate_capabilities(
-            actor,
-            current.draft.config.licensed_capabilities(),
-            &config,
-            &name,
-            current.draft.org,
-        )
-        .await?;
+        let before = current.draft.config.licensed_capabilities();
+        self.gate_capabilities(actor, before.clone(), &config, &name, current.draft.org)
+            .await?;
+        let claims = capability_claims(&before, &config.licensed_capabilities());
         let draft = ProfileDraft {
             org: current.draft.org,
             name,
@@ -553,7 +537,7 @@ where
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         self.repo
-            .update(&audit, id, expected_version, &draft)
+            .update(&audit, id, expected_version, &draft, &claims)
             .await
             .map_err(store_failure)
     }
@@ -568,9 +552,13 @@ where
     ) -> Result<(), AdminFailure> {
         let current = self.load_for_write(actor, id).await?;
         let version = expected_version.unwrap_or(current.version);
+        let claims = capability_claims(
+            &current.draft.config.licensed_capabilities(),
+            &BTreeSet::new(),
+        );
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         self.repo
-            .delete(&audit, id, current.draft.org, version)
+            .delete(&audit, id, current.draft.org, version, &claims)
             .await
             .map_err(store_failure)
     }
@@ -620,10 +608,9 @@ pub trait RouterProfileFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
 }
 
-impl<R, I, G, L> RouterProfileFlows for RouterProfileAdmin<R, I, G, L>
+impl<R, G, L> RouterProfileFlows for RouterProfileAdmin<R, G, L>
 where
     R: RouterProfileAdminRepo + 'static,
-    I: IdempotencyLedger + 'static,
     G: IdGen + 'static,
     L: LicenseRepo + 'static,
 {
@@ -727,7 +714,10 @@ fn seat_failure(error: AuthError) -> AdminFailure {
 
 fn smart_failure(failure: SmartFailure) -> AdminFailure {
     match failure {
-        SmartFailure::TargetForbidden => AdminFailure::Forbidden,
+        SmartFailure::TargetForbidden | SmartFailure::BelowFloor => AdminFailure::Forbidden,
+        SmartFailure::InvalidFloor(field) => AdminFailure::InvalidRequest {
+            reason: field.to_string(),
+        },
         SmartFailure::Unavailable => AdminFailure::StateConflict {
             reason: "the router cannot route now",
         },

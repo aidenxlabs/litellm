@@ -456,7 +456,8 @@ pub struct UnverifiedJwt {
 }
 
 /// A JWT whose signature, issuer, audience, tenant pin and time claims all held. `subject` is the
-/// value of the provider's `claim_map.user_id` claim.
+/// value of the provider's `claim_map.user_id` claim. `claims` are the token's, plus, when the
+/// provider names an OIDC UserInfo endpoint, the names only that endpoint answered (§8.21.8).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedJwt {
     pub provider: IdentityProviderId,
@@ -473,7 +474,9 @@ pub trait JwksSource: Send + Sync {
 
     /// Checks the header (algorithm list, `kid`) before any key is fetched, then the signature,
     /// then the claims, all against `now`. `JwksUnavailable` only when no usable key set could
-    /// be had.
+    /// be had. When the provider names a UserInfo endpoint, a token that passed is then sent to it
+    /// and its answer adds the claims the token lacks: `UserinfoUnavailable` when it cannot
+    /// answer, `UserinfoSubjectMismatch` when it answers for another `sub`.
     fn verify_jwt(
         &self,
         p: &ProviderRow,
@@ -784,8 +787,9 @@ pub trait DnsTxtResolver: Send + Sync {
     fn txt(&self, name: &str) -> impl Future<Output = Result<Vec<String>, IdpError>> + Send;
 }
 
+/// Why an email-domain claim operation failed (§8.21.5).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DomainError {
+pub enum DomainClaimError {
     /// Another organization holds the domain (a pending or verified claim).
     #[error("domain is already claimed")]
     AlreadyClaimed,
@@ -854,50 +858,55 @@ pub enum VerifyActor<'a> {
 /// bumps the organization's configuration revision and audits under the actor's id.
 pub trait DomainRepo: Send + Sync {
     /// Records a pending claim. A domain held by any organization's pending or verified claim is
-    /// `AlreadyClaimed`, whatever the interleaving of concurrent claims.
+    /// `AlreadyClaimed`, whatever the interleaving of concurrent claims. With `idem` the claim of
+    /// the key, the row and the completed record are one transaction: a retry of the same request
+    /// answers the first claim's id and writes nothing (design §8.11).
     fn claim(
         &self,
         audit: &AuditEntry,
         claim: &NewClaim,
-    ) -> impl Future<Output = Result<EmailDomainClaimId, DomainError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<
+        Output = Result<crate::idempotency::Guarded<EmailDomainClaimId>, DomainClaimError>,
+    > + Send;
 
     fn get(
         &self,
         id: EmailDomainClaimId,
-    ) -> impl Future<Output = Result<ClaimRow, DomainError>> + Send;
+    ) -> impl Future<Output = Result<ClaimRow, DomainClaimError>> + Send;
 
     /// The claims of `org`, or of every organization for `None`; revoked ones are listed too.
     fn list(
         &self,
         org: Option<OrgId>,
-    ) -> impl Future<Output = Result<Vec<ClaimRow>, DomainError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ClaimRow>, DomainClaimError>> + Send;
 
     /// Up to `limit` pending claims, the longest unchecked first.
     fn pending(
         &self,
         limit: u32,
-    ) -> impl Future<Output = Result<Vec<PendingClaim>, DomainError>> + Send;
+    ) -> impl Future<Output = Result<Vec<PendingClaim>, DomainClaimError>> + Send;
 
     /// `NotFound` unless the claim is still pending.
     fn mark_verified(
         &self,
         actor: VerifyActor<'_>,
         id: EmailDomainClaimId,
-    ) -> impl Future<Output = Result<(), DomainError>> + Send;
+    ) -> impl Future<Output = Result<(), DomainClaimError>> + Send;
 
     /// Stamps `last_checked_at` of a pending claim whose check did not verify it.
     fn mark_checked(
         &self,
         lease: &LeaderLease,
         id: EmailDomainClaimId,
-    ) -> impl Future<Output = Result<(), DomainError>> + Send;
+    ) -> impl Future<Output = Result<(), DomainClaimError>> + Send;
 
     /// Revokes the pending claims older than `PENDING_CLAIM_TTL`, fenced by `lease`; returns how
     /// many.
     fn expire_pending(
         &self,
         lease: &LeaderLease,
-    ) -> impl Future<Output = Result<u64, DomainError>> + Send;
+    ) -> impl Future<Output = Result<u64, DomainClaimError>> + Send;
 
     /// Takes the right to check a pending claim on request: stamps `last_checked_at` and returns
     /// `true` unless the last check is younger than `VERIFY_NOW_MIN_INTERVAL` (or the claim is
@@ -905,7 +914,7 @@ pub trait DomainRepo: Send + Sync {
     fn reserve_check(
         &self,
         id: EmailDomainClaimId,
-    ) -> impl Future<Output = Result<bool, DomainError>> + Send;
+    ) -> impl Future<Output = Result<bool, DomainClaimError>> + Send;
 
     /// Revokes a claim only while it is still in `judged`, the status the caller's right to revoke
     /// was decided on; a claim that has moved on (a verification committed in between) is
@@ -915,7 +924,7 @@ pub trait DomainRepo: Send + Sync {
         audit: &AuditEntry,
         id: EmailDomainClaimId,
         judged: ClaimStatus,
-    ) -> impl Future<Output = Result<(), DomainError>> + Send;
+    ) -> impl Future<Output = Result<(), DomainClaimError>> + Send;
 }
 
 /// A `user_identities` row with what the authorization of an action on it needs: the
@@ -987,11 +996,14 @@ pub enum MergeError {
 }
 
 pub trait UserIdentityRepo: Send + Sync {
-    /// Identities of `user`, and/or of providers owned by `org`; both `None` lists everything.
+    /// At most `limit` identities of `user`, and/or of providers owned by `org`, with an id above
+    /// `after`, in id order (a keyset page, ruling 144 C1); both `None` lists everything.
     fn list(
         &self,
         user: Option<UserId>,
         org: Option<OrgId>,
+        after: Option<UserIdentityId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<UserIdentityRow>, IdentityRepoError>> + Send;
 
     fn get(
@@ -1031,6 +1043,9 @@ pub trait UserIdentityRepo: Send + Sync {
 pub struct ScimTokenRow {
     pub id: ScimTokenId,
     pub provider: IdentityProviderId,
+    /// The stored hash, which the caller compares in constant time with the presented one
+    /// (design §8.1: re-confirmed after the by-hash read).
+    pub token_hash: [u8; 32],
     pub expires_at: Timestamp,
     pub revoked: bool,
     pub allowed_cidrs: Option<Vec<IpNet>>,
@@ -1267,14 +1282,17 @@ pub trait ScimRepo: Send + Sync {
     ) -> impl Future<Output = Result<Vec<ScimGroupLink>, ScimRepoError>> + Send;
 
     /// Links `external_group` to `team`, which must be a live non-system team of the provider's
-    /// organization (any organization for a platform provider).
+    /// organization (any organization for a platform provider). With `idem` the claim, the link
+    /// and the completed record are one transaction: a retry of the same request reads the first
+    /// link again and writes nothing (design §8.11).
     fn create_group_link(
         &self,
         audit: &AuditEntry,
         provider: IdentityProviderId,
         external_group: &str,
         team: TeamId,
-    ) -> impl Future<Output = Result<ScimGroupLink, GroupLinkError>> + Send;
+        idem: Option<&IdempotencyKey>,
+    ) -> impl Future<Output = Result<crate::idempotency::Guarded<ScimGroupLink>, GroupLinkError>> + Send;
 
     fn update_group_link(
         &self,
@@ -1549,10 +1567,13 @@ pub trait InvitationRepo: Send + Sync {
         id: InvitationId,
     ) -> impl Future<Output = Result<Option<InvitationRow>, IdentityRepoError>> + Send;
 
-    /// Every invitation of `org`, newest first.
+    /// At most `limit` invitations of `org` with an id above `after`, in id order (a keyset page,
+    /// ruling 144 C1).
     fn list(
         &self,
         org: OrgId,
+        after: Option<InvitationId>,
+        limit: u32,
     ) -> impl Future<Output = Result<Vec<InvitationRow>, IdentityRepoError>> + Send;
 
     /// Removes a pending invitation whose link could not be delivered, so it can never be
@@ -1621,7 +1642,7 @@ pub struct SpKeypair {
 impl SpKeypair {
     /// Checks the pair with the function that vets a keypair written inline, so a key resolved from
     /// `secret://` is held to the rules of an inline one, and refuses an EC key: the gateway signs
-    /// requests with RSA only (RUSTSEC-2026-0387 on the EC curves of this workspace).
+    /// requests with RSA only.
     pub fn validated(
         key_pem: SecretValue,
         cert_chain_pem: String,

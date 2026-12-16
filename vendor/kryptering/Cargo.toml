@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88"
 name = "kryptering"
-version = "0.7.0"
+version = "0.7.1"
 build = false
 autolib = false
 autobins = false
@@ -43,7 +43,10 @@ aws-lc = ["dep:aws-lc-rs"]
 default = [
     "rustcrypto",
     "pkcs11",
+    "ed448",
+    "x448",
 ]
+ed448 = ["dep:ed448-goldilocks"]
 fips = [
     "aws-lc",
     "aws-lc-rs/fips",
@@ -73,8 +76,6 @@ rustcrypto = [
     "dep:aes-gcm",
     "dep:aes-kw",
     "dep:ed25519-dalek",
-    "dep:ed448-goldilocks",
-    "dep:x448",
     "dep:x25519-dalek",
     "dep:hkdf",
     "dep:pbkdf2",
@@ -85,10 +86,13 @@ rustcrypto = [
     "dep:ripemd",
     "dep:des",
     "dep:ml-dsa",
-    "dep:slh-dsa",
     "dep:ml-kem",
     "dep:pkcs8",
     "dep:getrandom",
+]
+slh-dsa = [
+    "post-quantum",
+    "dep:slh-dsa",
 ]
 tls-aws-lc = [
     "dep:rustls",
@@ -99,6 +103,7 @@ tls-ring = [
     "dep:rustls",
     "rustls/ring",
 ]
+x448 = ["dep:x448"]
 
 [lib]
 name = "kryptering"
@@ -177,7 +182,7 @@ version = "0.2"
 optional = true
 
 [dependencies.crypto-bigint]
-version = "0.7"
+version = "0.7.11"
 features = [
     "alloc",
     "zeroize",
@@ -328,7 +333,8 @@ features = ["oid"]
 optional = true
 
 [dependencies.rsa]
-version = "=0.10.0-rc.19"
+version = "0.10"
+features = ["pkcs1v15"]
 optional = true
 
 [dependencies.rustls]
@@ -454,7 +460,8 @@ features = [
 version = "0.10"
 
 [dev-dependencies.rsa]
-version = "=0.10.0-rc.19"
+version = "0.10"
+features = ["pkcs1v15"]
 
 [dev-dependencies.x25519-dalek]
 version = "3.0"

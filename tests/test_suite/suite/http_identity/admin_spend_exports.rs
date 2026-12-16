@@ -318,7 +318,10 @@ async fn row_cap_stops_the_job_with_a_failure_state() {
         .await
         .unwrap();
     assert_eq!(chunks, 0, "a failed export keeps no partial artifact");
-    assert_eq!(download(&rig, &admin, &id).await.0, StatusCode::CONFLICT);
+    let (status, refused) = download(&rig, &admin, &id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let refused: Value = serde_json::from_slice(&refused).unwrap();
+    assert_eq!(code(&refused), "state_conflict");
 }
 
 #[tokio::test]
@@ -381,6 +384,7 @@ async fn download_by_another_user_or_org_is_404() {
                 project: None,
                 role: Role::OrgAdmin,
             },
+            None,
         )
         .await
         .unwrap();

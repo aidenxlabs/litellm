@@ -15,13 +15,18 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_app::SystemClock;
 use litellm_app::jobs::Job;
+use litellm_app::mcp::call::UpstreamFaults;
 use litellm_app::mcp::jobs::{
-    DISCOVERY_BACKOFF_CAP, DiscoveryOutcome, HEALTH_BATCH, McpDiscoveryRetry, McpHealthCheck,
-    McpServerSource, OauthDiscovery, OauthRecordCleanup, OpenApiSpecRefresh, discovery_backoff,
+    DISCOVERY_BACKOFF_CAP, DiscoveryOutcome, HEALTH_BATCH, HealthFaults, McpDiscoveryRetry,
+    McpHealthCheck, McpServerSource, OauthDiscovery, OauthRecordCleanup, OpenApiSpecRefresh,
+    discovery_backoff,
 };
 use litellm_app::mcp::server_ops::{ProbeFailure, ProbeTarget, ServerProbe};
+use litellm_domain::alerting::AlertType;
 use litellm_domain::ids::{InstanceId, McpOpenapiSpecId, McpServerId};
-use litellm_domain::mcp::auth::{DcrMode, DiscoveryMode, IdentityBinding, UpstreamAuth};
+use litellm_domain::mcp::auth::{
+    DcrMode, DiscoveryMode, IdentityBinding, StaticScheme, UpstreamAuth,
+};
 use litellm_domain::mcp::filter::ServerFilter;
 use litellm_domain::mcp::pin::ToolDef;
 use litellm_domain::mcp::server::{
@@ -32,12 +37,15 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_infra_postgres::mcp::McpRepo;
 use litellm_infra_postgres::mcp_jobs::PgMcpJobStore;
+use litellm_infra_postgres::mcp_servers::PgMcpServerRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::config::McpServerRow;
 use litellm_ports::jobs::{JobError, JobLock, JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::mcp_server_ops::{
-    HealthErrorClass, HealthStatus, McpJobStore, McpJobStoreError, OauthPurge, StoredOpenApiSpec,
+    HealthErrorClass, HealthStatus, McpJobStore, McpJobStoreError, OauthPurge, ServerOpsRepo,
+    StoredOpenApiSpec,
 };
 use litellm_test_suite::mcp_fixture::ServedRouter;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
@@ -193,10 +201,40 @@ impl McpJobStore for MemoryStore {
     }
 }
 
-/// A probe that fails the servers named `failing` and counts what it is asked.
+/// The ops alerts a job or a fault report wrote, in order.
+#[derive(Default)]
+struct RecordingOps {
+    alerts: Mutex<Vec<OpsAlert>>,
+}
+
+impl OpsAlertWriter for RecordingOps {
+    fn emit<'a>(&'a self, alert: &'a OpsAlert) -> BoxFuture<'a, Result<(), AlertWriteError>> {
+        Box::pin(async move {
+            self.alerts.lock().unwrap().push(alert.clone());
+            Ok(())
+        })
+    }
+}
+
+impl RecordingOps {
+    fn types(&self) -> Vec<AlertType> {
+        self.alerts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|alert| alert.alert_type)
+            .collect()
+    }
+}
+
+/// A probe that fails the servers named `failing` with a timeout and those named `refusing` with
+/// a refused credential, whose sandbox runner answers unless `runner_down`, and that counts what
+/// it is asked.
 #[derive(Default)]
 struct ScriptedProbe {
     failing: Vec<String>,
+    refusing: Vec<String>,
+    runner_down: bool,
     list_calls: AtomicUsize,
     runner_calls: AtomicUsize,
     running: AtomicUsize,
@@ -224,6 +262,8 @@ impl ServerProbe for ScriptedProbe {
                 .insert(row.id, row.def.name.clone());
             if self.failing.contains(&row.def.name) {
                 Err(ProbeFailure::Class(HealthErrorClass::Timeout))
+            } else if self.refusing.contains(&row.def.name) {
+                Err(ProbeFailure::Class(HealthErrorClass::AuthRequired))
             } else {
                 Ok(Vec::new())
             }
@@ -233,7 +273,7 @@ impl ServerProbe for ScriptedProbe {
     fn runner_reachable(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             self.runner_calls.fetch_add(1, Ordering::SeqCst);
-            true
+            !self.runner_down
         })
     }
 }
@@ -258,6 +298,7 @@ async fn health_job_probes_in_batches_of_10_and_writes_class_only() {
         servers: Arc::new(Servers(rows.clone())),
         probe: Arc::clone(&probe) as Arc<dyn ServerProbe>,
         store: store.clone(),
+        ops: Arc::new(RecordingOps::default()),
         instance: "inst-1".to_owned(),
         period: Duration::from_secs(300),
     };
@@ -313,6 +354,7 @@ async fn health_job_marks_per_user_servers_unknown_and_does_not_start_stdio_proc
         servers: Arc::new(Servers(rows.clone())),
         probe: Arc::clone(&probe) as Arc<dyn ServerProbe>,
         store: store.clone(),
+        ops: Arc::new(RecordingOps::default()),
         instance: "inst-1".to_owned(),
         period: Duration::from_secs(300),
     };
@@ -584,6 +626,105 @@ async fn openapi_refresh_respects_size_cap_and_url_policy() {
 }
 
 #[tokio::test]
+async fn health_job_alerts_a_refused_server_credential_and_not_an_anonymous_or_per_user_server() {
+    let own = || UpstreamAuth::Static {
+        scheme: StaticScheme::Bearer,
+        header_name: None,
+    };
+    let rows = vec![
+        server("own", UpstreamTransport::Http, own()),
+        server("anonymous", UpstreamTransport::Http, UpstreamAuth::None),
+        server(
+            "byok",
+            UpstreamTransport::Sse,
+            UpstreamAuth::Byok {
+                scheme: StaticScheme::Bearer,
+            },
+        ),
+        server("slow", UpstreamTransport::Sse, own()),
+    ];
+    let probe = Arc::new(ScriptedProbe {
+        refusing: vec!["own".to_owned(), "anonymous".to_owned(), "byok".to_owned()],
+        failing: vec!["slow".to_owned()],
+        ..ScriptedProbe::default()
+    });
+    let ops = Arc::new(RecordingOps::default());
+    let store = MemoryStore::honoring(1);
+    let job = McpHealthCheck {
+        servers: Arc::new(Servers(rows.clone())),
+        probe: Arc::clone(&probe) as Arc<dyn ServerProbe>,
+        store: store.clone(),
+        ops: Arc::clone(&ops) as Arc<dyn OpsAlertWriter>,
+        instance: "inst-1".to_owned(),
+        period: Duration::from_secs(300),
+    };
+    Job::run_once(&job, &lease(1)).await.unwrap();
+    let alerts = ops.alerts.lock().unwrap().clone();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    let alert = &alerts[0];
+    assert_eq!(alert.alert_type, AlertType::McpServerCredentialRejected);
+    assert_eq!(alert.org, None, "the alert is for the platform only");
+    assert_eq!(
+        alert.level,
+        AlertType::McpServerCredentialRejected.default_level()
+    );
+    assert_eq!(alert.detail["server_id"], rows[0].id.to_string());
+    let written = store.health.lock().unwrap().clone();
+    let own_health = written.iter().find(|(id, ..)| *id == rows[0].id).unwrap();
+    assert_eq!(
+        (own_health.1, own_health.2),
+        (
+            HealthStatus::Unhealthy,
+            Some(HealthErrorClass::AuthRequired)
+        )
+    );
+}
+
+#[tokio::test]
+async fn health_job_alerts_an_unreachable_sandbox_runner_once_per_pass() {
+    let rows: Vec<McpServerRow> = (0..3)
+        .map(|n| {
+            server(
+                &format!("stdio{n}"),
+                UpstreamTransport::Stdio,
+                UpstreamAuth::None,
+            )
+        })
+        .collect();
+    let probe = Arc::new(ScriptedProbe {
+        runner_down: true,
+        ..ScriptedProbe::default()
+    });
+    let ops = Arc::new(RecordingOps::default());
+    let store = MemoryStore::honoring(1);
+    let job = McpHealthCheck {
+        servers: Arc::new(Servers(rows)),
+        probe: Arc::clone(&probe) as Arc<dyn ServerProbe>,
+        store: store.clone(),
+        ops: Arc::clone(&ops) as Arc<dyn OpsAlertWriter>,
+        instance: "inst-1".to_owned(),
+        period: Duration::from_secs(300),
+    };
+    Job::run_once(&job, &lease(1)).await.unwrap();
+    assert_eq!(ops.types(), vec![AlertType::SandboxRunnerUnavailable]);
+    assert_eq!(ops.alerts.lock().unwrap()[0].org, None);
+    let written = store.health.lock().unwrap().clone();
+    assert_eq!(written.len(), 3);
+    assert!(
+        written.iter().all(|(_, status, class)| {
+            (*status, *class) == (HealthStatus::Unhealthy, Some(HealthErrorClass::Unreachable))
+        }),
+        "{written:?}"
+    );
+    Job::run_once(&job, &lease(1)).await.unwrap();
+    assert_eq!(
+        ops.types(),
+        vec![AlertType::SandboxRunnerUnavailable; 2],
+        "the next pass alerts again; the alert's day window keeps the repeat out"
+    );
+}
+
+#[tokio::test]
 async fn jobs_fence_stale_leader_writes_in_the_store() {
     // A write under the lease of a deposed leader fails, for every job that writes.
     let rows = vec![server("srv", UpstreamTransport::Http, UpstreamAuth::None)];
@@ -592,6 +733,7 @@ async fn jobs_fence_stale_leader_writes_in_the_store() {
         servers: Arc::new(Servers(rows)),
         probe: Arc::new(ScriptedProbe::default()) as Arc<dyn ServerProbe>,
         store: store.clone(),
+        ops: Arc::new(RecordingOps::default()),
         instance: "inst-1".to_owned(),
         period: Duration::from_secs(300),
     };
@@ -763,6 +905,67 @@ async fn health_write_does_not_bump_config_revision() {
             ("unhealthy", Some("unreachable"))
         );
         lock.close().await;
+        pg.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tool_call_fault_marks_the_server_unhealthy_and_alerts_once_within_the_quiet_period() {
+    bounded(async {
+        let pg = pg("mcp_jobs_faults").await;
+        let row = server(
+            "srv",
+            UpstreamTransport::Http,
+            UpstreamAuth::Static {
+                scheme: StaticScheme::Bearer,
+                header_name: None,
+            },
+        );
+        McpRepo::new(&pg.pools)
+            .insert_server(row.id, &row.def, litellm_domain::money::Money::ZERO, None)
+            .await
+            .unwrap();
+        let ops = Arc::new(RecordingOps::default());
+        let faults = HealthFaults::new(
+            PgMcpServerRepo::new(&pg.pools),
+            Arc::clone(&ops) as Arc<dyn OpsAlertWriter>,
+            "inst-1".to_owned(),
+        );
+        let repo = PgMcpServerRepo::new(&pg.pools);
+        faults.credential_rejected(&row).await;
+        let health = repo.health(row.id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                health.status,
+                health.error_class,
+                health.checked_by_instance.as_deref()
+            ),
+            (
+                HealthStatus::Unhealthy,
+                Some(HealthErrorClass::AuthRequired),
+                Some("inst-1")
+            )
+        );
+        assert_eq!(ops.types(), vec![AlertType::McpServerCredentialRejected]);
+        assert_eq!(ops.alerts.lock().unwrap()[0].org, None);
+        // The same fault of the same server again within the quiet period writes nothing more.
+        faults.credential_rejected(&row).await;
+        assert_eq!(ops.types().len(), 1);
+        // Another fault of the server is its own report.
+        faults.runner_unavailable(&row).await;
+        let health = repo.health(row.id).await.unwrap().unwrap();
+        assert_eq!(
+            (health.status, health.error_class),
+            (HealthStatus::Unhealthy, Some(HealthErrorClass::Unreachable))
+        );
+        assert_eq!(
+            ops.types(),
+            vec![
+                AlertType::McpServerCredentialRejected,
+                AlertType::SandboxRunnerUnavailable,
+            ]
+        );
         pg.close().await;
     })
     .await;

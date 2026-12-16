@@ -10,11 +10,6 @@ import { pageElement } from './pages/registry';
 import { landingPath, pages, publicPageIds } from './routes';
 import { legacyPageRedirect } from './routes/legacy';
 
-function PageStub({ id }: { id: string }) {
-  const { t } = useTranslation();
-  return <h1>{t(`nav.${id}`)}</h1>;
-}
-
 function Landing() {
   const { can, me } = useMe();
   const [params] = useSearchParams();
@@ -51,7 +46,7 @@ export function App() {
             path={page.path}
             element={
               <main id="main" tabIndex={-1}>
-                {pageElement(page) ?? <PageStub id={page.id} />}
+                {pageElement(page)}
               </main>
             }
           />
@@ -64,7 +59,7 @@ export function App() {
             <Route
               key={page.id}
               path={page.path}
-              element={<PageGate id={page.id}>{pageElement(page) ?? <PageStub id={page.id} />}</PageGate>}
+              element={<PageGate id={page.id}>{pageElement(page)}</PageGate>}
             />
           ))}
         <Route path="*" element={<p role="alert">{t('shell.notFound')}</p>} />

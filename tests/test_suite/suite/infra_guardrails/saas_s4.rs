@@ -4,18 +4,31 @@
 //! invariants: which credential goes out, when a request is blocked, and that an answer we
 //! cannot read never allows.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use ::xtask::gen_integrations::{GUARDRAIL_MANIFEST, parse_manifest};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::future::join_all;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::DriverFailure;
 use litellm_domain::guardrails::input::{Direction, Role};
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_infra_guardrails_saas::cisco::CiscoAiDefenseDriver;
+use litellm_infra_guardrails_saas::hiddenlayer::HiddenLayerDriver;
+use litellm_infra_guardrails_saas::noma_v2::NomaV2Driver;
 use litellm_infra_guardrails_saas::panw::PanwPrismaAirsDriver;
 use litellm_ports::guardrail::{GuardrailDriver, ResolvedGuardrail};
-use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
+use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor, Received};
+use litellm_test_suite::spans::set_thread_default;
+use litellm_test_suite::workspace_root;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
+use tracing_subscriber::fmt::MakeWriter;
 
-use super::saas_s1::{at, base, body, keyed, message, run, run_with, with_extra};
+use super::saas_s1::{at, base, body, keyed, message, refused_at, run, run_with, with_extra};
 
 const KEY: &str = "test-only-vendor-key";
 
@@ -199,6 +212,114 @@ async fn cisco_needs_exactly_one_of_rules_or_an_integration_profile() {
     );
 }
 
+fn manifest_modes(id: &str) -> Vec<Mode> {
+    let manifest = parse_manifest(
+        &std::fs::read_to_string(workspace_root().join(GUARDRAIL_MANIFEST)).unwrap(),
+    )
+    .unwrap();
+    let entry = manifest
+        .driver
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    entry
+        .supported_modes
+        .iter()
+        .map(|name| {
+            Mode::ALL
+                .into_iter()
+                .find(|mode| mode.name() == name.as_str())
+                .unwrap()
+        })
+        .collect()
+}
+
+/// One check of `driver` in `mode`: the answer after the call, the request otherwise.
+async fn check_in(
+    driver: &dyn GuardrailDriver,
+    vendor: &FakeGuardrailVendor,
+    cfg: &ResolvedGuardrail,
+    mode: Mode,
+) -> Result<Verdict, DriverFailure> {
+    let (direction, text) = match mode {
+        Mode::PostCall => (Direction::Response, "answer"),
+        _ => (Direction::Request, "hello"),
+    };
+    run_with(driver, vendor, cfg, direction, mode, &[text], None).await
+}
+
+#[tokio::test]
+async fn monitor_mode_never_blocks() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let noma = |extra: Value| {
+        keyed(with_extra(
+            base(&vendor, &json!({ "application_id": "app-1" })),
+            &extra,
+        ))
+    };
+    let cisco = CiscoAiDefenseDriver::new();
+    let noma_v2 = NomaV2Driver::new();
+    let cases: Vec<(
+        &dyn GuardrailDriver,
+        ResolvedGuardrail,
+        ResolvedGuardrail,
+        Vec<Value>,
+    )> = vec![
+        (
+            &cisco as &dyn GuardrailDriver,
+            keyed(cisco_config(&vendor, &json!({ "on_flagged": "monitor" }))),
+            keyed(cisco_config(&vendor, &json!({}))),
+            vec![json!({ "is_safe": false })],
+        ),
+        (
+            &noma_v2 as &dyn GuardrailDriver,
+            noma(json!({ "monitor_mode": true })),
+            noma(json!({})),
+            vec![
+                json!({ "action": "BLOCKED" }),
+                json!({ "action": "GUARDRAIL_INTERVENED", "texts": ["rewritten"] }),
+            ],
+        ),
+    ];
+    for (driver, monitor, enforcing, answers) in cases {
+        let modes = manifest_modes(driver.name());
+        for mode in modes {
+            for answer in &answers {
+                vendor.always(Behavior::Json(answer.clone()));
+                let watched = check_in(driver, &vendor, &monitor, mode).await;
+                assert_eq!(
+                    watched.map(|v| word(&v)),
+                    Ok("flag"),
+                    "{} in {} with {answer} only flags",
+                    driver.name(),
+                    mode.name()
+                );
+                let enforced = check_in(driver, &vendor, &enforcing, mode)
+                    .await
+                    .map(|v| word(&v));
+                assert!(
+                    matches!(enforced, Ok("block" | "modify" | "flag")),
+                    "{} in {} acts on {answer} without monitor: {enforced:?}",
+                    driver.name(),
+                    mode.name()
+                );
+            }
+        }
+        vendor.always(Behavior::Json(
+            json!({ "is_safe": false, "action": "BLOCKED" }),
+        ));
+        let blocking = check_in(driver, &vendor, &enforcing, Mode::PreCall)
+            .await
+            .map(|v| word(&v));
+        assert_eq!(
+            blocking,
+            Ok("block"),
+            "{} blocks without monitor",
+            driver.name()
+        );
+    }
+}
+
 #[tokio::test]
 async fn panw_sends_the_profile_the_direction_and_chunks_at_the_vendors_limits() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
@@ -360,8 +481,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );
@@ -438,4 +560,312 @@ async fn a_call_without_text_makes_no_vendor_call() {
         }
     }
     assert!(vendor.requests().is_empty());
+}
+
+// Ruling 253: HiddenLayer's SaaS runtime mints its bearer token with the OAuth client credentials
+// grant at `auth_url` (the reference's contract). The fake vendor serves the token endpoint and
+// the runtime on one origin here; the runner suite covers two origins.
+
+const CLIENT_ID: &str = "client-1";
+const CLIENT_SECRET: &str = "client-secret-9";
+
+fn hl_client(vendor: &FakeGuardrailVendor, extra: &Value) -> ResolvedGuardrail {
+    let config = with_extra(
+        base(
+            vendor,
+            &json!({ "auth_url": vendor.base().unwrap().to_string() }),
+        ),
+        extra,
+    );
+    ResolvedGuardrail {
+        secrets: BTreeMap::from([
+            ("client_id".to_owned(), SecretValue::new(CLIENT_ID)),
+            ("client_secret".to_owned(), SecretValue::new(CLIENT_SECRET)),
+        ]),
+        ..keyed(config)
+    }
+}
+
+fn token(value: &str, expires_in: u64) -> Behavior {
+    Behavior::Json(
+        json!({ "access_token": value, "token_type": "Bearer", "expires_in": expires_in }),
+    )
+}
+
+fn hl_allow() -> Behavior {
+    Behavior::WithHeaders(
+        vec![("hl-runtime-action".to_owned(), "allow".to_owned())],
+        Box::new(Behavior::Json(json!({}))),
+    )
+}
+
+fn is_token_request(vendor: &FakeGuardrailVendor, request: &Received) -> bool {
+    request.path == at(vendor, "oauth2/token")
+}
+
+fn bearers(vendor: &FakeGuardrailVendor) -> Vec<String> {
+    vendor
+        .requests()
+        .iter()
+        .filter(|r| !is_token_request(vendor, r))
+        .map(|r| r.headers["authorization"].to_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn hiddenlayer_token_is_cached_and_refreshed() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = hl_client(&vendor, &json!({}));
+    let driver = HiddenLayerDriver::new();
+    vendor.then(token("tok-1", 3600)).always(hl_allow());
+    for _ in 0..2 {
+        let verdict = run(&driver, &vendor, &cfg, &["hello"]).await.unwrap();
+        assert_eq!(verdict, Verdict::Allow);
+    }
+    let seen = vendor.requests();
+    assert_eq!(seen.len(), 3, "one token, two checks");
+    assert!(is_token_request(&vendor, &seen[0]));
+    assert_eq!(
+        seen[0].query.as_deref(),
+        Some("grant_type=client_credentials")
+    );
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"))
+    );
+    assert_eq!(seen[0].headers["authorization"], basic.as_str());
+    assert_eq!(bearers(&vendor), vec!["Bearer tok-1", "Bearer tok-1"]);
+
+    vendor
+        .then(Behavior::Status(401))
+        .then(token("tok-2", 3600))
+        .always(hl_allow());
+    let verdict = run(&driver, &vendor, &cfg, &["hello"]).await.unwrap();
+    assert_eq!(
+        verdict,
+        Verdict::Allow,
+        "a 401 refreshes the token and retries once"
+    );
+    assert_eq!(
+        bearers(&vendor),
+        vec![
+            "Bearer tok-1",
+            "Bearer tok-1",
+            "Bearer tok-1",
+            "Bearer tok-2"
+        ]
+    );
+
+    let expiring = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = hl_client(&expiring, &json!({}));
+    expiring
+        .then(token("tok-a", 30))
+        .then(hl_allow())
+        .then(token("tok-b", 30))
+        .then(hl_allow());
+    for _ in 0..2 {
+        run(&driver, &expiring, &cfg, &["hello"]).await.unwrap();
+    }
+    assert_eq!(
+        bearers(&expiring),
+        vec!["Bearer tok-a", "Bearer tok-b"],
+        "a token inside its refresh window is replaced before it expires"
+    );
+}
+
+#[tokio::test]
+async fn hiddenlayer_token_refresh_is_single_flight_under_concurrency() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = hl_client(&vendor, &json!({}));
+    let driver = HiddenLayerDriver::new();
+    vendor
+        .then(Behavior::Delayed(
+            Duration::from_millis(200),
+            Box::new(token("tok-1", 3600)),
+        ))
+        .always(hl_allow());
+    let checks = (0..8).map(|_| run(&driver, &vendor, &cfg, &["hello"]));
+    for verdict in join_all(checks).await {
+        assert_eq!(verdict, Ok(Verdict::Allow));
+    }
+    let minted = vendor
+        .requests()
+        .iter()
+        .filter(|r| is_token_request(&vendor, r))
+        .count();
+    assert_eq!(minted, 1, "concurrent checks share one refresh");
+    assert_eq!(bearers(&vendor), vec!["Bearer tok-1"; 8]);
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn hiddenlayer_token_failure_fails_closed_and_never_leaks_the_secret() {
+    let logs = Captured::default();
+    let _guard = set_thread_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .finish(),
+    );
+    let driver = HiddenLayerDriver::new();
+    for (answer, expect) in [
+        (Behavior::Status(503), DriverFailure::Unreachable),
+        (Behavior::Status(500), DriverFailure::Error),
+        (Behavior::Status(400), DriverFailure::Error),
+        (
+            Behavior::Json(json!({ "token_type": "Bearer" })),
+            DriverFailure::Error,
+        ),
+        (
+            Behavior::Json(json!({ "access_token": "" })),
+            DriverFailure::Error,
+        ),
+    ] {
+        let vendor = FakeGuardrailVendor::start().await.unwrap();
+        let cfg = hl_client(&vendor, &json!({}));
+        vendor.then(answer.clone()).always(hl_allow());
+        let result = run(&driver, &vendor, &cfg, &["hello"]).await;
+        assert_eq!(result, Err(expect), "{answer:?}");
+        assert_eq!(vendor.requests().len(), 1, "the runtime is never called");
+    }
+
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = hl_client(&vendor, &json!({}));
+    vendor
+        .then(token("tok-1", 3600))
+        .then(Behavior::Status(401))
+        .then(token("tok-2", 3600))
+        .then(Behavior::Status(401));
+    let result = run(&driver, &vendor, &cfg, &["hello"]).await;
+    assert_eq!(
+        result,
+        Err(DriverFailure::Error),
+        "a second 401 is a failure"
+    );
+    assert_eq!(vendor.requests().len(), 4);
+
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let cfg = hl_client(&vendor, &json!({}));
+    vendor
+        .then(token("tok-short", 30))
+        .then(hl_allow())
+        .then(Behavior::Status(500))
+        .then(hl_allow());
+    for _ in 0..2 {
+        let verdict = run(&driver, &vendor, &cfg, &["hello"]).await;
+        assert_eq!(
+            verdict,
+            Ok(Verdict::Allow),
+            "a failed refresh serves the token that has not expired yet"
+        );
+    }
+    assert_eq!(
+        bearers(&vendor),
+        vec!["Bearer tok-short", "Bearer tok-short"]
+    );
+
+    let written = String::from_utf8(
+        logs.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        written.contains("refresh failed"),
+        "the failed refresh is logged: {written}"
+    );
+    let basic = STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
+    let shown = format!("{written}{driver:?}{cfg:?}");
+    for secret in [CLIENT_SECRET, basic.as_str(), "tok-1", "tok-2", "tok-short"] {
+        assert!(!shown.contains(secret), "{secret} reached a log: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn hiddenlayer_client_credentials_go_with_auth_url_only() {
+    let vendor = FakeGuardrailVendor::start().await.unwrap();
+    let driver = HiddenLayerDriver::new();
+    let good = hl_client(&vendor, &json!({}));
+    assert!(driver.validate(&good).await.is_ok());
+    let unopened = ResolvedGuardrail {
+        secrets: BTreeMap::new(),
+        ..good.clone()
+    };
+    assert!(
+        driver.validate(&unopened).await.is_ok(),
+        "an instance being saved has no opened secrets yet"
+    );
+    let with_key = ResolvedGuardrail {
+        secrets: good
+            .secrets
+            .clone()
+            .into_iter()
+            .chain([("api_key".to_owned(), SecretValue::new(KEY))])
+            .collect(),
+        ..good.clone()
+    };
+    assert_eq!(
+        driver.validate(&with_key).await,
+        refused_at("secrets.api_key")
+    );
+    for (missing, path) in [
+        ("client_id", "secrets.client_id"),
+        ("client_secret", "secrets.client_secret"),
+    ] {
+        let mut secrets = good.secrets.clone();
+        secrets.remove(missing);
+        let short = ResolvedGuardrail {
+            secrets,
+            ..good.clone()
+        };
+        assert_eq!(driver.validate(&short).await, refused_at(path));
+    }
+    let mut config = good.config.clone();
+    config.as_object_mut().unwrap().remove("auth_url");
+    let stray = ResolvedGuardrail {
+        config,
+        ..good.clone()
+    };
+    assert_eq!(
+        driver.validate(&stray).await,
+        refused_at("auth_url"),
+        "client credentials without a token endpoint are refused"
+    );
+    for bad in [
+        "ftp://auth.example.test",
+        "https://auth.example.test/?x=1",
+        "not a url",
+    ] {
+        let wrong = hl_client(&vendor, &json!({ "auth_url": bad }));
+        assert_eq!(
+            driver.validate(&wrong).await,
+            refused_at("auth_url"),
+            "{bad}"
+        );
+    }
 }

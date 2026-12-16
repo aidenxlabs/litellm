@@ -9,8 +9,8 @@ use litellm_domain::admin::settings::OrgBounds;
 use litellm_domain::admission::end_user;
 use litellm_domain::authz::{Role, RoleGrant, RoleScope, Target};
 use litellm_domain::ids::{
-    CredentialId, GrantId, MembershipId, ModelGroupId, OrgId, ProjectId, ServiceAccountId, TagId,
-    TeamId, UserId,
+    ApiKeyId, CredentialId, GrantId, MembershipId, ModelGroupId, OrgId, ProjectId,
+    ServiceAccountId, TagId, TeamId, UserId,
 };
 use litellm_domain::license::limits::{LimitCounter, Limits};
 use litellm_domain::limits::{Budget, LimitPolicy, LimitScope, ScopeKind};
@@ -19,6 +19,7 @@ use litellm_domain::state::api_key::{
     ApiKeyEvent, ApiKeyState, ApiKeyStatus, BlockReason, KeyCascade, transition,
 };
 use litellm_ports::config::{ConfigScope, Grantee};
+use litellm_ports::idempotency::IdempotencyKey;
 use litellm_ports::license::LimitContext;
 use litellm_ports::tenancy::{
     AuditEntry, CascadeEffects, CascadeMode, ConflictKind, GrantInfo, LimitTarget, NewGrant,
@@ -30,6 +31,7 @@ use uuid::Uuid;
 
 use crate::billing::{LimitCopy, refresh_limit_copies};
 use crate::end_users::notify_end_user;
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
@@ -159,6 +161,67 @@ pub(crate) async fn bump_org(conn: &mut PgConnection, org: OrgId) -> Result<(), 
         .map_err(persistence)
 }
 
+/// The organization revision bump and the `tag.create` audit entry of a newly registered tag, in
+/// the transaction that inserted it.
+async fn tag_registered(
+    conn: &mut PgConnection,
+    audit: &AuditEntry,
+    org: OrgId,
+    id: TagId,
+) -> Result<(), TenancyError> {
+    bump_org(conn, org).await?;
+    let what = Audited {
+        action: "tag.create",
+        target_kind: "tag",
+        target_id: id.to_string(),
+        org: Some(org),
+        team: None,
+    };
+    record(conn, audit, what).await
+}
+
+/// The live tag of `t.org` named `t.name`, registered as `id` in `conn`'s transaction when the
+/// organization has none (ruling 258, the default tags of a harness session key). A registration
+/// is bumped and audited as [`TenancyRepo::create_tag`] does; reusing a tag writes nothing. Two
+/// transactions registering one name end with one row: the second waits for the first on the
+/// unique index and then reuses its tag. An organization that is gone is `NotFound`.
+pub(crate) async fn ensure_tag(
+    conn: &mut PgConnection,
+    audit: &AuditEntry,
+    t: &NewTag,
+    id: TagId,
+) -> Result<TagId, TenancyError> {
+    let policy = policy_json(t.policy.as_ref())?;
+    let inserted = sqlx::query_scalar!(
+        "INSERT INTO tags (id, org_id, name, limit_policy)
+         SELECT $1, id, $3, $4 FROM organizations WHERE id = $2 AND deleted_at IS NULL
+            FOR KEY SHARE
+         ON CONFLICT (org_id, name) WHERE deleted_at IS NULL DO NOTHING
+         RETURNING id",
+        to_uuid(id.ulid()),
+        to_uuid(t.org.ulid()),
+        t.name,
+        policy
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(write_error)?;
+    if inserted.is_some() {
+        tag_registered(conn, audit, t.org, id).await?;
+        return Ok(id);
+    }
+    sqlx::query_scalar!(
+        "SELECT id FROM tags WHERE org_id = $1 AND name = $2 AND deleted_at IS NULL",
+        to_uuid(t.org.ulid()),
+        t.name
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(persistence)?
+    .map(|tag| TagId::new(from_uuid(tag)))
+    .ok_or(TenancyError::NotFound)
+}
+
 /// What an audited write touched.
 pub(crate) struct Audited<'a> {
     pub(crate) action: &'a str,
@@ -187,8 +250,9 @@ pub(crate) async fn write_audit(
     write_audit_details(conn, audit, what, &serde_json::json!({})).await
 }
 
-/// [`write_audit`] with `details` (an object, no secrets): stored as `audit_log.details` and
-/// merged into the outbox metadata.
+/// [`write_audit`] with `details` (an object): scrubbed of secret shapes and attributed to the
+/// JWT subject acting through the actor's key ([`crate::audit::attributed`]), stored as
+/// `audit_log.details` and merged into the outbox metadata.
 pub(crate) async fn write_audit_details(
     conn: &mut PgConnection,
     audit: &AuditEntry,
@@ -214,15 +278,66 @@ pub(crate) async fn write_audit_details(
         what.target_id,
         what.org.map(|o| to_uuid(o.ulid())),
         what.team.map(|t| to_uuid(t.ulid())),
-        details
+        crate::audit::attributed(details, audit.jwt_subject.as_ref())
     )
     .execute(conn)
     .await
     .map(|_| ())
 }
 
+/// [`write_audit_details`] for an audit row built as one [`litellm_ports::audit::AuditEntry`]
+/// (actor, target and details together), under `team` in the outbox event.
+pub(crate) async fn write_audit_entry(
+    conn: &mut PgConnection,
+    entry: &litellm_ports::audit::AuditEntry,
+    team: Option<TeamId>,
+) -> Result<(), sqlx::Error> {
+    let who = AuditEntry {
+        id: entry.id,
+        actor_kind: entry.actor_kind,
+        actor_id: entry.actor_id.clone(),
+        jwt_subject: entry.jwt_subject.clone(),
+    };
+    let what = Audited {
+        action: entry.action,
+        target_kind: entry.target_kind,
+        target_id: entry.target_id.clone(),
+        org: entry.org,
+        team,
+    };
+    write_audit_details(conn, &who, what, &entry.details).await
+}
+
 pub(crate) async fn commit(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), TenancyError> {
     tx.commit().await.map_err(persistence)
+}
+
+/// Takes the slot of a create guarded by `idem` as the first write of `tx` (design §8.11): `None`
+/// to write, the id of what the same request already created to answer it again.
+pub(crate) async fn create_slot<T: FromStr>(
+    tx: &mut PgConnection,
+    idem: Option<&IdempotencyKey>,
+) -> Result<Option<T>, TenancyError> {
+    match claim_create(tx, idem).await.map_err(persistence)? {
+        CreateSlot::Fresh => Ok(None),
+        CreateSlot::Mismatch => Err(TenancyError::IdempotencyMismatch),
+        CreateSlot::Replay(stored) => stored
+            .parse()
+            .map(Some)
+            .map_err(|_| persistence("unreadable idempotent resource id")),
+    }
+}
+
+/// Completes the slot [`create_slot`] took with the id of what the create made, in the same
+/// transaction, just before its commit.
+pub(crate) async fn finish_slot(
+    tx: &mut PgConnection,
+    idem: Option<&IdempotencyKey>,
+    resource_id: &str,
+) -> Result<(), TenancyError> {
+    finish_create(tx, idem, resource_id)
+        .await
+        .map_err(persistence)
 }
 
 impl TenancyRepo for PgTenancyRepo {
@@ -348,10 +463,16 @@ impl TenancyRepo for PgTenancyRepo {
         u: &NewUser,
         id: UserId,
         limit: &LimitContext,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<UserId, TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         insert_user(&mut tx, audit, u, id, limit).await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn add_membership(
@@ -359,10 +480,16 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         m: &NewMembership,
         id: MembershipId,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<MembershipId, TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         insert_membership(&mut tx, audit, m, id).await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn create_service_account(
@@ -371,8 +498,12 @@ impl TenancyRepo for PgTenancyRepo {
         s: &NewServiceAccount,
         id: ServiceAccountId,
         created_by: UserId,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<ServiceAccountId, TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         let org = sqlx::query_scalar!(
             "INSERT INTO service_accounts (id, org_id, team_id, name, role, created_by_user_id)
              SELECT $1, org_id, id, $3, $4, $5 FROM teams WHERE id = $2 AND deleted_at IS NULL
@@ -398,7 +529,9 @@ impl TenancyRepo for PgTenancyRepo {
             team: Some(s.team),
         };
         record(&mut tx, audit, what).await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn create_tag(
@@ -406,9 +539,13 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         t: &NewTag,
         id: TagId,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<TagId, TenancyError> {
         let policy = policy_json(t.policy.as_ref())?;
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         let inserted = sqlx::query!(
             "INSERT INTO tags (id, org_id, name, limit_policy)
              SELECT $1, id, $3, $4 FROM organizations WHERE id = $2 AND deleted_at IS NULL
@@ -424,16 +561,10 @@ impl TenancyRepo for PgTenancyRepo {
         if inserted.rows_affected() == 0 {
             return Err(TenancyError::NotFound);
         }
-        bump_org(&mut tx, t.org).await?;
-        let what = Audited {
-            action: "tag.create",
-            target_kind: "tag",
-            target_id: id.to_string(),
-            org: Some(t.org),
-            team: None,
-        };
-        record(&mut tx, audit, what).await?;
-        commit(tx).await
+        tag_registered(&mut tx, audit, t.org, id).await?;
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn grant(
@@ -442,9 +573,13 @@ impl TenancyRepo for PgTenancyRepo {
         g: &NewGrant,
         id: GrantId,
         created_by: UserId,
-    ) -> Result<(), TenancyError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<GrantId, TenancyError> {
         let (org, team, project) = grantee_columns(g.grantee);
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        if let Some(first) = create_slot(&mut tx, idem).await? {
+            return Ok(first);
+        }
         lock_live_grant_parents(&mut tx, g).await?;
         let grantee_org = sqlx::query_scalar!(
             r#"INSERT INTO grants (id, model_group_id, org_id, team_id, project_id, created_by_user_id)
@@ -472,7 +607,9 @@ impl TenancyRepo for PgTenancyRepo {
             team: None,
         };
         record(&mut tx, audit, what).await?;
-        commit(tx).await
+        finish_slot(&mut tx, idem, &id.to_string()).await?;
+        commit(tx).await?;
+        Ok(id)
     }
 
     async fn revoke_grant(&self, audit: &AuditEntry, id: GrantId) -> Result<(), TenancyError> {
@@ -573,6 +710,17 @@ impl TenancyRepo for PgTenancyRepo {
         Ok(new_version)
     }
 
+    /// Read through `principal_keys` (the authentication read, as `KeyRepo::ceiling` does), so the
+    /// limit is the one admission enforces.
+    async fn key_lineage_limit(&self, key: ApiKeyId) -> Result<Option<LimitPolicy>, TenancyError> {
+        let mut conn = self.pool.acquire().await.map_err(persistence)?;
+        crate::auth::lookup_id(&mut conn, key)
+            .await
+            .map_err(persistence)?
+            .map(|r| r.key.limit_policy)
+            .ok_or(TenancyError::NotFound)
+    }
+
     async fn tenant_defaults(
         &self,
         namespace: &str,
@@ -587,6 +735,54 @@ impl TenancyRepo for PgTenancyRepo {
 
     async fn org_bounds(&self, org: OrgId) -> Result<OrgBounds, TenancyError> {
         crate::settings::read_org_bounds(&self.pool, org).await
+    }
+
+    async fn key_limit_ceilings(
+        &self,
+        team: TeamId,
+        project: Option<ProjectId>,
+    ) -> Result<Vec<LimitPolicy>, TenancyError> {
+        let row = sqlx::query!(
+            r#"SELECT COALESCE(t.limit_policy, tp.policy) AS team_policy,
+                      (SELECT p.limit_policy FROM projects p
+                        WHERE p.id = $2 AND p.team_id = t.id AND p.deleted_at IS NULL)
+                        AS project_policy,
+                      o.limit_policy AS org_policy
+                 FROM teams t
+                 JOIN organizations o ON o.id = t.org_id
+                 LEFT JOIN limit_policy_templates tp
+                        ON tp.id = t.limit_template_id AND tp.deleted_at IS NULL
+                WHERE t.id = $1 AND t.deleted_at IS NULL"#,
+            to_uuid(team.ulid()),
+            project.map(|p| to_uuid(p.ulid()))
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(persistence)?
+        .ok_or(TenancyError::NotFound)?;
+        let mut ceilings = Vec::with_capacity(3);
+        for stored in [row.team_policy, row.project_policy, row.org_policy] {
+            ceilings.extend(stored_policy(stored)?);
+        }
+        Ok(ceilings)
+    }
+
+    async fn member_key_max_duration(
+        &self,
+        team: TeamId,
+    ) -> Result<Option<std::time::Duration>, TenancyError> {
+        let seconds = sqlx::query_scalar!(
+            "SELECT member_key_max_duration FROM teams WHERE id = $1 AND deleted_at IS NULL",
+            to_uuid(team.ulid())
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(persistence)?
+        .ok_or(TenancyError::NotFound)?;
+        seconds
+            .map(|s| u64::try_from(s).map(std::time::Duration::from_secs))
+            .transpose()
+            .map_err(persistence)
     }
 
     async fn load_target(&self, r: LimitTarget) -> Result<Target, TenancyError> {

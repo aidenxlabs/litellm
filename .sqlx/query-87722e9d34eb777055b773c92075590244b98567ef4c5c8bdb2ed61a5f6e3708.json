@@ -6,17 +6,35 @@
       {
         "ordinal": 0,
         "name": "content_type",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ui_assets",
+            "name": "content_type"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "bytes",
-        "type_info": "Bytea"
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ui_assets",
+            "name": "bytes"
+          }
+        }
       },
       {
         "ordinal": 2,
         "name": "etag",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ui_assets",
+            "name": "etag"
+          }
+        }
       }
     ],
     "parameters": {

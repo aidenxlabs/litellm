@@ -1,12 +1,13 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+use litellm_cli::settings::SettingsError;
 use litellm_cli::settings::claude::{ClaudePatch, merge, read_key, unmerge};
 use litellm_cli::settings::codex::{CodexPatch, edit, unedit};
 use litellm_cli::settings::undo::{BACKUPS_KEPT, UndoRecord, backup};
 use litellm_util::secret::SecretValue;
 
-use super::{Home, run_cli, stderr};
+use super::{Home, run_cli_with_key, stderr};
 use crate::client::fixture::{Reply, Script};
 
 const FILE: &str = "settings.json";
@@ -74,8 +75,17 @@ fn json_merge_touches_only_declared_keys_and_preserves_order() {
 
 #[test]
 fn invalid_existing_json_aborts_without_a_result() {
-    assert!(merge(Path::new(FILE), "{not json", None, &patch(false)).is_err());
-    assert!(merge(Path::new(FILE), "[1,2]", None, &patch(false)).is_err());
+    for existing in ["{not json", "[1,2]"] {
+        let err = merge(Path::new(FILE), existing, None, &patch(false)).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SettingsError::Invalid { path, reason }
+                    if path == Path::new(FILE) && reason.starts_with("not a JSON object (")
+            ),
+            "{existing}: {err:?}"
+        );
+    }
     assert!(merge(Path::new(FILE), "", None, &patch(false)).is_ok());
 }
 
@@ -271,6 +281,81 @@ fn codex_unedit_keeps_a_stop_hook_the_user_changed_since() {
     assert!(restored.contains("my-own-line"));
 }
 
+// Design §8.27.1 "Codex Stop hook" through the binary: `configure codex --statusline` writes the
+// hook into the Codex config and `unconfigure codex` takes it out again, while a config that
+// declares its own hooks keeps them and is told the hook was not added.
+#[tokio::test]
+async fn configure_codex_statusline_installs_the_stop_hook_and_unconfigure_removes_it_while_user_hooks_stay()
+ {
+    let script = Script::start(gateway_with_a_team()).await;
+    let user_hooks = format!(
+        "{CODEX_EXISTING}\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"my-hook\"\n"
+    );
+    for (case, existing, ours) in [
+        ("plain", CODEX_EXISTING.to_owned(), true),
+        ("user_hooks", user_hooks, false),
+    ] {
+        let home = Home::new(&format!("cli_configure_codex_stop_hook_{case}"));
+        let dir = home.home().join(".codex");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, &existing).unwrap();
+        let configured = run_cli_with_key(
+            &home,
+            script.url().as_str(),
+            "admin-key",
+            &[],
+            None,
+            &["configure", "codex", "--statusline"],
+        )
+        .await;
+        assert_eq!(
+            configured.status.code(),
+            Some(0),
+            "{case}: {}",
+            stderr(&configured)
+        );
+        let text = std::fs::read_to_string(&file).unwrap();
+        let parsed: toml::Table = toml::from_str(&text).unwrap();
+        let stop = &parsed["hooks"]["Stop"];
+        assert_eq!(stop.as_array().map(Vec::len), Some(1), "{case}: {text}");
+        let command = stop[0]["hooks"][0]["command"].as_str();
+        assert!(text.contains("# my codex settings"), "{case}: {text}");
+        if ours {
+            assert_eq!(command, Some(HOOK_COMMAND), "{case}: {text}");
+            assert_eq!(stop[0]["hooks"][0]["type"].as_str(), Some("command"));
+        } else {
+            assert_eq!(command, Some("my-hook"), "{case}: {text}");
+            assert!(
+                stderr(&configured).contains("already declares hooks"),
+                "{case}: {}",
+                stderr(&configured)
+            );
+        }
+        let undone = run_cli_with_key(
+            &home,
+            script.url().as_str(),
+            "admin-key",
+            &[],
+            None,
+            &["unconfigure", "codex"],
+        )
+        .await;
+        assert_eq!(undone.status.code(), Some(0), "{case}: {}", stderr(&undone));
+        let restored = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            toml::from_str::<toml::Table>(&restored).unwrap(),
+            toml::from_str::<toml::Table>(&existing).unwrap(),
+            "{case}: {restored}"
+        );
+        assert!(
+            restored.contains("# my codex settings"),
+            "{case}: {restored}"
+        );
+        assert!(!restored.contains(HOOK_COMMAND), "{case}: {restored}");
+    }
+}
+
 #[test]
 fn declares_hooks_sees_every_form_and_ignores_text_that_does_not_parse() {
     use litellm_cli::settings::codex::declares_hooks;
@@ -355,10 +440,11 @@ async fn read_only_target_reports_error_and_changes_nothing() {
         let file = dir.join(name);
         std::fs::write(&file, content).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let output = run_cli(
+        let output = run_cli_with_key(
             &home,
             script.url().as_str(),
-            &[("LITELLM_API_KEY", "admin-key")],
+            "admin-key",
+            &[],
             None,
             &["configure", tool],
         )
@@ -384,5 +470,232 @@ async fn read_only_target_reports_error_and_changes_nothing() {
             "{tool}: no undo record or original copy was left"
         );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+#[test]
+fn claude_model_is_written_and_a_file_the_edit_created_is_left_as_an_empty_object() {
+    let with_model = ClaudePatch {
+        model: Some("router/fast".into()),
+        ..patch(false)
+    };
+    let (text, touched) = merge(Path::new(FILE), "", None, &with_model).unwrap();
+    assert_eq!(
+        read_key(Path::new(FILE), &text, &["env", "ANTHROPIC_MODEL"])
+            .unwrap()
+            .unwrap(),
+        "router/fast"
+    );
+    // The file had no text before: the restored document is the empty object, rendered.
+    let (restored, kept) = unmerge(Path::new(FILE), &text, &record(touched), "").unwrap();
+    assert!(kept.is_empty());
+    assert_eq!(restored, "{}\n");
+}
+
+#[test]
+fn a_secret_the_backup_no_longer_holds_is_removed_on_unconfigure() {
+    let existing = format!(r#"{{"env": {{"ANTHROPIC_AUTH_TOKEN": "{OLD_TOKEN}"}}, "mine": true}}"#);
+    let (text, touched) = merge(Path::new(FILE), &existing, None, &patch(false)).unwrap();
+    let rec = record(touched);
+    let (restored, kept) = unmerge(Path::new(FILE), &text, &rec, r#"{"mine": true}"#).unwrap();
+    assert!(kept.is_empty());
+    assert!(
+        read_key(Path::new(FILE), &restored, &["env", "ANTHROPIC_AUTH_TOKEN"])
+            .unwrap()
+            .is_none()
+    );
+    assert!(!restored.contains(OLD_TOKEN) && !restored.contains(NEW_TOKEN));
+    assert_eq!(
+        read_key(Path::new(FILE), &restored, &["mine"])
+            .unwrap()
+            .unwrap(),
+        true
+    );
+}
+
+#[test]
+fn json_doc_edits_of_empty_absent_or_non_object_paths_change_nothing() {
+    use litellm_cli::settings::{JsonDoc, key};
+    let text = r#"{"env": "flat", "a": 1}"#;
+    let mut doc = JsonDoc::parse(Path::new(FILE), text).unwrap();
+    let rendered = doc.render().unwrap();
+    doc.set(&[], &serde_json::json!(2)).unwrap();
+    doc.remove(&[]).unwrap();
+    doc.remove(&key(&["missing"])).unwrap();
+    doc.remove(&key(&["env", "INNER"])).unwrap();
+    assert_eq!(doc.render().unwrap(), rendered);
+    assert_eq!(doc.get(&key(&["env"])), Some(serde_json::json!("flat")));
+}
+
+#[test]
+fn codex_text_that_is_not_toml_is_refused_by_edit_and_unedit() {
+    for result in [
+        edit("model = = 1", None, &codex_patch()).map(drop),
+        unedit("model = = 1", &record(Vec::new())).map(drop),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(SettingsError::Invalid { path, .. }) if path == Path::new("config.toml")
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn codex_previous_provider_is_kept_across_reconfigure_and_put_back_with_the_tables_removed() {
+    let existing = "model_provider = \"openai\"\n";
+    let (first, touched) = edit(existing, None, &codex_patch()).unwrap();
+    assert!(first.contains("model_provider = \"litellm\""));
+    let rec = record(touched);
+    let (second, touched_again) = edit(&first, Some(&rec), &codex_patch()).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(rec.touched, touched_again);
+    let (restored, kept) = unedit(&second, &record(touched_again)).unwrap();
+    assert!(kept.is_empty());
+    assert_eq!(restored.trim_end(), existing.trim_end());
+}
+
+#[test]
+fn codex_unedit_removes_a_provider_the_user_rewrote_as_inline_tables() {
+    let (_, touched) = edit("", None, &codex_patch()).unwrap();
+    let inline = "model_provider = \"litellm\"\nmodel_providers = { litellm = { name = \"LiteLLM gateway\", base_url = \"https://gw.example.test/v1\", env_key = \"LITELLM_API_KEY\", wire_api = \"responses\" } }\n";
+    let (restored, kept) = unedit(inline, &record(touched)).unwrap();
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(restored.trim().is_empty(), "{restored}");
+}
+
+#[test]
+fn undo_records_that_cannot_be_read_or_deleted_are_io_errors() {
+    use litellm_cli::settings::undo::{delete, load, record_path};
+    let home = Home::new("cli_undo_unreadable");
+    let dir = home.config_dir();
+    // Deleting a record that is not there is done.
+    delete(&dir, "claude").unwrap();
+    std::fs::create_dir_all(record_path(&dir, "claude")).unwrap();
+    assert!(matches!(
+        load(&dir, "claude"),
+        Err(SettingsError::Io {
+            kind: std::io::ErrorKind::IsADirectory,
+            ..
+        })
+    ));
+    assert!(matches!(
+        delete(&dir, "claude"),
+        Err(SettingsError::Io { .. })
+    ));
+    assert!(record_path(&dir, "claude").is_dir());
+}
+
+#[test]
+fn settings_written_to_a_path_without_a_directory_fail_with_an_io_error() {
+    let error = litellm_cli::settings::undo::write_settings(Path::new(""), "{}").unwrap_err();
+    assert!(matches!(error, SettingsError::Io { .. }), "{error:?}");
+}
+
+mod pi_models {
+    use std::path::{Path, PathBuf};
+
+    use litellm_cli::settings::SettingsError;
+    use litellm_cli::settings::pi::{PiModel, models_json_path, provider_block, restore, sync};
+    use serde_json::json;
+
+    use super::super::Home;
+
+    fn block() -> serde_json::Value {
+        provider_block(
+            "https://gw.example.test/",
+            &[PiModel {
+                id: "m".into(),
+                context_window: Some(200_000),
+                max_tokens: Some(8192),
+                efforts: Some(vec![
+                    "none".into(),
+                    "low".into(),
+                    "xhigh".into(),
+                    "max".into(),
+                ]),
+            }],
+        )
+    }
+
+    #[test]
+    fn thinking_levels_map_the_efforts_the_model_takes_and_add_the_opt_in_ones() {
+        let block = block();
+        assert_eq!(block["baseUrl"], "https://gw.example.test/v1");
+        let levels = &block["models"][0]["thinkingLevelMap"];
+        assert_eq!(levels["off"], "none");
+        assert_eq!(levels["low"], "low");
+        assert_eq!(levels["minimal"], serde_json::Value::Null);
+        assert_eq!(levels["xhigh"], "xhigh");
+        assert_eq!(levels["max"], "max");
+        assert_eq!(block["models"][0]["reasoning"], true);
+    }
+
+    #[test]
+    fn models_json_is_under_the_agent_dir_else_under_home() {
+        assert_eq!(
+            models_json_path(Some("/agent"), Some("/h")),
+            Some(PathBuf::from("/agent/models.json"))
+        );
+        assert_eq!(
+            models_json_path(None, Some("/h")),
+            Some(PathBuf::from("/h/.pi/agent/models.json"))
+        );
+        assert_eq!(models_json_path(None, None), None);
+    }
+
+    #[test]
+    fn providers_that_is_not_an_object_or_an_unreadable_file_is_refused_untouched() {
+        let home = Home::new("cli_pi_sync_refusals");
+        std::fs::create_dir_all(&home.root).unwrap();
+        let path = home.root.join("models.json");
+        std::fs::write(&path, r#"{"providers": ["x"]}"#).unwrap();
+        let error = sync(&path, &block()).err().unwrap();
+        assert!(
+            matches!(&error, SettingsError::Invalid { reason, .. } if reason.contains("`providers` is not an object")),
+            "{error:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"providers": ["x"]}"#
+        );
+
+        let directory = home.root.join("dir-models.json");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(matches!(
+            sync(&directory, &block()),
+            Err(SettingsError::Io {
+                kind: std::io::ErrorKind::IsADirectory,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn restore_after_the_file_went_away_is_done_and_a_changed_entry_is_kept() {
+        let home = Home::new("cli_pi_restore_edges");
+        std::fs::create_dir_all(&home.root).unwrap();
+        let path = home.root.join("models.json");
+
+        let synced = sync(&path, &block()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(restore(&synced).unwrap());
+        assert!(!path.exists());
+
+        std::fs::write(&path, r#"{"other": 1}"#).unwrap();
+        let synced = sync(&path, &block()).unwrap();
+        let mut changed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        changed["providers"]["litellm"]["baseUrl"] = json!("https://mine.example.test/v1");
+        std::fs::write(&path, changed.to_string()).unwrap();
+        assert!(!restore(&synced).unwrap());
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(Path::new(&path)).unwrap()).unwrap();
+        assert_eq!(
+            after["providers"]["litellm"]["baseUrl"],
+            "https://mine.example.test/v1"
+        );
     }
 }

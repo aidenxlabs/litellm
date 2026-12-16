@@ -110,13 +110,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     mode::write(path, bytes)
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// The file's document. It and its parts implement no `Debug`: they hold the plaintext tokens and
+/// keys the file stores, which no formatting may show.
+#[derive(Default, Serialize, Deserialize)]
 struct FileData {
     #[serde(default)]
     profiles: BTreeMap<String, ProfileData>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct ProfileData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<OAuthData>,
@@ -126,7 +128,7 @@ struct ProfileData {
     key_expiry: BTreeMap<String, u64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct OAuthData {
     client_id: String,
     access_token: String,

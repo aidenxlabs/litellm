@@ -12,6 +12,7 @@ use litellm_domain::request_log::{
 };
 use litellm_ports::clock::{Clock, RandomDraw};
 use litellm_ports::request_log::{BodyPayload, DropReason, RequestLogMetrics, RequestLogSink};
+use litellm_test_suite::wait;
 use litellm_util::redaction::SecretRedactor;
 use serde_json::json;
 use tower::ServiceExt;
@@ -138,7 +139,12 @@ async fn enqueue_happens_after_the_last_response_byte() {
             .oneshot(request("POST", CHAT, None, Body::from("{}")))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::holds_for(
+            "no record while the body is unread",
+            Duration::from_millis(200),
+            || std::future::ready(sink.0.lock().unwrap().is_empty()),
+        )
+        .await;
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "nothing is recorded while the body is unread"
@@ -179,7 +185,12 @@ async fn a_full_queue_never_fails_or_delays_the_request() {
             assert_eq!(resp.status(), StatusCode::OK);
             to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::until(
+            "the overflow to be counted",
+            Duration::from_secs(10),
+            || std::future::ready(metrics.0.load(std::sync::atomic::Ordering::SeqCst) >= 3),
+        )
+        .await;
         assert!(
             metrics.0.load(std::sync::atomic::Ordering::SeqCst) >= 3,
             "the overflow was counted"
@@ -501,6 +512,7 @@ async fn the_real_team_sealer_seals_a_served_calls_bodies_and_opens_them_again()
             Arc::new(Counting::default()),
             rollups,
             Arc::new(NoAlerts),
+            Arc::new(crate::support::RecordedLoops::default()),
         );
         let stop = tokio_util::sync::CancellationToken::new();
         let cfg = WriterConfig {
@@ -553,10 +565,9 @@ async fn the_real_team_sealer_seals_a_served_calls_bodies_and_opens_them_again()
             .unwrap();
         assert!(String::from_utf8_lossy(&plain).contains("alpha"));
         let wrong = format!("request_log:{}:response", stored.request_id);
-        assert!(
-            ChunkSealer::open(&*sealer, team, wrong.as_bytes(), &sealed)
-                .await
-                .is_err(),
+        assert_eq!(
+            ChunkSealer::open(&*sealer, team, wrong.as_bytes(), &sealed).await,
+            Err(litellm_ports::blob::SealFailure::Failed),
             "a body is bound to its request id and part"
         );
         stop.cancel();
@@ -649,6 +660,72 @@ async fn a_forbidden_a_budget_refusal_and_an_unavailable_limiter_each_leave_one_
         let record = the_only_record(&sink, StatusCode::SERVICE_UNAVAILABLE, resp).await;
         assert_eq!(record.outcome, Outcome::Unavailable);
         assert_eq!(record.error_code.as_deref(), Some("ratelimit_unavailable"));
+        site.close().await;
+    })
+    .await;
+}
+
+/// `cost_display` is the settled price of the call (design §8.26.1): a served call carries it,
+/// a request that never reached a settlement (a bad key, a budget refusal) leaves it empty.
+#[tokio::test]
+async fn cost_display_is_set_after_settlement_and_null_when_unsettled() {
+    use crate::infra_postgres::billing::monthly;
+    use litellm_domain::limits::LimitPolicy;
+    use litellm_domain::resource::ResourceRef;
+    bounded(async {
+        let mut site = Site::open("rl_mw_cost_display", Setup::default(), 100).await;
+        site.stub_group("alpha").await;
+        let sink = Arc::new(Recorder::default());
+        let app = site.app_with_request_log(hook(sink.clone(), 20));
+        let served = app
+            .clone()
+            .oneshot(post_json(CHAT, Some(site.key()), &chat("alpha")))
+            .await
+            .unwrap();
+        let settled = the_only_record(&sink, StatusCode::OK, served).await;
+        assert_eq!(settled.outcome, Outcome::Success);
+        assert!(
+            settled.cost_display.is_some(),
+            "a settled call carries its cost"
+        );
+        sink.0.lock().unwrap().clear();
+        let bad = app
+            .oneshot(post_json(
+                CHAT,
+                Some("sk-badbadbadbad-and-the-rest"),
+                &chat("alpha"),
+            ))
+            .await
+            .unwrap();
+        let unauthenticated = the_only_record(&sink, StatusCode::UNAUTHORIZED, bad).await;
+        assert_eq!(unauthenticated.outcome, Outcome::RejectedAuth);
+        assert_eq!(unauthenticated.cost_display, None, "nothing was settled");
+        site.close().await;
+
+        let mut site = Site::open("rl_mw_cost_display_402", Setup::default(), 100).await;
+        let group = site.stub_group("alpha").await;
+        site.rig
+            .stack
+            .set_team(
+                &LimitPolicy {
+                    resource_budgets: [(ResourceRef::ModelGroup(group), monthly("0.005"))].into(),
+                    ..LimitPolicy::default()
+                },
+                None,
+            )
+            .await;
+        let sink = Arc::new(Recorder::default());
+        let app = site.app_with_request_log(hook(sink.clone(), 20));
+        let refused = app
+            .oneshot(post_json(CHAT, Some(site.key()), &chat("alpha")))
+            .await
+            .unwrap();
+        let unsettled = the_only_record(&sink, StatusCode::PAYMENT_REQUIRED, refused).await;
+        assert_eq!(unsettled.outcome, Outcome::RejectedBudget);
+        assert_eq!(
+            unsettled.cost_display, None,
+            "a refused call settles nothing"
+        );
         site.close().await;
     })
     .await;
@@ -876,7 +953,10 @@ async fn a_malformed_body_a_rate_limited_call_and_a_stream_that_fails_midway_eac
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         to_bytes(second.into_body(), usize::MAX).await.unwrap();
         let seen = records(&sink, 2).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait::holds_for("no third record", Duration::from_millis(100), || {
+            std::future::ready(sink.0.lock().unwrap().len() == 2)
+        })
+        .await;
         assert_eq!(sink.0.lock().unwrap().len(), 2, "one record per request");
         assert_eq!(
             seen.iter()
@@ -900,7 +980,10 @@ async fn a_malformed_body_a_rate_limited_call_and_a_stream_that_fails_midway_eac
         assert_eq!(resp.status(), StatusCode::OK);
         to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let seen = records(&sink, 1).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait::holds_for("no second record", Duration::from_millis(100), || {
+            std::future::ready(sink.0.lock().unwrap().len() == 1)
+        })
+        .await;
         assert_eq!(sink.0.lock().unwrap().len(), 1, "one record for the stream");
         let record = &seen[0];
         assert_eq!(record.outcome, Outcome::UpstreamError);

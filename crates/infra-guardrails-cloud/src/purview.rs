@@ -268,7 +268,9 @@ impl MicrosoftPurviewDriver {
             .map_err(|_| DriverFailure::Error)?
             .token(GRAPH_SCOPE)
             .await
-            .map_err(|_| DriverFailure::Error)?;
+            .map_err(|e| {
+                litellm_ports::cause::transient("purview_guardrail", &e, DriverFailure::Error)
+            })?;
         Ok((AUTHORIZATION, bearer_header(&token)?))
     }
 

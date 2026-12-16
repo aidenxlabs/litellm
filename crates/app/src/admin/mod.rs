@@ -64,6 +64,43 @@ pub mod users;
 
 pub use litellm_ports::tenancy::Actor;
 
+/// One keyset page of a list whose visibility is judged row by row after the query (design §8.11
+/// 列表键集分页, ruling 144 C1). `fetch(after, want)` reads at most `want` rows in key order after
+/// `after`; `visible` keeps the ones the actor may see, with the rule the use case already applies.
+/// Batches are read until `want` rows are kept or a batch comes back short, so every query is
+/// bounded and every visible row appears on exactly one page. A caller asks for one row beyond its
+/// page to learn whether a next page exists.
+pub async fn visible_keyset<T, U, K, E, F, FF, V, VF>(
+    mut after: Option<K>,
+    want: u32,
+    key: impl Fn(&T) -> K,
+    mut fetch: F,
+    mut visible: V,
+) -> Result<Vec<U>, E>
+where
+    K: Clone,
+    F: FnMut(Option<K>, u32) -> FF,
+    FF: std::future::Future<Output = Result<Vec<T>, E>>,
+    V: FnMut(Vec<T>) -> VF,
+    VF: std::future::Future<Output = Result<Vec<U>, E>>,
+{
+    let wanted = usize::try_from(want).unwrap_or(usize::MAX);
+    let mut kept = Vec::new();
+    loop {
+        let batch = fetch(after.clone(), want).await?;
+        let short = batch.len() < wanted;
+        let Some(last) = batch.last().map(&key) else {
+            return Ok(kept);
+        };
+        after = Some(last);
+        kept.extend(visible(batch).await?);
+        if short || kept.len() >= wanted {
+            kept.truncate(wanted);
+            return Ok(kept);
+        }
+    }
+}
+
 /// The port types the management routes build their requests from and read their replies as, so
 /// the HTTP layer names them through the use cases and not through the ports.
 pub mod types {

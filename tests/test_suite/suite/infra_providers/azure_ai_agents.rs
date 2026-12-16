@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use futures_util::StreamExt;
 use litellm_domain::cost::bound::{PRICE_REQUIRED, Unboundable, UpperBound};
 use litellm_domain::cost::meter::{InputUnit, Meter};
 use litellm_domain::ids::OrgId;
@@ -16,16 +17,18 @@ use litellm_infra_providers_azure_ai::ad_scope;
 use litellm_infra_providers_azure_ai::agents::{
     AD_SCOPE, ALIAS, AzureAiAgentsAdapter, DEFAULT_API_VERSION, PROVIDER_ID,
 };
+use litellm_infra_providers_azure_ai::agents::{is_project_agent, responses_base};
 use litellm_infra_providers_core::adapter::CompatDeps;
 use litellm_infra_providers_core::azure_hosts::COGNITIVE_SERVICES_SCOPE;
 use litellm_ports::provider::{
-    ChatProvider, CostBoundProvider, FrozenBody, Outcome, PriceLookup, Provider,
-    ResolvedCredentials, UpstreamError,
+    ChatProvider, CostBoundProvider, FrozenBody, Outcome, PriceLookup, Protocol, Provider,
+    ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
 };
-use litellm_protocol::chat;
+use litellm_protocol::{chat, responses};
 use litellm_test_suite::recording_server::{Recorded, RecordingServer, Reply};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
+use url::Url;
 
 use super::agent_platforms::prices;
 use super::azure_ai::{KEY, base_of, call, deployment_row, deployment_view};
@@ -44,7 +47,9 @@ fn adapter_with(prices: Arc<dyn PriceLookup>) -> AzureAiAgentsAdapter {
         clock: Arc::new(FixedClock),
         estimate_margin_permille: 0,
         ids: Arc::new(Ulids),
+        max_response_bytes: litellm_infra_providers_core::adapter::DEFAULT_MAX_RESPONSE_BYTES,
     })
+    .unwrap()
 }
 
 fn adapter() -> AzureAiAgentsAdapter {
@@ -431,4 +436,290 @@ fn an_agent_without_a_per_request_price_is_refused_under_every_scope() {
     let refusal = bound_of("asst_unpriced").unwrap_err();
     assert_eq!(refusal.reason, PRICE_REQUIRED);
     assert!(refusal.refused_under_every_scope());
+}
+
+// ---- Responses of Foundry project agents [协调方按推荐裁定 2026-12-07：ruling 202] ----
+// The reference: litellm/utils.py:10340-10353 and litellm/llms/azure_ai/responses/transformation.py:219
+// (AzureAIAgentResponsesAPIConfig), git a713ed6bab. Replies are written in the Responses shape the
+// reference parses; nothing here is recorded.
+
+const PROJECT_AGENT: &str = "travel-agent:2";
+
+fn responses_adapter() -> AzureAiAgentsAdapter {
+    adapter_with(Arc::new(prices(json!({
+        "azure_ai_agents/travel-agent:2": {"litellm_provider": "azure_ai_agents", "mode": "chat",
+            "input_cost_per_request": 0.01, "input_cost_per_token": 0.000001,
+            "output_cost_per_token": 0.000002},
+        "azure_ai_agents/requests-only": {"litellm_provider": "azure_ai_agents", "mode": "chat",
+            "input_cost_per_request": 0.01},
+        "azure_ai_agents/asst_1": {"litellm_provider": "azure_ai_agents", "mode": "chat",
+            "input_cost_per_request": 0.01}
+    }))))
+}
+
+fn responses_request(body: Value) -> responses::Request {
+    serde_json::from_value(body).unwrap()
+}
+
+fn agent_answer() -> Value {
+    json!({
+        "id": "resp_1", "object": "response", "model": "gpt-4o", "status": "completed",
+        "instructions": "the agent's own system prompt",
+        "agent_reference": {"type": "agent_reference", "name": "travel-agent", "version": "2"},
+        "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": "booked", "annotations": []}]}],
+        "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}
+    })
+}
+
+async fn respond_with(
+    base: &str,
+    agent: &str,
+    credentials: &ResolvedCredentials,
+    request: responses::Request,
+) -> Result<Outcome<responses::Response, responses::StreamEvent>, UpstreamError> {
+    let row = deployment_row(PROVIDER_ID, base, agent, params(&[]));
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let span = tracing::Span::none();
+    responses_adapter()
+        .responses(call(request, &view, credentials, &span))
+        .await
+}
+
+async fn respond(
+    server: &RecordingServer,
+    request: responses::Request,
+) -> Result<Outcome<responses::Response, responses::StreamEvent>, UpstreamError> {
+    let base = format!("{}{PROJECT}", server.base_url());
+    respond_with(&base, PROJECT_AGENT, &key(), request).await
+}
+
+#[tokio::test]
+async fn a_project_agent_response_posts_the_agent_reference_without_model_to_the_project_route() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(200, &agent_answer()));
+    let request = responses_request(json!({"model": "client", "input": "book it",
+        "instructions": "be brief", "max_output_tokens": 50}));
+    let Outcome::Complete(response, usage) = respond(&server, request).await.unwrap() else {
+        panic!("a complete answer was expected");
+    };
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "POST");
+    assert_eq!(sent[0].path, format!("{PROJECT}/openai/v1/responses"));
+    assert_eq!(sent[0].query, None, "no api-version on the v1 route");
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    let body = sent[0].json();
+    assert!(body.get("model").is_none(), "{body}");
+    assert!(body.get("instructions").is_none(), "{body}");
+    assert_eq!(
+        body["agent_reference"],
+        json!({"type": "agent_reference", "name": "travel-agent", "version": "2"})
+    );
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type": "message", "role": "system", "content": "be brief"},
+            {"type": "message", "role": "user", "content": "book it"}
+        ]),
+        "the instructions lead the conversation as a system message"
+    );
+    assert_eq!(body["max_output_tokens"], 50);
+    assert_eq!(
+        response.extra.get("instructions"),
+        Some(&Value::Null),
+        "the agent's system prompt does not reach the client"
+    );
+    assert_eq!((usage.input_uncached, usage.output_text), (5, 2));
+}
+
+#[tokio::test]
+async fn an_agent_without_a_version_is_referenced_by_its_name_and_input_items_are_kept() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(200, &agent_answer()));
+    let base = format!("{}{PROJECT}", server.base_url());
+    let request = responses_request(json!({"model": "client", "input": [
+        {"type": "message", "role": "user", "content": "first"}
+    ]}));
+    respond_with(&base, "travel-agent", &key(), request)
+        .await
+        .unwrap();
+    let body = server.requests()[0].json();
+    assert_eq!(
+        body["agent_reference"],
+        json!({"type": "agent_reference", "name": "travel-agent"})
+    );
+    assert_eq!(
+        body["input"],
+        json!([{"type": "message", "role": "user", "content": "first"}])
+    );
+}
+
+#[tokio::test]
+async fn a_streamed_project_agent_response_has_the_agent_instructions_cleared() {
+    let server = RecordingServer::start().await.unwrap();
+    let mut created = agent_answer();
+    created["status"] = json!("in_progress");
+    created["output"] = json!([]);
+    created.as_object_mut().unwrap().remove("usage");
+    let events = [
+        json!({"type": "response.created", "sequence_number": 0, "response": created}).to_string(),
+        json!({"type": "response.output_text.delta", "sequence_number": 1, "item_id": "msg_1",
+            "output_index": 0, "content_index": 0, "delta": "booked"})
+        .to_string(),
+        json!({"type": "response.completed", "sequence_number": 2, "response": agent_answer()})
+            .to_string(),
+    ];
+    let events: Vec<&str> = events.iter().map(String::as_str).collect();
+    server.queue(Reply::sse(&events));
+    let request = responses_request(json!({"model": "client", "input": "book it", "stream": true}));
+    let Outcome::Stream(stream) = respond(&server, request).await.unwrap() else {
+        panic!("a stream was expected");
+    };
+    let items: Vec<_> = stream.collect().await;
+    let mut seen = 0;
+    for item in items {
+        if let StreamItem::Event(event) = item.unwrap()
+            && let Some(response) = event.data.get("response")
+        {
+            assert_eq!(response["instructions"], Value::Null, "{}", event.kind);
+            seen += 1;
+        }
+    }
+    assert!(seen >= 1, "the events that carry the response were relayed");
+    assert_eq!(server.requests()[0].json()["stream"], true);
+}
+
+#[tokio::test]
+async fn what_the_agent_owns_or_another_agent_is_refused_before_anything_is_sent() {
+    let server = RecordingServer::start().await.unwrap();
+    for body in [
+        json!({"input": "hi", "instructions": "x", "previous_response_id": "resp_0"}),
+        json!({"instructions": "x"}),
+        json!({"input": "hi", "temperature": 0.2}),
+        json!({"input": "hi", "top_p": 0.5}),
+        json!({"input": "hi", "tools": [{"type": "function", "name": "f"}]}),
+        json!({"input": "hi", "text": {"format": {"type": "text"}}}),
+        json!({"input": "hi", "reasoning": {"effort": "low"}}),
+        json!({"input": "hi", "agent_reference": {"type": "agent_reference", "name": "other"}}),
+        json!({"input": "hi", "agent": {"type": "agent_reference", "name": "other"}}),
+    ] {
+        let mut request = body.clone();
+        request["model"] = json!("client");
+        let error = respond(&server, responses_request(request))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{body}"
+        );
+    }
+    let base = format!("{}{PROJECT}", server.base_url());
+    let classic = respond_with(
+        &base,
+        AGENT,
+        &key(),
+        responses_request(json!({"model": "client", "input": "hi"})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (classic.class, classic.sent),
+        (UpstreamErrorClass::BadRequest, false),
+        "a classic agent serves no Responses"
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_azure_ad_token_never_leaves_for_a_host_outside_azure_ai_on_the_responses_route() {
+    let server = RecordingServer::start().await.unwrap();
+    let base = format!("{}{PROJECT}", server.base_url());
+    let request = || responses_request(json!({"model": "client", "input": "hi"}));
+    let token = ResolvedCredentials::AzureAd(SecretValue::new("ad-token"));
+    let error = respond_with(&base, PROJECT_AGENT, &token, request())
+        .await
+        .unwrap_err();
+    assert_eq!((error.class, error.sent), (UpstreamErrorClass::Auth, false));
+    let error = respond_with(&base, PROJECT_AGENT, &ResolvedCredentials::None, request())
+        .await
+        .unwrap_err();
+    assert_eq!((error.class, error.sent), (UpstreamErrorClass::Auth, false));
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn the_responses_route_is_below_the_project_or_the_host_root() {
+    let base = |url: &str| responses_base(&Url::parse(url).unwrap()).to_string();
+    assert_eq!(
+        base("https://r.services.ai.azure.com/api/projects/p1"),
+        "https://r.services.ai.azure.com/api/projects/p1/openai/v1"
+    );
+    assert_eq!(
+        base("https://r.services.ai.azure.com/api/projects/p1/threads?api-version=1"),
+        "https://r.services.ai.azure.com/api/projects/p1/openai/v1"
+    );
+    assert_eq!(
+        base("https://r.services.ai.azure.com/models"),
+        "https://r.services.ai.azure.com/openai/v1"
+    );
+}
+
+#[test]
+fn only_a_named_project_agent_serves_responses_beside_chat() {
+    assert!(is_project_agent("travel-agent") && is_project_agent(PROJECT_AGENT));
+    assert!(!is_project_agent(AGENT) && !is_project_agent(" "));
+    let adapter = responses_adapter();
+    for (agent, responses) in [(PROJECT_AGENT, true), (AGENT, false)] {
+        let row = deployment_row(PROVIDER_ID, "http://127.0.0.1:1", agent, params(&[]));
+        let base = base_of(&row);
+        let view = deployment_view(&row, &base);
+        let native = adapter.capabilities(&view).native;
+        assert!(native.contains(Protocol::Chat), "{agent}");
+        assert_eq!(native.contains(Protocol::Responses), responses, "{agent}");
+        let accepted = adapter.accepted_extra(Protocol::Responses, &view);
+        assert!(
+            !accepted.contains("agent") && !accepted.contains("agent_reference"),
+            "{agent}: {accepted:?}"
+        );
+    }
+    assert!(responses_adapter().ports().responses.is_some());
+}
+
+fn responses_bound_of(agent: &str) -> Result<UpperBound, Unboundable> {
+    let row = deployment_row(PROVIDER_ID, "http://127.0.0.1:1", agent, params(&[]));
+    let base = base_of(&row);
+    let view = deployment_view(&row, &base);
+    let request = responses_request(json!({"model": "client", "input": "hi"}));
+    responses_adapter().bound(&view, &frozen(FrozenBody::Responses(request)), &price())
+}
+
+#[test]
+fn a_project_agent_response_needs_request_and_token_prices_and_is_unbounded_for_a_hard_budget() {
+    let refusal = responses_bound_of(PROJECT_AGENT).unwrap_err();
+    assert_eq!(refusal.reason, "output_cap_not_enforced");
+    assert!(!refusal.refused_under_every_scope());
+    let requests_only = responses_bound_of("requests-only").unwrap_err();
+    assert_eq!(requests_only.reason, PRICE_REQUIRED);
+    assert!(requests_only.refused_under_every_scope());
+    let unpriced = responses_bound_of("unpriced-agent").unwrap_err();
+    assert_eq!(unpriced.reason, PRICE_REQUIRED);
+    assert!(unpriced.refused_under_every_scope());
+}
+
+#[test]
+fn a_classic_agent_response_is_refused_at_admission_after_its_price() {
+    assert_eq!(
+        responses_bound_of(AGENT).unwrap_err().reason,
+        "protocol_not_served"
+    );
+    assert_eq!(
+        responses_bound_of("asst_unpriced").unwrap_err().reason,
+        PRICE_REQUIRED
+    );
 }

@@ -43,19 +43,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [navigate, location.pathname, here]);
 
   useEffect(() => {
-    let live = true;
-    getMe()
+    // Unmounted, the read is abandoned: its reply, a 401 included, reaches no handler.
+    const controller = new AbortController();
+    getMe(controller.signal)
       .then(({ data }) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         setMe(data);
         setStatus('authenticated');
       })
       .catch((error: unknown) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         setStatus(error instanceof ApiError && error.status === 401 ? 'anonymous' : 'error');
       });
     return () => {
-      live = false;
+      controller.abort();
     };
   }, []);
 

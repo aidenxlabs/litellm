@@ -18,7 +18,7 @@ use litellm_test_suite::fake_guardrail_vendor::{Behavior, FakeGuardrailVendor};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 
-use super::saas_s1::{at, base, body, instance, run, run_in, run_with, with_extra};
+use super::saas_s1::{at, base, body, instance, refused_at, run, run_in, run_with, with_extra};
 
 const TOKEN: &str = "test-only-bearer-token";
 
@@ -451,23 +451,35 @@ async fn a_failed_presidio_check_is_forced_closed_only_when_an_entity_blocks() {
 async fn presidio_needs_entities_a_language_and_thresholds_that_name_them() {
     let vendor = FakeGuardrailVendor::start().await.unwrap();
     let driver = PresidioDriver::new();
-    for extra in [
-        json!({ "pii_entities_config": {} }),
-        json!({ "pii_entities_config": { "email": "MASK" } }),
-        json!({ "pii_entities_config": { "EMAIL_ADDRESS": "REDACT" } }),
-        json!({ "language": "english" }),
-        json!({ "language": "EN" }),
-        json!({ "score_threshold": 1.5 }),
-        json!({ "score_thresholds": { "LOCATION": 0.5 } }),
-        json!({ "score_thresholds": { "EMAIL_ADDRESS": -1.0 } }),
-        json!({ "max_chunk_chars": 99 }),
-        json!({ "surprise": 1 }),
+    for (extra, path) in [
+        (json!({ "pii_entities_config": {} }), "pii_entities_config"),
+        (
+            json!({ "pii_entities_config": { "email": "MASK" } }),
+            "pii_entities_config",
+        ),
+        (
+            json!({ "pii_entities_config": { "EMAIL_ADDRESS": "REDACT" } }),
+            "pii_entities_config.EMAIL_ADDRESS",
+        ),
+        (json!({ "language": "english" }), "language"),
+        (json!({ "language": "EN" }), "language"),
+        (json!({ "score_threshold": 1.5 }), "score_threshold"),
+        (
+            json!({ "score_thresholds": { "LOCATION": 0.5 } }),
+            "score_thresholds.LOCATION",
+        ),
+        (
+            json!({ "score_thresholds": { "EMAIL_ADDRESS": -1.0 } }),
+            "score_thresholds.EMAIL_ADDRESS",
+        ),
+        (json!({ "max_chunk_chars": 99 }), "max_chunk_chars"),
+        (json!({ "surprise": 1 }), "surprise"),
     ] {
-        assert!(
+        assert_eq!(
             driver
                 .validate(&open(presidio_config(&vendor, &extra)))
-                .await
-                .is_err(),
+                .await,
+            refused_at(path),
             "{extra}"
         );
     }
@@ -476,7 +488,11 @@ async fn presidio_needs_entities_a_language_and_thresholds_that_name_them() {
         .as_object_mut()
         .unwrap()
         .remove("pii_entities_config");
-    assert!(driver.validate(&open(no_entities)).await.is_err());
+    assert_eq!(
+        driver.validate(&open(no_entities)).await,
+        refused_at("."),
+        "a missing pii_entities_config is named at the config root"
+    );
 }
 
 #[tokio::test]
@@ -891,8 +907,9 @@ async fn an_endpoint_that_could_carry_a_credential_elsewhere_is_refused_by_every
             &vendor,
             &json!({ "api_base": api_base, "allow_insecure_http": insecure }),
         ) {
-            assert!(
-                driver.validate(&cfg).await.is_err(),
+            assert_eq!(
+                driver.validate(&cfg).await,
+                refused_at("api_base"),
                 "{} accepted {api_base} (insecure {insecure})",
                 driver.name()
             );

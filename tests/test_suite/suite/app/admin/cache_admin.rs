@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use litellm_app::UlidGen;
 use litellm_app::admin::cache::{CacheAdminService, parse_cache_key};
-use litellm_app::admin::failure::AdminFailure;
+use litellm_app::admin::failure::{AdminFailure, FieldError};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{TeamId, UserId};
 use litellm_infra_postgres::audit::PgAuditSink;
@@ -265,13 +265,23 @@ fn cache_key_text_names_a_team_and_a_32_byte_digest() {
     let team = TeamId::new(Ulid::new());
     let text = format!("{team}:{}", "ab".repeat(32));
     assert_eq!(parse_cache_key(&text).unwrap(), key(team, 0xab));
-    for bad in [
-        "nothing",
-        &format!("{team}:zz"),
-        &format!("{team}:abcd"),
-        "x:00",
+    let (not_hex, short) = (format!("{team}:zz"), format!("{team}:abcd"));
+    for (bad, reason) in [
+        ("nothing", "must be `<team id>:<digest>`"),
+        (not_hex.as_str(), "the digest is not hexadecimal"),
+        (short.as_str(), "the digest must be 32 bytes"),
+        ("x:00", "the team id is not valid"),
     ] {
-        assert!(parse_cache_key(bad).is_err(), "{bad}");
+        assert_eq!(
+            parse_cache_key(bad),
+            Err(AdminFailure::Validation {
+                fields: vec![FieldError {
+                    path: "cache_key".to_owned(),
+                    reason: reason.to_owned(),
+                }],
+            }),
+            "{bad}"
+        );
     }
 }
 

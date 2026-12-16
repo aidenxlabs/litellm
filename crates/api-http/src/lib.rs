@@ -38,6 +38,7 @@ pub mod passthrough;
 pub mod public_catalog;
 pub mod rag;
 pub mod realtime;
+pub mod refusal_codes;
 pub mod request_log_mw;
 pub mod resources;
 mod responses;

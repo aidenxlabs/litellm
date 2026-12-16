@@ -1,0 +1,105 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id, t.name, t.mcp_tool_id, mt.server_id AS \"server_id?\", t.org_id,\n                  tp.policy AS \"policy?\", tp.version AS \"policy_version?\"\n             FROM tools t\n             LEFT JOIN mcp_tools mt ON mt.id = t.mcp_tool_id\n             LEFT JOIN mcp_servers s ON s.id = mt.server_id\n             LEFT JOIN tool_policies tp ON tp.tool_id = t.id\n            WHERE (s.id IS NULL OR s.deleted_at IS NULL)\n              AND ($1::uuid IS NULL OR t.id = $1) AND ($2::text IS NULL OR t.name = $2)\n              AND ($3 OR t.org_id = ANY($4))\n              AND ($5::uuid IS NULL OR t.id > $5)\n            ORDER BY t.id\n            LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tools",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tools",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "mcp_tool_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tools",
+            "name": "mcp_tool_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "server_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "mcp_tools",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "org_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tools",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "policy?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_policies",
+            "name": "policy"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "policy_version?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tool_policies",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "UuidArray",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "603238028dab5bee4b2a0e3d20f17d3b0ca4c2f627d963c872935e933e00a5d6"
+}

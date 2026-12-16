@@ -2,8 +2,6 @@
 //! `check-config`. A plugin that is on must have what it needs; a value out of range names its
 //! key and nothing else.
 
-use serial_test::serial;
-
 use super::config::check_config;
 use super::{Fixture, set};
 
@@ -16,8 +14,8 @@ fn config_with(fx: &Fixture, settings: &[(&str, toml::Value)]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn compression_on_is_accepted_and_its_values_are_checked() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_compression_check");
     let (code, stderr) = check_config(
         "server_compression_on",
@@ -54,8 +52,8 @@ async fn compression_on_is_accepted_and_its_values_are_checked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn code_exec_values_outside_their_range_exit_2_with_the_key_path() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_code_exec_check");
     let (code, stderr) = check_config(
         "server_code_exec_default",
@@ -81,8 +79,8 @@ async fn code_exec_values_outside_their_range_exit_2_with_the_key_path() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn code_exec_plugins_need_the_runner_connection_and_a_priced_profile() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_code_exec_needs");
     for (n, flag) in ["code_exec.skills", "code_exec.code_interpreter"]
         .into_iter()

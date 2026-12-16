@@ -134,3 +134,46 @@ fn an_installation_preference_needs_an_archive_and_self_install_needs_the_digest
         Err(ManifestIssue::Preference)
     );
 }
+
+#[test]
+fn a_marketplace_entry_carries_the_presentation_fields_and_a_textual_preference() {
+    use litellm_domain::platform::marketplace::marketplace_entry;
+
+    let source =
+        json!({"source": "archive", "url": "https://plugins.example.com/commit-helper-1.2.0.zip"});
+    let manifest = json!({
+        "source": source,
+        "author": {"name": "Platform Team"},
+        "homepage": "https://plugins.example.com/commit-helper",
+        "keywords": ["git", "commit"],
+        "category": null,
+        "installation_preference": "available",
+    });
+    assert_eq!(
+        marketplace_entry(
+            "commit-helper",
+            Some("1.2.0"),
+            Some("Writes commit messages"),
+            &manifest
+        ),
+        Some(json!({
+            "name": "commit-helper",
+            "source": source,
+            "version": "1.2.0",
+            "description": "Writes commit messages",
+            "author": {"name": "Platform Team"},
+            "homepage": "https://plugins.example.com/commit-helper",
+            "keywords": ["git", "commit"],
+            "installationPreference": "available",
+        }))
+    );
+    let bare = json!({"source": source, "installation_preference": true});
+    assert_eq!(
+        marketplace_entry("commit-helper", None, None, &bare),
+        Some(json!({"name": "commit-helper", "source": source}))
+    );
+    assert_eq!(
+        marketplace_entry("commit-helper", None, None, &json!({"source": "github"})),
+        None
+    );
+}

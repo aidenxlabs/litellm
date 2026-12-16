@@ -195,3 +195,27 @@ fn lowest_cost_ties_by_weight() {
         vec![3, 4]
     );
 }
+
+#[test]
+fn lar1_picks_the_deployment_of_the_requested_type_else_the_first() {
+    use litellm_domain::router::select::SelectionInput;
+    let typed = |n: u128, kind: &str| CandidateFacts {
+        lar1_type: Some(kind.to_owned()),
+        ..cand(n)
+    };
+    let pool = vec![typed(1, "small"), typed(2, "large"), cand(3)];
+    let targeted = SelectionInput {
+        lar1_target: Some("large"),
+        ..input(pool.clone(), Strategy::Lar1)
+    };
+    assert_eq!(chosen(&select(&targeted, 0)), Some(dep(2)));
+    let unknown_type = SelectionInput {
+        lar1_target: Some("medium"),
+        ..input(pool.clone(), Strategy::Lar1)
+    };
+    assert_eq!(chosen(&select(&unknown_type, 0)), Some(dep(1)));
+    assert_eq!(
+        chosen(&select(&input(pool, Strategy::Lar1), 7)),
+        Some(dep(1))
+    );
+}

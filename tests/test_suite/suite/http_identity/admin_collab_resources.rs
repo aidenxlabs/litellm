@@ -159,6 +159,9 @@ fn vector_store_routes<Au: AdminAuthority>(
             .with(Arc::clone(&store_endpoint))
             .with(Arc::clone(&file_endpoint)),
         ResourcesConfig::default(),
+        Arc::new(litellm_infra_postgres::resources::PgVectorStoreGrants::new(
+            &base.pools,
+        )),
     ));
     let stores = VectorStores::new(
         Arc::clone(&service),
@@ -181,13 +184,7 @@ fn vector_store_routes<Au: AdminAuthority>(
     );
     vector_stores::router(
         auth,
-        Arc::new(VectorStoreAdmin::new(
-            service,
-            Arc::new(stores),
-            Arc::new(PgAuditSink::new(&base.pools)),
-            clock,
-            ids,
-        )),
+        Arc::new(VectorStoreAdmin::new(service, Arc::new(stores), clock, ids)),
         edge,
     )
     .merge(owner_routes)
@@ -447,6 +444,7 @@ async fn vector_store(
                 project: None,
                 role: Role::Member,
             },
+            None,
         )
         .await
         .map_err(|error| error.to_string())?;

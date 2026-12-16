@@ -3,11 +3,17 @@
 //! records what it received.
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use futures_util::future::BoxFuture;
 use litellm_app::error::AppError;
+use litellm_app::guardrails::binder::{BindCtx, BoundGuardrails, GuardrailBinder};
+use litellm_app::guardrails::resolver::GuardrailBindError;
+use litellm_app::inference::Phase;
 use litellm_app::license::RuntimeDecision;
 use litellm_app::platform::error::{PlatformError, RenderReason};
 use litellm_domain::admission::models::ModelGroupKind;
+use litellm_domain::billing::AttachedRole;
 use litellm_domain::ids::{OrgId, PromptId, PromptVersionId};
 use litellm_domain::platform::prompt::template::{PromptTemplate, SourceKind};
 use litellm_infra_postgres::ids::to_uuid;
@@ -18,6 +24,7 @@ use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
+use super::attached::{draft, guardrail};
 use super::rig::{Rig, STUB, chat, closed_base};
 use crate::app::admission::e2e::Setup;
 use crate::app::prompts::peer::{Mode, Peer};
@@ -30,6 +37,7 @@ fn entry() -> AuditEntry {
         id: litellm_domain::ids::EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -648,6 +656,120 @@ async fn a_failing_external_source_answers_502_and_never_serves_another_version(
             "no upstream call was made"
         );
         rig.close().await;
+    })
+    .await;
+}
+
+/// A binder that binds nothing and records the model each request was bound for.
+#[derive(Default)]
+struct SeenByBinder(Mutex<Vec<Option<String>>>);
+
+impl GuardrailBinder for SeenByBinder {
+    fn bind<'a>(
+        &'a self,
+        ctx: &'a BindCtx<'a>,
+    ) -> BoxFuture<'a, Result<BoundGuardrails, GuardrailBindError>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ctx.caller.model.map(str::to_owned));
+        Box::pin(std::future::ready(Ok(BoundGuardrails::none())))
+    }
+}
+
+#[tokio::test]
+async fn expansion_runs_before_policies_and_guardrails() {
+    bounded(async {
+        let mut rig = world("prompt_pipe_order").await;
+        add_prompt(&rig, Some(rig.org()), "greet", GREETING).await;
+        bind(&mut rig, &["greet"]).await;
+        let binder = Arc::new(SeenByBinder::default());
+        rig.guardrails
+            .install(Arc::clone(&binder) as Arc<dyn GuardrailBinder>);
+        rig.attached.mount(vec![draft(
+            AttachedRole::GuardrailPre,
+            guardrail(),
+            Phase::Pre,
+            rig.stack.price,
+            "0.01",
+        )]);
+
+        rig.call(
+            json!({"prompt_id": "greet", "prompt_variables": {"name": "Ada"}}),
+            &[],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            *binder.0.lock().unwrap(),
+            [Some("stubbed".to_owned())],
+            "the guardrail and policy binding is resolved for the model the template supplied"
+        );
+        let ran = rig.attached.ran();
+        let (_, seen) = ran
+            .iter()
+            .find(|(role, _)| *role == AttachedRole::GuardrailPre)
+            .expect("the pre-call guardrail ran");
+        assert_eq!(
+            seen["messages"],
+            json!([
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hello Ada"},
+            ]),
+            "the guardrail checks the expanded conversation"
+        );
+        assert_eq!(seen["model"], "stubbed");
+        assert!(
+            seen.get("prompt_id").is_none() && seen.get("prompt_variables").is_none(),
+            "{seen}"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn non_prompt_requests_add_no_pg_round_trip() {
+    bounded(async {
+        let mut rig = world("prompt_pipe_no_pg").await;
+        add_prompt(&rig, Some(rig.org()), "greet", GREETING).await;
+        bind(&mut rig, &["greet"]).await;
+        let principal = rig
+            .stack
+            .running
+            .auth(&rig.stack.key.secret)
+            .await
+            .unwrap();
+        let services = Arc::clone(&rig.svc);
+        rig.pools().close().await.unwrap();
+
+        for protocol in [
+            Protocol::Chat,
+            Protocol::TextCompletion,
+            Protocol::Responses,
+        ] {
+            for _ in 0..50 {
+                let mut body = chat("stubbed");
+                let sent = body.clone();
+                let expanded = services
+                    .prompts
+                    .expand(&principal, protocol, &mut body)
+                    .await
+                    .unwrap();
+                assert!(expanded.is_none());
+                assert_eq!(body, sent, "a request without a prompt is left as it is");
+            }
+        }
+        let mut named = prompt_call(json!({}));
+        let refused = services
+            .prompts
+            .expand(&principal, Protocol::Chat, &mut named)
+            .await;
+        assert!(
+            refused.is_err(),
+            "a request that names a prompt does read the registry, whose pools are closed: {refused:?}"
+        );
     })
     .await;
 }

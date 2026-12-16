@@ -144,12 +144,24 @@ pub fn check_fixed(limit: u64, cost: u64, used: u64) -> LimitCheck {
 /// fresh day retries at the next UTC midnight. An `elapsed_in_day_ms` outside the day is a caller
 /// bug and fails closed with no retry time.
 pub fn check_daily(limit: u64, cost: u64, used: u64, elapsed_in_day_ms: u64) -> LimitCheck {
+    let left_ms = WindowSpec::DAY.length_ms.saturating_sub(elapsed_in_day_ms);
+    check_fixed_window(limit, cost, used, left_ms)
+}
+
+/// The fixed window of `spec` that holds `now_ms`: its index and the milliseconds left in it.
+/// Windows are aligned to the Unix epoch, so a day window ends at 00:00 UTC.
+pub fn fixed_window(spec: WindowSpec, now_ms: u64) -> (u64, u64) {
+    let length = spec.length_ms.max(1);
+    (now_ms / length, length - now_ms % length)
+}
+
+/// Admission check of a counter of a fixed window with `left_ms` to run: `check_fixed`, and a
+/// rejected `cost` that fits an empty window retries when the window ends. No time left is a
+/// caller bug and fails closed with no retry time.
+pub fn check_fixed_window(limit: u64, cost: u64, used: u64, left_ms: u64) -> LimitCheck {
     match check_fixed(limit, cost, used) {
         LimitCheck::Rejected { .. } if cost <= limit => LimitCheck::Rejected {
-            retry_after_ms: WindowSpec::DAY
-                .length_ms
-                .checked_sub(elapsed_in_day_ms)
-                .filter(|ms| *ms > 0),
+            retry_after_ms: Some(left_ms).filter(|ms| *ms > 0),
         },
         other => other,
     }

@@ -35,12 +35,12 @@ use tokio_util::sync::CancellationToken;
 use super::realtime::helper_body_refusal;
 use crate::admission::{AdmissionFailure, AdmissionShape, CallPlan, PlannedOp};
 use crate::auth::{Credentials, Principal, RequestContext, resolve_requested_model};
-use crate::billing::{Pricing, settle_item_for_end};
+use crate::billing::Pricing;
 use crate::error::AppError;
 use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::{
-    PipelineServices, charge_of, deployment_url, price_version, settle_with_retries, unique_keys,
-    zero_bound,
+    PipelineServices, charge_of, deployment_url, failed, failed_item, price_version,
+    proven_zero_of, settle_with_retries, unique_keys, zero_bound,
 };
 use crate::router::{
     AttemptFailure, AttemptOutcome, DeploymentNeeds, RouteDecision, RouteRequest, RoutingControls,
@@ -286,6 +286,7 @@ impl<A: ApiAuthentication + 'static> RealtimeHelpers<A> {
             row: deployment,
             captured_model: requested.captured.as_deref(),
             base_url: &base,
+            client_base: false,
             provider_params: &deployment.params.provider,
             flags: None,
         };
@@ -407,9 +408,15 @@ impl<A: ApiAuthentication + 'static> RealtimeHelpers<A> {
                 limits,
             )
             .await;
+        // An exchange whose upstream failed before any answer settles on the call's admitted
+        // input (none: the media never passes the gateway), never left uncertain (user ruling
+        // 254).
         let end = match &outcome {
             Ok(_) => CallEnd::CompletedEstimated,
-            Err(AppError::Upstream(failure)) if !failure.sent => CallEnd::NotInvoked,
+            Err(AppError::Upstream(failure)) => failed(
+                failure,
+                &proven_zero_of(&svc.providers, &deployment, requested.captured.as_deref()),
+            ),
             Err(_) => CallEnd::NoEvidence,
         };
         let usage = match end {
@@ -435,14 +442,19 @@ impl<A: ApiAuthentication + 'static> RealtimeHelpers<A> {
                 usage,
                 cache_hit: false,
             };
-            match settle_item_for_end(admitted.id, end, detail, &pricing) {
+            match failed_item(admitted.id, end, detail, &pricing, |_| Ok(Usage::estimated())) {
                 Ok(mut item) => {
-                    item.evidence = Some(serde_json::json!({
-                        "webrtc_call": {
-                            "max_call_seconds": seconds,
-                            "safety_factor": rust_decimal::Decimal::from(self.cfg.safety_factor).to_string(),
-                        },
-                    }));
+                    let call = serde_json::json!({
+                        "max_call_seconds": seconds,
+                        "safety_factor": rust_decimal::Decimal::from(self.cfg.safety_factor).to_string(),
+                    });
+                    item.evidence = Some(match (end, item.evidence.take()) {
+                        (CallEnd::Partial { .. }, Some(Value::Object(mut partial))) => {
+                            partial.insert("webrtc_call".to_owned(), call);
+                            Value::Object(partial)
+                        }
+                        _ => serde_json::json!({ "webrtc_call": call }),
+                    });
                     Some(item)
                 }
                 Err(error) => {

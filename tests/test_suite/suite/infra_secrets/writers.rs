@@ -18,9 +18,13 @@ use std::collections::BTreeMap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use litellm_domain::key_storage::BackendSettings;
+use litellm_infra_cloud_auth::aws::{AwsAuth, AwsAuthConfig};
+use litellm_infra_cloud_auth::azure::{AzureAuth, AzureCloud};
+use litellm_infra_cloud_auth::gcp::GcpAuth;
 use litellm_infra_http::UrlPolicy;
 use litellm_infra_secrets::backends::Transport;
 use litellm_infra_secrets::backends::vault::{Vault, VaultCredentials};
+use litellm_infra_secrets::backends::{aws_sm, azure_kv, gcp_sm};
 use litellm_infra_secrets::writers::{self, ExternalSecretWriter};
 use litellm_ports::secrets::{SecretWriteError, SecretWriter, StorageTarget};
 use litellm_test_suite::live;
@@ -447,8 +451,21 @@ fn random_name() -> String {
     )
 }
 
+fn public_transport() -> Transport {
+    Transport::new(http_clients(), UrlPolicy::public_only())
+}
+
 fn public_writer() -> ExternalSecretWriter {
-    ExternalSecretWriter::new(Transport::new(http_clients(), UrlPolicy::public_only()))
+    ExternalSecretWriter::new(public_transport())
+}
+
+/// A live write is accepted only when the backend's own read path returns the written value.
+fn assert_reads_back(read: &SecretValue) {
+    assert_eq!(
+        read.expose(),
+        PLAINTEXT,
+        "the backend returned another value than the one written"
+    );
 }
 
 #[tokio::test]
@@ -481,6 +498,16 @@ async fn live_vault_write() {
     )
     .await
     .unwrap();
+    let read = vault
+        .read(
+            &transport(),
+            &env["LITELLM_TEST_VAULT_MOUNT"],
+            &path,
+            "api_key",
+        )
+        .await
+        .unwrap();
+    assert_reads_back(&read);
 }
 
 #[tokio::test]
@@ -497,6 +524,7 @@ async fn live_aws_write() {
         return;
     };
     let region = &env["LITELLM_TEST_AWS_REGION"];
+    let name = random_name();
     let target = StorageTarget {
         settings: BackendSettings::AwsSm {
             region: region.clone(),
@@ -516,9 +544,32 @@ async fn live_aws_write() {
         ]),
     };
     public_writer()
-        .write(&target, &random_name(), &value())
+        .write(&target, &name, &value())
         .await
         .unwrap();
+    let auth = AwsAuth::new(AwsAuthConfig {
+        region: region.clone(),
+        static_keys: Some((
+            env["LITELLM_TEST_AWS_ACCESS_KEY_ID"].clone(),
+            SecretValue::new(env["LITELLM_TEST_AWS_SECRET_ACCESS_KEY"].clone()),
+            None,
+        )),
+        role_arn: None,
+        external_id: None,
+    })
+    .unwrap();
+    let read = aws_sm::read(
+        &public_transport(),
+        &auth,
+        &target.endpoint,
+        region,
+        &name,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_reads_back(&read);
 }
 
 #[tokio::test]
@@ -551,10 +602,26 @@ async fn live_azure_write() {
             SecretValue::new(env["LITELLM_TEST_AZURE_CLIENT_SECRET"].clone()),
         )]),
     };
+    let name = random_name();
     public_writer()
-        .write(&target, &random_name(), &value())
+        .write(&target, &name, &value())
         .await
         .unwrap();
+    let auth = AzureAuth::client_secret(
+        &env["LITELLM_TEST_AZURE_TENANT_ID"],
+        &env["LITELLM_TEST_AZURE_CLIENT_ID"],
+        &SecretValue::new(env["LITELLM_TEST_AZURE_CLIENT_SECRET"].clone()),
+        AzureCloud::Public,
+    )
+    .unwrap();
+    let token = auth
+        .token("https://vault.azure.net/.default")
+        .await
+        .unwrap();
+    let read = azure_kv::read(&public_transport(), &target.endpoint, &token, &name, None)
+        .await
+        .unwrap();
+    assert_reads_back(&read);
 }
 
 #[tokio::test]
@@ -576,8 +643,26 @@ async fn live_gcp_write() {
             SecretValue::new(env["LITELLM_TEST_GCP_SA_JSON"].clone()),
         )]),
     };
+    let name = random_name();
     public_writer()
-        .write(&target, &random_name(), &value())
+        .write(&target, &name, &value())
         .await
         .unwrap();
+    let auth = GcpAuth::from_service_account_json(
+        &SecretValue::new(env["LITELLM_TEST_GCP_SA_JSON"].clone()),
+        &["https://www.googleapis.com/auth/cloud-platform"],
+    )
+    .unwrap();
+    let token = auth.token().await.unwrap();
+    let read = gcp_sm::read(
+        &public_transport(),
+        &target.endpoint,
+        &token,
+        &env["LITELLM_TEST_GCP_PROJECT"],
+        &name,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_reads_back(&read);
 }

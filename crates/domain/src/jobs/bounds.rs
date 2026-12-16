@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::ids::ModelGroupId;
 
-/// Lines one batch input file may have unless configured otherwise.
+/// The most lines a batch input file may have: the default and the ceiling of
+/// `uploads.max_batch_file_records` (design §8.18.6.4), which can only narrow it.
 pub const MAX_BATCH_LINES: u64 = 50_000;
 
 /// Longest `custom_id` an upstream that takes its batch lines inline accepts.

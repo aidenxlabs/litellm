@@ -25,8 +25,8 @@ use litellm_domain::identity::mapping::{MappingError, MappingMatch, MappingTarge
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::identity::scim::{GROUP_SCHEMA, PATCH_SCHEMA, USER_SCHEMA};
 use litellm_domain::ids::{
-    ApiKeyId, EventId, IdentityProviderId, LicenseId, OrgId, RoleMappingId, ScimGroupId, TeamId,
-    UserId,
+    ApiKeyId, EventId, IdentityProviderId, LicenseId, OrgId, RoleMappingId, ScimGroupId,
+    ScimTokenId, TeamId, UserId,
 };
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
 use litellm_infra_license::Ed25519Verifier;
@@ -37,7 +37,7 @@ use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::scim::PgScimRepo;
 use litellm_infra_redis::{KeySpace, RedisSessionStore};
 use litellm_license_signer::sign_license;
-use litellm_ports::clock::Clock;
+use litellm_ports::clock::{Clock, SecretRng};
 use litellm_ports::identity::{
     IdentityRepo, MappingRow, MergeRequest, NewProvider, ProviderDraft, ProviderMode,
     ProviderPatch, ScimRepoError, UserIdentityRepo,
@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::app::auth::start;
-use crate::app::keys::{Fx, TestClock, fixture};
+use crate::app::keys::{Fx, TestClock, fixture, own_pools};
 use crate::app::tenancy::{at, session};
 use crate::infra_redis::limiter::connect;
 use crate::support::bounded;
@@ -86,6 +86,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -2798,6 +2799,242 @@ async fn a_token_request_with_an_unusable_idempotency_key_issues_nothing() {
                 .unwrap()
                 .is_empty()
         );
+    })
+    .await;
+}
+
+/// Fills every buffer with bytes the token alphabet rejects, so no token can be rendered.
+struct RejectedBytes;
+
+impl SecretRng for RejectedBytes {
+    fn fill(&self, buf: &mut [u8]) {
+        buf.fill(u8::MAX);
+    }
+}
+
+/// The rig's SCIM service over `repo` and `identity` with `rng`, unlicensed.
+fn scim_over<S: SecretRng>(
+    rig: &Rig,
+    repo: PgScimRepo,
+    identity: PgIdentityRepo,
+    rng: S,
+) -> Scim<PgScimRepo, PgIdentityRepo, PgLicenseRepo, UlidGen, TestClock, S> {
+    let (handle, _writer) = LicenseHandle::new();
+    let gate = Gate::new(
+        handle.clone(),
+        PgLicenseRepo::new(&rig.fx.h.pools, Arc::new(UlidGen)),
+        UlidGen,
+        Arc::new(GateCounters::default()),
+    );
+    Scim::new(
+        ScimStores {
+            repo,
+            identity,
+            directory: rig.directory.clone(),
+            gate,
+            license: handle,
+        },
+        UlidGen,
+        rig.fx.clock.clone(),
+        rng,
+        "https://gw.example.test/",
+    )
+}
+
+#[tokio::test]
+async fn scim_store_outage_fails_every_administration_call_as_persistence() {
+    bounded(async {
+        let rig = Rig::new("scim_admin_store_down").await;
+        rig.grant(&FEATURES, json!({})).await;
+        let provider = rig.org_provider().await;
+        let closed = own_pools(&rig.fx, 1, false).await;
+        closed.close().await.unwrap();
+        let root = &rig.fx.h.root;
+
+        let store_down = scim_over(
+            &rig,
+            PgScimRepo::new(&closed, Arc::new(UlidGen)),
+            rig.identity.clone(),
+            OsSecretRng,
+        );
+        assert!(matches!(
+            store_down.list_tokens(root, provider).await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+        assert!(matches!(
+            store_down.list_group_links(root, provider).await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+        assert!(matches!(
+            store_down
+                .create_group_link(root, provider, "engineering", rig.fx.team, None)
+                .await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+        assert!(matches!(
+            store_down
+                .revoke_token(root, provider, ScimTokenId::new(Ulid::new()))
+                .await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+
+        let directory_down = scim_over(
+            &rig,
+            PgScimRepo::new(&rig.fx.h.pools, Arc::new(UlidGen)),
+            PgIdentityRepo::new(&closed),
+            OsSecretRng,
+        );
+        assert!(matches!(
+            directory_down.list_tokens(root, provider).await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+        assert!(
+            rig.scim
+                .list_group_links(root, provider)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing was linked"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoking_an_unknown_token_or_resetting_a_vanished_provider_is_not_found() {
+    bounded(async {
+        let rig = Rig::new("scim_admin_not_found").await;
+        rig.grant(&FEATURES, json!({})).await;
+        let provider = rig.org_provider().await;
+        let root = &rig.fx.h.root;
+
+        assert_eq!(
+            rig.scim
+                .revoke_token(root, provider, ScimTokenId::new(Ulid::new()))
+                .await,
+            Err(ScimAdminError::NotFound)
+        );
+
+        // The provider is read from this database but written in another one that never had it:
+        // the provider is gone by the time the guard is reset.
+        let elsewhere = fixture("scim_admin_not_found_elsewhere").await;
+        let gone = scim_over(
+            &rig,
+            PgScimRepo::new(&elsewhere.h.pools, Arc::new(UlidGen)),
+            rig.identity.clone(),
+            OsSecretRng,
+        );
+        assert_eq!(
+            gone.reset_guard(root, provider).await,
+            Err(ScimAdminError::NotFound)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn token_issue_without_usable_randomness_fails_and_stores_nothing() {
+    bounded(async {
+        let rig = Rig::new("scim_token_entropy").await;
+        rig.grant(&FEATURES, json!({})).await;
+        let provider = rig.org_provider().await;
+        let starved = scim_over(
+            &rig,
+            PgScimRepo::new(&rig.fx.h.pools, Arc::new(UlidGen)),
+            rig.identity.clone(),
+            RejectedBytes,
+        );
+
+        assert!(matches!(
+            starved
+                .create_token(&rig.fx.h.root, provider, TokenRequest::default())
+                .await,
+            Err(ScimAdminError::Persistence(_))
+        ));
+        assert!(
+            rig.scim
+                .list_tokens(&rig.fx.h.root, provider)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn removing_the_last_password_platform_admin_from_its_group_is_refused() {
+    bounded(async {
+        let rig = Rig::new("scim_last_platform_admin").await;
+        rig.grant(&FEATURES, json!({})).await;
+        let platform = rig
+            .provider_with(None, json!({}), Role::PlatformAdmin, ProviderMode::Active)
+            .await;
+        rig.admin
+            .create_mapping(
+                &rig.fx.h.root,
+                platform,
+                MappingDraft {
+                    match_: MappingMatch::ScimGroup("root-admins".to_owned()),
+                    target: MappingTargetSpec::Platform(Role::PlatformAdmin),
+                    confirm_platform_role: true,
+                },
+                &Ulid::new().to_string(),
+            )
+            .await
+            .unwrap();
+        rig.directory.reload().await.unwrap();
+        let caller = rig.caller(platform).await;
+        let chosen = rig.user(&caller, "chosen@example.test").await;
+        let admins = rig.group(&caller, "root-admins", &[chosen]).await;
+        assert_eq!(
+            rig.platform_role(chosen).await,
+            (Some("platform_admin".to_owned()), true)
+        );
+
+        let removal = patch_body(
+            json!([{"op": "remove", "path": format!("members[value eq \"{chosen}\"]")}]),
+        );
+        let refused = failure(
+            rig.scim
+                .patch_group(&caller, &admins.to_string(), &removal)
+                .await,
+        );
+
+        assert_eq!(
+            (refused.status, refused.scim_type, refused.detail.as_str()),
+            (
+                409,
+                Some("mutability"),
+                "the change would remove the last platform administrator"
+            )
+        );
+        assert_eq!(
+            rig.platform_role(chosen).await,
+            (Some("platform_admin".to_owned()), true),
+            "the role stays"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn shadow_provider_reports_an_inactive_new_user_as_inactive() {
+    bounded(async {
+        let rig = Rig::new("scim_shadow_inactive").await;
+        rig.grant(&FEATURES, json!({})).await;
+        let provider = rig.org_provider().await;
+        let secret = rig.token(provider).await;
+        rig.set_mode(provider, ProviderMode::Shadow).await;
+        let caller = rig.scim.authenticate(&secret, &ctx()).await.unwrap();
+        let users = rig.rows("users").await;
+        let mut body = user_body("dormant@example.test", None);
+        body["active"] = json!(false);
+
+        let ghost = body_of(rig.scim.create_user(&caller, &body).await);
+
+        assert_user_resource(&ghost, "dormant@example.test", false);
+        assert_eq!(rig.rows("users").await, users, "nothing was written");
     })
     .await;
 }

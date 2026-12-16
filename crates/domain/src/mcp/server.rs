@@ -12,6 +12,7 @@ use crate::credential::CredentialKind;
 use crate::ids::{McpOpenapiSpecId, McpStdioSpecId, OrgId};
 use crate::net::is_internal_host_literal;
 use crate::passthrough::headers::client_floor;
+use litellm_util::redaction::is_credential_query_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamTransport {
@@ -142,6 +143,8 @@ pub enum ServerInvalid {
     BadUrl,
     #[error("an organization server cannot point at an internal address")]
     InternalUrl,
+    #[error("the url query cannot carry a credential (`{0}`); put the secret in a credential")]
+    CredentialInUrlQuery(String),
     #[error("forwarding the `{0}` header is not allowed")]
     ForbiddenForwardHeader(String),
     #[error("the global variables credential must be an integration_secret, not `{0}`")]
@@ -323,6 +326,14 @@ fn check_url(def: &McpServerDef) -> Result<(), ServerInvalid> {
     }
     if def.owner_org.is_some() && is_internal_host_literal(url) {
         return Err(ServerInvalid::InternalUrl);
+    }
+    // A key in the query would be stored and shown with the server: secrets go through
+    // `credential_id` (design §8.10, ruling 147: security re-audit C1-7).
+    if let Some((name, _)) = url
+        .query_pairs()
+        .find(|(name, _)| is_credential_query_name(name))
+    {
+        return Err(ServerInvalid::CredentialInUrlQuery(name.into_owned()));
     }
     Ok(())
 }

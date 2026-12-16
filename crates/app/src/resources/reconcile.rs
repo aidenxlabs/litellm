@@ -14,6 +14,7 @@ use litellm_domain::managed::binding::{backoff, compensation_backoff};
 use litellm_domain::state::managed_resource::{BindingState, ResourceEvent, ResourceState};
 use litellm_ports::provider::{DeleteOutcome, ProviderResourceRef};
 use litellm_ports::resources::{BindingRow, LostCopyEnd, LostCopyRow, ResourceRow};
+use litellm_ports::telemetry::{LoopMetrics, LoopName};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
@@ -202,7 +203,7 @@ impl ManagedResourceService {
             ),
         ] {
             for row in rows {
-                if self.move_to(&row, event).await? {
+                if self.move_to(&row, event, None).await? {
                     match event {
                         ResourceEvent::CreatingTimedOut => report.timed_out += 1,
                         _ => report.expired += 1,
@@ -405,8 +406,13 @@ fn due_at(binding: &BindingRow) -> Timestamp {
 pub struct ManagedResourceReconcile;
 
 impl ManagedResourceReconcile {
-    /// Runs a pass at once and then every `reconcile_interval` until `shutdown`.
-    pub async fn run(service: Arc<ManagedResourceService>, shutdown: CancellationToken) {
+    /// Runs a pass at once and then every `reconcile_interval` until `shutdown`, reporting every
+    /// pass to `loops` as `managed_resource_reconcile` (§8.9).
+    pub async fn run(
+        service: Arc<ManagedResourceService>,
+        loops: Arc<dyn LoopMetrics>,
+        shutdown: CancellationToken,
+    ) {
         let mut ticker = tokio::time::interval(
             service
                 .cfg
@@ -419,7 +425,9 @@ impl ManagedResourceReconcile {
                 () = shutdown.cancelled() => return,
                 _ = ticker.tick() => {}
             }
-            match service.reconcile_pass().await {
+            let pass = service.reconcile_pass().await;
+            loops.pass(LoopName::ManagedResourceReconcile, pass.is_ok());
+            match pass {
                 Ok(report) => tracing::debug!(event = "managed_resource_reconcile", ?report),
                 Err(error) => tracing::error!(event = "managed_resource_reconcile_failed", %error),
             }

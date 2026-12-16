@@ -359,7 +359,11 @@ async fn unresolvable_cost_under_hard_budget_is_unboundable_402() {
             .err()
             .unwrap();
         assert!(
-            matches!(error, AppError::Admission(AdmissionFailure::Unboundable(_))),
+            matches!(
+                &error,
+                AppError::Admission(AdmissionFailure::Unboundable(failure))
+                    if failure.reason == "max_cost_per_request_missing"
+            ),
             "{error:?}"
         );
         assert!(w.capture.seen().is_empty());

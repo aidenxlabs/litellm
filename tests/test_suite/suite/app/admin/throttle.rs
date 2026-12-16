@@ -11,7 +11,8 @@ use litellm_domain::identity::network::CidrLayers;
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_domain::ratelimit::LimitCheck;
 use litellm_ports::limits::{
-    AdmitOutcome, AdmitRequest, AuthFailureScope, LimiterError, RateLimiter, ScopeGrant,
+    AdmitOutcome, AdmitRequest, AuthFailureScope, FixedWindowScope, LimiterError, RateLimiter,
+    ScopeGrant,
 };
 
 /// A limiter that counts `hit_counter` calls per scope and never forgets; `down` makes it fail.
@@ -67,6 +68,14 @@ impl RateLimiter for Counting {
     async fn upstream_pressure(&self, _: DeploymentId) -> Result<bool, LimiterError> {
         Err(LimiterError::InvalidRequest("unused".to_owned()))
     }
+
+    async fn hit_fixed_window(
+        &self,
+        _: &FixedWindowScope,
+        _: u64,
+    ) -> Result<LimitCheck, LimiterError> {
+        Err(LimiterError::InvalidRequest("unused".to_owned()))
+    }
 }
 
 fn config(read: u64, write: u64, expensive: u64) -> AdminThrottleConfig {
@@ -101,34 +110,28 @@ async fn reads_writes_and_expensive_calls_have_separate_counters() {
         .check("user:a", AdminCallClass::Write)
         .await
         .unwrap();
-    assert!(
-        throttle
-            .check("user:a", AdminCallClass::Write)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        throttle.check("user:a", AdminCallClass::Write).await,
+        Err(AdminFailure::RateLimited { .. })
+    ));
     for _ in 0..3 {
         throttle
             .check("user:a", AdminCallClass::Read)
             .await
             .unwrap();
     }
-    assert!(
-        throttle
-            .check("user:a", AdminCallClass::Read)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        throttle.check("user:a", AdminCallClass::Read).await,
+        Err(AdminFailure::RateLimited { .. })
+    ));
     throttle
         .check("user:a", AdminCallClass::Expensive)
         .await
         .unwrap();
-    assert!(
-        throttle
-            .check("user:a", AdminCallClass::Expensive)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        throttle.check("user:a", AdminCallClass::Expensive).await,
+        Err(AdminFailure::RateLimited { .. })
+    ));
 }
 
 #[tokio::test]
@@ -138,12 +141,10 @@ async fn counters_are_per_principal() {
         .check("user:a", AdminCallClass::Write)
         .await
         .unwrap();
-    assert!(
-        throttle
-            .check("user:a", AdminCallClass::Write)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        throttle.check("user:a", AdminCallClass::Write).await,
+        Err(AdminFailure::RateLimited { .. })
+    ));
     throttle
         .check("user:b", AdminCallClass::Write)
         .await
@@ -200,11 +201,23 @@ fn lockout_guard_fires_only_when_the_caller_is_held_before_and_excluded_after() 
     // Still held after: no confirmation needed.
     assert_eq!(guard(caller, &holds, &holds, false), Ok(()));
     // No list before (everything allowed) then one that excludes the caller: a risk too.
-    assert!(guard(caller, &layers(None), &excludes, false).is_err());
+    assert_eq!(
+        guard(caller, &layers(None), &excludes, false),
+        Err(LockoutRisk {
+            client_ip: "203.0.113.9".to_owned(),
+            allowlist: vec!["198.51.100.0/24".to_owned()],
+        })
+    );
     // Not held before: the change cannot lock the caller out.
     assert_eq!(guard(caller, &excludes, &excludes, false), Ok(()));
     // Removing the list never locks out.
     assert_eq!(guard(caller, &holds, &layers(None), false), Ok(()));
     // An empty list denies everyone: excluding.
-    assert!(guard(caller, &holds, &layers(Some(&[])), false).is_err());
+    assert_eq!(
+        guard(caller, &holds, &layers(Some(&[])), false),
+        Err(LockoutRisk {
+            client_ip: "203.0.113.9".to_owned(),
+            allowlist: Vec::new(),
+        })
+    );
 }

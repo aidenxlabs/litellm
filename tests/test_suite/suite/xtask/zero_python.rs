@@ -296,6 +296,7 @@ mod image_scan {
     use std::io::Write;
     use std::path::{Path, PathBuf};
 
+    use ::xtask::XtaskError;
     use ::xtask::zero_python::{HitRule, scan_image};
     use litellm_test_suite::dist_dir;
     use serde_json::json;
@@ -561,8 +562,19 @@ mod image_scan {
                 docker_image("zero_python_not_a_tar", &[b"just text".to_vec()]),
             ),
         ];
+        let refusal = |path: &Path| match scan_image(path) {
+            Err(XtaskError::Image(message)) => message,
+            other => panic!("expected an image scan refusal: {other:?}"),
+        };
         for (label, path) in cases {
-            assert!(scan_image(&path).is_err(), "{label} was accepted");
+            let expected = match label {
+                "checksum" => "header checksum mismatch",
+                "truncated" | "size beyond the layer" => "entry `app/a` is larger than the archive",
+                "no end blocks" | "not a tar" => "archive ends without an end-of-archive block",
+                "parent path" => "path `../etc/passwd` climbs out with `..`",
+                _ => "absolute path `/etc/passwd`",
+            };
+            assert_eq!(refusal(&path), expected, "{label}");
         }
         let missing = dist_dir("zero_python_missing_layer")
             .unwrap()
@@ -573,14 +585,17 @@ mod image_scan {
             tar(&[("manifest.json", FILE, 0o644, manifest.as_bytes())]),
         )
         .unwrap();
-        assert!(
-            scan_image(&missing).is_err(),
-            "a missing layer was accepted"
+        assert_eq!(
+            refusal(&missing),
+            "layer `gone/layer.tar` is not in the archive"
         );
         let neither = dist_dir("zero_python_no_manifest")
             .unwrap()
             .join("image.tar");
         std::fs::write(&neither, tar(&[("a", FILE, 0o644, b"x")])).unwrap();
-        assert!(scan_image(&neither).is_err());
+        assert_eq!(
+            refusal(&neither),
+            "the archive has neither manifest.json nor index.json"
+        );
     }
 }

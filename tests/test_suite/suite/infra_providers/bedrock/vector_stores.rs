@@ -473,3 +473,165 @@ async fn knowledge_base_unknown_operators_malformed_filters_and_unpriced_options
     }
     assert!(fake.requests().is_empty());
 }
+
+#[test]
+fn an_s3_vectors_store_is_never_bounded_as_a_model_call() {
+    let target = Target::new("http://127.0.0.1:1", "titan-embed", &[REGION, BUCKET]);
+    let request: chat::Request = serde_json::from_value(json!({
+        "model": "titan-embed", "messages": [{"role": "user", "content": "q"}]
+    }))
+    .unwrap();
+    let frozen = FrozenRequest {
+        priced_at: jiff::Timestamp::UNIX_EPOCH,
+        body: FrozenBody::Chat(request),
+        raw: Bytes::new(),
+        input_tokens: Some(1),
+        n: 1,
+        has_images: false,
+        image_count: 0,
+        tool_schema_bytes: 0,
+        streaming: false,
+    };
+    let refusal = S3VectorsAdapter::new(&deps())
+        .bound(&target.view(), &frozen, &price())
+        .unwrap_err();
+    assert_eq!(
+        refusal,
+        litellm_domain::cost::bound::Unboundable {
+            unit: "vector_store",
+            reason: "not_a_model_call"
+        }
+    );
+}
+
+/// The two search-only stores against AWS (plan P9 live table, RAG vector backends): one signed
+/// `Retrieve` on a real Knowledge Base and one signed `QueryVectors` on a real S3 Vectors index,
+/// at the official regional hosts, under static keys. Without the variables a case is skipped and
+/// recorded in `skipped.tsv`; each is a debt in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use litellm_domain::router::Timeouts;
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    const KEYS: [&str; 3] = [
+        "LITELLM_TEST_AWS_REGION",
+        "LITELLM_TEST_AWS_ACCESS_KEY_ID",
+        "LITELLM_TEST_AWS_SECRET_ACCESS_KEY",
+    ];
+
+    /// A real service answers within a minute; the suite's bounds are for local peers.
+    fn live_timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            ttft: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            total_non_stream: Duration::from_secs(90),
+        }
+    }
+
+    fn signed(env: &BTreeMap<String, String>) -> ResolvedCredentials {
+        let auth = AwsAuth::new(AwsAuthConfig {
+            region: env[KEYS[0]].clone(),
+            static_keys: Some((
+                env[KEYS[1]].clone(),
+                SecretValue::new(env[KEYS[2]].clone()),
+                None,
+            )),
+            role_arn: None,
+            external_id: None,
+        })
+        .unwrap();
+        litellm_infra_providers_aws::BedrockAdapter::sigv4_credentials(Arc::new(auth))
+    }
+
+    #[tokio::test]
+    async fn knowledge_base_retrieve_answers_from_a_real_knowledge_base() {
+        let case = litellm_test_suite::test_id!();
+        let store_var = "LITELLM_TEST_RAG_BEDROCK_KNOWLEDGE_BASE_ID";
+        let Some(env) = live::require(&case, &[KEYS[0], KEYS[1], KEYS[2], store_var]).unwrap()
+        else {
+            return;
+        };
+        let region = env[KEYS[0]].as_str();
+        let target = Target::new(
+            &format!("https://bedrock-agent-runtime.{region}.amazonaws.com"),
+            "kb",
+            &[("region", region)],
+        );
+        let credentials = signed(&env);
+        let view = target.view();
+        let span = tracing::Span::none();
+        let mut retrieve = call(
+            search_request(json!({"query": "what does this knowledge base hold"})),
+            &view,
+            &credentials,
+            &span,
+        );
+        retrieve.timeouts = live_timeouts();
+        let (page, _) = target
+            .adapter
+            .search_on(&ProviderResourceRef::new(&env[store_var]), retrieve)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(&page).unwrap();
+        assert!(page["data"].is_array(), "{page}");
+    }
+
+    /// The index's dimension sizes the query vector; the gateway computes it from the embedding
+    /// model in production, here a constant vector of that size reaches the real index.
+    #[tokio::test]
+    async fn s3_vectors_query_answers_from_a_real_index() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_RAG_S3_VECTORS_BUCKET",
+            "LITELLM_TEST_RAG_S3_VECTORS_INDEX",
+            "LITELLM_TEST_RAG_S3_VECTORS_DIMENSION",
+            "LITELLM_TEST_RAG_S3_VECTORS_EMBEDDING_MODEL",
+        ];
+        let Some(env) = live::require(
+            &case,
+            &[
+                KEYS[0], KEYS[1], KEYS[2], vars[0], vars[1], vars[2], vars[3],
+            ],
+        )
+        .unwrap() else {
+            return;
+        };
+        let region = env[KEYS[0]].as_str();
+        let target = Target::new(
+            &format!("https://s3vectors.{region}.api.aws"),
+            &env[vars[3]],
+            &[
+                ("region", region),
+                ("vector_bucket_name", env[vars[0]].as_str()),
+            ],
+        );
+        let dimension: usize = env[vars[2]].parse().unwrap();
+        let request = search_request(json!({"query": "what does this index hold"}));
+        let text = VectorQuery::text_of(&request).unwrap();
+        let credentials = signed(&env);
+        let view = target.view();
+        let span = tracing::Span::none();
+        let mut query = call(
+            VectorQuery {
+                request,
+                text,
+                vector: vec![0.01; dimension],
+            },
+            &view,
+            &credentials,
+            &span,
+        );
+        query.timeouts = live_timeouts();
+        let (page, _) = S3VectorsAdapter::new(&deps())
+            .search_vector_on(&ProviderResourceRef::new(&env[vars[1]]), query)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(&page).unwrap();
+        assert!(page["data"].is_array(), "{page}");
+    }
+}

@@ -13,7 +13,8 @@ use litellm_ports::tenancy::{
     Actor, EndUserAdminRepo, EndUserAdminRow, LimitTarget, TenancyError, TenancyRepo,
 };
 
-use super::tenancy::{Tenancy, hide_missing, permit};
+use super::idempotent::create_key;
+use super::tenancy::{Tenancy, hide_missing, key_refused, permit};
 
 /// The longest external id the `end_users` table takes.
 const EXTERNAL_ID_MAX: usize = 512;
@@ -75,6 +76,7 @@ where
         actor: &Actor,
         org: OrgId,
         external_id: String,
+        idem_key: Option<&str>,
     ) -> Result<EndUserId, TenancyError> {
         if external_id.is_empty() || external_id.len() > EXTERNAL_ID_MAX {
             return Err(TenancyError::Validation(format!(
@@ -84,11 +86,23 @@ where
         self.tenancy
             .authorized_target(actor, AdminResource::EndUsers, LimitTarget::Org(org))
             .await?;
+        let idem = create_key(
+            actor,
+            "end-users-create",
+            idem_key,
+            &serde_json::json!({"org_id": org, "external_id": external_id}),
+        )
+        .map_err(key_refused)?;
         let id = EndUserId::new(self.tenancy.next_ulid());
         self.admin
-            .create_end_user(&self.tenancy.audit(actor), id, org, &external_id)
-            .await?;
-        Ok(id)
+            .create_end_user(
+                &self.tenancy.audit(actor),
+                id,
+                org,
+                &external_id,
+                idem.as_ref(),
+            )
+            .await
     }
 
     /// The row of an end user the actor may write (`end_users:write` in its organization).
@@ -157,7 +171,7 @@ flows! {
     where [] {
         fn get_end_user(&self, actor: &Actor, id: EndUserId) -> Result<EndUserAdminRow, TenancyError>;
         fn list_end_users(&self, actor: &Actor, org: Option<OrgId>, after: Option<EndUserId>, limit: u32) -> Result<Vec<EndUserAdminRow>, TenancyError>;
-        fn create_end_user(&self, actor: &Actor, org: OrgId, external_id: String) -> Result<EndUserId, TenancyError>;
+        fn create_end_user(&self, actor: &Actor, org: OrgId, external_id: String, idem_key: Option<&str>) -> Result<EndUserId, TenancyError>;
         fn update_policy(&self, actor: &Actor, id: EndUserId, expected_version: u64, policy: Option<LimitPolicy>) -> Result<u64, TenancyError>;
         fn set_blocked(&self, actor: &Actor, id: EndUserId, blocked: bool) -> Result<(), TenancyError>;
         fn delete_end_user(&self, actor: &Actor, id: EndUserId) -> Result<(), TenancyError>;

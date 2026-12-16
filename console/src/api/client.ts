@@ -38,17 +38,22 @@ export interface PlaygroundKey {
   expires_at: string;
 }
 
-export const getMe = () => request<Me>('GET', '/admin/v1/me');
+export const getMe = (signal?: AbortSignal) =>
+  request<Me>('GET', '/admin/v1/me', signal === undefined ? {} : { signal });
 
-export const getUiConfig = () => request<UiConfig>('GET', '/ui/v1/config');
+export const getUiConfig = (signal?: AbortSignal) =>
+  request<UiConfig>('GET', '/ui/v1/config', signal === undefined ? {} : { signal });
 
 export const login = (email: string, password: string) =>
   request<unknown>('POST', '/auth/v1/local/login', { body: { email, password } });
 
 export const logout = () => request<unknown>('POST', '/auth/v1/logout');
 
-export const issuePlaygroundKey = (teamId: string) =>
-  request<PlaygroundKey>('POST', '/admin/v1/me/playground-keys', { body: { team_id: teamId } });
+export const issuePlaygroundKey = (teamId: string, signal?: AbortSignal) =>
+  request<PlaygroundKey>('POST', '/admin/v1/me/playground-keys', {
+    body: { team_id: teamId },
+    ...(signal === undefined ? {} : { signal }),
+  });
 
 export interface ModelEntry {
   id: string;

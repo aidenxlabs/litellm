@@ -17,11 +17,19 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use litellm_protocol::{chat, responses};
 
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+
 use super::mock_stream::pieces;
-use super::{CallEndpoint, Identity, Join, MOCK_TEXT, SeamOutput, decode_values, encode_values};
+use super::{
+    CallEndpoint, ClientStream, GatewayCx, Identity, Join, MOCK_TEXT, PipelineServices,
+    ResponseExtras, SeamOutput, decode_values, encode_values, messages_polyfill,
+};
 use crate::bridge::b7::{ReplyCx, ResponseError, StreamFault, Streamed};
 use crate::bridge::{Bridge, BridgeCx, BridgeError, LossyReport, b3, b4};
 use crate::error::AppError;
+use crate::identity::api_auth::ApiAuthentication;
 
 pub struct MessagesEndpoint;
 
@@ -88,6 +96,30 @@ impl CallEndpoint for MessagesEndpoint {
         cx: &ReplyCx<'_>,
     ) -> Option<BoxStream<'static, Result<Streamed<StreamEvent>, StreamFault>>> {
         Some(b4::stream(stream, cx).boxed())
+    }
+
+    fn gateway_fields<'a, A: ApiAuthentication + 'static>(
+        svc: &'a Arc<PipelineServices<A>>,
+        cx: GatewayCx<'a>,
+        req: messages::Request,
+    ) -> BoxFuture<'a, super::GatewayFields<messages::Request>> {
+        Box::pin(messages_polyfill::prepare(svc, cx, req))
+    }
+
+    fn finish_response<'a, A: ApiAuthentication + 'static>(
+        svc: &'a Arc<PipelineServices<A>>,
+        extras: &'a ResponseExtras,
+        resp: messages::Response,
+    ) -> BoxFuture<'a, messages::Response> {
+        messages_polyfill::finish_response(svc, extras, resp)
+    }
+
+    fn finish_stream<A: ApiAuthentication + 'static>(
+        svc: &Arc<PipelineServices<A>>,
+        extras: Arc<ResponseExtras>,
+        stream: ClientStream,
+    ) -> ClientStream {
+        messages_polyfill::finish_stream(svc, extras, stream)
     }
 
     fn max_tokens(req: &messages::Request) -> Option<u64> {

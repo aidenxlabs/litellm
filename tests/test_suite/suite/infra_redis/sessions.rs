@@ -18,6 +18,7 @@ use litellm_ports::sessions::{
     SessionStoreError, ThrottleState,
 };
 use litellm_test_suite::redis::{TestRedis, kill_client};
+use litellm_test_suite::wait;
 use rand::Rng;
 use ulid::Ulid;
 
@@ -232,7 +233,14 @@ async fn list_for_user_skips_expired() {
         .unwrap();
     assert_eq!(scard(&t, &index_key(&t, u)).await, 3);
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let short_key = session_key(&t, &short);
+    let (t_ref, short_key_ref) = (&t, &short_key);
+    wait::until(
+        "the 250 ms session to expire",
+        Duration::from_secs(5),
+        move || async move { !exists(t_ref, short_key_ref).await },
+    )
+    .await;
     let mut listed = store.list_for_user(u).await.unwrap();
     listed.sort_by_key(|(h, _)| h.0);
     let mut expected = vec![(live1, r1), (live2, r2)];
@@ -283,15 +291,19 @@ async fn delete_for_user_removes_all() {
         .create(&theirs, &record(other, false), Duration::from_secs(30))
         .await
         .unwrap();
+    let short = random_hash();
     store
-        .create(
-            &random_hash(),
-            &record(u, false),
-            Duration::from_millis(100),
-        )
+        .create(&short, &record(u, false), Duration::from_millis(100))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let short_key = session_key(&t, &short);
+    let (t_ref, short_key_ref) = (&t, &short_key);
+    wait::until(
+        "the 100 ms session to expire",
+        Duration::from_secs(5),
+        move || async move { !exists(t_ref, short_key_ref).await },
+    )
+    .await;
 
     assert_eq!(store.delete_for_user(u).await.unwrap(), 3);
 
@@ -340,7 +352,19 @@ async fn flow_state_is_single_use() {
         .put(FlowKind::Oidc, "short", b"y", Duration::from_millis(150))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // `peek` reads without consuming, so polling it leaves `take` the only consumer.
+    let store_ref = &store;
+    wait::until(
+        "the 150 ms flow state to expire",
+        Duration::from_secs(5),
+        move || async move {
+            store_ref
+                .peek(FlowKind::Oidc, "short")
+                .await
+                .is_ok_and(|value| value.is_none())
+        },
+    )
+    .await;
     assert_eq!(store.take(FlowKind::Oidc, "short").await.unwrap(), None);
 }
 
@@ -385,7 +409,7 @@ async fn replay_guard_rejects_second_use_until_expiry() {
         "the raw assertion id must not be part of a key"
     );
 
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(900)).await; // scenario sleep: the 600 ms replay window has to lapse, and probing it with first_use would record a new use
     assert!(
         guard
             .first_use("assertion-1", ms(now_ms() + 600))
@@ -471,7 +495,14 @@ async fn throttle_failures_age_out_and_bans_end() {
             .await
             .unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(10_500)).await;
+    let count_key = format!("{}loginfail:{{src:{}}}:count", t.prefix(), src.as_str());
+    let (t_ref, count_key_ref) = (&t, &count_key);
+    wait::until(
+        "the 10 s failure window of the source to age out",
+        Duration::from_secs(20),
+        move || async move { !exists(t_ref, count_key_ref).await },
+    )
+    .await;
     for n in 0..2 {
         let outcome = throttle
             .record_failure(&src, &format!("new-{n}"), &p)
@@ -482,7 +513,18 @@ async fn throttle_failures_age_out_and_bans_end() {
     let third = throttle.record_failure(&src, "new-2", &p).await.unwrap();
     assert!(matches!(third.state, ThrottleState::Banned { .. }));
 
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let (throttle_ref, src_ref) = (&throttle, &src);
+    wait::until(
+        "the 1 s ban to end",
+        Duration::from_secs(10),
+        move || async move {
+            matches!(
+                throttle_ref.check(src_ref, "new-2").await,
+                Ok(ThrottleState::Allowed { .. })
+            )
+        },
+    )
+    .await;
     assert!(matches!(
         throttle.check(&src, "new-2").await.unwrap(),
         ThrottleState::Allowed { .. }
@@ -752,7 +794,7 @@ async fn delete_for_user_interrupted_midway_can_be_retried() {
             let store = Arc::clone(&store);
             tokio::spawn(async move { store.delete_for_user(u).await })
         };
-        tokio::time::sleep(Duration::from_micros(150 * round)).await;
+        tokio::time::sleep(Duration::from_micros(150 * round)).await; // scenario sleep: each round aborts the delete at a later point
         worker.abort();
         drop(worker.await);
 
@@ -830,7 +872,18 @@ async fn peek_honours_expiry_and_failure_is_an_error() {
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    let store_ref = &store;
+    wait::until(
+        "the 150 ms flow state to expire",
+        Duration::from_secs(5),
+        move || async move {
+            store_ref
+                .peek(FlowKind::McpCache, "meta")
+                .await
+                .is_ok_and(|value| value.is_none())
+        },
+    )
+    .await;
     assert_eq!(store.peek(FlowKind::McpCache, "meta").await.unwrap(), None);
 
     let id = client.connection_id().await.unwrap();

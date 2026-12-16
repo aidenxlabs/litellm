@@ -18,7 +18,7 @@ use litellm_domain::secret_ref::SecretField;
 use litellm_ports::config::{CredentialRow, DeploymentRow};
 use litellm_ports::provider::{
     CallerCredential, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider,
-    ProviderId, ProviderPorts, ProviderRegistry, ResolvedCredentials, TokenSource,
+    ProviderId, ProviderPorts, ProviderRegistry, RegistryError, ResolvedCredentials, TokenSource,
     TokenSourceError,
 };
 use litellm_ports::secrets::{KekId, SealedRecord};
@@ -408,7 +408,10 @@ fn registry_rejects_a_duplicate_provider_id() {
             host_polled: Arc::clone(&polled),
         })
     };
-    assert!(ProviderRegistry::new([entry(), entry()]).is_err());
+    assert!(matches!(
+        ProviderRegistry::new([entry(), entry()]),
+        Err(RegistryError::Duplicate(_))
+    ));
 }
 
 #[tokio::test]

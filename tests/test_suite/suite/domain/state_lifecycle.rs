@@ -7,7 +7,7 @@ use litellm_domain::state::managed_resource::{
     self, BindingEvent as BE, BindingState as BS, MinBindings, ResourceEvent as RE,
     ResourceState as RS, binding_retries_exhausted, binding_transition, bindings_satisfied,
 };
-use litellm_domain::state::mcp_session::{self, McpSessionEvent as ME, McpSessionState as MS};
+use litellm_domain::state::mcp_session::McpSessionState as MS;
 use litellm_domain::state::response::{self, ResponseEvent as PE, ResponseState as PS};
 use litellm_domain::state::session::{
     self, SessionEvent as SE, SessionState as SS, TurnEvent as TE, TurnState as TS, turn_transition,
@@ -65,6 +65,11 @@ fn session_table_is_exhaustive() {
         },
         session::transition,
     );
+}
+
+#[test]
+fn a_turn_window_opens_armed() {
+    assert_eq!(TS::default(), TS::Armed);
 }
 
 #[test]
@@ -325,17 +330,6 @@ fn response_continue_and_read_rules() {
 }
 
 #[test]
-fn mcp_session_table_is_exhaustive() {
-    assert_table(
-        &[MS::Active, MS::Terminated],
-        &[ME::Terminate],
-        (MS::name, ME::name),
-        |s, _| (s == MS::Active).then_some(MS::Terminated),
-        mcp_session::transition,
-    );
-}
-
-#[test]
 fn names_and_serde_are_stable() {
     let ss: Vec<_> = [SS::Connecting, SS::Open, SS::Closing, SS::Closed]
         .iter()
@@ -584,7 +578,6 @@ fn names_and_serde_are_stable() {
         [MS::Active.name(), MS::Terminated.name()],
         ["active", "terminated"]
     );
-    assert_eq!(ME::Terminate.name(), "terminate");
     let ls: Vec<_> = [
         LicenseState::Community,
         LicenseState::Pending,

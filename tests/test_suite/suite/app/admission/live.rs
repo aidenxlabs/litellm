@@ -22,8 +22,8 @@ const DEADLINE: Duration = Duration::from_secs(300);
 // Multi-threaded, and the hook runs on a blocking thread: the permit renewal keeps running on the
 // runtime while the switch happens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial(pg_heavy)]
 async fn redis_replica_switch_long_stream() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let Some(vars) = require(
         "app::admission::live::redis_replica_switch_long_stream",
         &[URLS_VAR, CMD_VAR],

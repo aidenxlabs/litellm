@@ -306,7 +306,7 @@ fn allowed(from: &Layer, to: &Layer) -> bool {
         ),
         SandboxRunner => match to {
             Util | Domain | Ports => true,
-            Infra(y) => matches!(y.as_str(), "http" | "secrets"),
+            Infra(y) => matches!(y.as_str(), "http" | "secrets" | "telemetry"),
             _ => false,
         },
         Client => matches!(to, Util | Protocol),

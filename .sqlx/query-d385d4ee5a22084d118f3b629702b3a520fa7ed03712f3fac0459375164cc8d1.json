@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(t.limit_policy, tp.policy) AS team_policy,\n                      (SELECT p.limit_policy FROM projects p\n                        WHERE p.id = $2 AND p.team_id = t.id AND p.deleted_at IS NULL)\n                        AS project_policy,\n                      o.limit_policy AS org_policy\n                 FROM teams t\n                 JOIN organizations o ON o.id = t.org_id\n                 LEFT JOIN limit_policy_templates tp\n                        ON tp.id = t.limit_template_id AND tp.deleted_at IS NULL\n                WHERE t.id = $1 AND t.deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "team_policy",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "project_policy",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "org_policy",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "limit_policy"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "d385d4ee5a22084d118f3b629702b3a520fa7ed03712f3fac0459375164cc8d1"
+}

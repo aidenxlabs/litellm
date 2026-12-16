@@ -16,7 +16,9 @@ use litellm_domain::guardrails::mounts::{
     MountCandidate, MountCandidates, MountSource, RequestGuardrailFields, ResolveOptions,
     TeamGuardrailFlags, first_route, may_modify, order, resolve,
 };
-use litellm_domain::guardrails::stream::{StreamPolicy, StreamPolicyError, StreamScope};
+use litellm_domain::guardrails::stream::{
+    MaxChecks, StreamChecks, StreamPolicy, StreamPolicyError, StreamScope,
+};
 use litellm_domain::guardrails::verdict::{
     Detection, DetectionLabel, EditError, EntityCount, GuardrailEdits, LabelError,
     MAX_EDITED_TEXT_BYTES, Score, TextEdit, Verdict,
@@ -964,5 +966,337 @@ fn price_override_is_an_object_of_non_negative_numbers() {
         driver_params(&json!({"price_override": {"u": 1}, "keep": true})),
         json!({"keep": true}),
         "a driver never sees the price"
+    );
+}
+
+#[test]
+fn inline_image_keeps_the_lowercased_media_type_and_the_payload() {
+    use litellm_domain::guardrails::input::InlineImage;
+    let image = InlineImage::new(" Image/PNG ", "iVBORw0KGgo=").unwrap();
+    assert_eq!(image.media_type(), "image/png");
+    assert_eq!(image.base64(), "iVBORw0KGgo=");
+    assert_eq!(image.data_url(), "data:image/png;base64,iVBORw0KGgo=");
+    assert_eq!(
+        format!("{image:?}"),
+        r#"InlineImage { media_type: "image/png", base64_chars: 12 }"#
+    );
+    for (media_type, payload) in [
+        ("text/plain", "aGk="),
+        ("image/png;charset=x", "aGk="),
+        ("image/png", ""),
+    ] {
+        assert!(
+            InlineImage::new(media_type, payload).is_none(),
+            "{media_type}"
+        );
+    }
+}
+
+#[test]
+fn scan_scope_default_turns_every_switch_off() {
+    assert_eq!(
+        ScanScope::default(),
+        ScanScope {
+            latest_role_message_only: false,
+            only_scan_new_messages: false,
+            skip_system_message: false,
+            skip_tool_message: false,
+            scan_only_tool_results: false,
+            inspect_embeddings: false,
+            max_input_chars: None,
+            on_oversize: OnOversize::FailClosed,
+            skip_unscannable_attachments: false,
+            stream_scope: StreamScope::Both,
+            logging_only_scope: None,
+        }
+    );
+}
+
+#[test]
+fn an_unknown_logging_only_scope_word_is_rejected() {
+    use litellm_domain::guardrails::input::{LoggingScope, ScanParamError};
+    assert_eq!(
+        ScanScope::from_params(&serde_json::json!({ "logging_only_scope": "input" }))
+            .unwrap()
+            .logging_only_scope,
+        Some(LoggingScope::Input)
+    );
+    assert_eq!(
+        ScanScope::from_params(&serde_json::json!({ "logging_only_scope": "both" })),
+        Err(ScanParamError("logging_only_scope"))
+    );
+}
+
+#[test]
+fn a_single_guardrail_or_policy_entry_is_read_like_a_list_of_one() {
+    use litellm_domain::guardrails::mounts::{RequestGuardrails, RequestedGuardrail};
+    let take = |body: serde_json::Value| {
+        let mut object = body.as_object().unwrap().clone();
+        RequestGuardrails::take_from(&mut object).unwrap()
+    };
+
+    let plain = take(serde_json::json!({ "guardrails": "plain", "policies": "p" }));
+    assert_eq!(
+        plain.requested,
+        [RequestedGuardrail {
+            name: "plain".to_owned(),
+            extra_body: None,
+        }]
+    );
+    assert_eq!(plain.policies, ["p"]);
+    assert!(plain.fields.guardrails && plain.fields.policies);
+
+    let named = take(serde_json::json!({ "guardrails": { "named": { "extra_body": null } } }));
+    assert_eq!(
+        named.requested,
+        [RequestedGuardrail {
+            name: "named".to_owned(),
+            extra_body: None,
+        }]
+    );
+    assert!(named.policies.is_empty());
+}
+
+#[test]
+fn an_opt_out_field_counts_as_present_only_when_its_value_is_meaningful() {
+    use litellm_domain::guardrails::mounts::RequestGuardrails;
+    for (value, present) in [
+        (serde_json::json!(null), false),
+        (serde_json::json!(""), false),
+        (serde_json::json!("g"), true),
+        (serde_json::json!({}), false),
+        (serde_json::json!({ "g": true }), true),
+        (serde_json::json!(0), true),
+    ] {
+        let mut body = serde_json::json!({
+            "model": "m",
+            "disable_global_guardrails": value.clone(),
+            "opted_out_global_guardrails": value.clone(),
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let fields = RequestGuardrails::take_from(&mut body).unwrap().fields;
+        assert_eq!(fields.disable_global_guardrails, present, "{value}");
+        assert_eq!(fields.opted_out_global_guardrails, present, "{value}");
+        assert_eq!(body.keys().collect::<Vec<_>>(), ["model"], "{value}");
+    }
+}
+
+#[test]
+fn retrieve_tools_are_found_by_name_and_their_description_carries_the_retrieval_id() {
+    use litellm_domain::guardrails::retrieve::{
+        RetrieveTool, retrieval_id_of, without_retrieval_id,
+    };
+    assert_eq!(
+        RetrieveTool::of_name("headroom_retrieve"),
+        Some(RetrieveTool::Headroom)
+    );
+    assert_eq!(
+        RetrieveTool::of_name("compresr_retrieve"),
+        Some(RetrieveTool::Compresr)
+    );
+    assert_eq!(RetrieveTool::of_name("web_search"), None);
+
+    let description = RetrieveTool::Compresr.description("01JDCALL");
+    assert_eq!(retrieval_id_of(&description), Some("01JDCALL"));
+    assert_eq!(
+        without_retrieval_id(&description),
+        "Retrieve the original, uncompressed content behind a Compresr compression marker. \
+         Call this when a compression marker's hash points at content you need in full."
+    );
+    assert_eq!(
+        without_retrieval_id("Look up a stored document."),
+        "Look up a stored document."
+    );
+}
+
+#[test]
+fn a_driver_block_status_other_than_403_or_422_becomes_400() {
+    use litellm_domain::guardrails::verdict::BlockStatus;
+    for (asked, status, code) in [
+        (403, BlockStatus::Forbidden, 403),
+        (422, BlockStatus::Unprocessable, 422),
+        (400, BlockStatus::BadRequest, 400),
+        (401, BlockStatus::BadRequest, 400),
+        (500, BlockStatus::BadRequest, 400),
+    ] {
+        let got = BlockStatus::from_driver(asked);
+        assert_eq!(got, status, "{asked}");
+        assert_eq!(got.code(), code, "{asked}");
+    }
+}
+
+#[test]
+fn dropped_tool_definitions_and_calls_must_be_known_and_distinct() {
+    use litellm_domain::guardrails::input::{ToolCall, ToolDef};
+    use litellm_domain::guardrails::verdict::AppliedEdits;
+    let input = GuardrailInput {
+        tools: vec![ToolDef {
+            name: "get_weather".to_owned(),
+            description: Some("Get the current weather in a city".to_owned()),
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"]
+            })),
+            kind: Some("function".to_owned()),
+            server: None,
+            url: None,
+            connector_id: None,
+            path: path("/tools/0"),
+        }],
+        tool_calls: vec![ToolCall {
+            id: Some("call_1".to_owned()),
+            name: "get_weather".to_owned(),
+            arguments: serde_json::json!({ "city": "Paris" }),
+            kind: Some("function".to_owned()),
+            server: None,
+            path: path("/messages/1/tool_calls/0"),
+        }],
+        ..input_with(&[("m/0", "hello")])
+    };
+    let dropping = |paths: &[&str]| GuardrailEdits {
+        drop_tool_calls: paths.iter().map(|p| TextPath::new(*p)).collect(),
+        ..GuardrailEdits::default()
+    };
+
+    assert_eq!(
+        dropping(&["/messages/1/tool_calls/0", "/tools/0"]).apply(&input),
+        Ok(AppliedEdits {
+            texts: Vec::new(),
+            dropped: vec![path("/messages/1/tool_calls/0"), path("/tools/0")],
+        })
+    );
+    assert_eq!(
+        dropping(&["/tools/1"]).apply(&input),
+        Err(EditError::UnknownPosition(path("/tools/1")))
+    );
+    assert_eq!(
+        dropping(&["/tools/0", "/tools/0"]).apply(&input),
+        Err(EditError::DuplicatePosition(path("/tools/0")))
+    );
+}
+
+/// One chat choice of `tokens` output tokens, no tools, a window the buffer holds.
+fn one_choice(tokens: u64) -> StreamChecks {
+    StreamChecks {
+        output_tokens: tokens,
+        lanes: 1,
+        finishes: 1,
+        window_overflows: false,
+        offers_tools: false,
+        repeats_output: false,
+    }
+}
+
+/// Ruling 262 (design §8.18.8): the most checks one guardrail runs over a stream, per policy.
+#[test]
+fn stream_checks_are_bounded_per_policy_from_the_output_cap() {
+    let stream = one_choice(100);
+    assert_eq!(
+        StreamPolicy::EndOfStreamOnly.max_checks(&stream),
+        MaxChecks { lane: 1, output: 0 },
+        "no tools and no repeated output: every check reads one lane"
+    );
+    assert_eq!(
+        StreamPolicy::Sampled { every: 5 }.max_checks(&stream).lane,
+        21,
+        "a sample every 5 chunks of at most 100 chunks, and the check at the end"
+    );
+    assert_eq!(
+        StreamPolicy::Sampled { every: 7 }.max_checks(&stream).lane,
+        15
+    );
+    for per_chunk in [
+        StreamPolicy::BufferUntilModerated,
+        StreamPolicy::Holdback { chars: 10 },
+        StreamPolicy::IncrementalDiff,
+    ] {
+        assert_eq!(per_chunk.max_checks(&stream).lane, 100, "{per_chunk:?}");
+    }
+    assert_eq!(
+        StreamPolicy::Reversible { holdback_chars: 64 }.max_checks(&stream),
+        MaxChecks { lane: 0, output: 0 },
+        "a vault stage restores, it does not check"
+    );
+    assert_eq!(
+        StreamPolicy::EndOfStreamOnly.max_checks(&one_choice(0)),
+        MaxChecks { lane: 0, output: 0 },
+        "no output, no text to check"
+    );
+}
+
+#[test]
+fn stream_checks_grow_with_overflow_tools_lanes_and_repeated_output() {
+    let overflowing = StreamChecks {
+        window_overflows: true,
+        ..one_choice(100)
+    };
+    assert_eq!(
+        StreamPolicy::Sampled { every: 5 }
+            .max_checks(&overflowing)
+            .lane,
+        101,
+        "past the buffer every chunk concludes a sample"
+    );
+    let tools = StreamChecks {
+        offers_tools: true,
+        ..one_choice(100)
+    };
+    assert_eq!(
+        StreamPolicy::EndOfStreamOnly.max_checks(&tools),
+        MaxChecks {
+            lane: 1,
+            output: 100
+        },
+        "each held tool call is checked once, over what the whole output holds"
+    );
+    let choices = StreamChecks {
+        output_tokens: 300,
+        lanes: 3,
+        finishes: 3,
+        ..one_choice(0)
+    };
+    assert_eq!(
+        StreamPolicy::EndOfStreamOnly.max_checks(&choices).lane,
+        9,
+        "a lane is checked again when another choice finishes"
+    );
+    assert_eq!(
+        StreamPolicy::Sampled { every: 5 }.max_checks(&choices),
+        MaxChecks {
+            lane: 69,
+            output: 0
+        }
+    );
+    let responses = StreamChecks {
+        lanes: 64,
+        repeats_output: true,
+        ..one_choice(100)
+    };
+    assert_eq!(
+        StreamPolicy::EndOfStreamOnly.max_checks(&responses),
+        MaxChecks {
+            lane: 64,
+            output: 5 * 100 + 1
+        },
+        "one end per output item and five repeating events per token, plus the completed event"
+    );
+    let saturated = StreamChecks {
+        output_tokens: u64::MAX,
+        lanes: u64::MAX,
+        finishes: u64::MAX,
+        window_overflows: true,
+        offers_tools: true,
+        repeats_output: true,
+    };
+    assert_eq!(
+        StreamPolicy::Sampled { every: 0 }.max_checks(&saturated),
+        MaxChecks {
+            lane: u64::MAX,
+            output: u64::MAX
+        },
+        "saturates instead of overflowing or dividing by zero"
     );
 }

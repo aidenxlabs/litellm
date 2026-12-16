@@ -10,11 +10,12 @@ use litellm_app::guardrails::resolver::{
     DriverFacts, DriverRule, GuardrailBindError, ManifestDrivers, NoPolicySource, ResolveRequest,
     ResolveStage, ResolvedGuardrails,
 };
+use litellm_domain::authz::JwtSubject;
 use litellm_domain::guardrails::mounts::{
     MountCandidate, MountSource, RequestGuardrailFields, RequestedGuardrail, ResolveOptions,
     TeamGuardrailFlags,
 };
-use litellm_domain::ids::GuardrailId;
+use litellm_domain::ids::{GuardrailId, IdentityProviderId};
 use litellm_domain::integrations::consent::DataCategory;
 use litellm_domain::license::feature::FeatureId;
 use litellm_domain::license::gate::{GatedConfig, WriteClass};
@@ -942,6 +943,50 @@ async fn licensed_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_on
     .await;
 }
 
+/// Ruling 188 (§8.21.8): an opt-out used through a key that a JWT mapping selected writes its
+/// `guardrail.opt_out` row with the JWT subject acting through that key.
+#[tokio::test]
+async fn an_opt_out_through_a_jwt_mapped_key_names_the_jwt_subject_in_its_audit_row() {
+    bounded(async {
+        let mut w = GuardrailWorld::new("gr_resolver_opt_out_jwt_subject").await;
+        w.kit.grant(&["guardrail_opt_out"]).await;
+        let mut default_on = spec(&w, "default-on", true);
+        default_on.default_on = true;
+        let default_on = insert(&w, default_on).await;
+        w.publish().await;
+
+        let provider = IdentityProviderId::new(ulid::Ulid::new());
+        let ctx = ResolveCtx {
+            jwt_subject: Some(JwtSubject {
+                provider,
+                subject: "alice".to_owned(),
+            }),
+            ..w.a.ctx()
+        };
+        let mut ask = request(&ctx, &[]);
+        ask.opts = ResolveOptions {
+            disable_global: false,
+            opted_out: BTreeSet::from([default_on]),
+        };
+        let resolved = w.resolver().resolve(&ask).await.unwrap();
+        assert!(names(&resolved).is_empty(), "the opt-out is honored");
+        let rows = sqlx::query_scalar!(
+            "SELECT details FROM audit_log WHERE action = $1 ORDER BY at",
+            "guardrail.opt_out"
+        )
+        .fetch_all(&w.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["jwt_subject"],
+            json!({"provider": provider.to_string(), "subject": "alice"})
+        );
+        w.close().await;
+    })
+    .await;
+}
+
 struct Overridable;
 
 const CONTENT: &[DataCategory] = &[DataCategory::Content];
@@ -1000,12 +1045,20 @@ async fn licensed_dynamic_params_reach_only_declared_keys_and_follow_the_group_p
             name: "asked".to_owned(),
             extra_body: body(&[("threshold", json!(0.2)), ("endpoint", json!("x"))]),
         }];
+        let refused = resolver
+            .resolve(&request(&ctx, &forbidden))
+            .await
+            .unwrap_err();
         assert_eq!(
-            resolver.resolve(&request(&ctx, &forbidden)).await,
-            Err(GuardrailBindError::NotOverridable {
+            refused,
+            GuardrailBindError::NotOverridable {
                 guardrail: "asked".to_owned(),
                 key: "endpoint".to_owned()
-            })
+            }
+        );
+        assert_eq!(
+            (refused.status(), refused.code()),
+            (400, "guardrail_param_not_overridable")
         );
         w.close().await;
     })

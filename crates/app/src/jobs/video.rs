@@ -51,7 +51,7 @@ use crate::inference::media::read_whole;
 use crate::resources::ManagedResourceService;
 use crate::resources::files::{base_url, gateway_fault, view_of};
 use crate::router::group_deployments;
-use crate::uploads::{BodyLimits, FileCheck, FileKind, UploadRoute};
+use crate::uploads::{BodyLimits, FileKind, UploadRoute};
 
 const LIST_MAX: u32 = 100;
 const COMPLETED: &str = "completed";
@@ -422,7 +422,7 @@ impl VideoService {
             if part.name != file || staged.is_some() {
                 return Err(invalid("the upload has a file this call does not take"));
             }
-            let check = FileCheck::of(
+            let check = self.limits.check_file(
                 UploadRoute::Videos,
                 part.filename.as_deref(),
                 part.content_type.as_deref(),

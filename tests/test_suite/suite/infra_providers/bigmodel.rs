@@ -42,6 +42,7 @@ const NOTHING_UNSUPPORTED: UnsupportedFlags = UnsupportedFlags {
     adaptive_thinking: false,
     function_calling: false,
     response_schema: false,
+    mid_conversation_system: false,
 };
 
 fn spec_text() -> &'static str {

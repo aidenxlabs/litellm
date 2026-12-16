@@ -1,7 +1,7 @@
 //! A user's own provider connections (plan P10 Task 14; design §8.11.1, A.3.11) over PostgreSQL,
 //! a real team sealer and a local fake device authorization server (narrow D2 exception: its
-//! answers are written here to drive this repository's requests; GitHub itself is the live case
-//! `live::provider_connections::github_device_flow`, recorded as acceptance debt).
+//! answers are written here to drive this repository's requests; GitHub itself is the `live` module
+//! at the end of this file, recorded as acceptance debt in `docs/parity/live_debts.toml`).
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,7 +29,7 @@ use litellm_infra_cloud_auth::device_flow::{
     CopilotExchangeError, CopilotTokenExchange, DeviceFlow, GithubPersonalFlow,
 };
 use litellm_infra_cloud_auth::token_http::TokenEgress;
-use litellm_infra_http::{Egress, HttpClients, HttpConfig, UrlPolicy};
+use litellm_infra_http::{HttpClients, HttpConfig, TargetScope, UrlPolicy};
 use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::kek::PgKekStore;
@@ -38,11 +38,12 @@ use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_infra_postgres::team_deks::PgTeamDekRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::provider_connections::{
-    AccessGrant, ConnectionRepoError, ExchangeError, FlowError, PersonalCredential, PersonalFlow,
-    PersonalFlows, PersonalTokenCache, PersonalTokenExchange,
+    AccessGrant, ConnectionRepoError, ExchangeError, FlowError, PersonalConnectionRepo,
+    PersonalCredential, PersonalFlow, PersonalFlows, PersonalTokenCache, PersonalTokenExchange,
 };
 use litellm_ports::secrets::{Envelope, KekId, KekStore, TeamDekRepo};
 use litellm_test_suite::pg::sqlstate;
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -53,6 +54,16 @@ use crate::support::bounded;
 
 const TOKEN: &str = "gho_abcdefghijklmnopqrstuvwxyz0123456789";
 const NAME: &str = "github-copilot";
+/// The long-lived token the fake exchange rotates to when `Switches::exchange_rotates` is set.
+const ROTATED: &str = "gho_rotated0123456789abcdefghijklmnopqrs";
+
+/// What the rig's flows and exchange answer instead of their usual reply.
+#[derive(Default)]
+struct Switches {
+    flow_unconfigured: AtomicBool,
+    exchange_unconfigured: AtomicBool,
+    exchange_rotates: AtomicBool,
+}
 
 /// What the fake authorization server answers to the next poll.
 #[derive(Clone, Copy)]
@@ -161,6 +172,7 @@ impl FakeServer {
 /// The flow of every credential: a real `GithubPersonalFlow` over the fake server.
 struct Flows {
     addr: SocketAddr,
+    switches: Arc<Switches>,
 }
 
 impl PersonalFlows for Flows {
@@ -169,11 +181,13 @@ impl PersonalFlows for Flows {
         _credential: &'a PersonalCredential,
     ) -> BoxFuture<'a, Result<Arc<dyn PersonalFlow>, FlowError>> {
         Box::pin(async move {
+            if self.switches.flow_unconfigured.load(Ordering::SeqCst) {
+                return Err(FlowError::NotConfigured);
+            }
             let loopback: IpNet = "127.0.0.0/8".parse().unwrap();
             let egress = TokenEgress::new(
                 HttpClients::new(HttpConfig::default()).unwrap(),
-                UrlPolicy::with_allowed(vec![loopback]),
-                Egress::Direct,
+                TargetScope::Platform(UrlPolicy::with_allowed(vec![loopback])),
             );
             let base = format!("http://{}", self.addr);
             let url = |path: &str| Url::parse(&format!("{base}{path}")).unwrap();
@@ -204,6 +218,7 @@ impl PersonalFlows for Flows {
 struct CopilotExchange {
     addr: SocketAddr,
     moved: Arc<AtomicBool>,
+    switches: Arc<Switches>,
 }
 
 impl PersonalTokenExchange for CopilotExchange {
@@ -222,11 +237,13 @@ impl PersonalTokenExchange for CopilotExchange {
             if bound_host != current {
                 return Err(ExchangeError::Rebound);
             }
+            if self.switches.exchange_unconfigured.load(Ordering::SeqCst) {
+                return Err(ExchangeError::NotConfigured);
+            }
             let loopback: IpNet = "127.0.0.0/8".parse().unwrap();
             let egress = TokenEgress::new(
                 HttpClients::new(HttpConfig::default()).unwrap(),
-                UrlPolicy::with_allowed(vec![loopback]),
-                Egress::Direct,
+                TargetScope::Platform(UrlPolicy::with_allowed(vec![loopback])),
             );
             let url =
                 Url::parse(&format!("http://{}/copilot_internal/v2/token", self.addr)).unwrap();
@@ -238,7 +255,11 @@ impl PersonalTokenExchange for CopilotExchange {
                 Ok(granted) => Ok(AccessGrant {
                     access_token: granted.token,
                     expires_at: granted.expires_at,
-                    rotated: None,
+                    rotated: self
+                        .switches
+                        .exchange_rotates
+                        .load(Ordering::SeqCst)
+                        .then(|| SecretValue::new(ROTATED)),
                 }),
                 Err(CopilotExchangeError::Rejected) => Err(ExchangeError::Revoked),
                 Err(CopilotExchangeError::Failed(error)) => {
@@ -252,11 +273,14 @@ impl PersonalTokenExchange for CopilotExchange {
 /// A sealed token the call path cached for one user and credential.
 type CachedToken = ((UserId, CredentialId), Vec<u8>);
 
-/// Records what was invalidated and can refuse; keeps what the call path caches.
+/// Records what was invalidated and can refuse; keeps what the call path caches. `refuse` fails
+/// invalidations, `refuse_load` reads and `refuse_store` writes.
 #[derive(Default)]
 struct Cache {
     calls: Mutex<Vec<(UserId, CredentialId)>>,
     refuse: AtomicBool,
+    refuse_load: AtomicBool,
+    refuse_store: AtomicBool,
     stored: Mutex<Vec<CachedToken>>,
 }
 
@@ -295,6 +319,9 @@ impl PersonalTokenCache for SharedCache {
         credential: CredentialId,
     ) -> BoxFuture<'_, Result<Option<Vec<u8>>, ConnectionRepoError>> {
         Box::pin(async move {
+            if self.0.refuse_load.load(Ordering::SeqCst) {
+                return Err(ConnectionRepoError::Db("cache down".to_owned()));
+            }
             Ok(self
                 .0
                 .stored
@@ -314,6 +341,9 @@ impl PersonalTokenCache for SharedCache {
         _ttl: Duration,
     ) -> BoxFuture<'a, Result<(), ConnectionRepoError>> {
         Box::pin(async move {
+            if self.0.refuse_store.load(Ordering::SeqCst) {
+                return Err(ConnectionRepoError::Db("cache down".to_owned()));
+            }
             let mut stored = self.0.stored.lock().unwrap_or_else(PoisonError::into_inner);
             stored.retain(|(pair, _)| *pair != (user, credential));
             stored.push(((user, credential), sealed.to_vec()));
@@ -348,6 +378,9 @@ struct Rig {
     credential: CredentialId,
     /// Moves the credential's endpoint off the host connections were made with.
     moved: Arc<AtomicBool>,
+    switches: Arc<Switches>,
+    /// A sealer over the same team data keys as the service, to write what the service reads.
+    sealer: TeamSealer<Arc<KeyRing>, PgTeamDekRepo>,
 }
 
 fn material() -> SecretValue {
@@ -413,6 +446,7 @@ async fn rig(case: &str) -> Rig {
     let cache = Arc::new(Cache::default());
     let credential = credential(&fx, NAME, true, "oauth_device", "github_copilot").await;
     let moved = Arc::new(AtomicBool::new(false));
+    let switches = Arc::new(Switches::default());
     let sealer = || {
         TeamSealer::new(
             Arc::clone(&ring),
@@ -424,7 +458,10 @@ async fn rig(case: &str) -> Rig {
     };
     let service = ProviderConnections::new(
         PgPersonalConnections::new(&fx.h.pools),
-        Flows { addr: server.addr },
+        Flows {
+            addr: server.addr,
+            switches: Arc::clone(&switches),
+        },
         sealer(),
         SharedCache(Arc::clone(&cache)),
         fx.clock.clone(),
@@ -437,9 +474,11 @@ async fn rig(case: &str) -> Rig {
         CopilotExchange {
             addr: server.addr,
             moved: Arc::clone(&moved),
+            switches: Arc::clone(&switches),
         },
         fx.clock.clone(),
     );
+    let sealer = sealer();
     Rig {
         fx,
         server,
@@ -448,6 +487,8 @@ async fn rig(case: &str) -> Rig {
         tokens,
         credential,
         moved,
+        switches,
+        sealer,
     }
 }
 
@@ -710,7 +751,11 @@ async fn only_credentials_marked_per_user_oauth_can_be_connected() {
         )
         .execute(&rig.fx.h.pool)
         .await;
-        assert!(bad.is_err(), "the table refuses the marker on any other kind");
+        assert_eq!(
+            sqlstate(bad.unwrap_err()).as_deref(),
+            Some("23514"),
+            "the table refuses the marker on any other kind (a check violation)"
+        );
     })
     .await;
 }
@@ -1014,7 +1059,12 @@ async fn an_unreachable_provider_is_unavailable_and_leaves_the_connection_connec
         let rig = rig("pc_call_down").await;
         connect(&rig, &rig.fx.member).await;
         rig.server.task.abort();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        wait::until(
+            "the fake server task to stop",
+            Duration::from_secs(10),
+            || std::future::ready(rig.server.task.is_finished()),
+        )
+        .await;
         assert_eq!(
             rig.tokens.token(rig.fx.owner, rig.credential).await,
             Err(PersonalTokenError::Unavailable)
@@ -1105,4 +1155,350 @@ async fn a_connection_whose_credential_changed_provider_is_refused_even_with_a_c
         );
     })
     .await;
+}
+
+const INVALID_HANDLE: &str = "the flow handle is not valid";
+
+#[tokio::test]
+async fn a_flow_that_is_not_configured_or_whose_provider_is_down_is_refused_at_start() {
+    bounded(async {
+        let rig = rig("pc_flow_failures").await;
+        let me = &rig.fx.member;
+        rig.switches.flow_unconfigured.store(true, Ordering::SeqCst);
+        assert_eq!(
+            rig.service.start(me, NAME).await.map(|_| ()),
+            Err(AdminFailure::InvalidRequest {
+                reason: "the credential's device flow is not configured".to_owned(),
+            })
+        );
+        rig.switches
+            .flow_unconfigured
+            .store(false, Ordering::SeqCst);
+        rig.server.task.abort();
+        wait::until(
+            "the fake server task to stop",
+            Duration::from_secs(10),
+            || std::future::ready(rig.server.task.is_finished()),
+        )
+        .await;
+        assert_eq!(
+            rig.service.start(me, NAME).await.map(|_| ()),
+            Err(AdminFailure::Persistence),
+            "an unreachable provider is a server-side failure, its answer never returned"
+        );
+        assert!(
+            start_audit_rows(&rig).await.is_empty(),
+            "a refused start writes no audit row"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_empty_or_oversized_flow_handle_is_refused_without_a_provider_call() {
+    bounded(async {
+        let rig = rig("pc_handle_size").await;
+        let me = &rig.fx.member;
+        for handle in [String::new(), "A".repeat(4097)] {
+            assert_eq!(
+                rig.service.poll(me, NAME, &SecretValue::new(handle)).await,
+                Err(AdminFailure::InvalidRequest {
+                    reason: INVALID_HANDLE.to_owned(),
+                })
+            );
+        }
+        assert_eq!(rig.server.up.polls.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+/// A handle sealed under the caller's own binding whose payload names another user is refused:
+/// the payload is checked against the caller as well as the seal.
+#[tokio::test]
+async fn a_sealed_flow_handle_whose_payload_names_another_user_is_refused() {
+    bounded(async {
+        let rig = rig("pc_handle_payload").await;
+        let host = rig.server.addr.ip().to_string();
+        let payload = json!({
+            "user": UserId::new(Ulid::new()).to_string(),
+            "credential": rig.credential.to_string(),
+            "host": host,
+            "expires_at_s": 4_000_000_000_i64,
+            "device_code": "dev-code-1",
+            "verification_uri": "http://127.0.0.1/device",
+            "interval_s": 5,
+            "expires_in_s": 900,
+        })
+        .to_string();
+        let aad = format!(
+            "litellm-provider-flow-v1|{}|{}|{host}",
+            rig.fx.owner, rig.credential
+        );
+        let sealed = rig
+            .sealer
+            .seal(rig.fx.team, aad.as_bytes(), payload.as_bytes())
+            .await
+            .unwrap();
+        let handle = SecretValue::new(base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            sealed,
+        ));
+        rig.server.answer(Poll::Granted);
+        assert_eq!(
+            rig.service.poll(&rig.fx.member, NAME, &handle).await,
+            Err(AdminFailure::InvalidRequest {
+                reason: INVALID_HANDLE.to_owned(),
+            })
+        );
+        assert_eq!(rig.server.up.polls.load(Ordering::SeqCst), 0);
+        assert_eq!(rows(&rig).await, 0, "nothing was stored");
+    })
+    .await;
+}
+
+/// A stored connection that does not open (its ciphertext is damaged) or opens to something that
+/// is not a connection lists as not connected and serves no call, and is not marked for a new
+/// device flow: the user's grant was not refused by the provider.
+#[tokio::test]
+async fn a_stored_connection_that_does_not_open_or_decode_lists_unconnected_and_serves_no_call() {
+    bounded(async {
+        let rig = rig("pc_unreadable").await;
+        connect(&rig, &rig.fx.member).await;
+        let repo = PgPersonalConnections::new(&rig.fx.h.pools);
+        let aad = format!(
+            "litellm-provider-connection-v1|{}|{}",
+            rig.fx.owner, rig.credential
+        );
+        let not_json = rig
+            .sealer
+            .seal(rig.fx.team, aad.as_bytes(), b"not json")
+            .await
+            .unwrap();
+        for (version, ciphertext) in [(1_u64, vec![0_u8]), (2, not_json)] {
+            assert!(
+                repo.rotate(rig.fx.owner, rig.credential, version, &ciphertext)
+                    .await
+                    .unwrap(),
+                "the stored ciphertext was replaced at version {version}"
+            );
+            let listed = rig.service.list(&rig.fx.member).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert!(!listed[0].connected);
+            assert_eq!(listed[0].github_login, None);
+            assert_eq!(listed[0].connected_at, None);
+            assert_eq!(
+                rig.tokens.token(rig.fx.owner, rig.credential).await,
+                Err(PersonalTokenError::Unavailable)
+            );
+        }
+        assert_eq!(state(&rig).await, ["connected"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_exchange_that_is_not_configured_is_unavailable_and_keeps_the_connection() {
+    bounded(async {
+        let rig = rig("pc_call_unconfigured").await;
+        connect(&rig, &rig.fx.member).await;
+        rig.switches
+            .exchange_unconfigured
+            .store(true, Ordering::SeqCst);
+        assert_eq!(
+            rig.tokens.token(rig.fx.owner, rig.credential).await,
+            Err(PersonalTokenError::Unavailable)
+        );
+        assert_eq!(state(&rig).await, ["connected"]);
+        assert!(rig.cache.stored.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+/// The provider rotated the long-lived token: the new one is stored at the next row version and
+/// the access token is cached under that version, so the next call reaches no provider.
+#[tokio::test]
+async fn a_rotated_long_lived_token_is_stored_and_its_access_token_cached_under_the_new_version() {
+    bounded(async {
+        let rig = rig("pc_call_rotated").await;
+        connect(&rig, &rig.fx.member).await;
+        rig.switches.exchange_rotates.store(true, Ordering::SeqCst);
+        let checks = rig.server.up.seat_checks.load(Ordering::SeqCst);
+        let token = rig
+            .tokens
+            .token(rig.fx.owner, rig.credential)
+            .await
+            .unwrap();
+        assert_eq!(token.expose(), "tid=x");
+        let repo = PgPersonalConnections::new(&rig.fx.h.pools);
+        let row = repo
+            .connection(rig.fx.owner, rig.credential)
+            .await
+            .unwrap()
+            .expect("the connection is still there");
+        assert_eq!(row.version, 2, "the rotation wrote the next version");
+        assert_eq!(rig.cache.stored.lock().unwrap().len(), 1);
+        let again = rig
+            .tokens
+            .token(rig.fx.owner, rig.credential)
+            .await
+            .unwrap();
+        assert_eq!(again.expose(), "tid=x");
+        assert_eq!(
+            rig.server.up.seat_checks.load(Ordering::SeqCst),
+            checks + 1,
+            "the access token cached under the new version served the second call"
+        );
+        assert_eq!(state(&rig).await, ["connected"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cache_that_cannot_be_read_or_written_is_only_a_miss() {
+    bounded(async {
+        let rig = rig("pc_call_cache_down").await;
+        connect(&rig, &rig.fx.member).await;
+        rig.cache.refuse_load.store(true, Ordering::SeqCst);
+        rig.cache.refuse_store.store(true, Ordering::SeqCst);
+        let checks = rig.server.up.seat_checks.load(Ordering::SeqCst);
+        for call in 1..=2 {
+            let token = rig
+                .tokens
+                .token(rig.fx.owner, rig.credential)
+                .await
+                .unwrap();
+            assert_eq!(token.expose(), "tid=x");
+            assert_eq!(
+                rig.server.up.seat_checks.load(Ordering::SeqCst),
+                checks + call,
+                "every call exchanges while the cache is down"
+            );
+        }
+        assert!(rig.cache.stored.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_access_token_that_expires_within_the_margin_is_served_but_not_cached() {
+    bounded(async {
+        let rig = rig("pc_call_expiring").await;
+        connect(&rig, &rig.fx.member).await;
+        // The fake exchange's access token expires at 4_000_000_000 (2096); business time moves
+        // past it.
+        rig.fx
+            .clock
+            .advance(SignedDuration::from_secs(4_000_000_000));
+        let token = rig
+            .tokens
+            .token(rig.fx.owner, rig.credential)
+            .await
+            .unwrap();
+        assert_eq!(token.expose(), "tid=x");
+        assert!(rig.cache.stored.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_token_is_marked_for_reauthorization_even_when_the_cache_cannot_evict() {
+    bounded(async {
+        let rig = rig("pc_call_revoked_cache_down").await;
+        connect(&rig, &rig.fx.member).await;
+        rig.cache.refuse.store(true, Ordering::SeqCst);
+        rig.server.up.seat.store(false, Ordering::SeqCst);
+        assert_eq!(
+            rig.tokens.token(rig.fx.owner, rig.credential).await,
+            Err(PersonalTokenError::ReauthRequired)
+        );
+        assert_eq!(state(&rig).await, ["reauth_required"]);
+        assert!(
+            rig.cache
+                .calls
+                .lock()
+                .unwrap()
+                .contains(&(rig.fx.owner, rig.credential)),
+            "the eviction was attempted"
+        );
+    })
+    .await;
+}
+
+/// The GitHub Copilot connection against GitHub (plan P10 Task 14, live
+/// `live::provider_connections::github_device_flow`): the production device flow and Copilot
+/// token exchange over the production token egress with public addresses only. The device flow is
+/// started for real and its first poll is pending (nobody has entered the code); the seat state of
+/// a real account's token is the exchange's answer. Without the variables a case is skipped and
+/// recorded in `skipped.tsv`; each is a debt in `docs/parity/live_debts.toml` until it runs.
+mod live {
+    use litellm_infra_cloud_auth::device_flow::{COPILOT_TOKEN_URL, PollOutcome};
+    use litellm_test_suite::live;
+
+    use super::*;
+
+    fn public_egress() -> TokenEgress {
+        TokenEgress::new(
+            HttpClients::new(HttpConfig::default()).unwrap(),
+            TargetScope::Platform(UrlPolicy::public_only()),
+        )
+    }
+
+    #[tokio::test]
+    async fn github_device_flow_starts_for_real_and_polls_pending_before_the_code_is_entered() {
+        let case = litellm_test_suite::test_id!();
+        let client_id = "LITELLM_TEST_GITHUB_DEVICE_CLIENT_ID";
+        let Some(env) = live::require(&case, &[client_id]).unwrap() else {
+            return;
+        };
+        let flow = DeviceFlow::new(
+            public_egress(),
+            Url::parse("https://github.com/login/device/code").unwrap(),
+            Url::parse("https://github.com/login/oauth/access_token").unwrap(),
+            env[client_id].clone(),
+            vec!["read:user".to_owned()],
+        )
+        .unwrap();
+        let challenge = flow.start().await.unwrap();
+        assert!(
+            !challenge.user_code().expose().is_empty(),
+            "{case}: no user code"
+        );
+        assert_eq!(
+            challenge.verification_uri.host_str(),
+            Some("github.com"),
+            "{case}: the user is sent to GitHub"
+        );
+        assert_eq!(
+            flow.poll(&challenge).await.unwrap(),
+            PollOutcome::Pending,
+            "{case}: nobody entered the code, so the grant is pending"
+        );
+    }
+
+    /// `LITELLM_TEST_GITHUB_HAS_COPILOT_SEAT` says whether the token's account has a Copilot seat:
+    /// `true` expects a Copilot token, `false` the refusal the connection reports as
+    /// `no_copilot_seat`.
+    #[tokio::test]
+    async fn github_copilot_exchange_of_a_real_token_answers_by_the_accounts_seat() {
+        let case = litellm_test_suite::test_id!();
+        let vars = [
+            "LITELLM_TEST_GITHUB_OAUTH_TOKEN",
+            "LITELLM_TEST_GITHUB_HAS_COPILOT_SEAT",
+        ];
+        let Some(env) = live::require(&case, &vars).unwrap() else {
+            return;
+        };
+        let has_seat: bool = env[vars[1]].parse().unwrap();
+        let exchange =
+            CopilotTokenExchange::new(public_egress(), Url::parse(COPILOT_TOKEN_URL).unwrap())
+                .unwrap();
+        let answer = exchange
+            .exchange(&SecretValue::new(env[vars[0]].clone()))
+            .await;
+        match (has_seat, answer) {
+            (true, Ok(granted)) => assert!(!granted.token.expose().is_empty(), "{case}"),
+            (false, Err(CopilotExchangeError::Rejected)) => {}
+            (seat, other) => panic!("{case}: seat {seat} answered {other:?}"),
+        }
+    }
 }

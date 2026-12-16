@@ -954,8 +954,8 @@ async fn legacy_cache_hit_and_user_agent_reports_are_served_by_analytics() {
     .await;
     let (_, bob, _) = member(&rig, "bob@example.test", Role::Member, Some(rig.base.team)).await;
     let group = Ulid::new();
-    analytics_row(&rig, Some(alice), "claude-code", group, true, 6).await;
-    analytics_row(&rig, Some(alice), "claude-code", group, false, 2).await;
+    analytics_row(&rig, Some(alice), "claude_code", group, true, 6).await;
+    analytics_row(&rig, Some(alice), "claude_code", group, false, 2).await;
     analytics_row(&rig, Some(bob), "curl", group, false, 4).await;
     let today = jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::UTC)
@@ -987,7 +987,7 @@ async fn legacy_cache_hit_and_user_agent_reports_are_served_by_analytics() {
             .find(|a| a["client_kind"] == kind)
             .unwrap_or_else(|| panic!("no activity for {kind}: {agents}"))
     };
-    for kind in ["claude-code", "curl"] {
+    for kind in ["claude_code", "curl"] {
         for window in ["dau", "wau", "mau"] {
             assert_eq!(of(kind)[window], 1, "{kind} {window}: one distinct user");
         }

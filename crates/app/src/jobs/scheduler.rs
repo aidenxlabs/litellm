@@ -5,10 +5,13 @@
 //! cancellation token. Losing the lock session voids every lease and cancels every running job at
 //! once; a fenced run gives its lease up so that the next election round can start a new epoch.
 
+use std::any::Any;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use jiff::{SignedDuration, Timestamp};
 use litellm_ports::clock::Clock;
 use litellm_ports::jobs::{JobError, JobLock, JobRunRepo, LeaderLease};
@@ -333,22 +336,22 @@ async fn execute<R: JobRunRepo>(
         if let Err(error) = runs.record_start(&lease).await {
             return bookkeeping_failed(&lease, &error, "start");
         }
-        match job.run_once(&lease).await {
-            Ok(()) => match runs.record_success(&lease).await {
+        // A panic in the job body is the job's failure: recorded like any other, so it counts
+        // toward `job_failed` and the next run keeps the job's schedule (design §8.16, audit C2).
+        match AssertUnwindSafe(job.run_once(&lease)).catch_unwind().await {
+            Ok(Ok(())) => match runs.record_success(&lease).await {
                 Ok(()) => RunOutcome::Succeeded,
                 Err(error) => bookkeeping_failed(&lease, &error, "success"),
             },
-            Err(JobError::Fenced { .. }) => RunOutcome::Fenced,
-            Err(error) => {
+            Ok(Err(JobError::Fenced { .. })) => RunOutcome::Fenced,
+            Ok(Err(error)) => {
                 tracing::warn!(job = %lease.job, %error, "job run failed");
-                match runs.record_failure(&lease, &error.to_string()).await {
-                    Ok(()) => RunOutcome::Failed,
-                    Err(JobError::Fenced { .. }) => RunOutcome::Fenced,
-                    Err(record) => {
-                        tracing::warn!(job = %lease.job, error = %record, "cannot record a job failure");
-                        RunOutcome::Failed
-                    }
-                }
+                record_failure(&*runs, &lease, &error.to_string()).await
+            }
+            Err(payload) => {
+                let reason = format!("job panicked: {}", panic_text(&*payload));
+                tracing::error!(job = %lease.job, error = %reason, "job run panicked");
+                record_failure(&*runs, &lease, &reason).await
             }
         }
     };
@@ -357,6 +360,27 @@ async fn execute<R: JobRunRepo>(
         () = token.cancelled() => RunOutcome::Cancelled,
         outcome = body => outcome,
     }
+}
+
+/// Records a failed run; a fenced record means a newer leader owns the job.
+async fn record_failure<R: JobRunRepo>(runs: &R, lease: &LeaderLease, reason: &str) -> RunOutcome {
+    match runs.record_failure(lease, reason).await {
+        Ok(()) => RunOutcome::Failed,
+        Err(JobError::Fenced { .. }) => RunOutcome::Fenced,
+        Err(record) => {
+            tracing::warn!(job = %lease.job, error = %record, "cannot record a job failure");
+            RunOutcome::Failed
+        }
+    }
+}
+
+/// The message a panic carried, when it is text.
+fn panic_text(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic without a message")
 }
 
 fn bookkeeping_failed(lease: &LeaderLease, error: &JobError, what: &str) -> RunOutcome {

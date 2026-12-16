@@ -1,5 +1,6 @@
 # NanoGPT (plan P5 Task 28, batch C5). Evidence: https://docs.nano-gpt.com/api-reference/endpoint/chat-completion (checked 2026-11-14, doc, not recorded) for the base URL, the path, Bearer auth, max_tokens, tools and include_usage, and the reference litellm/llms/openai_like/providers.json for the rest.
-# nanogpt is an alias of the same upstream. The page documents https://api.nano-gpt.com/api/v1 and says https://nano-gpt.com serves the same paths for IPv6-only clients, which is the reference host. A text completion path is not documented, a text completion request is bridged to chat.
+# nanogpt is an alias of the same upstream. The page documents https://api.nano-gpt.com/api/v1 and says https://nano-gpt.com serves the same paths for IPv6-only clients, which is the reference host. A text completion path is not documented, it is declared below from the reference.
+# Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: G1 = https://docs.nano-gpt.com/api-reference/endpoint/chat-completion.md: "**Output limits:** `max_tokens` is an upper bound. Before dispatch, a route can trim it to the model/provider output limit or the remaining context budget." and max_tokens: "Upper bound on generated tokens. If omitted, NanoGPT does not enforce an explicit default and the routed provider/model default applies"; G2 = https://docs.nano-gpt.com/api-reference/endpoint/completion.md (the text completion route, now documented), max_tokens: "Upper bound on generated tokens.". Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): neither page says that generation stops at the cap or that it is never exceeded. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "nano-gpt"
 aliases = ["nanogpt"]
@@ -13,6 +14,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+text_completion = "/completions"
 models = "/models"
 
 [auth]
@@ -25,6 +27,11 @@ format = "Bearer {key}"
 stream = true
 stream_usage = "stream_options"
 
+# Text completion ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/constants.py openai_text_completion_compatible_providers and main.py, which send a nano-gpt text completion to {base}/completions through the OpenAI text completion client): the vendor page does not document the route, it is the reference's, a live case. The parameters are the reference's text completion list (litellm/llms/openai/completion/transformation.py) that the chat table above also lists; any other field is refused before sending. Streamed usage follows the chat stream of the same base. Tokens are priced from the catalog; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.text_completion]
+stream = true
+stream_usage = "stream_options"
+
 [params.chat]
 output_cap = "max_tokens"
 supported = [
@@ -33,6 +40,13 @@ supported = [
   "presence_penalty", "frequency_penalty",
 ]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.text_completion]
+output_cap = "max_tokens"
+supported = [
+  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "seed", "user", "logprobs",
+  "logit_bias", "presence_penalty", "frequency_penalty",
+]
 
 [usage]
 source = "upstream"

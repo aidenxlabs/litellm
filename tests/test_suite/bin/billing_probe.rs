@@ -96,7 +96,7 @@ async fn run(args: Args) -> Result<(), SupportError> {
             SupportError::Fixture("the admission returned no operation".to_owned())
         })?;
     if stop != StopAfter::Reserved {
-        repo.dispatch(&[id], InstanceId::new(Ulid::new()))
+        repo.dispatch(&[id], InstanceId::new(Ulid::new()), &[])
             .await
             .map_err(failed)?;
     }

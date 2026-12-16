@@ -25,7 +25,7 @@ use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
-use litellm_infra_http::{NameResolver, UrlPolicy};
+use litellm_infra_http::{EgressRules, NameResolver, TargetScope, UrlPolicy};
 use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by};
 use litellm_infra_providers_core::error::classify;
 use litellm_infra_providers_core::form::bcp47_language;
@@ -92,9 +92,9 @@ pub struct RivaDeps {
     pub resolver: Arc<dyn NameResolver>,
     /// The policy of gateway-wide deployments; an organization's deployment is public-only.
     pub global_policy: UrlPolicy,
-    /// A gRPC channel connects directly: with this set a gateway-wide deployment is refused
-    /// instead of bypassing the proxy the operator put in the way.
-    pub proxy_required: bool,
+    /// The egress decision inputs; a gRPC channel connects directly, so while a proxy is configured
+    /// a gateway-wide deployment is refused instead of bypassing it (`EgressRules::decide_dialed`).
+    pub egress: EgressRules,
     pub prices: Arc<dyn PriceLookup>,
     pub clock: Arc<dyn Clock>,
 }
@@ -568,14 +568,19 @@ impl RivaAdapter {
         d: &DeploymentView<'_>,
         timeout: std::time::Duration,
     ) -> Result<PolicyConnector, UpstreamError> {
-        let policy = if d.row.owner_org.is_some() {
-            UrlPolicy::public_only()
-        } else if self.deps.proxy_required {
-            tracing::warn!(event = "riva_proxy_required");
-            return Err(refused(UpstreamErrorClass::Connection));
+        let target = if d.tenant_target() {
+            TargetScope::Tenant
         } else {
-            self.deps.global_policy.clone()
+            TargetScope::Platform(self.deps.global_policy.clone())
         };
+        let policy = self
+            .deps
+            .egress
+            .decide_dialed(&target, d.base_url)
+            .map_err(|violation| {
+                tracing::warn!(event = "riva_egress_refused", %violation);
+                refused(UpstreamErrorClass::Connection)
+            })?;
         Ok(PolicyConnector::new(
             Arc::clone(&self.deps.resolver),
             policy,
@@ -692,7 +697,9 @@ impl RivaAdapter {
         let (bytes, hint) = read.map_err(|_| bad_request())?;
         let converted = tokio::task::spawn_blocking(move || to_riva_pcm(bytes, &hint))
             .await
-            .map_err(|_| refused(UpstreamErrorClass::Server))?;
+            .map_err(|e| {
+                litellm_ports::cause::unexpected("riva", &e, refused(UpstreamErrorClass::Server))
+            })?;
         converted.map_err(|error| match error {
             AudioError::Resample => refused(UpstreamErrorClass::Server),
             AudioError::Undecodable | AudioError::Empty | AudioError::TooLong => bad_request(),

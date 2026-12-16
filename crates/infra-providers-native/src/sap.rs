@@ -11,7 +11,13 @@
 //! `response_format`, `n`, the reference's fallback modules, masking, filtering and grounding
 //! modules, and streaming are refused before sending. An answer that carries tool calls or
 //! anything but one text choice is a failure. The output cap is not treated as enforced, the
-//! vendor page was not read.
+//! vendor page was not read. Embeddings [协调方按推荐裁定 2026-12-07：ruling 153] are
+//! `/v2/embeddings` (`embed`).
+//!
+//! Cost bound evidence (read 2026-12-11): the vendor page
+//! https://help.sap.com/docs/sap-ai-core/sap-ai-core-service-guide/consume-generative-ai-models-using-sap-ai-core
+//! returns no readable content without JavaScript, no other vendor source was found: no public
+//! evidence that the orchestration service enforces the cap (matrix unverified).
 
 use std::sync::Arc;
 
@@ -26,8 +32,9 @@ use serde_json::{Map, Value, json};
 
 use crate::prompt::text_of;
 use crate::rest::{
-    Attempt, Backend, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter, Request, Rest, RestDeps,
-    header_credentials, json_of, malformed, model_url, refused, unexpressible,
+    Attempt, Backend, EmbedJob, Embedded, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter,
+    Request, Rest, RestDeps, header_credentials, json_of, malformed, model_url, openai_vectors,
+    refused, unexpressible,
 };
 
 pub const PROVIDER_ID: &str = "sap";
@@ -39,6 +46,9 @@ const CLIENT_TYPE: &str = "LiteLLM";
 const JSON: &str = "application/json";
 const ROLES: [&str; 3] = ["system", "user", "assistant"];
 const FINISH_REASONS: [&str; 3] = ["stop", "length", "content_filter"];
+/// The embeddings parameters: the input `type` (reference `EmbeddingInput`).
+const EMBED_PARAMS: [&str; 1] = ["type"];
+const INPUT_TYPES: [&str; 3] = ["text", "document", "query"];
 const SUPPORTED: [&str; 5] = [
     "max_tokens",
     "max_completion_tokens",
@@ -199,30 +209,91 @@ impl Backend for Sap {
         job: Job<'a>,
     ) -> BoxFuture<'a, Result<Generation, UpstreamError>> {
         Box::pin(async move {
-            let resource_group = attempt
-                .deployment
-                .provider_params
-                .get(PARAM_RESOURCE_GROUP)
-                .map_or(DEFAULT_RESOURCE_GROUP, String::as_str);
-            if resource_group.is_empty() {
-                tracing::error!("sap_deployment_with_an_empty_resource_group");
-                return Err(refused(UpstreamErrorClass::Server));
-            }
-            let request = Request {
-                method: Method::POST,
-                url: model_url(attempt.deployment.base_url, &["v2", "completion"])?,
-                content_type: Some(JSON),
-                headers: vec![
-                    ("ai-resource-group", resource_group.to_owned()),
-                    ("ai-client-type", CLIENT_TYPE.to_owned()),
-                ],
-                body: serde_json::to_vec(&body(&job)?)
-                    .map_err(|_| refused(UpstreamErrorClass::Server))?
-                    .into(),
-            };
-            let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
+            let bytes = orchestration(rest, attempt, "completion", &body(&job)?).await?;
             let reply: Reply = serde_json::from_value(json_of(&bytes)?).map_err(|_| malformed())?;
             generation(reply)
         })
     }
+
+    fn serves_embeddings(&self) -> bool {
+        true
+    }
+
+    fn embedding_params(&self, _model: &str) -> &'static [&'static str] {
+        &EMBED_PARAMS
+    }
+
+    /// `POST {orchestration deployment}/v2/embeddings` (reference `sap/embed/transformation.py`)
+    /// of `{config: {modules: {embeddings: {model: {name, version, params}}}}, input: {text,
+    /// type}}`, with the headers of chat, answered under `final_result` in the OpenAI shape. The
+    /// reference lists `encoding_format` (and `dimensions` for `text-embedding-3`) but never sends
+    /// them, so they are refused here; the input `type` is the request's `type` key. Masking and
+    /// the reference's per-call `version`, timeout and retry fields are not carried.
+    fn embed<'a>(
+        &'a self,
+        rest: &'a Rest,
+        attempt: &'a Attempt<'a>,
+        job: EmbedJob<'a>,
+    ) -> BoxFuture<'a, Result<Embedded, UpstreamError>> {
+        Box::pin(async move {
+            let count = job.texts.len();
+            let mut input = Map::from_iter([("text".to_owned(), json!(job.texts))]);
+            if let Some(value) = job.extra.get("type") {
+                let kind = value
+                    .as_str()
+                    .filter(|kind| INPUT_TYPES.contains(kind))
+                    .ok_or_else(|| unexpressible(PROVIDER_ID, "type"))?;
+                input.insert("type".to_owned(), json!(kind));
+            }
+            let body = json!({
+                "config": {"modules": {"embeddings": {"model": {
+                    "name": job.model, "version": MODEL_VERSION, "params": {}
+                }}}},
+                "input": input,
+            });
+            let bytes = orchestration(rest, attempt, "embeddings", &body).await?;
+            let reply = json_of(&bytes)?;
+            let data = reply
+                .pointer("/final_result/data")
+                .and_then(Value::as_array)
+                .ok_or_else(malformed)?;
+            Ok(Embedded {
+                vectors: openai_vectors(data, count)?,
+                prompt_tokens: reply
+                    .pointer("/final_result/usage/prompt_tokens")
+                    .and_then(Value::as_u64),
+            })
+        })
+    }
+}
+
+/// `POST {orchestration deployment}/v2/{route}` of `body` with the deployment's resource group.
+async fn orchestration(
+    rest: &Rest,
+    attempt: &Attempt<'_>,
+    route: &str,
+    body: &Value,
+) -> Result<bytes::Bytes, UpstreamError> {
+    let resource_group = attempt
+        .deployment
+        .provider_params
+        .get(PARAM_RESOURCE_GROUP)
+        .map_or(DEFAULT_RESOURCE_GROUP, String::as_str);
+    if resource_group.is_empty() {
+        tracing::error!("sap_deployment_with_an_empty_resource_group");
+        return Err(refused(UpstreamErrorClass::Server));
+    }
+    let request = Request {
+        method: Method::POST,
+        url: model_url(attempt.deployment.base_url, &["v2", route])?,
+        content_type: Some(JSON),
+        headers: vec![
+            ("ai-resource-group", resource_group.to_owned()),
+            ("ai-client-type", CLIENT_TYPE.to_owned()),
+        ],
+        body: serde_json::to_vec(body)
+            .map_err(|_| refused(UpstreamErrorClass::Server))?
+            .into(),
+    };
+    rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await
 }

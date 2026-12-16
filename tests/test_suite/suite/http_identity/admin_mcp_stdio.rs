@@ -51,7 +51,8 @@ impl AdminAuthority for Fixed {
 pub(super) struct FakeRunner {
     live: Arc<Mutex<Vec<(InstanceId, OrgId)>>>,
     deleted: Arc<Mutex<Vec<InstanceId>>>,
-    down: Arc<Mutex<bool>>,
+    /// The refusal the runner answers every call with while set.
+    fault: Arc<Mutex<Option<RunnerError>>>,
 }
 
 impl FakeRunner {
@@ -66,21 +67,28 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl SandboxRunner for FakeRunner {
+    async fn health(&self) -> Result<(), RunnerError> {
+        match lock(&self.fault).clone() {
+            Some(fault) => Err(fault),
+            None => Ok(()),
+        }
+    }
+
     async fn ensure(&self, _: &EnsureRequest) -> Result<EnsureResponse, RunnerError> {
         Err(RunnerError::Rejected("not used".to_owned()))
     }
 
     async fn delete_instance(&self, instance: &InstanceId) -> Result<(), RunnerError> {
-        if *lock(&self.down) {
-            return Err(RunnerError::Unavailable);
+        if let Some(fault) = lock(&self.fault).clone() {
+            return Err(fault);
         }
         lock(&self.deleted).push(*instance);
         Ok(())
     }
 
     async fn list_instances(&self, org: Option<OrgId>) -> Result<Vec<InstanceInfo>, RunnerError> {
-        if *lock(&self.down) {
-            return Err(RunnerError::Unavailable);
+        if let Some(fault) = lock(&self.fault).clone() {
+            return Err(fault);
         }
         Ok(lock(&self.live)
             .iter()
@@ -274,8 +282,8 @@ async fn audit_count(pool: &PgPool, action: &str) -> i64 {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn stdio_spec_write_is_platform_admin_only_and_immutable_versioned() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let env = env("mcp_stdio_specs_http").await;
 
@@ -381,6 +389,93 @@ async fn stdio_spec_write_is_platform_admin_only_and_immutable_versioned() {
     .await;
 }
 
+#[tokio::test]
+async fn a_version_created_at_the_same_time_under_the_same_name_is_spec_version_conflict() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let env = env("mcp_stdio_spec_version_race").await;
+        // Another writer holds version 1 of the name and has not committed yet.
+        let mut held = env.pool.begin().await.unwrap();
+        // The query text is the one already prepared in `.sqlx`, continuation indent included.
+        sqlx::query!(
+            "INSERT INTO mcp_stdio_specs (id, name, version, spec, created_by_user_id)
+         VALUES ($1, $2, 1, '{}', $3)",
+            litellm_infra_postgres::ids::to_uuid(Ulid::new()),
+            "raced",
+            litellm_infra_postgres::ids::to_uuid(env.ids.user)
+        )
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        let platform = env.platform.clone();
+        let racing = tokio::spawn(async move {
+            Req::post("/admin/v1/mcp-stdio-specs")
+                .json(&spec_body("raced"))
+                .send(&platform)
+                .await
+        });
+        // The create saw no committed version 1 and now waits on the (name, version) index.
+        loop {
+            let waiting = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "n!" FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'"#
+            )
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        held.commit().await.unwrap();
+        let refused = racing.await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(code_of(refused).await, "spec_version_conflict");
+        assert_eq!(audit_count(&env.pool, "mcp_stdio_spec.create").await, 0);
+        env.close().await;
+    })
+    .await;
+}
+
+/// Each create publishes the next version, so only the `Idempotency-Key` stops a retried create
+/// from publishing a second one (design §8.11): the same request answers the first version and
+/// writes nothing, another body under the key is 422 `idempotency_mismatch`.
+#[tokio::test]
+async fn stdio_spec_create_replays_under_the_same_key_and_refuses_another_body() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let env = env("mcp_stdio_specs_idempotent").await;
+        let post = |body: &Value| {
+            Req::post("/admin/v1/mcp-stdio-specs")
+                .header("idempotency-key", "spec-1")
+                .json(body)
+        };
+        let first = post(&spec_body("files")).send(&env.platform).await;
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first = body_json(first).await;
+        let replay = post(&spec_body("files")).send(&env.platform).await;
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        assert_eq!(
+            body_json(replay).await,
+            first,
+            "the retry answers the first version"
+        );
+        let mut changed = spec_body("files");
+        changed["args"] = json!(["-y", "@scope/files-mcp", "--readonly"]);
+        let other = post(&changed).send(&env.platform).await;
+        assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code_of(other).await, "idempotency_mismatch");
+        assert_eq!(
+            audit_count(&env.pool, "mcp_stdio_spec.create").await,
+            1,
+            "the replay wrote nothing"
+        );
+        env.close().await;
+    })
+    .await;
+}
+
 pub(super) async fn insert_instance(pool: &PgPool, org: Ulid, user: Ulid) -> InstanceId {
     let id = Ulid::new();
     sqlx::query!(
@@ -402,8 +497,8 @@ pub(super) async fn insert_instance(pool: &PgPool, org: Ulid, user: Ulid) -> Ins
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn sandbox_instances_listing_is_read_only_view_and_force_recycle_goes_through_runner() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let env = env("sandbox_instances_http").await;
         let org = OrgId::new(env.ids.org);
@@ -466,16 +561,43 @@ async fn sandbox_instances_listing_is_read_only_view_and_force_recycle_goes_thro
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
         assert!(lock(&env.runner.deleted).is_empty());
 
-        *lock(&env.runner.down) = true;
-        let down = Req::new(
-            Method::DELETE,
-            &format!("/admin/v1/sandbox-instances/{instance}"),
-        )
-        .send(&env.platform)
-        .await;
-        assert_eq!(down.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(code_of(down).await, "stdio_runner_unavailable");
-        *lock(&env.runner.down) = false;
+        // Each runner refusal answers its own code, and nothing is recycled.
+        let refusals = [
+            (
+                RunnerError::Unavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "stdio_runner_unavailable",
+            ),
+            (
+                RunnerError::QuotaExceeded {
+                    retry_after: Duration::from_secs(7),
+                },
+                StatusCode::TOO_MANY_REQUESTS,
+                "stdio_runner_busy",
+            ),
+            (
+                RunnerError::Rejected("instance is pinned".to_owned()),
+                StatusCode::CONFLICT,
+                "runner_rejected",
+            ),
+        ];
+        for (fault, status, code) in refusals {
+            let busy = matches!(fault, RunnerError::QuotaExceeded { .. });
+            *lock(&env.runner.fault) = Some(fault);
+            let refused = Req::new(
+                Method::DELETE,
+                &format!("/admin/v1/sandbox-instances/{instance}"),
+            )
+            .send(&env.platform)
+            .await;
+            assert_eq!(refused.status(), status, "{code}");
+            if busy {
+                assert_eq!(super::header(&refused, "retry-after").as_deref(), Some("7"));
+            }
+            assert_eq!(code_of(refused).await, code);
+        }
+        assert!(lock(&env.runner.deleted).is_empty());
+        *lock(&env.runner.fault) = None;
 
         let recycled = Req::new(
             Method::DELETE,

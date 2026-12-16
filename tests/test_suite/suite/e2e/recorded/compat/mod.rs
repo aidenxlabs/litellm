@@ -139,6 +139,7 @@ async fn produce(
         row,
         captured_model: None,
         base_url: base,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };
@@ -287,80 +288,494 @@ async fn run_sample(dir: &Path, provider: &str, wire: Wire, mode: Mode) {
     upstream_result.unwrap();
 }
 
-macro_rules! cells {
-    ($provider:literal, $module:ident { $($name:ident: $cell:literal, $wire:ident, $mode:ident;)+ }) => {
-        mod $module {
-            use super::{Mode, Wire, run_cell};
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    run_cell(
-                        concat!("e2e::recorded::compat::", $provider, "::", stringify!($name)),
-                        $provider,
-                        $cell,
-                        Wire::$wire,
-                        Mode::$mode,
-                    )
-                    .await;
-                }
-            )+
-        }
-    };
+mod mistral {
+    use super::{Mode, Wire, run_cell};
+
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "mistral",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "mistral",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn emb_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "mistral",
+            "emb",
+            Wire::Emb,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_error_context_window() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "mistral",
+            "chat_error",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
 }
 
-cells!("mistral", mistral {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    emb_non_stream: "emb", Emb, NonStream;
-    chat_error_context_window: "chat_error", Chat, NonStream;
-});
+mod deepseek {
+    use super::{Mode, Wire, run_cell};
 
-cells!("deepseek", deepseek {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    msg_non_stream: "msg", Msg, NonStream;
-    msg_stream: "msg", Msg, Stream;
-    chat_cache_hit_non_stream: "chat_cache", Chat, NonStream;
-    chat_cache_hit_stream: "chat_cache", Chat, Stream;
-});
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
 
-cells!("xai", xai {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    resp_non_stream: "resp", Resp, NonStream;
-    resp_stream: "resp", Resp, Stream;
-    chat_tool_call_finish_reason: "chat_tool_call", Chat, NonStream;
-    chat_reasoning_usage_non_stream: "chat_reasoning", Chat, NonStream;
-    chat_reasoning_usage_stream: "chat_reasoning", Chat, Stream;
-    resp_reasoning_usage: "resp_reasoning", Resp, NonStream;
-});
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
 
-cells!("groq", groq {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    chat_response_format_fake_stream: "chat_response_format", Chat, Stream;
-    chat_response_format_non_stream: "chat_response_format", Chat, NonStream;
-    chat_reasoning_non_stream: "chat_reasoning", Chat, NonStream;
-    chat_reasoning_stream: "chat_reasoning", Chat, Stream;
-});
+    #[tokio::test]
+    async fn msg_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "msg",
+            Wire::Msg,
+            Mode::NonStream,
+        )
+        .await;
+    }
 
-cells!("fireworks_ai", fireworks_ai {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    tc_non_stream: "tc", Tc, NonStream;
-    tc_stream: "tc", Tc, Stream;
-    emb_non_stream: "emb", Emb, NonStream;
-    chat_response_format_tools: "chat_response_format", Chat, NonStream;
-    chat_debug_fields_stripped: "chat_debug", Chat, NonStream;
-});
+    #[tokio::test]
+    async fn msg_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "msg",
+            Wire::Msg,
+            Mode::Stream,
+        )
+        .await;
+    }
 
-cells!("together_ai", together_ai {
-    chat_non_stream: "chat", Chat, NonStream;
-    chat_stream: "chat", Chat, Stream;
-    tc_non_stream: "tc", Tc, NonStream;
-    tc_stream: "tc", Tc, Stream;
-    emb_non_stream: "emb", Emb, NonStream;
-    chat_reasoning_non_stream: "chat_reasoning", Chat, NonStream;
-    chat_reasoning_stream: "chat_reasoning", Chat, Stream;
-    chat_error_context_window: "chat_error", Chat, NonStream;
-});
+    #[tokio::test]
+    async fn chat_cache_hit_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "chat_cache",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_cache_hit_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "deepseek",
+            "chat_cache",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+}
+
+mod xai {
+    use super::{Mode, Wire, run_cell};
+
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resp_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "resp",
+            Wire::Resp,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resp_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "resp",
+            Wire::Resp,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_tool_call_finish_reason() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "chat_tool_call",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_usage_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_usage_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resp_reasoning_usage() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "xai",
+            "resp_reasoning",
+            Wire::Resp,
+            Mode::NonStream,
+        )
+        .await;
+    }
+}
+
+mod groq {
+    use super::{Mode, Wire, run_cell};
+
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_response_format_fake_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat_response_format",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_response_format_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat_response_format",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "groq",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+}
+
+mod fireworks_ai {
+    use super::{Mode, Wire, run_cell};
+
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tc_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "tc",
+            Wire::Tc,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tc_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "tc",
+            Wire::Tc,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn emb_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "emb",
+            Wire::Emb,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_response_format_tools() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "chat_response_format",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_debug_fields_stripped() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "fireworks_ai",
+            "chat_debug",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+}
+
+mod together_ai {
+    use super::{Mode, Wire, run_cell};
+
+    #[tokio::test]
+    async fn chat_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "chat",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "chat",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tc_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "tc",
+            Wire::Tc,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn tc_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "tc",
+            Wire::Tc,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn emb_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "emb",
+            Wire::Emb,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_non_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_stream() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "chat_reasoning",
+            Wire::Chat,
+            Mode::Stream,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn chat_error_context_window() {
+        run_cell(
+            &litellm_test_suite::test_id!(),
+            "together_ai",
+            "chat_error",
+            Wire::Chat,
+            Mode::NonStream,
+        )
+        .await;
+    }
+}

@@ -202,10 +202,7 @@ fn wildcard_deny_excludes() {
 fn a_comma_separated_model_resolves_to_no_group_even_under_a_matching_wildcard() {
     let me = Some(org(CALLER));
     let exacts = [exact(10, me, "a", false), exact(11, None, "b", true)];
-    let wildcards = [
-        wild(20, me, "openai/*", false),
-        wild(21, None, "*", true),
-    ];
+    let wildcards = [wild(20, me, "openai/*", false), wild(21, None, "*", true)];
     for requested in [
         "a,b",
         "a, b",

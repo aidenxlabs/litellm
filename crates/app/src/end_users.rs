@@ -75,6 +75,19 @@ pub struct EndUserCache<R: EndUserRepo> {
     epoch: AtomicU64,
 }
 
+/// The sources a request's end user is read from: the key's when it configures any, else the
+/// team's, else the defaults (header, body `user`). Admission's `end_user_required` check and
+/// [`EndUserCache::resolve`] share it.
+pub fn effective_sources<'a>(
+    key_sources: Option<&'a [EndUserSource]>,
+    team: &'a TeamRow,
+) -> &'a [EndUserSource] {
+    key_sources
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(team.end_user_sources.as_slice()).filter(|s| !s.is_empty()))
+        .unwrap_or(&DEFAULT_SOURCES)
+}
+
 impl<R: EndUserRepo> EndUserCache<R> {
     /// `ttl` bounds staleness when a notification is missed (design: 60 s).
     pub fn new(repo: R, ttl: Duration, capacity: u64) -> EndUserCache<R> {
@@ -124,11 +137,7 @@ impl<R: EndUserRepo> EndUserCache<R> {
         key_sources: Option<&[EndUserSource]>,
         ids: &RequestIdentities,
     ) -> Result<EndUserResolution, EndUserError> {
-        let sources = key_sources
-            .filter(|s| !s.is_empty())
-            .or_else(|| Some(team.end_user_sources.as_slice()).filter(|s| !s.is_empty()))
-            .unwrap_or(&DEFAULT_SOURCES);
-        let Some(ext) = pick_end_user(sources, ids) else {
+        let Some(ext) = pick_end_user(effective_sources(key_sources, team), ids) else {
             return Ok(EndUserResolution::None);
         };
         let key = (org.org.id, ext);

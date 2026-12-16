@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use litellm_domain::ids::{DeploymentId, OrgId};
 use litellm_ports::config::ConfigScope;
+use litellm_ports::idempotency::{Guarded, IdemError, IdempotencyKey};
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::spec_attestation::{
     AttestationError, NewAttestation, SpecAttestationRepo, SpecDependents,
@@ -13,6 +14,7 @@ use sqlx::PgPool;
 use ulid::Ulid;
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::jobs::fence;
 use crate::pools::PgPools;
@@ -39,11 +41,21 @@ fn persistence(error: sqlx::Error) -> AttestationError {
 }
 
 impl SpecAttestationRepo for PgSpecAttestationRepo {
-    async fn attest(&self, attestation: NewAttestation) -> Result<(), AttestationError> {
+    async fn attest(
+        &self,
+        attestation: NewAttestation,
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<()>, AttestationError> {
         if !attestation.has_evidence() {
             return Err(AttestationError::EvidenceMissing);
         }
         let mut tx = self.pool.begin().await.map_err(persistence)?;
+        let unfinished = |error: IdemError| AttestationError::Persistence(error.to_string());
+        match claim_create(&mut tx, idem).await.map_err(unfinished)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(_) => return Ok(Guarded::Replay(())),
+        }
         sqlx::query!(
             "INSERT INTO provider_spec_attestations (spec_id, spec_hash, attested_by, contract_evidence)
              VALUES ($1, $2, $3, $4)
@@ -74,7 +86,16 @@ impl SpecAttestationRepo for PgSpecAttestationRepo {
         .execute(&mut *tx)
         .await
         .map_err(persistence)?;
-        tx.commit().await.map_err(persistence)
+        let resource = format!(
+            "{}@{}",
+            attestation.spec_id,
+            hex::encode(attestation.spec_hash)
+        );
+        finish_create(&mut tx, idem, &resource)
+            .await
+            .map_err(unfinished)?;
+        tx.commit().await.map_err(persistence)?;
+        Ok(Guarded::New(()))
     }
 
     async fn is_attested(

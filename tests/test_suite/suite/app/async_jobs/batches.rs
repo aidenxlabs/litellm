@@ -385,6 +385,44 @@ async fn create_without_bounds_is_refused_under_hard_budget_and_conservative_und
     .await;
 }
 
+/// Ruling 206 (audit p3p4 G3): under a soft budget a file without stored bounds is bounded by its
+/// size, and a file whose byte count is unknown reserves the ceiling (`MAX_BATCH_LINES` lines),
+/// exactly what a file at the ceiling reserves, never the one line an unknown size used to give.
+#[tokio::test]
+async fn a_soft_budget_batch_over_a_file_of_unknown_size_reserves_the_line_ceiling() {
+    bounded(async {
+        let soft = Budget {
+            hard_limit: None,
+            soft_limit: Some(money("100")),
+            period: BudgetPeriod::Month,
+        };
+        let b = batches_world("batch_unknown_size_soft", soft, None).await;
+        let owner = b.w.owner().await;
+        let ceiling_bytes =
+            i64::try_from(litellm_domain::jobs::bounds::MAX_BATCH_LINES * 64).unwrap();
+        let mut reserved = Vec::new();
+        for bytes in [Some(10_000_i64), None, Some(ceiling_bytes)] {
+            let file = b.file(&owner, "batch", Vec::new()).await;
+            sqlx::query!(
+                "UPDATE managed_resources SET bytes = $2 WHERE id = $1",
+                file.as_str(),
+                bytes
+            )
+            .execute(&b.w.rig.stack.fx.h.pool)
+            .await
+            .unwrap();
+            let made = b.create(&owner, &file).await.unwrap();
+            reserved.push(b.reserved(b.job(&made.id).await.operation).await);
+        }
+        let (sized, unknown, ceiling) = (reserved[0], reserved[1], reserved[2]);
+        assert!(sized > rust_decimal::Decimal::ZERO);
+        assert_eq!(unknown, ceiling, "an unknown size reserves the ceiling");
+        assert!(unknown > sized, "{unknown} <= {sized}");
+        b.w.close().await;
+    })
+    .await;
+}
+
 /// User ruling 2026-12-06: a batch whose stored bounds carry image units, which the batch channel
 /// does not price, is refused at admission under every scope (no budget, a soft budget, a hard
 /// budget), even when another refusal of the batch would only be refused under a hard budget.
@@ -1042,6 +1080,57 @@ async fn a_batch_list_limit_of_zero_or_above_one_hundred_is_a_bad_request_not_cl
         assert!(
             b.service.list(&owner, None, Some(100)).await.is_ok(),
             "the cap is served"
+        );
+        b.w.close().await;
+    })
+    .await;
+}
+
+/// Roadmap Review Focus (plan P4 Task 17): a batch settles under the price version it was created
+/// with. An override version that prices the deployment's model far above the catalog is
+/// published between two batches; the first still settles at the catalog price, the second at the
+/// override.
+#[tokio::test]
+async fn price_version_is_fixed_at_creation() {
+    bounded(async {
+        let b = batches_world("batch_price_version", hard("100"), None).await;
+        let owner = b.w.owner().await;
+        let early = b
+            .file(&owner, "batch", vec![bound(b.w.group, 10_000, 5_000)])
+            .await;
+        let late = b
+            .file(&owner, "batch", vec![bound(b.w.group, 10_000, 5_000)])
+            .await;
+        let first = b.create(&owner, &early).await.unwrap();
+        let first_op = b.job(&first.id).await.operation;
+        let admitted = b.reserved(first_op).await;
+        // The deployment serves `gpt-4o`; both the standard and the batch tier are overridden.
+        b.w.rig
+            .publish_price_content(serde_json::json!({ "model_price_overrides": {
+                format!("{STUB_RESPONSES}/gpt-4o"): {
+                    "input_cost_per_token": 0.001,
+                    "output_cost_per_token": 0.002,
+                    "input_cost_per_token_batches": 0.001,
+                    "output_cost_per_token_batches": 0.002,
+                }
+            } }))
+            .await;
+        let second = b.create(&owner, &late).await.unwrap();
+        let second_op = b.job(&second.id).await.operation;
+        b.finish(&first.id, JobTerminal::Completed, true).await;
+        b.finish(&second.id, JobTerminal::Completed, true).await;
+        let settled_first = b.w.settled_amount(first_op).await.unwrap();
+        let settled_second = b.w.settled_amount(second_op).await.unwrap();
+        assert_eq!(
+            settled_second,
+            rust_decimal::Decimal::TWO,
+            "1000 input x 0.001 + 500 output x 0.002 under the override"
+        );
+        assert!(settled_first > rust_decimal::Decimal::ZERO);
+        assert!(
+            settled_first <= admitted && admitted < settled_second,
+            "the first batch settles under the version it was created with: \
+             settled {settled_first}, bound {admitted}, override price {settled_second}"
         );
         b.w.close().await;
     })

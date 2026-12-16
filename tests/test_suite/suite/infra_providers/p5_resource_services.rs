@@ -6,6 +6,11 @@
 //! (https://platform.openai.com/docs/api-reference/files and /videos, checked 2026-11-10, doc
 //! example, not recorded).
 
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::State;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use litellm_domain::jobs::JobTerminal;
@@ -21,9 +26,10 @@ use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::p5_services::{BASE, adapter};
-use super::wire::{SECRET, Target, call};
+use super::wire::{SECRET, ServiceRig, Target, call};
 
 const FILES: &str = "\n[services.files]\nunits = \"count\"\n";
 const VIDEO: &str = "\n[services.video_create]\nunits = \"seconds\"\nstatus_map = { succeeded = \"completed\", error = \"failed\", timed_out = \"expired\" }\ncontent_path = \"/videos/{id}/download\"\n";
@@ -450,4 +456,189 @@ async fn resource_ids_never_appear_in_debug_output() {
         assert!(!debug.contains(SECRET), "{debug}");
     }
     assert_eq!(created.id, "file_secret_id_1");
+}
+
+/// What the gated files peer sees and the two gates it holds an exchange on.
+#[derive(Default)]
+struct Gates {
+    first_part_arrived: Notify,
+    first_part_read: Notify,
+    received: Mutex<Vec<u8>>,
+}
+
+const FIRST_UPLOAD_PART: &[u8] = b"{\"custom_id\":\"first-row\"}\n";
+const LAST_UPLOAD_PART: &[u8] = b"{\"custom_id\":\"last-row\"}\n";
+const FIRST_DOWNLOAD_PART: &[u8] = b"downloaded-head;";
+const LAST_DOWNLOAD_PART: &[u8] = b"downloaded-tail";
+/// How long a gate may stay closed before the test concludes the body was held back whole.
+const GATE_WAIT: Duration = Duration::from_secs(10);
+
+/// A local files server for the streaming cases: an upload (`POST`) is read as it arrives and the
+/// peer opens `first_part_arrived` as soon as the first part is in, before the rest exists; a
+/// download (any other method) writes its first part and the rest only once the test opened
+/// `first_part_read`. A side that buffers a whole body waits on a gate that never opens.
+struct GatedFilesPeer {
+    base: String,
+    gates: Arc<Gates>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl GatedFilesPeer {
+    async fn start() -> GatedFilesPeer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gates = Arc::new(Gates::default());
+        let app = axum::Router::new()
+            .fallback(gated_files)
+            .with_state(Arc::clone(&gates));
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        GatedFilesPeer {
+            base: format!("http://{addr}"),
+            gates,
+            task,
+        }
+    }
+}
+
+impl Drop for GatedFilesPeer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn gated_files(
+    State(gates): State<Arc<Gates>>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    if request.method() == http::Method::POST {
+        let mut body = request.into_body().into_data_stream();
+        let mut seen = Vec::new();
+        let mut announced = false;
+        while let Some(Ok(chunk)) = body.next().await {
+            seen.extend_from_slice(&chunk);
+            if !announced
+                && seen
+                    .windows(FIRST_UPLOAD_PART.len())
+                    .any(|window| window == FIRST_UPLOAD_PART)
+            {
+                gates.first_part_arrived.notify_one();
+                announced = true;
+            }
+        }
+        *gates.received.lock().unwrap() = seen;
+        let file = json!({"id": "file-streamed", "object": "file", "bytes": null,
+            "filename": "rows.jsonl", "purpose": "batch"});
+        let mut response = axum::response::Response::new(axum::body::Body::from(file.to_string()));
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        return response;
+    }
+    let read = Arc::clone(&gates);
+    let head = futures_util::stream::once(std::future::ready(Ok::<Bytes, Infallible>(
+        Bytes::from_static(FIRST_DOWNLOAD_PART),
+    )));
+    let tail = futures_util::stream::once(async move {
+        read.first_part_read.notified().await;
+        Ok::<Bytes, Infallible>(Bytes::from_static(LAST_DOWNLOAD_PART))
+    });
+    let mut response =
+        axum::response::Response::new(axum::body::Body::from_stream(head.chain(tail)));
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/octet-stream"),
+    );
+    response
+}
+
+/// The shipped hosted vLLM spec's files service on `peer` (design §7.4.2, the shared OpenAI-shaped
+/// files service at `/v1/files`).
+async fn hosted_vllm_files_on(peer: &GatedFilesPeer) -> ServiceRig {
+    let mut rig = ServiceRig::new("hosted_vllm", "", "served-model").await;
+    rig.target = Target::new("hosted_vllm", &peer.base, "served-model");
+    rig
+}
+
+/// P5 Task 33c files_upload_and_download_stream_without_buffering, upload side: the last part of
+/// the file is produced only after the upstream received the first one, so an upload that read the
+/// whole file before sending would never finish.
+#[tokio::test]
+async fn hosted_vllm_file_upload_reaches_the_upstream_before_the_file_has_ended() {
+    let peer = GatedFilesPeer::start().await;
+    let rig = hosted_vllm_files_on(&peer).await;
+    let arrived = Arc::clone(&peer.gates);
+    let first = futures_util::stream::once(std::future::ready(Ok(Bytes::from_static(
+        FIRST_UPLOAD_PART,
+    ))));
+    let last = futures_util::stream::once(async move {
+        arrived.first_part_arrived.notified().await;
+        Ok(Bytes::from_static(LAST_UPLOAD_PART))
+    });
+    let upload = Upload {
+        fields: file_request("batch"),
+        files: vec![UploadPart {
+            field: "file".to_owned(),
+            filename: Some("rows.jsonl".to_owned()),
+            content_type: Some("application/jsonl".to_owned()),
+            body: first.chain(last).boxed(),
+        }],
+    };
+    let span = tracing::Span::none();
+    let view = rig.target.view();
+    let created = tokio::time::timeout(
+        GATE_WAIT,
+        rig.adapter
+            .create_on(call(upload, &view, &rig.creds, &span)),
+    )
+    .await
+    .expect("the upload streamed: the first part reached the upstream before the last existed")
+    .unwrap();
+    assert_eq!(created.reference.expose(), "file-streamed");
+    let received = peer.gates.received.lock().unwrap().clone();
+    let text = String::from_utf8(received).unwrap();
+    let first_at = text.find("first-row").expect("the first part was sent");
+    let last_at = text.find("last-row").expect("the last part was sent");
+    assert!(first_at < last_at, "{text}");
+}
+
+/// P5 Task 33c files_upload_and_download_stream_without_buffering, download side: the upstream
+/// writes the rest of the content only after the client read its first part, so a download that
+/// read the whole body before handing it on would never return.
+#[tokio::test]
+async fn hosted_vllm_file_content_reaches_the_client_before_the_upstream_has_sent_it_all() {
+    let peer = GatedFilesPeer::start().await;
+    let rig = hosted_vllm_files_on(&peer).await;
+    let view = rig.target.view();
+    let file = ProviderResourceRef::new("file-streamed");
+    let mut content = tokio::time::timeout(
+        GATE_WAIT,
+        FilesProvider::content_on(&rig.adapter, &view, &rig.creds, &file),
+    )
+    .await
+    .expect("the content opened before the upstream sent the whole body")
+    .unwrap();
+    let mut downloaded = Vec::new();
+    while downloaded.len() < FIRST_DOWNLOAD_PART.len() {
+        let chunk = tokio::time::timeout(GATE_WAIT, content.next())
+            .await
+            .expect("the first part reached the client while the upstream held the rest")
+            .expect("the content did not end before its first part")
+            .unwrap();
+        downloaded.extend_from_slice(&chunk);
+    }
+    assert_eq!(downloaded, FIRST_DOWNLOAD_PART);
+    peer.gates.first_part_read.notify_one();
+    while let Some(chunk) = tokio::time::timeout(GATE_WAIT, content.next())
+        .await
+        .expect("the rest arrived after the first part was read")
+    {
+        downloaded.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(
+        downloaded,
+        [FIRST_DOWNLOAD_PART, LAST_DOWNLOAD_PART].concat()
+    );
 }

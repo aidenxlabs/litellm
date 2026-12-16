@@ -6,6 +6,7 @@ use litellm_test_suite::live::{evaluate, mode, skip_log};
 use litellm_test_suite::workspace_root;
 use rand::RngCore;
 
+mod audit;
 mod compose;
 mod crypto;
 mod docker;
@@ -15,7 +16,10 @@ mod homebrew;
 mod release;
 mod terraform_modules;
 
-pub(crate) const NETWORK_VAR: &str = "LITELLM_TEST_NETWORK";
+pub(crate) const NETWORK_VAR: &str = litellm_test_suite::live::NETWORK;
+/// Where the gateway image puts the PDF worker (`deploy/docker/Dockerfile`); every deploy
+/// bootstrap names it in `rag.pdf_worker_path` ([协调方按推荐裁定 2026-12-07：ruling 154]).
+pub(crate) const IMAGE_PDF_WORKER: &str = "/litellm-pdf-worker";
 
 pub(crate) fn repo_path(rel: &str) -> PathBuf {
     workspace_root().join(rel)
@@ -59,7 +63,7 @@ pub(crate) fn require_live(test: &str, tools: &[&str], network: bool) -> bool {
         .copied()
         .filter(|tool| !on_path(tool))
         .collect();
-    if network && std::env::var(NETWORK_VAR).as_deref() != Ok("1") {
+    if network && !litellm_test_suite::live::present(NETWORK_VAR).unwrap() {
         missing.push(NETWORK_VAR);
     }
     evaluate(mode().unwrap(), test, &missing, skip_log().unwrap()).unwrap()
@@ -105,10 +109,62 @@ pub(crate) fn check_config_env() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The memory the gateway needs without PDF workers, in MiB (design §8.27.4,
+/// [协调方按推荐裁定 2026-12-07：ruling 168]).
+pub(crate) const GATEWAY_BASELINE_MIB: u64 = 1024;
+/// `rag.pdf_worker_memory_mib` when the bootstrap does not set it (the server's `RagSection`).
+const DEFAULT_PDF_WORKER_MEMORY_MIB: u64 = 1024;
+
+/// The smallest container memory limit for a bootstrap whose `[rag]` section is `rag`: the
+/// gateway baseline plus `pdf_max_concurrent` workers of `pdf_worker_memory_mib` each, the keys
+/// the bootstrap leaves out at their defaults.
+pub(crate) fn required_memory_mib(rag: Option<&toml::Table>) -> u64 {
+    let key = |name: &str, default: u64| match rag.and_then(|rag| rag.get(name)) {
+        Some(value) => u64::try_from(value.as_integer().expect(name)).unwrap(),
+        None => default,
+    };
+    let default_workers =
+        u64::try_from(litellm_domain::platform::limits::DEFAULT_PDF_EXTRACTIONS).unwrap();
+    let workers = key("pdf_max_concurrent", default_workers);
+    GATEWAY_BASELINE_MIB + workers * key("pdf_worker_memory_mib", DEFAULT_PDF_WORKER_MEMORY_MIB)
+}
+
+/// A Docker (`3g`, `512m`) or Kubernetes (`3Gi`, `512Mi`) memory quantity in MiB.
+pub(crate) fn memory_mib(quantity: &str) -> u64 {
+    let (digits, factor) = [("Gi", 1024), ("Mi", 1), ("g", 1024), ("m", 1)]
+        .iter()
+        .find_map(|(unit, factor)| quantity.strip_suffix(unit).map(|digits| (digits, *factor)))
+        .unwrap_or_else(|| panic!("memory quantity `{quantity}` has no supported unit"));
+    digits
+        .parse::<u64>()
+        .unwrap_or_else(|e| panic!("memory quantity `{quantity}`: {e}"))
+        * factor
+}
+
+/// The `rag.pdf_worker_path` line of a deploy bootstrap that names the image's PDF worker.
+pub(crate) fn image_pdf_worker_line() -> String {
+    format!("pdf_worker_path = \"{IMAGE_PDF_WORKER}\"")
+}
+
+/// Runs `check-config` on a deploy bootstrap. The bootstrap must name the image's PDF worker;
+/// `check-config` requires that path to be a file, so on this host it is replaced by the worker
+/// the workspace build put next to the server binary, and the rest is checked as written.
 pub(crate) fn check_config_passes(case: &str, bootstrap_toml: &str) {
+    let named = image_pdf_worker_line();
+    assert!(
+        bootstrap_toml.contains(&named),
+        "{case}: the bootstrap does not name the image's PDF worker (`{named}`)"
+    );
+    let host_worker = litellm_test_suite::server::binary_path()
+        .unwrap()
+        .with_file_name("litellm-pdf-worker");
+    let host_line = format!(
+        "pdf_worker_path = {}",
+        toml::Value::from(host_worker.to_str().unwrap())
+    );
     let dir = litellm_test_suite::dist_dir(case).unwrap();
     let path = dir.join("litellm.toml");
-    std::fs::write(&path, bootstrap_toml).unwrap();
+    std::fs::write(&path, bootstrap_toml.replace(&named, &host_line)).unwrap();
     let env = check_config_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let out =

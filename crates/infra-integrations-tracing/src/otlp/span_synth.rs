@@ -12,7 +12,7 @@ use litellm_domain::billing::{AttachedRole, OperationRole, Slot};
 use litellm_domain::integrations::{EventBody, EventKind, IntegrationEvent};
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::usage::event::{
-    ErrorClass, RequestEnd, Timeline, UsageEvent, UsageEventStatus,
+    ErrorClass, EventControls, RequestEnd, Timeline, UsageEvent, UsageEventStatus,
 };
 use sha2::{Digest, Sha256};
 
@@ -85,12 +85,39 @@ fn request_end_spans(end: &RequestEnd, opts: &SynthOptions) -> Vec<Span> {
         kind: SpanKind::Server,
         start_unix_nano: nanos(end.received),
         end_unix_nano: nanos(end.completed),
-        attributes: vec![(
+        attributes: [(
             "litellm.request_id".to_owned(),
             text(end.request_id.to_string()),
-        )],
+        )]
+        .into_iter()
+        .chain(trace_attributes(end.controls.as_ref()))
+        .collect(),
         status: SpanStatus::Error,
     }]
+}
+
+/// The `litellm.trace.*` attributes of the request root (A.3.13): the naming the request asked
+/// for, on the tenant's spans only; the metadata is its JSON text.
+fn trace_attributes(controls: Option<&EventControls>) -> Vec<(String, AttrValue)> {
+    let Some(trace) = controls.map(|controls| &controls.trace) else {
+        return Vec::new();
+    };
+    [
+        ("litellm.trace.name", trace.name.clone()),
+        ("litellm.trace.user_id", trace.user_id.clone()),
+        ("litellm.trace.version", trace.version.clone()),
+        ("litellm.trace.release", trace.release.clone()),
+        (
+            "litellm.trace.metadata",
+            trace
+                .metadata
+                .as_ref()
+                .map(|metadata| serde_json::Value::Object(metadata.clone()).to_string()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.map(|value| (key.to_owned(), text(value))))
+    .collect()
 }
 
 fn nanos(at: Timestamp) -> u64 {
@@ -282,6 +309,8 @@ impl Frame<'_> {
             "litellm.request_id".to_owned(),
             text(self.usage.request_id.to_string()),
         )];
+        span.attributes
+            .extend(trace_attributes(self.usage.controls.as_ref()));
         span.status = status_of(self.usage);
         span
     }

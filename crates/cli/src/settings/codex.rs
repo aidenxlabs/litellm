@@ -1,5 +1,5 @@
 use serde_json::Value;
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 
 use super::SettingsError;
 use super::undo::{KeyBefore, Touched, UndoRecord};
@@ -101,13 +101,15 @@ fn set_item(doc: &mut DocumentMut, path: &[String], item: Item) -> Result<(), Se
     Ok(())
 }
 
+/// Removes the leaf at `path`. Its parents are walked as `leaf` walks them, through standard and
+/// inline tables alike, so a key `leaf` finds is also the key removed.
 fn remove_leaf(doc: &mut DocumentMut, path: &[String]) {
     let Some((last, parents)) = path.split_last() else {
         return;
     };
-    let mut table = doc.as_table_mut();
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
     for part in parents {
-        match table.get_mut(part).and_then(Item::as_table_mut) {
+        match table.get_mut(part).and_then(Item::as_table_like_mut) {
             Some(next) => table = next,
             None => return,
         }
@@ -115,30 +117,29 @@ fn remove_leaf(doc: &mut DocumentMut, path: &[String]) {
     table.remove(last);
 }
 
-/// Removes tables the patch created and left empty.
+fn is_empty_table(item: Option<&Item>) -> bool {
+    item.and_then(Item::as_table_like)
+        .is_some_and(|table| table.is_empty())
+}
+
+/// Removes tables the patch created and left empty, standard or inline.
 fn prune(doc: &mut DocumentMut) {
-    let emptied = doc
-        .get("model_providers")
-        .and_then(Item::as_table)
-        .and_then(|providers| providers.get(PROVIDER))
-        .and_then(Item::as_table)
-        .is_some_and(Table::is_empty);
-    if emptied && let Some(providers) = doc.get_mut("model_providers").and_then(Item::as_table_mut)
+    let emptied = is_empty_table(
+        doc.get("model_providers")
+            .and_then(Item::as_table_like)
+            .and_then(|providers| providers.get(PROVIDER)),
+    );
+    if emptied
+        && let Some(providers) = doc
+            .get_mut("model_providers")
+            .and_then(Item::as_table_like_mut)
     {
         providers.remove(PROVIDER);
     }
-    if doc
-        .get("model_providers")
-        .and_then(Item::as_table)
-        .is_some_and(Table::is_empty)
-    {
+    if is_empty_table(doc.get("model_providers")) {
         doc.remove("model_providers");
     }
-    if doc
-        .get("hooks")
-        .and_then(Item::as_table)
-        .is_some_and(Table::is_empty)
-    {
+    if is_empty_table(doc.get("hooks")) {
         doc.remove("hooks");
     }
 }

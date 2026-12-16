@@ -1,7 +1,7 @@
 use clap::{CommandFactory as _, Parser as _};
 use litellm_cli::cmd::Cli;
 
-use super::{Home, run_cli, stderr};
+use super::{Home, run_cli_with_key, stderr};
 use crate::client::fixture::{Reply, Script};
 
 // The routes are those of feature/routing-subscriptions (`router_profiles.rs`); the fixture
@@ -22,17 +22,18 @@ async fn gateway(existing: bool) -> Script {
     .await
 }
 
-const API_KEY: &[(&str, &str)] = &[("LITELLM_API_KEY", "admin-key")];
+const API_KEY: &str = "admin-key";
 const DOCUMENT: &str = r#"{"kind":"complexity","config":{"tiers":[]},"default_target":"gpt"}"#;
 
 #[tokio::test]
 async fn configure_creates_then_updates_the_same_profile_idempotently() {
     let home = Home::new("cli_autoroute");
     let first = gateway(false).await;
-    let created = run_cli(
+    let created = run_cli_with_key(
         &home,
         first.url().as_str(),
         API_KEY,
+        &[],
         Some(DOCUMENT),
         &["autoroute", "configure", "fast", "-"],
     )
@@ -48,10 +49,11 @@ async fn configure_creates_then_updates_the_same_profile_idempotently() {
     assert_eq!(body["name"], "fast");
 
     let second = gateway(true).await;
-    let updated = run_cli(
+    let updated = run_cli_with_key(
         &home,
         second.url().as_str(),
         API_KEY,
+        &[],
         Some(DOCUMENT),
         &["autoroute", "configure", "fast", "-"],
     )
@@ -81,10 +83,11 @@ async fn an_invalid_profile_is_reported_and_nothing_is_written() {
     })
     .await;
     let home = Home::new("cli_autoroute_invalid");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
         API_KEY,
+        &[],
         Some(DOCUMENT),
         &["autoroute", "configure", "fast", "-"],
     )

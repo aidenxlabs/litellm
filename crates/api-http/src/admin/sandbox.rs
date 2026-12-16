@@ -25,7 +25,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{
+    AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
+};
 use super::openapi::{GrantList, GrantView, GranteeView};
 use super::{created, no_content, ok, path_id, shape};
 use crate::session::PublicEdge;
@@ -108,6 +110,8 @@ impl From<SandboxError> for AdminError {
                 "tool_backend_mismatch",
                 "a tool runs on the backend of its profile",
             ),
+            SandboxError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
+            SandboxError::IdempotencyKeyInvalid => AdminError::bad_request(&error.to_string()),
             SandboxError::Unavailable => AdminError::unavailable(),
         }
     }
@@ -322,6 +326,7 @@ async fn list_profiles<Au: AdminAuthority, S: SandboxProfileFlows>(
 async fn create_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -330,9 +335,10 @@ async fn create_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
         body.price_per_second.clone(),
         body.price_per_session.clone(),
     )?;
+    let idem = idem.0.as_deref();
     let stored = match body.parent_profile_id {
-        Some(parent) => derive_profile(&st, &caller, parent, body, price).await?,
-        None => register_profile(&st, &caller, body, price).await?,
+        Some(parent) => derive_profile(&st, &caller, parent, body, price, idem).await?,
+        None => register_profile(&st, &caller, body, price, idem).await?,
     };
     Ok(created(&profile_json(&stored)))
 }
@@ -343,6 +349,7 @@ async fn derive_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
     parent: SandboxProfileId,
     body: CreateProfileBody,
     price: SandboxPrice,
+    idem: Option<&str>,
 ) -> Result<StoredSandboxProfile, AdminError> {
     if body.backend.is_some() {
         return Err(AdminError::bad_request(
@@ -374,6 +381,7 @@ async fn derive_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
                 name: body.name,
                 request,
             },
+            idem,
         )
         .await?)
 }
@@ -383,6 +391,7 @@ async fn register_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
     caller: &AdminCaller,
     body: CreateProfileBody,
     price: SandboxPrice,
+    idem: Option<&str>,
 ) -> Result<StoredSandboxProfile, AdminError> {
     let required = |value: Option<u32>, field: &str| {
         value.ok_or_else(|| AdminError::bad_request(&format!("`{field}` is required")))
@@ -414,6 +423,7 @@ async fn register_profile<Au: AdminAuthority, S: SandboxProfileFlows>(
                 name: body.name,
                 profile,
             },
+            idem,
         )
         .await?)
 }
@@ -531,13 +541,17 @@ async fn grant<Au: AdminAuthority, S: SandboxProfileFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let id: SandboxProfileId = path_id(&id)?;
     let (parts, body) = req.into_parts();
     let body: GrantBody = json_body(&parts.headers, body).await?;
     let grantee = grantee_of(&body)?;
-    let grant = st.service.grant(&caller.actor, id, grantee).await?;
+    let grant = st
+        .service
+        .grant(&caller.actor, id, grantee, idem.0.as_deref())
+        .await?;
     Ok(created(&shape(&GrantView {
         id: grant.to_string(),
         grantee: grantee_view(grantee),
@@ -599,6 +613,7 @@ async fn list_tools<Au: AdminAuthority, S: SandboxProfileFlows>(
 async fn create_tool<Au: AdminAuthority, S: SandboxProfileFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    idem: IdempotencyKey,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
@@ -615,6 +630,7 @@ async fn create_tool<Au: AdminAuthority, S: SandboxProfileFlows>(
                 config: body.config,
                 enabled: body.enabled,
             },
+            idem.0.as_deref(),
         )
         .await?;
     Ok(created(&tool_json(&tool)))

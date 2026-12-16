@@ -23,6 +23,7 @@ use litellm_domain::platform::policy::pipeline::{
 use litellm_domain::platform::policy::state::{IllegalTransition, PolicyStatus};
 use litellm_domain::platform::policy::wire::{parse_condition, parse_pipeline, valid_policy_name};
 use litellm_ports::clock::IdGen;
+use litellm_ports::idempotency::Guarded;
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::platform::{
     AdminReach, DirectCounts, NewAttachment, NewPolicyVersion, PolicyAdminError, PolicyAdminRepo,
@@ -31,6 +32,7 @@ use litellm_ports::platform::{
 use litellm_ports::tenancy::Actor;
 use serde_json::Value;
 
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::license::{Gate, GatedObject, LicenseError};
 use crate::platform::admin_reach;
@@ -81,8 +83,20 @@ pub enum PolicyError {
     VersionConflict,
     #[error("the feature {feature:?} needs a license")]
     LicenseRequired { feature: FeatureId },
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
+}
+
+impl PolicyError {
+    /// A store or the dry run failed with `cause`: logged once (ruling 146 C1), answered as
+    /// [`PolicyError::Unavailable`].
+    pub fn from_cause(cause: &dyn std::fmt::Display) -> PolicyError {
+        litellm_ports::cause::report("policy", litellm_ports::cause::Severity::Transient, cause);
+        PolicyError::Unavailable
+    }
 }
 
 impl From<PolicyAdminError> for PolicyError {
@@ -850,10 +864,13 @@ impl<R: PolicyAdminRepo, G: IdGen> PolicyAdmin<R, G> {
         }
     }
 
+    /// Creates an attachment; with `idem_key` a retry of the same request answers the first
+    /// attachment and writes nothing, another request under the key is a mismatch (§8.11).
     pub async fn create_attachment(
         &self,
         actor: &Actor,
         row: PolicyAttachmentRow,
+        idem_key: Option<&str>,
     ) -> Result<AttachmentRecord, PolicyError> {
         if !decision(
             actor,
@@ -864,12 +881,37 @@ impl<R: PolicyAdminRepo, G: IdGen> PolicyAdmin<R, G> {
         }
         Self::check_attachment(&row)?;
         self.require_production(&row).await?;
+        let idem = create_key(
+            actor,
+            "policy-attachments-create",
+            idem_key,
+            &serde_json::json!({
+                "owner_org": row.owner_org.map(|org| org.to_string()),
+                "policy": row.policy,
+                "global": row.global,
+                "teams": row.teams,
+                "keys": row.keys,
+                "models": row.models,
+                "tags": row.tags,
+                "priority": row.priority,
+                "is_default": row.is_default,
+                "scope_orgs": row.scope_orgs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+        )
+        .map_err(|_| PolicyError::Invalid("Idempotency-Key must be 1 to 255 bytes"))?;
         let new = NewAttachment {
             id: PolicyAttachmentId::new(self.ids.ulid()),
             row,
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        Ok(self.repo.create_attachment(&audit, &new).await?)
+        match self
+            .repo
+            .create_attachment(&audit, &new, idem.as_ref())
+            .await?
+        {
+            Guarded::New(record) | Guarded::Replay(record) => Ok(record),
+            Guarded::Mismatch => Err(PolicyError::IdempotencyMismatch),
+        }
     }
 
     pub async fn update_attachment(
@@ -1175,6 +1217,7 @@ pub trait PolicyFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         row: PolicyAttachmentRow,
+        idem_key: Option<&str>,
     ) -> impl std::future::Future<Output = Result<AttachmentRecord, PolicyError>> + Send;
 
     fn update_attachment(
@@ -1295,8 +1338,9 @@ where
         &self,
         actor: &Actor,
         row: PolicyAttachmentRow,
+        idem_key: Option<&str>,
     ) -> Result<AttachmentRecord, PolicyError> {
-        PolicyAdmin::create_attachment(self, actor, row).await
+        PolicyAdmin::create_attachment(self, actor, row, idem_key).await
     }
 
     async fn update_attachment(

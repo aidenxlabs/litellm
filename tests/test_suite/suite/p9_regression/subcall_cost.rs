@@ -27,7 +27,7 @@ use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
 /// Origins of sub-calls made through `SubCallRunner::chat`.
-const CHAT_KINDS: [UsageOrigin; 7] = [
+const CHAT_KINDS: [UsageOrigin; 8] = [
     UsageOrigin::RouterClassifier,
     UsageOrigin::Compaction,
     UsageOrigin::ShadowEval,
@@ -35,6 +35,7 @@ const CHAT_KINDS: [UsageOrigin; 7] = [
     UsageOrigin::Harness,
     UsageOrigin::RagSubcall,
     UsageOrigin::PolicyTemplateAssist,
+    UsageOrigin::SafeguardClassifier,
 ];
 
 /// Origins of sub-calls made through `SubCallRunner::embed`.

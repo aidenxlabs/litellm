@@ -255,6 +255,8 @@ const NEW_TABLES: &[(&str, &[&str])] = &[
             "ends_at",
             "created_by",
             "reason",
+            "owner_org",
+            "owner_team",
         ],
     ),
     (

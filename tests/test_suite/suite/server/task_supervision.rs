@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use serial_test::serial;
+use litellm_test_suite::wait;
 
 use super::{Fixture, STARTUP, readiness, set, str_field};
 
@@ -23,8 +23,8 @@ fn is_task_ended(line: &serde_json::Value, task: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn a_loop_that_ends_early_is_named_and_readiness_goes_off() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     for task in SUPERVISED {
         let case = format!("server_supervision_{task}");
         let fx = Fixture::new(&case);
@@ -57,12 +57,24 @@ async fn a_loop_that_ends_early_is_named_and_readiness_goes_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn healthy_loops_keep_readiness_and_log_no_ended_task() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_supervision_healthy");
     let server = fx.spawn("server_supervision_healthy", &fx.config(), &[]);
     server.wait_ready(STARTUP).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    wait::holds_for(
+        "no loop logging that it ended",
+        Duration::from_secs(3),
+        || {
+            std::future::ready(
+                !server
+                    .log_lines()
+                    .iter()
+                    .any(|line| line["message"] == ENDED),
+            )
+        },
+    )
+    .await;
     let (status, body) = readiness(&server).await;
     assert_eq!(status, 200, "{body}");
     assert!(body["checks"].get("tasks").is_none(), "{body}");
@@ -77,8 +89,8 @@ async fn healthy_loops_keep_readiness_and_log_no_ended_task() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn unknown_fault_task_name_is_a_configuration_error() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_supervision_unknown");
     let mut config = fx.config();
     set(

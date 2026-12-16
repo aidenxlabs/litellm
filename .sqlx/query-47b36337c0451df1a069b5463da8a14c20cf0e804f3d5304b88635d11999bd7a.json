@@ -6,12 +6,19 @@
       {
         "ordinal": 0,
         "name": "period!",
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": "Expression"
       },
       {
         "ordinal": 1,
         "name": "settled",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "settled"
+          }
+        }
       }
     ],
     "parameters": {

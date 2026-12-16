@@ -297,6 +297,9 @@ const NESTED_PATHS: &[&str] = &[
     "credentials.api_base",
 ];
 
+/// Paths inside the typed objects that are refused by name and never read.
+const REJECTED_PATHS: &[&str] = &["cache.namespace"];
+
 /// Controls whose keys are caller-chosen.
 const FREE_FORM: &[&str] = &[
     "metadata",
@@ -715,7 +718,7 @@ fn decode(object: &Value) -> Result<RequestControls, ControlError> {
 fn classify(path: &str) -> ControlError {
     let name = || if path.is_empty() { "litellm" } else { path }.to_owned();
     let field = ControlField::from_path(path);
-    if field.is_some_and(|f| rule_of(f) == ControlRule::Rejected) {
+    if REJECTED_PATHS.contains(&path) {
         return ControlError::Rejected { name: name() };
     }
     let in_free_form = FREE_FORM.iter().any(|f| {
@@ -888,7 +891,6 @@ fn is_set(field: ControlField, c: &RequestControls) -> bool {
         ControlField::CacheNoStore => c.cache.no_store.is_some(),
         ControlField::CacheTtl => c.cache.ttl.is_some(),
         ControlField::CacheMaxAge => c.cache.max_age.is_some(),
-        ControlField::CacheNamespace => false,
         ControlField::Metadata => c.metadata.is_some(),
         ControlField::SpendMetadata => c.spend_metadata.is_some(),
         ControlField::TraceName => c.trace.name.is_some(),
@@ -944,7 +946,6 @@ fn permit(
         }
         ControlRule::Capability(cap) => ctx.capabilities.contains(&cap),
         ControlRule::GroupOpt(flag) => ctx.group_flags.contains(&flag),
-        ControlRule::Rejected => return Err(ControlError::Rejected { name }),
     };
     if allowed {
         Ok(())

@@ -76,6 +76,8 @@ type FlowRows = Arc<Mutex<HashMap<(String, String), (Vec<u8>, Option<Timestamp>)
 pub struct MemFlows {
     rows: FlowRows,
     clock: Option<TestClock>,
+    /// Set by [`MemFlows::fail_all`]: every call answers `Unavailable`, as a Redis outage does.
+    down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn kind_name(kind: FlowKind) -> String {
@@ -88,6 +90,7 @@ impl MemFlows {
         MemFlows {
             rows: FlowRows::default(),
             clock: Some(clock),
+            down: Arc::default(),
         }
     }
 
@@ -96,6 +99,18 @@ impl MemFlows {
             (Some(clock), Some(at)) => clock.now() < at,
             _ => true,
         }
+    }
+
+    /// From now on every call fails with `SessionStoreError::Unavailable`.
+    pub fn fail_all(&self) {
+        self.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn served(&self) -> Result<(), SessionStoreError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SessionStoreError::Unavailable);
+        }
+        Ok(())
     }
 
     pub fn holds(&self, kind: FlowKind) -> usize {
@@ -127,6 +142,7 @@ impl FlowStore for MemFlows {
         value: &[u8],
         ttl: Duration,
     ) -> Result<(), SessionStoreError> {
+        self.served()?;
         let expires = self.clock.as_ref().and_then(|clock| {
             jiff::SignedDuration::try_from(ttl)
                 .ok()
@@ -140,6 +156,7 @@ impl FlowStore for MemFlows {
     }
 
     async fn take(&self, kind: FlowKind, id: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
+        self.served()?;
         let taken = self
             .rows
             .lock()
@@ -149,6 +166,7 @@ impl FlowStore for MemFlows {
     }
 
     async fn peek(&self, kind: FlowKind, id: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
+        self.served()?;
         let found = self
             .rows
             .lock()
@@ -159,11 +177,31 @@ impl FlowStore for MemFlows {
     }
 }
 
+/// The registered clients, and the operations that fail as a database outage does.
 #[derive(Clone, Default)]
-pub struct MemClients(Arc<Mutex<HashMap<OAuthClientId, RegisteredClient>>>);
+pub struct MemClients(
+    Arc<Mutex<HashMap<OAuthClientId, RegisteredClient>>>,
+    Arc<Mutex<BTreeSet<&'static str>>>,
+);
+
+impl MemClients {
+    /// From now on the `OAuthClientRepo` operation `op` fails with
+    /// `OAuthStoreError::Unavailable`.
+    pub fn fail(&self, op: &'static str) {
+        self.1.lock().unwrap().insert(op);
+    }
+
+    fn served(&self, op: &str) -> Result<(), OAuthStoreError> {
+        if self.1.lock().unwrap().contains(op) {
+            return Err(OAuthStoreError::Unavailable);
+        }
+        Ok(())
+    }
+}
 
 impl OAuthClientRepo for MemClients {
     async fn create(&self, client: &RegisteredClient) -> Result<(), OAuthStoreError> {
+        self.served("create")?;
         self.0
             .lock()
             .unwrap()
@@ -172,15 +210,17 @@ impl OAuthClientRepo for MemClients {
     }
 
     async fn upsert(&self, client: &RegisteredClient) -> Result<(), OAuthStoreError> {
+        self.served("upsert")?;
         self.create(client).await
     }
 
     async fn get(&self, id: OAuthClientId) -> Result<Option<RegisteredClient>, OAuthStoreError> {
+        self.served("get")?;
         Ok(self.0.lock().unwrap().get(&id).cloned())
     }
 
     async fn touch_used(&self, _: OAuthClientId, _: Timestamp) -> Result<(), OAuthStoreError> {
-        Ok(())
+        self.served("touch_used")
     }
 
     async fn delete(&self, id: OAuthClientId) -> Result<bool, OAuthStoreError> {
@@ -191,13 +231,33 @@ impl OAuthClientRepo for MemClients {
 #[derive(Clone)]
 pub struct MemGrants {
     families: Arc<Mutex<HashMap<OAuthGrantId, GrantRecord>>>,
+    /// The `GrantRepo` operations that fail as a database outage does.
+    failing: Arc<Mutex<BTreeSet<&'static str>>>,
 }
 
 impl MemGrants {
     pub fn new() -> MemGrants {
         MemGrants {
             families: Arc::new(Mutex::new(HashMap::new())),
+            failing: Arc::default(),
         }
+    }
+
+    /// From now on the `GrantRepo` operation `op` fails with `OAuthStoreError::Unavailable`.
+    pub fn fail(&self, op: &'static str) {
+        self.failing.lock().unwrap().insert(op);
+    }
+
+    fn served(&self, op: &str) -> Result<(), OAuthStoreError> {
+        if self.failing.lock().unwrap().contains(op) {
+            return Err(OAuthStoreError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Every grant family, in no particular order.
+    pub fn families(&self) -> Vec<GrantRecord> {
+        self.families.lock().unwrap().values().cloned().collect()
     }
 
     pub fn stored_hashes(&self) -> Vec<[u8; 32]> {
@@ -215,6 +275,7 @@ impl MemGrants {
 
 impl GrantRepo for MemGrants {
     async fn create(&self, grant: &GrantRecord) -> Result<(), OAuthStoreError> {
+        self.served("create")?;
         self.families
             .lock()
             .unwrap()
@@ -229,6 +290,7 @@ impl GrantRepo for MemGrants {
         new_hash: &[u8; 32],
         now: Timestamp,
     ) -> Result<RefreshOutcome, OAuthStoreError> {
+        self.served("rotate")?;
         let mut families = self.families.lock().unwrap();
         let Some(record) = families.get_mut(&family) else {
             return Ok(RefreshOutcome::ReuseDetected);
@@ -250,6 +312,7 @@ impl GrantRepo for MemGrants {
     }
 
     async fn revoke_family(&self, family: OAuthGrantId) -> Result<bool, OAuthStoreError> {
+        self.served("revoke_family")?;
         let mut families = self.families.lock().unwrap();
         Ok(families.get_mut(&family).is_some_and(|record| {
             let was = record.row.revoked;
@@ -259,6 +322,7 @@ impl GrantRepo for MemGrants {
     }
 
     async fn revoke_for_user(&self, user: UserId) -> Result<u64, OAuthStoreError> {
+        self.served("revoke_for_user")?;
         let mut count = 0;
         for record in self.families.lock().unwrap().values_mut() {
             if record.user == user && !record.row.revoked {
@@ -274,6 +338,7 @@ impl GrantRepo for MemGrants {
     }
 
     async fn get_by_hash(&self, hash: &[u8; 32]) -> Result<Option<GrantRecord>, OAuthStoreError> {
+        self.served("get_by_hash")?;
         Ok(self
             .families
             .lock()
@@ -287,6 +352,7 @@ impl GrantRepo for MemGrants {
     }
 
     async fn get(&self, family: OAuthGrantId) -> Result<Option<GrantRecord>, OAuthStoreError> {
+        self.served("get")?;
         Ok(self.families.lock().unwrap().get(&family).cloned())
     }
 }
@@ -349,6 +415,8 @@ pub struct Upstream {
     pub refuse: Arc<Mutex<Option<UpstreamAuthError>>>,
     /// The names of the servers whose shared upstream client is confidential.
     pub confidential: Arc<Mutex<Vec<String>>>,
+    /// When set, starting and completing a per-user upstream authorization fail with this.
+    pub refuse_flow: Arc<Mutex<Option<UpstreamAuthError>>>,
 }
 
 fn bridged_grant(access: &str, refresh: &str) -> BridgedGrant {
@@ -385,6 +453,9 @@ impl UpstreamAuthorizer for Upstream {
         server: McpServerId,
         _: &Url,
     ) -> Result<Url, UpstreamAuthError> {
+        if let Some(error) = *self.refuse_flow.lock().unwrap() {
+            return Err(error);
+        }
         let state = format!("up-state-{}", self.started.lock().unwrap().len());
         self.started.lock().unwrap().push((server, state.clone()));
         Ok(Url::parse(&format!("https://idp.example.test/authorize?state={state}")).unwrap())
@@ -398,6 +469,9 @@ impl UpstreamAuthorizer for Upstream {
         _: &str,
         _: Option<&str>,
     ) -> Result<(), UpstreamAuthError> {
+        if let Some(error) = *self.refuse_flow.lock().unwrap() {
+            return Err(error);
+        }
         self.completed.lock().unwrap().push(server);
         Ok(())
     }

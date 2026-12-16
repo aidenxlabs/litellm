@@ -717,6 +717,7 @@ impl GuardrailResolver {
                 id: EventId::new(ulid::Ulid::new()),
                 actor_kind,
                 actor_id: actor_id.clone(),
+                jwt_subject: ctx.jwt_subject.clone(),
                 action: "guardrail.opt_out",
                 target_kind: "guardrail",
                 target_id: guardrail.to_string(),

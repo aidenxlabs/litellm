@@ -77,7 +77,18 @@ const FORWARDED: [&str; 18] = [
     "safety_settings",
     "safetySettings",
 ];
-/// Statuses the Gemini API declares as not billed when received before generation (G5).
+/// Statuses the Gemini API declares as not billed when received before generation (G5; user ruling
+/// 260, 2026-12-12: a 4xx the vendor's error page describes as a rejection before execution).
+/// Sources read 2026-12-12: https://aistudio.google.com/docs/api-errors (redirected from
+/// https://ai.google.dev/gemini-api/docs/api-errors): "`invalid_request` | 400 Bad Request | The
+/// request payload is malformed or contains invalid parameters."; "`payment_required` | 402 Payment
+/// Required | Your Prepay credit balance is depleted. ... Don't retry: the request won't succeed
+/// until credits are added."; "`permission_denied` | 403 Forbidden | Your API key lacks permission
+/// for this resource"; "`not_found` | 404 Not Found | The requested resource was not found.";
+/// "`rate_limit_exceeded` | 429 Too Many Requests | You have exceeded the per-minute or per-second
+/// request or token limit."; https://aistudio.google.com/docs/troubleshooting: "Do not retry on
+/// client errors (like `400`, `402`, or `403`) as they indicate issues like invalid API keys,
+/// depleted Prepay credits, or bad syntax."
 pub const PROVEN_ZERO_STATUSES: [u16; 5] = [400, 402, 403, 404, 429];
 /// `finishReason` values that stand for a blocked or filtered answer.
 const CONTENT_FILTER_REASONS: [&str; 8] = [

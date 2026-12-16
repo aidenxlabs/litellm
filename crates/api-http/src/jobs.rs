@@ -328,12 +328,15 @@ async fn serve<A: ApiAuthentication + 'static>(
                 Ok(bytes) => Input::Json(bytes),
                 Err(error) => return fail(&error, ErrorProtocol::OpenAi),
             },
-            Want::Stream => Input::Stream(
-                body.into_data_stream()
-                    .map(|chunk| chunk.map_err(|_| BodyError::Read))
-                    .boxed(),
-                parts.headers.clone(),
-            ),
+            Want::Stream => {
+                crate::inbound::lift_size_limit(&parts);
+                Input::Stream(
+                    body.into_data_stream()
+                        .map(|chunk| chunk.map_err(|_| BodyError::Read))
+                        .boxed(),
+                    parts.headers.clone(),
+                )
+            }
         };
         let drain = Arc::clone(&http.edge.drain);
         let finished = detached(&http.svc.tasks, async move {

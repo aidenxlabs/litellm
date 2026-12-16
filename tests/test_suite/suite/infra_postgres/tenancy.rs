@@ -629,3 +629,136 @@ mod schema {
         .await;
     }
 }
+
+/// The one scrub of every caller-supplied `audit_log.details` (ruling 147, security re-audit C1-3).
+mod audit_seam {
+    use std::time::Duration;
+
+    use litellm_domain::authz::JwtSubject;
+    use litellm_domain::ids::{EventId, IdentityProviderId};
+    use litellm_infra_postgres::audit::PgAuditSink;
+    use litellm_infra_postgres::ids::to_uuid;
+    use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+    use litellm_ports::audit::{AuditEntry, AuditSink};
+    use litellm_ports::tenancy::AuditActorKind;
+    use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+    use litellm_util::secret::SecretValue;
+    use ulid::Ulid;
+
+    use crate::support::bounded;
+
+    const CANARY: &str = "sk-auditcanary0123456789abcdefghij";
+
+    #[tokio::test]
+    async fn audit_details_with_a_secret_shape_are_stored_without_it() {
+        bounded(async {
+            let db = TestDb::fresh("audit_seam_canary").unwrap();
+            let pools = PgPools::connect(&PoolsConfig {
+                url: SecretValue::new(db.url()),
+                read_replica_url: None,
+                sizes: test_pool_sizes(),
+                acquire_timeout: Duration::from_secs(5),
+                analytics_statement_timeout: Duration::from_secs(30),
+                admission_statement_timeout: Duration::from_secs(30),
+                application_name: "litellm-test-audit-seam".to_owned(),
+                close_timeout: Duration::from_secs(30),
+            })
+            .await
+            .unwrap();
+            let id = EventId::new(Ulid::new());
+            PgAuditSink::new(&pools)
+                .record(AuditEntry {
+                    id,
+                    actor_kind: AuditActorKind::System,
+                    actor_id: "suite".to_owned(),
+                    jwt_subject: None,
+                    action: "agent.kill_switch",
+                    target_kind: "agent",
+                    target_id: "a1".to_owned(),
+                    org: None,
+                    details: serde_json::json!({
+                        "reply": {"excerpt": format!("echoed Authorization: Bearer {CANARY}")},
+                        "status": 200
+                    }),
+                })
+                .await
+                .unwrap();
+            let stored = sqlx::query_scalar!(
+                "SELECT details FROM audit_log WHERE id = $1",
+                to_uuid(id.ulid())
+            )
+            .fetch_one(pools.admin())
+            .await
+            .unwrap();
+            assert!(!stored.to_string().contains(CANARY), "{stored}");
+            assert_eq!(stored["status"], 200);
+            assert_eq!(stored["reply"]["excerpt"], "echoed Authorization: REDACTED");
+        })
+        .await;
+    }
+
+    /// Ruling 170 (§8.21.8): the JWT subject acting through the actor's key is stored as
+    /// `details.jwt_subject`, over any value of that name the writer supplied, and beside details
+    /// that are not an object.
+    #[tokio::test]
+    async fn the_jwt_subject_of_the_actor_is_stored_beside_the_details() {
+        bounded(async {
+            let db = TestDb::fresh("audit_seam_jwt_subject").unwrap();
+            let pools = PgPools::connect(&PoolsConfig {
+                url: SecretValue::new(db.url()),
+                read_replica_url: None,
+                sizes: test_pool_sizes(),
+                acquire_timeout: Duration::from_secs(5),
+                analytics_statement_timeout: Duration::from_secs(30),
+                admission_statement_timeout: Duration::from_secs(30),
+                application_name: "litellm-test-audit-seam".to_owned(),
+                close_timeout: Duration::from_secs(30),
+            })
+            .await
+            .unwrap();
+            let provider = IdentityProviderId::new(Ulid::new());
+            let jwt = JwtSubject {
+                provider,
+                subject: "alice".to_owned(),
+            };
+            let attributed =
+                serde_json::json!({"provider": provider.to_string(), "subject": "alice"});
+            for (details, kept) in [
+                (
+                    serde_json::json!({"jwt_subject": "forged", "status": 200}),
+                    ("status", serde_json::json!(200)),
+                ),
+                (
+                    serde_json::json!("free text"),
+                    ("details", serde_json::json!("free text")),
+                ),
+            ] {
+                let id = EventId::new(Ulid::new());
+                PgAuditSink::new(&pools)
+                    .record(AuditEntry {
+                        id,
+                        actor_kind: AuditActorKind::Key,
+                        actor_id: "key".to_owned(),
+                        jwt_subject: Some(jwt.clone()),
+                        action: "agent.kill_switch",
+                        target_kind: "agent",
+                        target_id: "a1".to_owned(),
+                        org: None,
+                        details,
+                    })
+                    .await
+                    .unwrap();
+                let stored = sqlx::query_scalar!(
+                    "SELECT details FROM audit_log WHERE id = $1",
+                    to_uuid(id.ulid())
+                )
+                .fetch_one(pools.admin())
+                .await
+                .unwrap();
+                assert_eq!(stored["jwt_subject"], attributed, "{stored}");
+                assert_eq!(stored[kept.0], kept.1, "{stored}");
+            }
+        })
+        .await;
+    }
+}

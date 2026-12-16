@@ -4,9 +4,9 @@
 //! cardinality grows with deployments and not with tenants. Team, key, user, end user and
 //! request id are never labels.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use litellm_domain::ids::OrgId;
@@ -22,7 +22,7 @@ use prometheus::{
 };
 use rust_decimal::prelude::ToPrimitive;
 
-use crate::mapping::{MappingError, PrometheusConfig, RESERVED_FAMILY_PREFIXES, TenantCounter};
+use crate::mapping::{PrometheusConfig, TenantCounter};
 use crate::mcp::McpFamilies;
 use crate::platform::PlatformFamilies;
 use crate::service::ServiceFamilies;
@@ -86,7 +86,6 @@ pub struct MetricsRegistry {
     bridge_lossy: CounterVec,
     control_rejected: CounterVec,
     sources: ScrapeSources,
-    families: Mutex<BTreeMap<&'static str, (&'static [&'static str], CounterVec)>>,
     pub(crate) service: ServiceFamilies,
     pub(crate) platform: PlatformFamilies,
     pub(crate) mcp: McpFamilies,
@@ -345,7 +344,6 @@ impl MetricsRegistry {
                 &["control"],
             )?,
             sources: ScrapeSources::new(&registry, DEFAULT_SCRAPE_TIMEOUT)?,
-            families: Mutex::new(BTreeMap::new()),
             service: ServiceFamilies::new(&registry)?,
             platform: PlatformFamilies::new(&registry)?,
             mcp: McpFamilies::new(&registry)?,
@@ -405,38 +403,6 @@ impl MetricsRegistry {
     /// Whether the resources of `org` keep their own label values (`None`: a global resource).
     pub(crate) fn listed_org(&self, org: Option<OrgId>) -> bool {
         org.is_none_or(|org| self.org_whitelist.contains(&org))
-    }
-
-    /// The counter family `name` of a phase whose emitter lives elsewhere (MCP, managed files and
-    /// batches). Asking again for the same name and labels returns the same counter, so two
-    /// emitters never create the family twice.
-    pub fn register_family(
-        &self,
-        name: &'static str,
-        help: &str,
-        labels: &'static [&'static str],
-    ) -> Result<CounterVec, MappingError> {
-        if !RESERVED_FAMILY_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        {
-            return Err(MappingError::NotReserved(name.to_owned()));
-        }
-        let mut families = self.families.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((known, counter)) = families.get(name) {
-            return if *known == labels {
-                Ok(counter.clone())
-            } else {
-                Err(MappingError::FamilyLabelMismatch(name.to_owned()))
-            };
-        }
-        let counter = CounterVec::new(Opts::new(name, help), labels)
-            .map_err(|error| MappingError::Registry(error.to_string()))?;
-        self.registry
-            .register(Box::new(counter.clone()))
-            .map_err(|error| MappingError::Registry(error.to_string()))?;
-        families.insert(name, (labels, counter.clone()));
-        Ok(counter)
     }
 
     fn group_labels<'a>(&self, l: &'a RequestLabels) -> [&'a str; 3] {
@@ -543,6 +509,16 @@ impl JobMetrics for MetricsRegistry {
                 closed_label(outcome.label(), &outcomes),
             ])
             .inc();
+    }
+
+    fn finished(&self, kind: JobKind, org: Option<OrgId>, provider: &str, took: Duration) {
+        if matches!(kind, JobKind::Batch | JobKind::GatewayBatch) {
+            self.service
+                .managed
+                .batch_duration
+                .with_label_values(&[self.provider_label(org, provider)])
+                .observe(took.as_secs_f64());
+        }
     }
 }
 

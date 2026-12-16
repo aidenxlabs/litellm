@@ -6,12 +6,24 @@
       {
         "ordinal": 0,
         "name": "captured",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_capture_checks",
+            "name": "captured"
+          }
+        }
       },
       {
         "ordinal": 1,
         "name": "ratio",
-        "type_info": "Numeric"
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_capture_checks",
+            "name": "ratio"
+          }
+        }
       }
     ],
     "parameters": {

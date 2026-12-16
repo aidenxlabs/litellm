@@ -1,3 +1,81 @@
+
+[[evidence]]
+id = "a3-14-self-serve-budget-policy"
+rows = [
+  "A3.14:general_settings.self_serve_budget_policy",
+]
+tests = [
+  "app::keys::a_key_limit_policy_wider_than_its_team_or_organization_is_refused_on_every_write",
+]
+kind = "local"
+fresh = "hours72"
+note = "key 限额每次写入（签发、set_limit_policy、挂模板）宽于 team、project 或组织即校验错误拒绝，不截断；Rust 恒为 ceiling（lane gap-a314-code，集成 2026-12-12 经 check_key_write_ceilings 的上级维度）"
+
+[[evidence]]
+id = "a3-14-spend-logs-metadata-fields"
+rows = [
+  "A3.14:general_settings.spend_logs_metadata_fields",
+]
+tests = [
+  "app::integrations::request_controls::spend_metadata_rides_the_usage_event_with_its_secrets_masked",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求的 litellm.spend_metadata 无需日志策略即随 usage 事件写入，其中 secret 被打码（lane gap-a314-code）"
+
+[[evidence]]
+id = "a3-14-use-team-public-model-name"
+rows = [
+  "A3.14:general_settings.use_team_public_model_name",
+]
+tests = [
+  "app::models::team_model_aliases_are_listed_beside_the_groups_they_name",
+]
+kind = "local"
+fresh = "hours72"
+note = "/v1/models 在组名旁列出 team 的模型别名，所指组不可见的别名不列出（lane gap-a314-code）"
+
+[[evidence]]
+id = "a3-14-s3-audit-callback-params"
+rows = [
+  "A3.14:litellm_settings.s3_audit_callback_params",
+]
+tests = [
+  "infra_integrations::aws_sinks::s3_writes_admin_audit_events_under_audit_logs_and_skips_other_kinds",
+]
+kind = "local"
+fresh = "hours72"
+note = "s3_v2 写 admin_audit 事件到 audit_logs/ 目录，批中其他种类跳过（lane gap-a314-code）"
+
+[[evidence]]
+id = "a3-14-upperbound-key-generate-params"
+rows = [
+  "A3.14:litellm_settings.upperbound_key_generate_params",
+]
+tests = [
+  "app::keys::a_key_limit_policy_wider_than_its_team_or_organization_is_refused_on_every_write",
+  "app::keys::a_key_lifetime_beyond_the_platform_or_member_cap_is_refused_on_issue_rotate_and_claim",
+  "app::admin::tenancy_orgs::a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_audited",
+]
+kind = "local"
+fresh = "hours72"
+note = "限额部分：key 限额宽于上级即拒绝（lane gap-a314-code，集成 2026-12-12 经 check_key_write_ceilings）；duration 部分（用户裁定 262，lane gap-keyduration）：[keys] max_duration 与 teams.member_key_max_duration 取较小值，签发/轮换/领取超出或永不过期即拒绝，同一入口 check_key_write_ceilings"
+
+[[evidence]]
+id = "a3-14-websearch-interception-params"
+rows = [
+  "A3.14:litellm_settings.websearch_interception_params",
+]
+tests = [
+  "app::sandbox::websearch_interception::the_models_search_is_answered_with_the_configured_tool_and_the_model_is_asked_again",
+  "app::sandbox::websearch_interception::a_web_search_tool_stays_unless_every_candidate_provider_is_enabled",
+  "app::sandbox::websearch_interception::a_search_the_caller_may_not_use_or_pay_for_fails_the_call_closed",
+  "app::inference::search_call::intercepted_searches_of_one_turn_are_booked_in_slots_of_their_own_under_the_call",
+  "infra_postgres::snapshot::the_websearch_interception_settings_are_read_into_the_global_snapshot",
+]
+kind = "local"
+fresh = "hours72"
+note = "用户裁定 262（lane gap-websearch）：websearch_interception 插件按 enabled_providers 与候选 deployment 的 provider 转换搜索工具，以调用者身份经 search tool 授权与计费，失败关闭；设置进入配置快照"
 # docs/parity/ledger.toml: the evidence map of the parity gate (xtask parity). The status of a row lives only in the design appendix A; this file binds rows to tests.
 # Rows are listed one by one for appendix A.1 and A.2 (a selector is refused there at cutover). A test that exists only on a lane branch not yet merged is named in the entry's note and resolves after that branch merges (2026-12-02: the lane branches are merged into the tree, so such notes are stale and are removed as the entries are re-checked).
 # Evidence rule of the backfill: an A.2 row is bound to a test only when the test requests the row's route (the legacy path, the new path of the design cell or the path of the parity fixture) with the row's method; smoke, assembly, documentation and throttle tests are not bound.
@@ -1115,18 +1193,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g35-01"
-rows = [
-  "A2-g35:GET /config/block_requests_for_models_without_pricing",
-  "A2-g35:PATCH /config/block_requests_for_models_without_pricing",
-]
-tests = [
-  "http_identity::admin_settings::pricing_setting_round_trips_with_version_and_etag",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g35-02"
 rows = [
   "A2-g35:GET /config/cost_discount_config",
@@ -1158,7 +1224,7 @@ rows = [
   "A2-g42:GET /settings",
 ]
 tests = [
-  "http_identity::admin_settings::pricing_setting_round_trips_with_version_and_etag",
+  "http_identity::admin_settings::a_setting_round_trips_with_version_and_etag",
 ]
 kind = "local"
 fresh = "hours72"
@@ -3446,10 +3512,12 @@ tests = [
   "cli::surface::argv0_lite_behaves_like_litellm",
   "cli::keys::create_prints_plaintext_once_to_stdout_only",
   "cli::output::json_when_not_a_tty_and_table_when_tty",
+  "api_http::openapi_doc::every_secret_field_of_both_documents_is_marked_password",
+  "client::secret_types::header_values_and_the_kill_switch_never_show_in_debug",
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3); the secret marks of the generated client types (ruling 155 and its 2026-12-11 completion) added 2026-12-11 by the code-gaps lane"
 
 [[evidence]]
 id = "a4-02"
@@ -3464,7 +3532,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "a4-03"
@@ -3475,10 +3543,12 @@ tests = [
   "cli::configure::json_merge_touches_only_declared_keys_and_preserves_order",
   "cli::updown::up_restores_settings_on_sigterm_and_sigint",
   "cli::statusline::codex_hook_mode_never_fails_the_hook_when_the_gateway_is_down",
+  "cli::configure::configure_codex_statusline_installs_the_stop_hook_and_unconfigure_removes_it_while_user_hooks_stay",
+  "cli::agents::codex_gets_the_stop_hook_unless_its_config_declares_hooks",
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3); the Codex Stop hook install and removal tests added 2026-12-11 by the code-gaps lane (audit P11-DG2)"
 
 [[evidence]]
 id = "a4-04"
@@ -3491,7 +3561,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "a4-05"
@@ -3506,7 +3576,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/console-mcp-pages: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "a4-06"
@@ -3534,7 +3604,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-terraform: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "a4-08"
@@ -3570,7 +3640,7 @@ rows = [
   "A4:Docker 镜像（含 Python）",
 ]
 tests = [
-  "deploy::docker::final_stage_is_nonroot_distroless_without_shell",
+  "deploy::docker::final_stage_is_nonroot_ubuntu_that_adds_only_ca_certificates_and_tzdata",
   "deploy::docker::every_base_image_is_pinned_by_digest_or_required_arg",
   "deploy::docker::real_image_build_and_run_is_skipped_without_docker",
 ]
@@ -3635,7 +3705,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "P11 evidence of an in-progress row: the row is not accepted until the live debts of the register are paid; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "s11-01"
@@ -3925,7 +3995,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; test on unmerged branch feature/vector-prompts: resolves after the merge"
+note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "s11-23"
@@ -3966,7 +4036,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; test on unmerged branch feature/p11-client-cli: resolves after the merge"
+note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "s11-26"
@@ -4004,7 +4074,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; test on unmerged branch feature/mcp-features: resolves after the merge"
+note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence; the branch that held the tests is merged and the tests are in the tree (checked 2026-12-08 against run3 on 8bef26d63c3)"
 
 [[evidence]]
 id = "g24-lg-01"
@@ -5166,28 +5236,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g14-28"
-rows = [
-  "A2-g14:GET /.well-known/jwks.json",
-]
-tests = [
-  "http_mcp::oauth::jwks_endpoint_publishes_only_public_keys",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-29"
-rows = [
-  "A2-g14:GET /.well-known/litellm-cli-auth",
-]
-tests = [
-  "http_mcp::oauth::metadata_endpoints_use_public_base_url_never_host_header",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g14-30"
 rows = [
   "A2-g14:GET /.well-known/oauth-authorization-server",
@@ -5253,17 +5301,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g14-35"
-rows = [
-  "A2-g14:GET /authorize",
-]
-tests = [
-  "http_mcp::oauth::authorize_routes_send_an_anonymous_browser_to_login_and_a_signed_in_one_to_the_connection_page",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g14-36"
 rows = [
   "A2-g14:POST /authorize/complete",
@@ -5271,17 +5308,6 @@ rows = [
 tests = [
   "http_mcp::oauth::connection_page_and_complete_issue_a_single_use_code_that_token_exchanges_and_revoke_ends",
   "http_mcp::oauth::complete_without_a_team_issues_no_code_and_asks_a_user_with_several_to_choose",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-37"
-rows = [
-  "A2-g14:GET /authorize/flow",
-]
-tests = [
-  "http_mcp::oauth::the_connection_page_redirects_only_to_the_configured_console",
 ]
 kind = "local"
 fresh = "hours72"
@@ -5310,39 +5336,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g14-40"
-rows = [
-  "A2-g14:POST /v1/mcp/make_public",
-]
-tests = [
-  "http_mcp::admin_servers::public_listing_needs_the_version_and_stays_with_global_servers",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-41"
-rows = [
-  "A2-g14:MOUNT /mcp/mcp",
-]
-tests = [
-  "http_mcp::downstream::the_mcp_mcp_mount_is_scoped_to_the_server_named_mcp_and_needs_authentication",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-42"
-rows = [
-  "A2-g14:GET /v1/mcp/network/client-ip",
-]
-tests = [
-  "http_mcp::admin::client_ip_endpoint_reports_internal_cidr_hit_without_trusting_xff_from_untrusted_peer",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g14-43"
 rows = [
   "A2-g14:GET /v1/mcp/registry.json",
@@ -5350,17 +5343,6 @@ rows = [
 tests = [
   "http_mcp::admin_me::public_registry_is_off_by_default_and_gated_by_the_platform_setting",
   "http_mcp::admin_me::public_listing_query_returns_only_active_global_public_listed_servers",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-44"
-rows = [
-  "A2-g14:PUT /v1/mcp/server",
-]
-tests = [
-  "http_mcp::servers::server_crud_rbac_global_vs_org_private",
 ]
 kind = "local"
 fresh = "hours72"
@@ -5435,17 +5417,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g14-51"
-rows = [
-  "A2-g14:GET /v1/mcp/server/submissions",
-]
-tests = [
-  "http_mcp::servers::the_review_list_shows_pending_submissions_to_the_organization_administrator_only",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g14-52"
 rows = [
   "A2-g14:PUT /v1/mcp/server/{server_id}/approve",
@@ -5453,28 +5424,6 @@ rows = [
 tests = [
   "http_mcp::servers::submission_goes_pending_review_invisible_and_member_cannot_review",
   "http_mcp::admin_servers::legacy_server_capabilities_are_served_by_the_new_resources",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-53"
-rows = [
-  "A2-g14:DELETE /v1/mcp/server/{server_id}/oauth-user-credential",
-]
-tests = [
-  "http_mcp::admin_me::oauth_credential_delete_removes_only_the_callers_token_and_leaves_an_audit_entry",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-54"
-rows = [
-  "A2-g14:GET /v1/mcp/server/{server_id}/oauth-user-credential/status",
-]
-tests = [
-  "http_mcp::admin_me::oauth_credential_status_reports_only_the_callers_own_authorization_and_never_the_secret",
 ]
 kind = "local"
 fresh = "hours72"
@@ -5498,40 +5447,6 @@ rows = [
 tests = [
   "http_mcp::admin_servers::pin_requires_credential_for_per_user_servers_409",
   "http_mcp::admin_servers::legacy_server_capabilities_are_served_by_the_new_resources",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-57"
-rows = [
-  "A2-g14:DELETE /v1/mcp/sessions",
-]
-tests = [
-  "http_mcp::admin::sessions::sessions_delete_requires_a_selector_and_resolves_a_unique_prefix",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-58"
-rows = [
-  "A2-g14:GET /v1/mcp/sessions",
-]
-tests = [
-  "http_mcp::admin::sessions::sessions_list_hides_full_session_id_and_is_org_scoped_for_org_admin",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "g14-59"
-rows = [
-  "A2-g14:GET /mcp/sse/",
-  "A2-g14:POST /mcp/sse/messages/",
-]
-tests = [
-  "http_mcp::legacy::trailing_slash_sse_routes_open_a_stream_and_accept_messages",
 ]
 kind = "local"
 fresh = "hours72"
@@ -7564,6 +7479,10 @@ rows = [
 tests = [
   "infra_guardrails::reference_vendors_a::hiddenlayer_reads_the_verdict_from_the_runtime_action_header",
   "infra_guardrails::reference_vendors_a::hiddenlayer_redacts_only_when_the_answer_lines_up",
+  "infra_guardrails::saas_s4::hiddenlayer_token_is_cached_and_refreshed",
+  "infra_guardrails::saas_s4::hiddenlayer_token_refresh_is_single_flight_under_concurrency",
+  "infra_guardrails::saas_s4::hiddenlayer_token_failure_fails_closed_and_never_leaks_the_secret",
+  "app::guardrails::runner::a_token_endpoint_on_another_origin_is_reached_through_its_own_egress_handle",
 ]
 kind = "local"
 fresh = "hours72"
@@ -7831,6 +7750,8 @@ rows = [
 tests = [
   "infra_guardrails::reference_vendors_a::xecguard_scans_the_conversation_with_the_default_or_named_policies",
   "infra_guardrails::reference_vendors_a::xecguard_blocks_only_unsafe_and_refuses_any_other_decision",
+  "infra_guardrails::saas_s2::xecguard_grounding_documents_are_inspected_positions_only",
+  "infra_guardrails::saas_s2::xecguard_grounding_without_the_request_prompt_fails_closed_and_without_documents_is_not_called",
 ]
 kind = "local"
 fresh = "hours72"
@@ -7843,6 +7764,9 @@ rows = [
 tests = [
   "infra_guardrails::reference_vendors_a::prompt_security_sends_a_request_in_one_call_and_a_response_per_text",
   "infra_guardrails::reference_vendors_a::prompt_security_reads_the_side_of_the_answer_it_asked_about",
+  "infra_guardrails::saas_s2::prompt_security_file_and_image_inputs_are_sent_only_with_the_images_category",
+  "infra_guardrails::saas_s2::prompt_security_polls_a_sanitization_job_until_done_and_blocks_on_block_or_modify",
+  "infra_guardrails::saas_s2::prompt_security_fails_closed_on_a_sanitization_it_cannot_read_or_that_never_ends",
 ]
 kind = "local"
 fresh = "hours72"
@@ -8072,6 +7996,7 @@ rows = [
 tests = [
   "infra_guardrails::reference_vendors_a::straiker_sends_the_v1_envelope_with_the_instance_application_only",
   "infra_guardrails::reference_vendors_a::straiker_maps_the_action_and_applies_only_an_aligned_rewrite",
+  "infra_guardrails::saas_s3::straiker_detect_mode_only_records",
 ]
 kind = "local"
 fresh = "hours72"
@@ -8543,9 +8468,9 @@ rows = [
   "A3.3:search_free_tier",
 ]
 tests = [
-  "infra_postgres::p5_free_quota::spend_event_records_free_units_and_discounted_cost",
-  "infra_postgres::p5_free_quota::free_units_are_never_deducted_twice_for_one_operation",
-  "infra_postgres::p5_free_quota::concurrent_settlements_never_free_more_than_the_allowance",
+  "infra_postgres::free_quota::spend_event_records_free_units_and_discounted_cost",
+  "infra_postgres::free_quota::free_units_are_never_deducted_twice_for_one_operation",
+  "infra_postgres::free_quota::concurrent_settlements_never_free_more_than_the_allowance",
 ]
 kind = "local"
 fresh = "hours72"
@@ -9380,7 +9305,7 @@ rows = [
   "A3.8:scim_change_guard_tripped",
 ]
 tests = [
-  "app::identity::scim::guard_alerts",
+  "app::identity::scim::destructive_burst_trips_guard_with_503_and_alert",
 ]
 kind = "local"
 fresh = "hours72"
@@ -12334,7 +12259,7 @@ rows = [
   "A3.8:llm_requests_hanging",
 ]
 tests = [
-  "infra_postgres::billing::p8_events::hanging_detector_alerts_each_stuck_operation_once",
+  "infra_postgres::billing::usage_events::hanging_detector_alerts_each_stuck_operation_once",
 ]
 kind = "local"
 fresh = "hours72"
@@ -12692,3 +12617,3547 @@ tests = [
 kind = "local"
 fresh = "hours72"
 note = "the formula is filled and verified against the checksums file of the release in the tree"
+
+[[evidence]]
+id = "g24-jwt-mapping-read"
+rows = [
+  "A2-g24:GET /jwt/key/mapping/info",
+]
+tests = [
+  "http_identity::admin_identity::a_jwt_key_mapping_read_outside_the_callers_reach_is_refused_like_an_unknown_id",
+  "http_identity::admin_identity::legacy_jwt_mapping_and_sso_settings_parity",
+]
+kind = "local"
+fresh = "hours72"
+note = "ruling 141: both tests request GET /admin/v1/jwt-key-mappings/{id}; the first checks the 403 for a platform provider's mapping and for an unknown id to an org admin, and the 404 to a platform admin"
+
+[[evidence]]
+id = "g49-services-test-endpoint"
+rows = [
+  "A2-g49:GET /health/services",
+]
+tests = [
+  "api_http::integrations::health_services_row_is_covered_by_the_test_endpoint",
+]
+kind = "local"
+fresh = "hours72"
+note = "ruling 141: the test requests POST /admin/v1/integrations/{id}/test (delivered and refused upstream) and checks that the legacy path answers 404"
+
+[[evidence]]
+id = "a3-3-model-max-budget-limiter"
+rows = [
+  "A3.3:model_max_budget_limiter",
+]
+tests = [
+  "app::inference::budget_fallbacks::a_model_budget_breach_is_served_by_the_budget_fallback_at_its_own_price",
+  "app::inference::budget_fallbacks::an_unpriced_budget_fallback_is_refused_price_missing_and_nothing_is_sent",
+  "app::inference::budget_fallbacks::a_model_budget_breach_without_a_budget_fallback_is_402_and_nothing_is_written",
+  "app::inference::budget_fallbacks::a_budget_fallback_the_caller_cannot_see_is_not_used_and_the_breach_is_402",
+  "app::inference::budget_fallbacks::an_owner_budget_breach_does_not_open_the_budget_chain",
+  "app::inference::budget_fallbacks::a_budget_fallback_over_its_own_budget_is_passed_over_for_the_next",
+]
+kind = "local"
+fresh = "hours72"
+note = "bound ahead of the RC run; the design row stays 实现中 until that run (ruling 128); all six passed in run3 on 8bef26d63c3"
+
+[[evidence]]
+id = "a3-13-1-request-timeouts"
+rows = [
+  "A3.13.1:timeout、request_timeout、x-litellm-timeout",
+  "A3.13.1:stream_timeout、x-litellm-stream-timeout",
+]
+tests = [
+  "app::inference::controls::a_request_timeout_shorter_than_a_slow_upstream_ends_the_call_as_a_timeout_and_never_cools_the_deployment",
+  "app::inference::controls::a_stream_timeout_shorter_than_a_silent_upstream_ends_the_stream_with_an_error_and_no_done",
+]
+kind = "local"
+fresh = "hours72"
+note = "bound ahead of the RC run; both design rows stay 实现中 until that run (ruling 128); both tests passed in run3 on 8bef26d63c3"
+
+# 2026-12-08 docs-ledger-sync (audit p11p12 G9): section 11 rows bound where a test exercises the scenario; S11:桥接矩阵 stays open (its recorded cells skip without samples, P3 Task 33 Step 2)
+
+[[evidence]]
+id = "s11-30"
+rows = [
+  "S11:org_admin 提交 stdio command/env 或修改全局注册项",
+]
+tests = [
+  "domain::authz_identity::mcp_stdio_manage_is_platform_admin_only",
+  "domain::mcp::stdio_server_must_be_global",
+  "http_mcp::servers::only_the_platform_can_create_a_stdio_server_and_only_as_a_global_one",
+  "http_identity::admin_mcp_stdio::stdio_spec_write_is_platform_admin_only_and_immutable_versioned",
+  "app::mcp::stdio_inputs::a_credential_the_server_does_not_hold_never_reaches_the_environment",
+  "sandbox_runner::gateway_stdio::per_user_secret_never_reaches_another_users_process",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-31"
+rows = [
+  "S11:Claude Code 多轮会话开启亲和",
+]
+tests = [
+  "app::router::affinity::same_session_same_deployment",
+  "app::router::affinity::affinity_target_cooling_updates_mapping",
+  "domain::router::affinity::key_and_session_modes",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-32"
+rows = [
+  "S11:提交点之前上游失败（先 message_start 后 overloaded_error）",
+]
+tests = [
+  "domain::router::commit::error_before_commit_is_retryable",
+  "app::inference::stream::an_in_band_error_before_the_commit_point_is_a_retryable_failure",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-33"
+rows = [
+  "S11:提交点之后上游失败（chat / messages / responses 三种协议）",
+]
+tests = [
+  "domain::router::commit::error_after_commit_emits",
+  "app::inference::stream::an_in_band_error_after_the_commit_point_ends_the_stream_in_an_error",
+  "app::inference::stream::chat_error_frame_is_one_data_line_and_no_done",
+  "sdk::stream_post_commit_error_openai_wire",
+  "e2e::ollama::fault_proxy_cut_after_commit",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-34"
+rows = [
+  "S11:开启 mid_stream_continuation 的 group，提交点之后上游中途断流（已写出纯文本，chat / messages）",
+]
+tests = [
+  "app::inference::continuation::a_continued_stream_is_one_request_with_the_tokens_and_spend_of_every_attempt",
+  "app::inference::continuation::stitched_stream_keeps_first_id_created_and_single_role",
+  "app::inference::continuation::a_stream_is_continued_at_most_twice",
+  "domain::router::continuation::a_stream_is_continued_a_bounded_number_of_times",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-35"
+rows = [
+  "S11:组内全部 deployment 熔断，有/无 fallback",
+]
+tests = [
+  "app::router::fallback::all_cooling_with_fallback_switches",
+  "app::router::select::all_cooling_without_fallback_is_429_or_503",
+  "api_http::inference::retry_after_is_earliest_recovery",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-36"
+rows = [
+  "S11:非资源创建者读取同 team 的 Response",
+]
+tests = [
+  "e2e::p4_exit::non_creator_reads_same_team_response_404_team_admin_200",
+  "domain::responses::visibility::team_admin_reads_all_team_responses",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-37"
+rows = [
+  "S11:同团队两个 key 分别拥有 X/Y 与仅 X 权限，第一个请求 X 后 fallback 到 Y 并填充 L1/L2 缓存",
+]
+tests = [
+  "app::cache::cache_entry_from_unauthorized_fallback_is_a_miss",
+  "app::cache::semantic::semantic_hit_is_reauthorized_against_requested_served_group_and_deployment",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-38"
+rows = [
+  "S11:短图片 URL、文件引用、工具 schema、桥接及 fallback 的硬预算准入",
+]
+tests = [
+  "infra_providers::spec::image_unbounded_rejects",
+  "infra_providers::spec::file_input_is_unboundable_or_bounded_by_the_context",
+  "domain::bound::file_search_without_limit_is_unboundable",
+  "domain::bound::units_without_a_rule_are_unboundable",
+  "domain::bound::token_bound_without_output_cap_is_unboundable",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-39"
+rows = [
+  "S11:低版本行更新但表的 max(version) 与行数不变，删除后插入保持行数，丢通知，启动加载期间并发更新",
+]
+tests = [
+  "infra_postgres::revision::revision_increments_independent_of_row_versions",
+  "infra_postgres::revision::rolled_back_bump_does_not_advance_or_notify",
+  "app::config_reload::periodic_check_recovers_a_lost_notification",
+  "app::config_reload::startup_load_converges_under_concurrent_updates",
+  "app::config_reload::partial_reload_does_not_skip_other_orgs",
+  "app::config_reload::failed_reload_does_not_advance_applied_revision",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-40"
+rows = [
+  "S11:PITR 恢复点之后存在已结算与未决调用，provider 无逐请求查询能力",
+]
+tests = [
+  "app::admin::billing_import::refused_outside_maintenance_mode",
+  "app::admin::billing_import::import_is_idempotent_by_operation_and_event_id",
+  "app::admission::e2e::maintenance_refuses_admission_and_still_settles_work_in_flight",
+  "e2e::drills::maintenance::restore_never_resurrects_revoked_keys_or_deleted_resources",
+  "e2e::drills::maintenance::restore_gate_requires_maintenance_mode_and_a_platform_admin",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-41"
+rows = [
+  "S11:SDK 读取已保存的 incomplete 部分输出与 failed 原因，随后 DELETE 或到期，再执行迟到结算",
+]
+tests = [
+  "app::responses::read::get_returns_failed_and_incomplete_with_partial_output",
+  "e2e::p4_exit::responses_incomplete_is_stored_readable_and_not_continuable",
+  "app::responses::recovery::late_settlement_after_delete_does_not_resurrect",
+  "app::responses::cleanup::a_swept_response_is_not_revived_by_a_late_settlement",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-42"
+rows = [
+  "S11:结算依据矩阵：提交点前 429/529、Claude Code 取消流、estimated 上游正常结束、dispatched 后 kill -9",
+]
+tests = [
+  "app::admission::pre_dispatch_failure_settles_proven_zero",
+  "app::billing::partial_evidence_and_pricing_by_detail_kind",
+  "app::billing::crash::kill_after_dispatched_commit_keeps_uncertain_reservation",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-43"
+rows = [
+  "S11:单个组织大量 uncertain 或构造失败",
+]
+tests = [
+  "app::admission::backlog_blocks_only_the_offending_org_on_that_deployment",
+  "app::admission::org_level_backlog_blocks_only_operations_without_deployment",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-44"
+rows = [
+  "S11:KEK 轮换时有实例未加载新 KEK",
+]
+tests = [
+  "app::kek_rotation::rotation_waits_until_every_live_instance_has_new_kek",
+  "app::kek_rotation::not_ready_live_instances_still_block_the_gate",
+  "app::kek_rotation::kek_rotation_blocked_emits_on_refusal",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-45"
+rows = [
+  "S11:MCP 有价格工具调用、无价格工具调用",
+]
+tests = [
+  "app::mcp::call::priced_tool_goes_through_admission_and_settles",
+  "app::mcp::call::a_tool_without_a_price_row_on_a_server_without_a_default_price_is_refused_before_dispatch",
+  "app::admission::hard_budget_by_mcp_server_denies_402",
+  "app::mcp::call::resource_budget_by_mcp_server",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-46"
+rows = [
+  "S11:ServiceAccount key 自动轮换后续接其 Responses",
+]
+tests = [
+  "app::responses::read::service_account_continues_after_key_rotation",
+  "e2e::p4_exit::service_account_continues_after_rotation",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-47"
+rows = [
+  "S11:Claude Code 开启 thinking 的会话中 Anthropic 直连 deployment 冷却",
+]
+tests = [
+  "app::router::continuity::thinking_signature_stays_in_provider_family",
+  "app::router::continuity::claude_on_bedrock_and_vertex_shares_the_anthropic_signature_family",
+  "app::router::continuity::continuity_strip_routes_normally",
+  "app::router::continuity::continuity_wait_then_fail_409",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-48"
+rows = [
+  "S11:伪造或篡改的来源编码",
+]
+tests = [
+  "infra_secrets::provenance::forged_provenance_is_ignored",
+  "infra_secrets::provenance::warning_carries_a_fixed_code_and_no_client_controlled_text",
+  "app::cache::semantic::poisoned_entry_with_a_foreign_provenance_is_a_miss",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-49"
+rows = [
+  "S11:n > 1 请求经桥接到不支持 n 的目标",
+]
+tests = [
+  "app::bridge::b1_b6::b2_n_gt_1_is_400",
+  "app::bridge::b1_b6::n_gt_1_to_messages_is_400",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-50"
+rows = [
+  "S11:两个 leader 交错（锁连接断开后旧 leader 仍在执行）",
+]
+tests = [
+  "infra_postgres::jobs::old_leader_transaction_is_rejected_after_takeover",
+  "infra_postgres::jobs::epoch_bump_waits_for_in_flight_fenced_tx",
+  "infra_postgres::event_log::fenced_old_epoch_cannot_commit",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-51"
+rows = [
+  "S11:background Responses：创建后轮询、从另一实例以 starting_after 续传、cancel、执行实例 kill -9",
+]
+tests = [
+  "app::responses::background::second_instance_resumes_stream_with_starting_after_with_continuous_seq",
+  "app::responses::background::cancel_terminates_upstream_and_settles_partial",
+  "app::responses::recovery::executor_loss_marks_uncertain_and_failed",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-52"
+rows = [
+  "S11:异步作业（batch、video、fine-tune）：创建、轮询实例交替、cancel、超过 deadline、旧轮询者迟到写入",
+]
+tests = [
+  "e2e::p4_exit::async_jobs_create_poll_cancel_deadline_and_stale_poller",
+  "infra_postgres::billing::async_jobs::stale_poll_generation_write_is_rejected",
+  "app::async_jobs::poller::deadline_marks_timed_out_and_operation_uncertain",
+  "app::async_jobs::poller::timed_out_job_still_polled_every_6h_and_late_usage_settles_via_submit_evidence",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-53"
+rows = [
+  "S11:SAML 攻击样本（XSW、未签名 Assertion、注释注入、XXE、SHA-1、KeyInfo 自带证书、重放、加密 Assertion）与 SCIM 批量停用超过阈值、DELETE /Groups",
+]
+tests = [
+  "infra_identity::saml::xsw_variants_1_to_8_are_rejected",
+  "infra_identity::saml::unsigned_assertion_in_signed_response_rejected_by_default",
+  "infra_identity::saml::comment_injection_never_truncates_nameid",
+  "infra_identity::saml::xxe_and_entity_expansion_rejected_before_parse",
+  "infra_identity::saml::sha1_signed_response_rejected_unconditionally",
+  "infra_identity::saml::keyinfo_certificate_is_ignored",
+  "app::identity::sso::saml_replay_rejected_across_two_instances",
+  "infra_identity::saml::encrypted_assertion_is_rejected_without_decrypting",
+  "app::identity::scim::destructive_burst_trips_guard_with_503_and_alert",
+  "app::identity::scim::delete_group_detaches_without_deleting_team_or_keys",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-54"
+rows = [
+  "S11:guardrail 8 种模式：pre 改写、during 在提交点前后阻断、post 流式 holdback、logging_only、MCP 三模式、realtime 转写阻断、fail_open/fail_closed、有价格驱动",
+]
+tests = [
+  "app::plugins::during_blocking_reject_before_commit_cancels",
+  "api_http::guardrail_errors::a_block_after_the_commit_point_is_the_protocol_in_stream_error",
+  "app::guardrails::billing::a_holdback_tail_is_sent_when_the_upstream_ends",
+  "app::guardrails::logging_only::only_the_primary_call_of_a_user_is_checked",
+  "app::guardrails::mcp_hooks::during_mcp_call_aborts_on_a_block_and_passes_otherwise",
+  "app::guardrails::mcp_hooks::post_mcp_call_redacts_text_blocks_and_refuses_what_it_cannot_scan",
+  "app::guardrails::binder::guardrails_mounted_for_realtime_input_transcription_judge_the_transcript",
+  "api_http::guardrail_errors::unavailable_is_503_with_retry_after_from_the_breaker",
+  "app::guardrails::apply::counts_against_rpm_and_bills_priced_drivers",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-55"
+rows = [
+  "S11:outbox 排序器 leader 切换、目的地持续 5xx、毒事件、目的地落后超过保留期",
+]
+tests = [
+  "app::integrations::sequencer::leader_switch_leaves_events_in_outbox_until_new_leader_runs",
+  "app::integrations::sequencer::killed_leader_mid_batch_loses_no_events",
+  "app::integrations::delivery::breaker_opens_after_ten_failures_and_isolates_other_destinations",
+  "app::integrations::delivery::settlement_transactions_unchanged_with_all_destinations_failing",
+  "app::integrations::poison::single_bad_event_in_a_batch_of_512_lands_in_dlq_in_nine_probes",
+  "app::integrations::retention::lagging_destination_is_stalled_and_gap_recorded",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-56"
+rows = [
+  "S11:请求级控制参数：旧散落字段、litellm 对象未知字段、Capability 类参数无授权、头与体冲突",
+]
+tests = [
+  "app::inference::request_control_rows::legacy_name_with_a_successor_is_refused_naming_it_before_any_upstream_call",
+  "app::inference::request_control_rows::legacy_root_body_field_is_refused_naming_its_successor_or_as_rejected",
+  "app::inference::request_control_rows::capability_controls_are_refused_without_the_grant",
+  "app::inference::request_control_rows::a_header_and_the_body_with_different_values_conflict_per_row",
+  "app::inference::controls::mock_response_settles_zero_without_upstream",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-57"
+rows = [
+  "S11:未定价模型（exact deployment 无目录价、通配 group 目录外模型）在无预算、软预算、硬预算作用域，补价后重算 [用户裁定 2026-12-06：ruling 71]",
+]
+tests = [
+  "app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget",
+  "app::inference::pipeline::unpriced_calls_are_refused_with_or_without_a_tag_hard_budget",
+  "app::inference::pipeline::a_group_with_an_unpriced_deployment_is_refused_whatever_the_deployment_order",
+  "app::pricing::backfill_creates_adjustment_without_rewriting",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-58"
+rows = [
+  "S11:追加 provider spec：unverified 声明输出上限、spec 内容变化后的证明",
+]
+tests = [
+  "infra_providers::spec::an_appended_unverified_spec_declaring_an_enforced_cap_is_unboundable",
+  "infra_postgres::p5_spec_attestations::editing_an_attested_spec_drops_the_attestation",
+  "infra_postgres::p5_spec_attestations::attestation_binds_to_the_exact_spec_hash",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "s11-59"
+rows = [
+  "S11:Redis 主从切换期间的长流",
+]
+tests = [
+  "app::admission::live::redis_replica_switch_long_stream",
+]
+kind = "live"
+fresh = "hours72"
+note = "S11 scenario bound to its live debt (ruling 127); the test skips without a Redis cluster and a failover command, so the row stays open until the live run passes (2026-12-08 docs-ledger-sync)"
+
+[[evidence]]
+id = "s11-60"
+rows = [
+  "S11:使用官方 SDK 创建、流式解析、续接、GET、DELETE 与取消",
+]
+tests = [
+  "e2e::p4_sdk_live::responses_lifecycle",
+]
+kind = "live"
+fresh = "hours72"
+note = "S11 scenario bound to its live debt (ruling 127): the official OpenAI SDK against a real upstream; the row stays open until the live run passes (2026-12-08 docs-ledger-sync)"
+
+[[evidence]]
+id = "a41-02"
+rows = [
+  "A41:completion/acompletion、text_completion/atext_completion、embedding/aembedding、image_generation/image_edit/image_variation、transcription/atranscription、speech/aspeech、moderation/amoderation、rerank、ocr、search、responses、anthropic_messages、generate_content、interactions、a2a 调用、create_file/create_batch/create_fine_tuning_job、vector_stores.*、videos.*、containers.*、skills.*、evals.*（litellm/main.py 及各端点目录）",
+]
+tests = [
+  "e2e::ollama::completions_on_every_path_settle_the_real_providers_counts_live",
+  "e2e::ollama::chat_on_the_alias_paths_settles_the_real_providers_counts_live",
+  "e2e::ollama::embeddings_on_every_path_settle_the_real_providers_counts_live",
+  "e2e::ollama::messages_route_answers_in_the_anthropic_shape_and_settles_the_real_providers_counts_live",
+  "e2e::p4_media_live::image_generation_openai",
+  "e2e::p4_media_live::transcription_openai",
+  "e2e::p4_media_live::speech_openai",
+  "e2e::p4_media_live::moderations_openai",
+  "e2e::p4_media_live::rerank_cohere",
+  "e2e::p4_media_live::ocr_mistral",
+  "e2e::p4_native_live::gemini_generate_content_stream",
+  "e2e::p4_native_live::gemini_live_session",
+  "e2e::p4_native_live::anthropic_skill_roundtrip",
+  "e2e::p4_openai_live::files_and_vector_store_roundtrip",
+  "e2e::p4_openai_live::assistants_run_roundtrip",
+  "e2e::p4_openai_live::assistants_run_usage_is_cumulative_across_requires_action",
+  "e2e::p4_openai_live::containers_roundtrip",
+  "e2e::p4_openai_live::evals_roundtrip",
+  "e2e::p4_openai_live::azure_files_roundtrip",
+  "e2e::p4_openai_live::container_file_multipart_upload_roundtrip",
+]
+kind = "live"
+fresh = "hours72"
+note = "ruling 127: this row is accepted with the A.2 inference rows through these live debts; it stays 实现中 until the live run passes (2026-12-08 docs-ledger-sync, audit p11p12 G9b)"
+
+[[evidence]]
+id = "s11-61"
+rows = [
+  "S11:托管文件放置到 3 个 deployment，其中 1 个上传失败；删除时 1 个 provider 返回 5xx",
+]
+tests = [
+  "e2e::p4_exit::managed_files_three_deployments_partial_failure_and_delete",
+  "infra_postgres::resources::activation_needs_the_minimum_of_active_bindings",
+  "app::resources::reconcile::orphaned_after_retry_budget_alerts",
+  "app::resources::router_filter::router_only_selects_deployments_with_active_binding",
+]
+kind = "local"
+fresh = "hours72"
+note = "S11 scenario bound to the cases that exercise its core (2026-12-08 docs-ledger-sync, audit p11p12 G9a); every test passed in run3 on 8bef26d63c3; the section 11 table has no status column, so the gate reads this evidence"
+
+[[evidence]]
+id = "a3-14-vector-store-deny-by-default"
+rows = [
+  "A3.14:general_settings.vector_store_deny_by_default",
+]
+tests = [
+  "app::resources::vector_stores::deny_by_default_refuses_an_unlisted_store_and_the_list_shows_only_listed_ones",
+  "app::resources::vector_stores::a_store_outside_the_key_team_or_user_list_is_not_found_on_every_path",
+  "app::admin::tenancy_orgs::vector_store_deny_by_default_is_a_platform_setting_an_org_admin_cannot_change",
+  "domain::managed::ownership::vector_store_grants_without_lists_allow_every_store_unless_the_org_denies_by_default",
+]
+kind = "local"
+fresh = "hours72"
+note = "ruling 157 (design 8.18.7.4): the organization switch and the three grant lists; bound 2026-12-11 by the code-gaps lane after the audit listed the key as a code gap"
+
+# Design appendix A.3.14: one entry per served legacy config key (lane gap-parity-a314, 2026-12-11). Each test exercises the capability the row names as its Rust home; tests that skip without an external environment (live_debts.toml) are not bound.
+
+[[evidence]]
+id = "a3-14-admin-only-routes"
+rows = [
+  "A3.14:general_settings.admin_only_routes",
+]
+tests = [
+  "app::identity::network::route_acl_and_admin_only_routes",
+  "domain::identity::admin_only_routes_need_admin_scope_and_fail_closed",
+]
+kind = "local"
+fresh = "hours72"
+note = "rig.settings 写入 platform_settings.admin_only_routes=/v1/fine_tuning/* 后，无 admin scope 的 key 访问该前缀（含编码/穿越变体）被 Forbidden、带 AdminRead 的 key 放行；domain 测试断言 admin_route_permitted 的 fail-closed 判定。"
+
+[[evidence]]
+id = "a3-14-agent-access-default-deny"
+rows = [
+  "A3.14:general_settings.agent_access_default_deny",
+]
+tests = [
+  "app::agents::call::default_deny_refuses_a_caller_whose_key_and_team_leave_agents_unrestricted",
+  "app::agents::service::an_organization_that_denies_agents_by_default_lists_only_explicitly_granted_ones",
+  "app::admin::tenancy_orgs::agent_access_default_deny_is_a_platform_setting_an_org_admin_cannot_change",
+]
+kind = "local"
+fresh = "hours72"
+note = "organizations.agent_access_default_deny=true 时 key/team 未限定的调用者调用与取 card 均 NotFound、列表为空，仅 team 显式授权的 agent 可见；且该开关只由平台写入、org admin 不能改。"
+
+[[evidence]]
+id = "a3-14-alert-to-webhook-url"
+rows = [
+  "A3.14:general_settings.alert_to_webhook_url",
+]
+tests = [
+  "domain::alerting::route_matching_honours_type_scope_level_and_filter",
+  "app::alerting::router::two_routes_to_one_channel_deliver_once",
+  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel_without_a_license",
+]
+kind = "local"
+fresh = "hours72"
+note = "按类型的路由只匹配其类型（其他类型不匹配），类型路由把告警投递到渠道；每个告警类型都能经 webhook 渠道送达。"
+
+[[evidence]]
+id = "a3-14-alert-type-config"
+rows = [
+  "A3.14:general_settings.alert_type_config",
+]
+tests = [
+  "app::alerting::router::digest_window_emits_one_summary_with_first_message_and_span",
+  "domain::alerting::digest_counts_and_spans_the_window",
+]
+kind = "local"
+fresh = "hours72"
+note = "路由 digest_interval=60 时窗口内不发送，窗口结束只发一条带 count/first/last 的摘要且只发一次。"
+
+[[evidence]]
+id = "a3-14-alert-types"
+rows = [
+  "A3.14:general_settings.alert_types",
+]
+tests = [
+  "domain::alerting::route_matching_honours_type_scope_level_and_filter",
+  "app::alerting::router::every_alert_type_is_delivered_once_at_its_default_level_and_a_repeat_inside_the_window_is_not",
+]
+kind = "local"
+fresh = "hours72"
+note = "类型路由不匹配未列出的类型（other_type 断言不匹配）；AlertType::ALL 每个类型经路由投递一次且按默认级别。"
+
+[[evidence]]
+id = "a3-14-alerting"
+rows = [
+  "A3.14:general_settings.alerting",
+]
+tests = [
+  "infra_alerting::basic::slack_and_teams_channels_send_to_their_credentials_url_and_fail_closed_without_it",
+  "infra_alerting::basic::smtp_channel_sends_nothing_without_recipients_or_for_other_alert_types",
+  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel_without_a_license",
+  "api_http::alerting::platform_channel_is_platform_admin_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "告警渠道资源（slack/teams/smtp/webhook）真实发送到各自目标并在缺凭证时 fail closed；渠道资源经管理面 API 创建且受权限约束。"
+
+[[evidence]]
+id = "a3-14-alerting-args"
+rows = [
+  "A3.14:general_settings.alerting_args",
+]
+tests = [
+  "app::alerting::detectors_a::platform_detector_rows_override_defaults_and_org_rows_or_non_numbers_do_not",
+  "app::alerting::detectors_a::stored_hanging_after_s_alerts_operations_past_it_and_not_those_short_of_it",
+]
+kind = "local"
+fresh = "hours72"
+note = "stored alert-detectors rows become the detector settings (DetectorSettings::from_rows) and the stored hanging after_s decides which operation alerts"
+
+[[evidence]]
+id = "a3-14-alerting-threshold"
+rows = [
+  "A3.14:general_settings.alerting_threshold",
+]
+tests = [
+  "app::alerting::detectors_a::stored_hanging_after_s_alerts_operations_past_it_and_not_those_short_of_it",
+  "app::alerting::detectors_a::platform_detector_rows_override_defaults_and_org_rows_or_non_numbers_do_not",
+  "domain::alerting::hanging_and_slow_thresholds_are_strict",
+]
+kind = "local"
+fresh = "hours72"
+note = "the stored hanging after_s threshold decides which in-flight operation alerts; thresholds are strict"
+
+[[evidence]]
+id = "a3-14-allow-agents-for-team-admins"
+rows = [
+  "A3.14:general_settings.allow_agents_for_team_admins",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "app::agents::service::agents_list_and_get_agree_for_every_role_in_the_matrix",
+]
+kind = "local"
+fresh = "hours72"
+note = "权限矩阵 fixture 逐格断言 team_admin 对本 team、org_admin 对本组织的 Agents 读写为 allow（无开关）；服务层按角色列出/读取的 agent 集合与矩阵一致（team_admin 见本 team 定义）。"
+
+[[evidence]]
+id = "a3-14-allow-cli-sso-verification-uri-complete"
+rows = [
+  "A3.14:general_settings.allow_cli_sso_verification_uri_complete",
+]
+tests = [
+  "app::oauth::flows::device_start_omits_the_code_filled_link_unless_the_deployment_turns_it_on",
+]
+kind = "local"
+fresh = "hours72"
+note = "默认 device start 不返回 verification_uri_complete；配置 with_device_verification_uri_complete(true) 后返回含 user_code 的完整链接。"
+
+[[evidence]]
+id = "a3-14-allow-client-side-credentials"
+rows = [
+  "A3.14:general_settings.allow_client_side_credentials",
+]
+tests = [
+  "app::inference::controls::byok_requires_capability_and_deployment_opt_in",
+  "app::inference::controls::byok_api_base_without_key_400",
+  "app::inference::success::byok_bases_are_held_to_the_allowed_origins_and_cache_controls_pass",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求体 credentials 无 ByokRequest 能力被拒、未开放 clientside_credentials 的 deployment 拒绝且不外发、开放的用调用方 key 外发；api_base 无 api_key 为 400，api_base 受 origin 白名单约束。"
+
+[[evidence]]
+id = "a3-14-allow-public-health-readiness-details"
+rows = [
+  "A3.14:general_settings.allow_public_health_readiness_details",
+]
+tests = [
+  "api_http::ready_is_503_while_starting_and_200_after_sync",
+  "api_http::redis_down_is_degraded_but_ready",
+]
+kind = "local"
+fresh = "hours72"
+note = "未认证 GET /health/ready 的 checks 恰为 config/kek/postgres/redis 四项且值都是状态词（ok/starting/degraded）。注：未断言顶层无版本等其他字段。"
+
+[[evidence]]
+id = "a3-14-allow-vector-stores-for-team-admins"
+rows = [
+  "A3.14:general_settings.allow_vector_stores_for_team_admins",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "app::resources::vector_stores::a_platform_viewer_reads_every_store_and_a_team_admin_deletes_its_own_teams_store",
+  "app::resources::vector_stores::an_org_admin_lists_reads_and_deletes_the_stores_of_its_own_organization",
+]
+kind = "local"
+fresh = "hours72"
+note = "矩阵断言 team_admin 本 team、org_admin 本组织 VectorStores 读写 allow；服务层 team_admin 删除本 team 存储、org_admin 列出/读取/删除本组织存储。"
+
+[[evidence]]
+id = "a3-14-allowed-file-extensions"
+rows = [
+  "A3.14:general_settings.allowed_file_extensions",
+]
+tests = [
+  "app::uploads::a_route_extension_allowlist_only_narrows_and_refuses_what_it_leaves_out",
+  "server::p4_wiring::an_upload_extension_allowlist_that_widens_or_is_empty_is_a_startup_error",
+]
+kind = "local"
+fresh = "hours72"
+note = "按路由白名单后表外扩展名 check_file 返回 UnsupportedMedia(415)、其他路由不受影响；空列表/表外扩展名的 [uploads.allowed_extensions] 让 check-config 退出码 2。"
+
+[[evidence]]
+id = "a3-14-allowed-ips"
+rows = [
+  "A3.14:general_settings.allowed_ips",
+]
+tests = [
+  "app::identity::network::platform_allowlist_is_core",
+  "app::identity::network::layers_are_intersected",
+]
+kind = "local"
+fresh = "hours72"
+note = "platform_settings.ip_allowlist 生效后白名单外地址的推理/管理/master key 均 Forbidden，空列表全拒；与组织、key 层取交集。"
+
+[[evidence]]
+id = "a3-14-allowed-routes"
+rows = [
+  "A3.14:general_settings.allowed_routes",
+]
+tests = [
+  "app::identity::network::route_acl_and_admin_only_routes",
+  "domain::identity::route_acl_is_exact_or_slash_star_prefix",
+  "http_identity::admin_keys::key_route_acl_write_is_gated_narrowing_allowed",
+]
+kind = "local"
+fresh = "hours72"
+note = "key 路由 ACL 仅放行精确路由或 /* 前缀，其他路径及编码/穿越变体 Forbidden；管理面写入 key 路由 ACL 只允许收窄。"
+
+[[evidence]]
+id = "a3-14-apply-user-budget-to-team-keys"
+rows = [
+  "A3.14:general_settings.apply_user_budget_to_team_keys",
+]
+tests = [
+  "app::admission::e2e::an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_peers",
+]
+kind = "local"
+fresh = "hours72"
+note = "an exhausted membership budget refuses the member team key (402 on the membership scope) while the team budget is ample, and a peer of the same team is admitted"
+
+[[evidence]]
+id = "a3-14-auto-redirect-ui-login-to-sso"
+rows = [
+  "A3.14:general_settings.auto_redirect_ui_login_to_sso",
+]
+tests = [
+  "app::identity::onboarding::sso_enforced_org_gets_sso_link",
+  "app::identity::local::sso_enforced_org_blocks_password_but_not_platform_admin",
+  "http_identity::onboarding::an_organization_that_enforces_single_sign_on_is_refused_as_sso_required",
+]
+kind = "local"
+fresh = "hours72"
+note = "组织策略 sso_enforced=true 时邀请链接直接指向 /auth/v1/oidc/{provider}/login、密码登录被拒（platform admin 除外）、onboarding 以 sso_required 拒绝。"
+
+[[evidence]]
+id = "a3-14-background-health-checks"
+rows = [
+  "A3.14:general_settings.background_health_checks",
+]
+tests = [
+  "app::jobs_p3::only_cooling_deployments_of_groups_that_ask_are_probed_once_per_interval",
+  "app::router::health::failures_trip_the_breaker_and_a_successful_probe_closes_it",
+  "app::admin::health_admin::manual_check_delegates_to_the_probe_with_the_requester",
+]
+kind = "local"
+fresh = "hours72"
+note = "健康 deployment 不被探测，只有冷却中且 group 设置 probe_interval_s 的按间隔探测、未设不探测；探测成功关闭熔断器；按需健康检查委托给探测。"
+
+[[evidence]]
+id = "a3-14-block-robots"
+rows = [
+  "A3.14:general_settings.block_robots",
+]
+tests = [
+  "server::probe_and_unserved_routes::robots_txt_forbids_crawling_for_everyone_with_or_without_a_license",
+]
+kind = "local"
+fresh = "hours72"
+note = "真实 server 进程 /robots.txt 对匿名与认证调用、有无 license 都恒返回 \"User-agent: *\\nDisallow: /\"。"
+
+[[evidence]]
+id = "a3-14-blocked-file-extensions"
+rows = [
+  "A3.14:general_settings.blocked_file_extensions",
+]
+tests = [
+  "app::uploads::dangerous_filename_and_forbidden_extension_are_415",
+  "app::uploads::a_route_extension_allowlist_only_narrows_and_refuses_what_it_leaves_out",
+]
+kind = "local"
+fresh = "hours72"
+note = "内置类型表外/危险扩展名恒 415；白名单收窄后被排除的扩展名 415（以白名单覆盖黑名单需求）。"
+
+[[evidence]]
+id = "a3-14-cancel-on-disconnect"
+rows = [
+  "A3.14:general_settings.cancel_on_disconnect",
+]
+tests = [
+  "app::inference::stream::stream_disconnect_settles_partial_evidence",
+  "app::inference::stream::dropping_the_body_is_a_disconnect",
+  "app::passthrough::core::client_disconnect_mid_stream_settles_partial_and_drops_upstream",
+  "app::inference::pipeline::client_disconnect_does_not_cancel_non_stream",
+]
+kind = "local"
+fresh = "hours72"
+note = "流式请求客户端断开（cancel token / 丢弃 body）后上游流被 drop、以 PartialEvidence 且 reason=ClientCancelled 结算；passthrough 断开后上游连接被关闭。非流式请求断开后不取消上游、跑完按 Authoritative 结算（app::inference::pipeline::client_disconnect_does_not_cancel_non_stream），是设计 §8.4 \"客户端断开\"条（用户裁定 2026-12-04，gap-a314-code 汇报所引 design:1865）的口径：断开只取消流式请求，\"恒开\"指流式取消恒开。"
+
+[[evidence]]
+id = "a3-14-claude-code-marketplace-auth-required"
+rows = [
+  "A3.14:general_settings.claude_code_marketplace_auth_required",
+]
+tests = [
+  "app::platform::marketplace::auth_required_refuses_an_anonymous_reader_and_a_key_in_the_url",
+  "app::platform::marketplace::an_organizations_auth_required_binds_its_own_keys_only",
+  "server::p9_wiring::marketplace_serves_by_reader_and_auth_required_refuses_anonymous_and_url_keys",
+]
+kind = "local"
+fresh = "hours72"
+note = "settings namespace claude-code-marketplace 的 auth_required=true 时匿名与 URL query 携带 key 被拒（AuthRequired），请求头 key 放行；组织级只约束本组织 key；server 端到端同样生效。"
+
+[[evidence]]
+id = "a3-14-completion-model"
+rows = [
+  "A3.14:general_settings.completion_model",
+]
+tests = [
+  "domain::admission::resolution_order",
+  "domain::models::wildcard_order_private_before_global",
+]
+kind = "local"
+fresh = "hours72"
+note = "team 别名把请求模型名改解析到指定 group 且优先于所有候选，别名目标不可见时不回落；通配 group（如 \"*\"）可把任意模型名路由到同一 group。"
+
+[[evidence]]
+id = "a3-14-context-management-summary-max-tokens"
+rows = [
+  "A3.14:general_settings.context_management_summary_max_tokens",
+]
+tests = [
+  "app::inference::messages_polyfill_edges::a_configured_summary_max_tokens_caps_the_summary_call_and_not_the_main_call",
+  "server::config::check_config_bounds_the_context_management_summary_cap_without_clamping",
+  "app::inference::messages_polyfill_edges::the_default_configuration_offers_neither_answer_and_caps_a_summary_at_the_default",
+]
+kind = "local"
+fresh = "hours72"
+note = "a configured summary_max_tokens caps the summary sub-call and not the main call; the configuration bounds refuse out-of-range values without clamping"
+
+[[evidence]]
+id = "a3-14-context-management-summary-model"
+rows = [
+  "A3.14:general_settings.context_management_summary_model",
+]
+tests = [
+  "app::inference::messages_polyfill::a_compaction_summary_replaces_the_history_and_both_calls_are_billed",
+  "app::inference::messages_polyfill_edges::without_a_summary_model_a_compaction_that_needs_one_is_refused_before_any_call",
+  "app::inference::messages_polyfill::an_unpriced_summary_model_refuses_the_request_and_the_main_call_is_never_admitted",
+]
+kind = "local"
+fresh = "hours72"
+note = "配置 summary_model 时先调摘要模型再以摘要替换历史、两次调用均计费；未配置时需要摘要的请求在任何调用前被拒（503）；摘要模型未定价时主调用不被准入。"
+
+[[evidence]]
+id = "a3-14-coordination-redis"
+rows = [
+  "A3.14:general_settings.coordination_redis",
+]
+tests = [
+  "server::startup::redis_unreachable_still_becomes_ready_with_degraded_check",
+  "server::config::check_config_rejects_malformed_connection_urls",
+]
+kind = "local"
+fresh = "hours72"
+note = "引导配置 redis.url 指向关闭端口时实例仍就绪且 checks.redis=degraded（证明使用该连接）；畸形 redis.url / cluster urls 让 check-config 退出码 2 且不回显值。"
+
+[[evidence]]
+id = "a3-14-custom-auth"
+rows = [
+  "A3.14:general_settings.custom_auth",
+]
+tests = [
+  "app::identity::api_auth::webhook_selects_existing_entities_only",
+  "app::identity::api_auth::webhook_cannot_escalate",
+  "infra_identity::webhook::reply_with_privilege_fields_or_wrong_shape_is_refused",
+]
+kind = "local"
+fresh = "hours72"
+note = "custom_auth_webhook 只能选择已存在的 user/key/service account（幽灵实体与无成员资格被拒）；回复带 role/scopes 等权限字段一律 Unauthenticated，不能声明角色。"
+
+[[evidence]]
+id = "a3-14-custom-auth-settings"
+rows = [
+  "A3.14:general_settings.custom_auth_settings",
+]
+tests = [
+  "app::identity::api_auth::fallback_after_keys_asks_the_webhook_only_after_the_key_is_refused",
+  "app::identity::api_auth::fallback_after_keys_asks_the_webhook_for_a_key_shaped_credential_the_keys_refuse",
+  "app::identity::api_auth::webhook_selects_existing_entities_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "mode=fallback_after_keys 时有效 key 不触达 webhook、key 被拒后才问 webhook；默认 mode=exclusive（rig 的 webhook_config）下凭证直接由 webhook 判定。"
+
+[[evidence]]
+id = "a3-14-custom-sso"
+rows = [
+  "A3.14:general_settings.custom_sso",
+]
+tests = [
+  "app::identity::login::sso_webhook_selects_groups_only_through_mappings",
+  "app::identity::login::custom_sso_webhook_only_selects_mapped_groups",
+  "infra_identity::webhook::sso_webhook_sends_the_assertion_without_claims_and_reads_two_fields",
+]
+kind = "local"
+fresh = "hours72"
+note = "custom_sso_webhook 返回的 groups 只经 role mapping 产生成员资格（未映射组无效）；webhook 发送断言不含 claims，只读取 display_name 与 groups 两个字段。"
+
+[[evidence]]
+id = "a3-14-custom-ui-sso-sign-in-handler"
+rows = [
+  "A3.14:general_settings.custom_ui_sso_sign_in_handler",
+]
+tests = [
+  "app::identity::login::custom_sso_webhook_only_selects_mapped_groups",
+  "app::identity::api_auth::trusted_header_role_is_never_read",
+  "app::identity::api_auth::trusted_headers_from_untrusted_peer_are_stripped",
+]
+kind = "local"
+fresh = "hours72"
+note = "UI SSO 登录处理由 custom_sso_webhook（只选映射组）与 oauth2-proxy 可信头承接：可信头认证用户但从不读取 role/scopes 头，非可信对端的可信头被剥离。"
+
+[[evidence]]
+id = "a3-14-dangerously-allow-mock-testing-request-params"
+rows = [
+  "A3.14:general_settings.dangerously_allow_mock_testing_request_params",
+]
+tests = [
+  "app::inference::controls::mock_response_settles_zero_without_upstream",
+  "domain::permissions::capabilities_are_the_union_of_key_and_team_and_unknown_names_are_ignored",
+]
+kind = "local"
+fresh = "hours72"
+note = "有 Capability::Mock 时 litellm.mock 返回固定内容、零成本、不外发；清除能力后 mock 请求 NotPermitted 并计数；能力取 key 与 team 的并集。"
+
+[[evidence]]
+id = "a3-14-database-connect-timeout"
+rows = [
+  "A3.14:general_settings.database_connect_timeout",
+]
+tests = [
+  "infra_postgres::pools::pools_are_isolated",
+  "infra_postgres::pools::connection_parameters_of_the_url_reach_every_pool",
+]
+kind = "local"
+fresh = "hours72"
+note = "acquire_timeout=300ms 时池耗尽返回 PoolTimedOut；postgres.url 上的连接参数（options）到达每个池的会话。"
+
+[[evidence]]
+id = "a3-14-database-connection-pool-timeout"
+rows = [
+  "A3.14:general_settings.database_connection_pool_timeout",
+]
+tests = [
+  "infra_postgres::pools::pools_are_isolated",
+]
+kind = "local"
+fresh = "hours72"
+note = "[postgres.pools] acquire_timeout=300ms，admin 池被占满时 acquire 以 PoolTimedOut 失败、其他池不受影响。"
+
+[[evidence]]
+id = "a3-14-database-connection-timeout"
+rows = [
+  "A3.14:general_settings.database_connection_timeout",
+]
+tests = [
+  "infra_postgres::pools::pools_are_isolated",
+]
+kind = "local"
+fresh = "hours72"
+note = "acquire_timeout 生效：池满时取连接在超时后以 PoolTimedOut 失败。"
+
+[[evidence]]
+id = "a3-14-database-extra-connection-params"
+rows = [
+  "A3.14:general_settings.database_extra_connection_params",
+]
+tests = [
+  "infra_postgres::pools::connection_parameters_of_the_url_reach_every_pool",
+]
+kind = "local"
+fresh = "hours72"
+note = "postgres.url 中 options=-c lock_timeout=1234ms 在 auth/admission/admin/jobs/analytics 每个池的会话上生效。"
+
+[[evidence]]
+id = "a3-14-database-socket-timeout"
+rows = [
+  "A3.14:general_settings.database_socket_timeout",
+]
+tests = [
+  "infra_postgres::pools::admission_pool_applies_its_own_statement_timeout",
+  "infra_postgres::pools::analytics_pool_applies_statement_timeout",
+]
+kind = "local"
+fresh = "hours72"
+note = "admission_statement_timeout=200ms 时 admission 池上 0.5s 语句以 57014 取消、其他池不受影响；analytics 池应用自身语句超时。"
+
+[[evidence]]
+id = "a3-14-database-url"
+rows = [
+  "A3.14:general_settings.database_url",
+]
+tests = [
+  "infra_postgres::pools::connection_parameters_of_the_url_reach_every_pool",
+  "server::config::check_config_rejects_malformed_connection_urls",
+]
+kind = "local"
+fresh = "hours72"
+note = "PgPools::connect 用 cfg.url（SecretValue）连库并作用到所有池；畸形 postgres.url 让 check-config 退出码 2 且错误不回显 URL 内容。"
+
+[[evidence]]
+id = "a3-14-default-team-disabled"
+rows = [
+  "A3.14:general_settings.default_team_disabled",
+]
+tests = [
+  "app::identity::login::platform_jit_creates_roleless_user",
+  "app::identity::login::sso_webhook_selects_groups_only_through_mappings",
+]
+kind = "local"
+fresh = "hours72"
+note = "SSO/JIT 登录（带 groups）只建无角色用户、无任何 membership（不自动建/加入 team）；team 归属只经显式 role mapping 产生。"
+
+[[evidence]]
+id = "a3-14-disable-agents-for-internal-users"
+rows = [
+  "A3.14:general_settings.disable_agents_for_internal_users",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "app::agents::service::agents_list_and_get_agree_for_every_role_in_the_matrix",
+]
+kind = "local"
+fresh = "hours72"
+note = "矩阵断言 member 只对自己的 Agents 读写 allow、对他人/本 team 写 deny，viewer 与 project_admin 读写 deny；服务层 member 只列出/读到自己的定义。"
+
+[[evidence]]
+id = "a3-14-disable-bedrock-agent-runtime-passthrough"
+rows = [
+  "A3.14:general_settings.disable_bedrock_agent_runtime_passthrough",
+]
+tests = [
+  "api_http::passthrough_routes::switching_passthrough_off_refuses_registered_and_provider_routes_before_any_upstream_call",
+  "domain::passthrough::provider::only_an_official_bedrock_runtime_host_has_a_region",
+  "app::passthrough::provider::an_organization_bedrock_deployment_off_its_official_runtime_host_is_unavailable_and_signs_nothing",
+]
+kind = "local"
+fresh = "hours72"
+note = "passthrough 族关闭后注册路由与 provider 路由均 503 capability_disabled 且不外发；闭表中 bedrock-agent-runtime 主机不被认作 Bedrock runtime（无 region），非官方 runtime 主机的 deployment 不可用、不签名。"
+
+[[evidence]]
+id = "a3-14-disable-fallbacks-on-per-model-rate-limits"
+rows = [
+  "A3.14:general_settings.disable_fallbacks_on_per_model_rate_limits",
+]
+tests = [
+  "app::inference::budget_fallbacks::a_per_model_rate_limit_is_429_and_no_fallback_chain_answers_it",
+]
+kind = "local"
+fresh = "hours72"
+note = "按模型限流触发时返回 429，fallback 链不应答（恒不 fallback）。"
+
+[[evidence]]
+id = "a3-14-disable-key-generate-for-org-admin"
+rows = [
+  "A3.14:general_settings.disable_key_generate_for_org_admin",
+]
+tests = [
+  "app::keys::owner_and_admins_who_may_issue_claim_pending_keys",
+]
+kind = "local"
+fresh = "hours72"
+note = "org_admin 作为\"可为该 owner 签发 key 的管理员\"可签发（claim）本组织成员的 pending key，team_admin 不能为上级签发；签发权来自封闭角色表，无关闭开关。注：缺少 org_admin 直接 POST 创建 key 的显式用例。"
+
+[[evidence]]
+id = "a3-14-disable-model-add-for-internal-users"
+rows = [
+  "A3.14:general_settings.disable_model_add_for_internal_users",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "http_identity::admin_models::member_gets_403_on_every_write",
+  "app::admin::models_admin::org_admin_manages_private_groups_not_global_and_global_by_platform_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "矩阵断言 ModelGroups/Deployments/RouterProfiles 写只对 platform_admin 与本组织 org_admin allow、team_admin/project_admin/member/viewer deny；HTTP 层 member 对所有模型写 403，org_admin 可建本组织私有 group。"
+
+[[evidence]]
+id = "a3-14-disable-model-info-refresh"
+rows = [
+  "A3.14:general_settings.disable_model_info_refresh",
+]
+tests = [
+  "server::config::the_model_info_loop_runs_by_default_and_model_info_refresh_false_leaves_it_out",
+]
+kind = "local"
+fresh = "hours72"
+note = "真实 server 默认运行 model_info_refresh 循环，providers.model_info_refresh=false 时该循环不出现在 /metrics。"
+
+[[evidence]]
+id = "a3-14-disable-password-login-when-sso-enabled"
+rows = [
+  "A3.14:general_settings.disable_password_login_when_sso_enabled",
+]
+tests = [
+  "app::identity::local::sso_enforced_org_blocks_password_but_not_platform_admin",
+  "app::identity::onboarding::token_minted_before_sso_enforcement_cannot_set_a_password",
+  "app::identity::onboarding::sso_enforced_org_issues_no_onboarding_token",
+]
+kind = "local"
+fresh = "hours72"
+note = "sso_enforced 组织的密码登录被拒、platform_admin 不受影响，且 SSO 强制后不发/不可用 onboarding 设密 token"
+
+[[evidence]]
+id = "a3-14-disable-requester-ip-address-logging"
+rows = [
+  "A3.14:general_settings.disable_requester_ip_address_logging",
+]
+tests = [
+  "app::request_log::hook::a_policy_with_store_client_ip_off_keeps_no_address_and_the_default_keeps_it",
+  "domain::request_log::the_client_address_is_stored_by_default_and_any_layer_may_only_turn_it_off",
+]
+kind = "local"
+fresh = "hours72"
+note = "store_client_ip=false 时请求日志记录不含 client_ip，默认保存；domain 层断言默认保存且任何层只能关闭"
+
+[[evidence]]
+id = "a3-14-disable-spend-logs"
+rows = [
+  "A3.14:general_settings.disable_spend_logs",
+]
+tests = [
+  "e2e::drills::rollback::disabling_one_capability_affects_only_that_capability",
+  "server::p10_wiring::full_request_step_order_with_request_log_enqueue",
+  "domain::request_log::success_sampling_weight_is_the_inverse_rate_and_zero_rate_keeps_nothing",
+]
+kind = "local"
+fresh = "hours72"
+note = "request_log.enabled=false 重启后调用不再写 request_logs 但 spend 账本照常结算；采样率 0 不保留成功行"
+
+[[evidence]]
+id = "a3-14-disable-vector-stores-for-internal-users"
+rows = [
+  "A3.14:general_settings.disable_vector_stores_for_internal_users",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "app::resources::vector_stores::a_platform_viewer_reads_every_store_and_a_team_admin_deletes_its_own_teams_store",
+]
+kind = "local"
+fresh = "hours72"
+note = "authz 矩阵逐格断言 member/viewer/project_admin 对 VectorStores 读写恒 deny、team_admin 本 team 放行；app 层验证 viewer 删除被拒、team_admin 可删本 team store"
+
+[[evidence]]
+id = "a3-14-drain-endpoint-token"
+rows = [
+  "A3.14:general_settings.drain_endpoint_token",
+]
+tests = [
+  "api_http::ops::drain_disabled_404_wrong_token_401_drains_inflight",
+  "server::p3_wiring::wrong_drain_tokens_are_throttled_and_the_right_one_never_is",
+]
+kind = "local"
+fresh = "hours72"
+note = "未配 token 时 /health/drain 404，错误 token 401 且不 drain，正确 token 执行 drain；错误 token 被节流"
+
+[[evidence]]
+id = "a3-14-email-settings"
+rows = [
+  "A3.14:general_settings.email_settings",
+]
+tests = [
+  "infra_alerting::gated::disabled_event_email_is_not_sent_and_budget_alerts_still_route",
+  "infra_alerting::gated::the_key_rotated_mail_is_on_until_switched_off_and_switched_off_sends_none",
+  "infra_alerting::gated::event_email_settings_default_on_and_reset",
+  "api_http::alerting::event_email_settings_reset_restores_defaults",
+]
+kind = "local"
+fresh = "hours72"
+note = "事件邮件开关关闭时该事件邮件不发（EMAIL_EVENT_DISABLED）、其他通道照常，默认开启且可 reset"
+
+[[evidence]]
+id = "a3-14-enable-claude-code-gateway"
+rows = [
+  "A3.14:general_settings.enable_claude_code_gateway",
+]
+tests = [
+  "api_http::claude_code_gateway::gateway_aliases_use_the_same_auth_admission_and_billing_as_the_canonical_routes",
+  "api_http::claude_code_gateway::managed_settings_route_and_unlisted_aliases_are_not_registered",
+]
+kind = "local"
+fresh = "hours72"
+note = "Claude Code 网关别名路由恒注册，走与规范路由相同的认证/准入/计费，未列出别名不注册"
+
+[[evidence]]
+id = "a3-14-enable-drain-endpoint"
+rows = [
+  "A3.14:general_settings.enable_drain_endpoint",
+]
+tests = [
+  "api_http::ops::drain_disabled_404_wrong_token_401_drains_inflight",
+  "api_http::ops::drain_waits_for_the_call_in_flight",
+]
+kind = "local"
+fresh = "hours72"
+note = "设置 drain token 后 /health/drain 启用（未设 404），drain 等待在途调用"
+
+[[evidence]]
+id = "a3-14-enable-health-check-routing"
+rows = [
+  "A3.14:general_settings.enable_health_check_routing",
+]
+tests = [
+  "app::router::select::disabled_and_cooling_filtered",
+  "app::router::health::failures_trip_the_breaker_and_a_successful_probe_closes_it",
+  "app::router::select::observed_failures_cool_a_deployment_by_the_group_policy",
+]
+kind = "local"
+fresh = "hours72"
+note = "熔断器失败后 deployment 进入冷却，选择时过滤 disabled/冷却中的 deployment"
+
+[[evidence]]
+id = "a3-14-enable-jwt-auth"
+rows = [
+  "A3.14:general_settings.enable_jwt_auth",
+]
+tests = [
+  "app::identity::api_auth::jwt_principal_is_keyless_with_team_limits",
+  "app::identity::api_auth::unlicensed_jwt_auth_blocks_but_virtual_keys_work",
+  "app::identity::api_auth::shadow_jwt_provider_never_authenticates",
+]
+kind = "local"
+fresh = "hours72"
+note = "启用的 jwt provider 让 JWT 认证推理请求（keyless principal），未授权 jwt_auth 时被阻断、shadow provider 不认证"
+
+[[evidence]]
+id = "a3-14-enable-mcp-registry"
+rows = [
+  "A3.14:general_settings.enable_mcp_registry",
+]
+tests = [
+  "http_mcp::admin_me::public_registry_is_off_by_default_and_gated_by_the_platform_setting",
+  "http_mcp::admin_me::public_registry_ip_rate_limited_and_no_credentials",
+]
+kind = "local"
+fresh = "hours72"
+note = "/registry.json 默认 404，平台设置开启后返回 registry 内容，按 IP 限流"
+
+[[evidence]]
+id = "a3-14-enable-oauth2-auth"
+rows = [
+  "A3.14:general_settings.enable_oauth2_auth",
+]
+tests = [
+  "app::identity::api_auth::introspection_role_field_is_not_trusted",
+  "app::identity::api_auth::introspection_endpoint_failure_is_503",
+]
+kind = "local"
+fresh = "hours72"
+note = "oauth2_introspection provider 调 introspection 认证并缓存，role 字段不被信任，端点失败 503"
+
+[[evidence]]
+id = "a3-14-enable-oauth2-proxy-auth"
+rows = [
+  "A3.14:general_settings.enable_oauth2_proxy_auth",
+]
+tests = [
+  "app::identity::api_auth::trusted_headers_from_untrusted_peer_are_stripped",
+  "app::identity::api_auth::trusted_header_role_is_never_read",
+  "api_http::admin_header_auth::a_trusted_proxy_identity_header_authenticates_a_management_read",
+  "http_identity::extract::untrusted_peer_gets_no_identity_headers",
+]
+kind = "local"
+fresh = "hours72"
+note = "仅可信代理对端的身份头被读取并认证，非可信对端剥离并 401，头中角色不被读取"
+
+[[evidence]]
+id = "a3-14-enable-openai-websocket-passthrough"
+rows = [
+  "A3.14:general_settings.enable_openai_websocket_passthrough",
+]
+tests = [
+  "app::passthrough::ws::openai_ws_passthrough_parses_turn_usage_as_authoritative",
+  "api_http::realtime_routes::websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route",
+  "api_http::passthrough_ws_routes::ws_passthrough_accepts_the_sdk_subprotocol_key_and_never_sends_it_upstream",
+]
+kind = "local"
+fresh = "hours72"
+note = "/openai 路径 WebSocket 透传与 /v1/realtime、/v1/responses WS 路由恒注册并可用（认证、计费）"
+
+[[evidence]]
+id = "a3-14-enforce-project-model-quota"
+rows = [
+  "A3.14:general_settings.enforce_project_model_quota",
+]
+tests = [
+  "domain::admission::a_project_model_rate_limit_adds_the_project_model_scope_for_that_group_only",
+  "app::inference::budget_fallbacks::a_per_model_rate_limit_is_429_and_no_fallback_chain_answers_it",
+]
+kind = "local"
+fresh = "hours72"
+note = "project 的 resource_rates 生成 project+model 准入作用域（rpm=5，只限该 group）；按模型 resource_rates 超限 429 且不达上游"
+
+[[evidence]]
+id = "a3-14-enforce-rpm-tpm-on-model-add"
+rows = [
+  "A3.14:general_settings.enforce_rpm_tpm_on_model_add",
+]
+tests = [
+  "app::admin::models_admin::a_deployment_without_the_capacity_the_rule_requires_is_refused_naming_the_field",
+  "domain::admission::a_new_deployment_declares_every_required_field_and_a_change_what_it_newly_requires_or_clears",
+  "domain::admission::required_capacity_takes_the_model_entry_then_the_provider_then_the_default",
+  "server::config::required_capacity_loads_its_entries_and_refuses_unknown_fields_or_names",
+]
+kind = "local"
+fresh = "hours72"
+note = "[admin.required_capacity] 加载并校验；缺少要求的 rpm/tpm 的 deployment 被拒并指名字段，修改只查新增要求"
+
+[[evidence]]
+id = "a3-14-enforce-user-param"
+rows = [
+  "A3.14:general_settings.enforce_user_param",
+]
+tests = [
+  "app::admission::e2e::a_team_that_requires_an_end_user_refuses_an_inference_request_without_one",
+]
+kind = "local"
+fresh = "hours72"
+note = "team end_user_required=true 时无 end user 的推理请求在计数前以 end_user_required 拒绝，带 end user 则放行"
+
+[[evidence]]
+id = "a3-14-enforced-params"
+rows = [
+  "A3.14:general_settings.enforced_params",
+]
+tests = [
+  "app::inference::request_control_effects::a_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream",
+  "app::inference::request_control_effects::a_request_missing_a_parameter_its_key_or_team_enforces_is_400_and_reaches_no_upstream",
+  "app::admin::tenancy_orgs::enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not",
+]
+kind = "local"
+fresh = "hours72"
+note = "缺少 team/key 强制参数的请求 400 且不达上游；写入非空列表需许可"
+
+[[evidence]]
+id = "a3-14-fail-closed-budget-enforcement"
+rows = [
+  "A3.14:general_settings.fail_closed_budget_enforcement",
+]
+tests = [
+  "app::admission::e2e::persistence_unavailable_never_dispatches",
+]
+kind = "local"
+fresh = "hours72"
+note = "PG 不可用时准入返回 PersistenceUnavailable，无请求被 dispatch"
+
+[[evidence]]
+id = "a3-14-fail-closed-rate-limit-enforcement"
+rows = [
+  "A3.14:general_settings.fail_closed_rate_limit_enforcement",
+]
+tests = [
+  "app::admission::e2e::redis_outage_fails_closed_or_degrades_with_an_alert",
+  "server::p3_wiring::fail_open_uses_local_limiter_when_redis_down",
+  "api_http::admission_http::d_r1_fail_open_serves_from_the_instance_window",
+]
+kind = "local"
+fresh = "hours72"
+note = "Redis 故障时默认 fail closed 拒绝，fail_open=true 时降级为进程内计数并告警"
+
+[[evidence]]
+id = "a3-14-failed-login-block-seconds"
+rows = [
+  "A3.14:general_settings.failed_login_block_seconds",
+]
+tests = [
+  "infra_redis::sessions::throttle_failures_age_out_and_bans_end",
+  "domain::identity::throttle_aggregates_ipv6_per_64_and_delays",
+  "app::identity::local::throttle_bans_after_ten_and_survives_restart_of_app_objects",
+]
+kind = "local"
+fresh = "hours72"
+note = "ThrottleParams 默认 ban_s=300 与 1..86400 边界；ban_s 到期后封禁解除；默认第10次失败后 retry_after≤300s"
+
+[[evidence]]
+id = "a3-14-failed-login-window-seconds"
+rows = [
+  "A3.14:general_settings.failed_login_window_seconds",
+]
+tests = [
+  "infra_redis::sessions::throttle_failures_age_out_and_bans_end",
+  "domain::identity::throttle_aggregates_ipv6_per_64_and_delays",
+]
+kind = "local"
+fresh = "hours72"
+note = "失败计数在 window_s 窗口后过期；默认 window_s=60、低于 10 拒绝"
+
+[[evidence]]
+id = "a3-14-forward-client-headers-to-llm-api"
+rows = [
+  "A3.14:general_settings.forward_client_headers_to_llm_api",
+]
+tests = [
+  "infra_providers::anthropic::a_clients_betas_pass_only_when_the_deployment_forwards_the_header_and_the_policy_allows",
+  "infra_providers::bedrock::invoke_client_beta_header_without_forward_headers_adds_nothing",
+  "domain::router::policy::forward_headers_cannot_allowlist_never_forwarded_headers",
+]
+kind = "local"
+fresh = "hours72"
+note = "只有 deployment forward_headers 列出的客户端头（anthropic-beta）才转发上游，未列出不转发；never-forwarded 头不能进白名单"
+
+[[evidence]]
+id = "a3-14-forward-llm-provider-auth-headers"
+rows = [
+  "A3.14:general_settings.forward_llm_provider_auth_headers",
+]
+tests = [
+  "app::inference::controls::byok_requires_capability_and_deployment_opt_in",
+  "app::inference::continuation::request_credentials_are_kept_to_deployments_that_accept_them",
+  "domain::controls::upstream_headers_never_carry_auth_or_framing",
+]
+kind = "local"
+fresh = "hours72"
+note = "客户端凭证仅在 deployment 开启 clientside_credentials 且有能力授权时使用，凭证只用于接受它的 deployment，upstream_headers 不能携带鉴权头"
+
+[[evidence]]
+id = "a3-14-health-check-concurrency"
+rows = [
+  "A3.14:general_settings.health_check_concurrency",
+]
+tests = [
+  "app::jobs_p3::only_cooling_deployments_of_groups_that_ask_are_probed_once_per_interval",
+]
+kind = "local"
+fresh = "hours72"
+note = "探测任务只探测冷却中且要求探测的 deployment，每个间隔一次"
+
+[[evidence]]
+id = "a3-14-health-check-details"
+rows = [
+  "A3.14:general_settings.health_check_details",
+]
+tests = [
+  "app::admin::health_admin::manual_check_delegates_to_the_probe_with_the_requester",
+  "app::admin::health_admin::member_gets_403",
+  "app::admin::health_admin::error_message_is_redacted_and_bounded",
+  "http_identity::admin_health::latest_lists_one_row_per_deployment_and_an_org_admin_sees_only_own_org",
+]
+kind = "local"
+fresh = "hours72"
+note = "管理面手工健康检查返回明细并写历史，member 403，错误信息脱敏截断，org_admin 只见本组织"
+
+[[evidence]]
+id = "a3-14-health-check-ignore-transient-errors"
+rows = [
+  "A3.14:general_settings.health_check_ignore_transient_errors",
+]
+tests = [
+  "app::router::health::request_attributable_failures_are_counted_but_never_trip",
+  "domain::resilience::opens_on_half_failure_rate_only_with_twenty_samples",
+  "infra_redis::health::tenant_attributed_failures_scope_to_org",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求可归因失败（4xx）计数但不跳闸，失败率需≥20样本过半才打开，租户归因失败只影响该 org"
+
+[[evidence]]
+id = "a3-14-health-check-interval"
+rows = [
+  "A3.14:general_settings.health_check_interval",
+]
+tests = [
+  "app::jobs_p3::only_cooling_deployments_of_groups_that_ask_are_probed_once_per_interval",
+  "domain::router::policy::routing_policy_validation",
+]
+kind = "local"
+fresh = "hours72"
+note = "probe_interval_s=30 时 29s 不再探测、30s 再探测；低于 30 校验拒绝"
+
+[[evidence]]
+id = "a3-14-health-check-staleness-threshold"
+rows = [
+  "A3.14:general_settings.health_check_staleness_threshold",
+]
+tests = [
+  "domain::resilience::window_resets_after_five_minutes",
+  "app::router::health::local_cache_refreshes_each_second",
+]
+kind = "local"
+fresh = "hours72"
+note = "健康统计窗口 5 分钟后重置，本地缓存每秒刷新共享健康态"
+
+[[evidence]]
+id = "a3-14-include-call-id-in-error-body"
+rows = [
+  "A3.14:general_settings.include_call_id_in_error_body",
+]
+tests = [
+  "api_http::inference::errors_follow_the_request_protocol",
+  "api_http::inference::payload_over_32mib_is_413",
+  "api_http::inference::request_id_generated_and_client_id_recorded",
+]
+kind = "local"
+fresh = "hours72"
+note = "错误响应（401、413）也带 x-request-id（req_ 前缀），且该 id 即流水线运行 id"
+
+[[evidence]]
+id = "a3-14-infer-model-from-keys"
+rows = [
+  "A3.14:general_settings.infer_model_from_keys",
+]
+tests = [
+  "api_http::inference::models_list_only_accessible_and_get_hides_existence",
+  "app::models::lists_only_accessible_groups",
+]
+kind = "local"
+fresh = "hours72"
+note = "GET /v1/models 只列调用方可用模型，不可用模型 get 隐藏存在性"
+
+[[evidence]]
+id = "a3-14-key-management-settings"
+rows = [
+  "A3.14:general_settings.key_management_settings",
+]
+tests = [
+  "infra_secrets::resolver::read_cache_ttl_rule",
+  "infra_secrets::live_cloud::resolver_cache_hit_skips_the_backend",
+  "server::config::a_health_reference_must_belong_to_the_backend_of_its_section",
+]
+kind = "local"
+fresh = "hours72"
+note = "[secrets] cache_ttl 读缓存规则（300s 过期）、缓存命中跳过后端、health reference 必须属于本段后端"
+
+[[evidence]]
+id = "a3-14-key-management-system"
+rows = [
+  "A3.14:general_settings.key_management_system",
+]
+tests = [
+  "infra_secrets::live_vault_cyberark::resolver_reads_vault_references_and_caches_them",
+  "infra_secrets::live_vault_cyberark::resolver_without_vault_or_cyberark_config_reports_not_configured",
+  "infra_secrets::live_cloud::unconfigured_cloud_backends_are_explicit",
+]
+kind = "local"
+fresh = "hours72"
+note = "[secrets] 配置的后端（vault/cyberark/aws/gcp/azure）被解析器路由读取，未配置的后端明确报 BackendNotConfigured"
+
+[[evidence]]
+id = "a3-14-litellm-jwtauth"
+rows = [
+  "A3.14:general_settings.litellm_jwtauth",
+]
+tests = [
+  "app::identity::api_auth::jwt_roles_go_through_mappings_and_the_provider_ceiling",
+  "app::identity::api_auth::jwt_scopes_are_gated_and_intersect_the_roles",
+  "infra_identity::jwt::token_verifies_with_published_jwks",
+  "infra_identity::jwt::jwks_copy_is_fresh_for_ten_minutes",
+]
+kind = "local"
+fresh = "hours72"
+note = "jwt provider config 的 claim/role/scope 映射作用于认证结果，JWKS 校验与缓存刷新"
+
+[[evidence]]
+id = "a3-14-litellm-license"
+rows = [
+  "A3.14:general_settings.litellm_license",
+]
+tests = [
+  "server::p6_wiring::license_failure_only_warns_and_ready_stays_true",
+  "server::p6_wiring::one_time_license_import_is_deduplicated",
+]
+kind = "local"
+fresh = "hours72"
+note = "license.import_file 启动时导入（不可信证书只告警不生效），一次性导入去重、重启不重复"
+
+[[evidence]]
+id = "a3-14-master-key"
+rows = [
+  "A3.14:general_settings.master_key",
+]
+tests = [
+  "app::auth::bootstrap_once_then_master_key_is_break_glass_only",
+  "app::auth::bootstrap_without_a_master_key_is_forbidden",
+  "server::p2_wiring::inline_or_short_master_key_or_unknown_auth_key_exits_2_without_echo",
+]
+kind = "local"
+fresh = "hours72"
+note = "auth.master_key 只用于 bootstrap，之后只作 break-glass；未配置时 bootstrap 被拒；内联/过短 master_key 启动 exit 2"
+
+[[evidence]]
+id = "a3-14-max-batch-file-records"
+rows = [
+  "A3.14:general_settings.max_batch_file_records",
+]
+tests = [
+  "app::async_jobs::executed_batch::a_file_over_the_configured_line_limit_is_refused_before_anything_is_reserved",
+  "app::uploads::the_batch_line_limit_only_narrows_and_zero_or_above_the_ceiling_is_refused",
+  "server::config::batch_file_line_limit_outside_one_to_50000_is_refused_never_clamped",
+]
+kind = "local"
+fresh = "hours72"
+note = "超过配置行数上限的 batch 文件在预留前被拒；上限只收窄、0 或超 50000 拒绝；配置越界拒绝不夹取"
+
+[[evidence]]
+id = "a3-14-max-batch-file-size-mb"
+rows = [
+  "A3.14:general_settings.max_batch_file_size_mb",
+]
+tests = [
+  "app::uploads::body_limit_table_413_per_route",
+  "app::uploads::the_default_limit_table_is_the_design_table",
+]
+kind = "local"
+fresh = "hours72"
+note = "FilesBatch 路由默认 200 MiB 上限，超一字节 413、恰好上限接受"
+
+[[evidence]]
+id = "a3-14-max-batch-file-uploads-per-day"
+rows = [
+  "A3.14:general_settings.max_batch_file_uploads_per_day",
+]
+tests = [
+  "app::resources::files::batch_uploads_over_the_daily_limit_are_429_until_utc_midnight_and_reach_no_provider",
+  "api_http::error::a_file_use_limit_is_429_with_the_wait_until_its_window_ends",
+  "server::config::file_use_limits_outside_their_range_are_refused_never_clamped",
+]
+kind = "local"
+fresh = "hours72"
+note = "超每日上限的 batch 上传 429 至 UTC 午夜且不达 provider，429 带等待时间，配置越界拒绝"
+
+[[evidence]]
+id = "a3-14-max-failed-login-attempts-per-source"
+rows = [
+  "A3.14:general_settings.max_failed_login_attempts_per_source",
+]
+tests = [
+  "app::identity::local::throttle_bans_after_ten_and_survives_restart_of_app_objects",
+  "http_identity::scim::token_failures_are_counted_with_the_configured_login_throttle",
+  "app::identity::providers::auth_settings_patch_merges_validates_and_bumps_global",
+]
+kind = "local"
+fresh = "hours72"
+note = "默认第 10 次失败封禁来源；配置 max_failures 后按配置值封禁；max_failures=0 写入被拒"
+
+[[evidence]]
+id = "a3-14-max-file-downloads-per-minute"
+rows = [
+  "A3.14:general_settings.max_file_downloads_per_minute",
+]
+tests = [
+  "app::resources::files::downloads_over_the_minute_limit_are_429_per_file_and_internal_reads_are_not_counted",
+  "server::config::file_use_limits_outside_their_range_are_refused_never_clamped",
+]
+kind = "local"
+fresh = "hours72"
+note = "每文件每分钟下载超限 429，内部读取不计；配置越界拒绝"
+
+[[evidence]]
+id = "a3-14-max-file-size-mb"
+rows = [
+  "A3.14:general_settings.max_file_size_mb",
+]
+tests = [
+  "app::uploads::body_limit_table_413_per_route",
+  "app::uploads::team_can_lower_limit_but_not_raise",
+]
+kind = "local"
+fresh = "hours72"
+note = "各上传路由按文件字节上限，超限 413；team 只能降低不能提高"
+
+[[evidence]]
+id = "a3-14-max-request-size-mb"
+rows = [
+  "A3.14:general_settings.max_request_size_mb",
+]
+tests = [
+  "server::p3_wiring::a_body_over_the_configured_limit_is_413",
+  "api_http::inference::payload_over_32mib_is_413",
+]
+kind = "local"
+fresh = "hours72"
+note = "server.inbound.max_body_bytes 配置为 2048 时超限请求 413（声明与 chunked 两种），默认 32 MiB 上限"
+
+[[evidence]]
+id = "a3-14-max-response-size-mb"
+rows = [
+  "A3.14:general_settings.max_response_size_mb",
+]
+tests = [
+  "infra_providers::compat_response::a_non_streaming_answer_above_the_configured_response_cap_fails_the_attempt",
+  "server::config::check_config_bounds_the_upstream_response_cap_without_clamping",
+]
+kind = "local"
+fresh = "hours72"
+note = "非流式上游响应超过配置上限使尝试失败；配置越界拒绝不夹取"
+
+[[evidence]]
+id = "a3-14-maximum-health-check-retention-period"
+rows = [
+  "A3.14:general_settings.maximum_health_check_retention_period",
+]
+tests = [
+  "app::request_log::jobs::health_check_partitions_past_their_retention_are_dropped_and_the_current_month_keeps_its_records",
+]
+kind = "local"
+fresh = "hours72"
+note = "超过 health_check_days 保留期的健康检查分区被整体删除，当月记录保留"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-batch-size"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_batch_size",
+]
+tests = [
+  "app::request_log::jobs::one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_team_and_the_next_run_continues",
+  "app::request_log::jobs::retention_drops_only_partitions_older_than_the_policy_and_never_the_default_partition",
+]
+kind = "local"
+fresh = "hours72"
+note = "断言 DELETE_BATCH_ROWS=5000 且每批行数恒为该常量；平台保留按分区 DROP（旧分区被摘除、default 分区保留），不逐行删除"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-batch-timeout"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_batch_timeout",
+]
+tests = [
+  "app::jobs_p2::partitions_are_created_three_partitions_ahead",
+  "server::p2_wiring::instances_starting_together_behind_a_held_partition_lock_retry_and_both_come_up",
+  "server::p2_wiring::a_partition_lock_held_past_every_attempt_still_fails_startup",
+]
+kind = "local"
+fresh = "hours72"
+note = "分区维护的 ensure/drop 事务都执行 lock_timeout 语句；billing.partition_lock_timeout=500ms 时被持锁阻塞的分区事务超时放弃并重试/失败关闭"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-cron"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_cron",
+]
+tests = [
+  "server::p10_wiring::startup_steps_unchanged_and_p10_jobs_registered",
+  "app::request_log::jobs::jobs_are_fenced_by_leader_epoch",
+  "app::request_log::jobs::retention_drops_only_partitions_older_than_the_policy_and_never_the_default_partition",
+]
+kind = "local"
+fresh = "hours72"
+note = "request_log_retention 等任务在启动时注册并经选主由单实例运行，过期 leader 被 fence；保留任务实际删除过期分区"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-max-batches"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_max_batches",
+]
+tests = [
+  "app::request_log::jobs::one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_team_and_the_next_run_continues",
+  "app::request_log::jobs::one_erasure_run_stops_at_the_batch_bound_and_leaves_the_request_running",
+]
+kind = "local"
+fresh = "hours72"
+note = "断言 MAX_BATCHES_PER_RUN=200，一次运行每 org/team 恰好 200 批，下一次运行继续"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-run-budget"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_run_budget",
+]
+tests = [
+  "app::request_log::jobs::one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_team_and_the_next_run_continues",
+  "app::request_log::jobs::jobs_are_fenced_by_leader_epoch",
+]
+kind = "local"
+fresh = "hours72"
+note = "工作量上界：一次运行止于批数上界、余量由下次运行继续；任务经选主单实例运行，过期 lease 不删任何行"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-cleanup-target-size"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_cleanup_target_size",
+]
+tests = [
+  "app::jobs_p2::size_cap_drops_oldest_months_and_stops_at_open_operations",
+  "app::jobs_p2::size_cap_keeps_the_previous_month_just_after_month_start",
+]
+kind = "local"
+fresh = "hours72"
+note = "max_bytes 超限时按整月从最旧分区删起，删到不超出/遇到未结操作或当月即停"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-retention-interval"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_retention_interval",
+]
+tests = [
+  "app::request_log::jobs::retention_drops_only_partitions_older_than_the_policy_and_never_the_default_partition",
+  "app::jobs_p2::cleanup_skips_partitions_with_open_operations",
+  "server::config_rules::retention_days_out_of_range_are_refused_naming_the_key",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求日志按 request_log_days（默认 30）删 40 天前分区、保留 5 天前分区；spend_events 按保留月数删已完成月份；retention.request_log_days 越界拒绝加载"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-retention-period"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_retention_period",
+]
+tests = [
+  "app::request_log::jobs::retention_drops_only_partitions_older_than_the_policy_and_never_the_default_partition",
+  "app::request_log::jobs::org_short_retention_deletes_in_batches_without_touching_other_orgs",
+  "app::jobs_p2::cleanup_skips_partitions_with_open_operations",
+  "server::config_rules::retention_days_out_of_range_are_refused_naming_the_key",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求日志与计费明细分开保留：请求日志超期分区被删、组织短保留逐批删且不碰其他组织；spend_events 超保留月份分区被删（未结操作月份保留）"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-size"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_size",
+]
+tests = [
+  "app::jobs_p2::size_cap_drops_oldest_months_and_stops_at_open_operations",
+  "app::jobs_p2::size_cap_keeps_the_previous_month_just_after_month_start",
+  "server::config_rules::count_and_size_keys_outside_their_range_are_refused_naming_the_key_and_range",
+]
+kind = "local"
+fresh = "hours72"
+note = "spend_events 体积上限超出时从最旧月分区删起；billing.retention.spend_events_max_bytes 越界拒绝加载"
+
+[[evidence]]
+id = "a3-14-maximum-spend-logs-size-check-interval"
+rows = [
+  "A3.14:general_settings.maximum_spend_logs_size_check_interval",
+]
+tests = [
+  "app::jobs_p2::partitions_are_created_three_partitions_ahead",
+  "app::jobs_p2::size_cap_drops_oldest_months_and_stops_at_open_operations",
+]
+kind = "local"
+fresh = "hours72"
+note = "体积检查由 partition_maintenance 保留任务执行（断言 schedule=Every(DAY)、admin_only），该任务按 max_bytes 删分区"
+
+[[evidence]]
+id = "a3-14-mcp-advertised-versions"
+rows = [
+  "A3.14:general_settings.mcp_advertised_versions",
+]
+tests = [
+  "http_mcp::downstream::unsupported_protocol_version_is_400",
+  "server::mcp_wiring::mcp_defaults_and_boundary_values_are_accepted",
+  "server::mcp_wiring::mcp_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "ProtocolPolicy 收窄为 2025-11-25 时已知但未启用的 2024-11-05 被 400 unsupported_protocol_version；mcp.protocol_versions 合法值被接受、非法值退出 2"
+
+[[evidence]]
+id = "a3-14-mcp-allow-all-keys-respects-mcp-scope"
+rows = [
+  "A3.14:general_settings.mcp_allow_all_keys_respects_mcp_scope",
+]
+tests = [
+  "app::mcp::authz::permission_layers_intersect_and_user_layer_applies_only_without_a_key",
+  "app::mcp::authz::x_mcp_servers_header_can_only_narrow",
+]
+kind = "local"
+fresh = "hours72"
+note = "所有 server 均为 Visibility::AllKeys，key/team/end_user 权限层仍收窄可见集合（with_key 只剩 c，end_user 层收窄为空）"
+
+[[evidence]]
+id = "a3-14-mcp-allowed-clients"
+rows = [
+  "A3.14:general_settings.mcp_allowed_clients",
+]
+tests = [
+  "app::mcp::authz::client_allowlist_header_is_for_non_jwt_callers_only",
+  "domain::mcp::client_allowlist_unidentified_is_denied_when_enabled",
+  "server::mcp_wiring::mcp_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "白名单启用时未识别客户端 Unidentified、非名单客户端 NotAllowed、名单客户端放行；关闭时全部放行"
+
+[[evidence]]
+id = "a3-14-mcp-client-id-header"
+rows = [
+  "A3.14:general_settings.mcp_client_id_header",
+]
+tests = [
+  "app::mcp::authz::client_allowlist_header_is_for_non_jwt_callers_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "客户端由固定请求头 x-mcp-client-id 识别：无头拒绝、头值不在名单拒绝、头值 ide-1 放行，JWT 调用方按 claim 判定"
+
+[[evidence]]
+id = "a3-14-mcp-client-side-auth-header-name"
+rows = [
+  "A3.14:general_settings.mcp_client_side_auth_header_name",
+]
+tests = [
+  "app::mcp::server_credentials::a_byok_server_uses_the_callers_own_key_and_a_missing_key_needs_setup",
+  "app::mcp::server_credentials::passthrough_forwards_the_callers_upstream_authorization_but_never_a_gateway_credential",
+  "app::mcp::server_credentials::client_headers_cannot_set_the_subject_or_replace_the_signed_token",
+]
+kind = "local"
+fresh = "hours72"
+note = "上游凭证由 BYOK/按用户凭证提供，passthrough 只转发调用方自己的上游授权且不含网关凭证，客户端头不能改 subject 或替换签名 token"
+
+[[evidence]]
+id = "a3-14-mcp-disabled-capabilities"
+rows = [
+  "A3.14:general_settings.mcp_disabled_capabilities",
+]
+tests = [
+  "http_mcp::downstream::disabled_capability_is_32601_and_absent_from_initialize",
+  "http_mcp::downstream::a_listen_naming_resources_is_refused_without_the_resources_capability",
+  "http_mcp::downstream::listen_filter_drops_every_class_whose_capability_is_off",
+]
+kind = "local"
+fresh = "hours72"
+note = "被关闭的能力在 initialize 中不声明、调用返回 -32601，listen 订阅按能力过滤/拒绝"
+
+[[evidence]]
+id = "a3-14-mcp-internal-ip-ranges"
+rows = [
+  "A3.14:general_settings.mcp_internal_ip_ranges",
+]
+tests = [
+  "domain::mcp::internal_only_hidden_from_public_ip",
+  "app::mcp::authz::internal_only_server_hidden_without_trusted_proxy_xff_trust",
+  "http_mcp::admin::client_ip_endpoint_reports_internal_cidr_hit_without_trusting_xff_from_untrusted_peer",
+]
+kind = "local"
+fresh = "hours72"
+note = "internal_only server 仅对 internal_cidrs 内客户端可见，外部 IP/伪造 XFF 看不到；client-ip 端点报告 internal 命中"
+
+[[evidence]]
+id = "a3-14-mcp-prefer-client-id-metadata-document"
+rows = [
+  "A3.14:general_settings.mcp_prefer_client_id_metadata_document",
+]
+tests = [
+  "http_mcp::oauth::authorization_server_metadata_always_declares_client_id_metadata_documents",
+  "app::oauth::cimd::a_document_is_fetched_anonymously_with_the_64_kib_cap_and_names_the_client",
+]
+kind = "local"
+fresh = "hours72"
+note = "the authorization server metadata always declares client_id_metadata_document_supported and a document client id is fetched without registration"
+
+[[evidence]]
+id = "a3-14-mcp-required-fields"
+rows = [
+  "A3.14:general_settings.mcp_required_fields",
+]
+tests = [
+  "http_mcp::admin_servers::a_submission_missing_a_configured_required_field_is_refused_with_422_naming_it",
+  "http_mcp::admin_servers::submission_required_field_names_are_a_closed_snake_case_set",
+  "server::config::check_config_refuses_an_unknown_mcp_submission_required_field",
+]
+kind = "local"
+fresh = "hours72"
+note = "成员提交缺少配置的必填字段返回 422 并点名字段；字段集合封闭；未知字段名使配置文件被拒"
+
+[[evidence]]
+id = "a3-14-mcp-session-token-signing"
+rows = [
+  "A3.14:general_settings.mcp_session_token_signing",
+]
+tests = [
+  "app::mcp::server_credentials::a_jwt_signer_server_signs_for_the_authenticated_user_and_sends_it_as_bearer",
+  "app::mcp::server_credentials::a_jwt_signer_with_next_and_retired_keys_signs_with_its_current_key_only",
+  "app::mcp::server_credentials::the_published_keys_are_the_public_halves_of_the_active_platform_signers",
+]
+kind = "local"
+fresh = "hours72"
+note = "会话出站凭证由 jwt_signer 以当前签名 key 为已认证用户签发并作为 Bearer 发往上游，公开 JWKS 为活跃签名 key 的公钥"
+
+[[evidence]]
+id = "a3-14-mcp-trusted-proxy-ranges"
+rows = [
+  "A3.14:general_settings.mcp_trusted_proxy_ranges",
+]
+tests = [
+  "http_mcp::oauth::forwarded_headers_are_honored_only_from_trusted_proxies",
+  "http_mcp::oauth::metadata_endpoints_use_public_base_url_never_host_header",
+  "http_mcp::oauth::oauth_endpoints_return_503_without_public_base_url",
+]
+kind = "local"
+fresh = "hours72"
+note = "XFF 仅来自 trusted_proxies 时被采信；OAuth 元数据只用 public_base_url、无视 Host/X-Forwarded-Host；未配置 public_base_url 时 OAuth 端点 503"
+
+[[evidence]]
+id = "a3-14-mcp-xff-num-trusted-hops"
+rows = [
+  "A3.14:general_settings.mcp_xff_num_trusted_hops",
+]
+tests = [
+  "domain::identity::client_ip_stops_at_the_hop_limit_and_at_unparsable_entries",
+  "domain::identity::client_ip_ignores_client_supplied_left_entries",
+  "http_identity::extract::trusted_peer_forwards_client_ip_and_identity_headers",
+  "server::config::trusted_proxies_bounds",
+]
+kind = "local"
+fresh = "hours72"
+note = "client_ip 按 xff_hops 从右读取 XFF（3 跳取 10.0.0.5、4 跳取客户端），request_context 用该算法；server.trusted_proxies.xff_hops 取 0/9 时拒绝加载、8 时接受"
+
+[[evidence]]
+id = "a3-14-model-list-healthy-only"
+rows = [
+  "A3.14:general_settings.model_list_healthy_only",
+]
+tests = [
+  "app::models::healthy_only_listing_hides_a_model_whose_every_deployment_is_cooling_down",
+]
+kind = "local"
+fresh = "hours72"
+note = "所有 deployment 对调用方组织冷却的模型在 healthy-only 列表中隐去，只部分冷却的模型仍列出"
+
+[[evidence]]
+id = "a3-14-oauth2-config-mappings"
+rows = [
+  "A3.14:general_settings.oauth2_config_mappings",
+]
+tests = [
+  "app::identity::api_auth::trusted_headers_from_untrusted_peer_are_stripped",
+  "app::identity::providers::directory_names_the_headers_the_authentication_methods_read",
+  "app::identity::network::selected_entities_are_held_to_the_same_layers",
+]
+kind = "local"
+fresh = "hours72"
+note = "oauth2_proxy provider 配置的 user_id/email/team 头只从可信代理读取并映射为身份（principal.user/team），目录收集的头名即配置的身份头"
+
+[[evidence]]
+id = "a3-14-pass-through-endpoints"
+rows = [
+  "A3.14:general_settings.pass_through_endpoints",
+]
+tests = [
+  "http_identity::admin_passthrough::write_bumps_revision_and_route_is_live_without_restart",
+  "http_identity::admin_passthrough::org_admin_endpoint_requires_auth_and_public_only_target",
+  "http_identity::admin_passthrough::org_endpoint_injects_only_its_own_credential",
+  "app::passthrough::core::auth_none_is_platform_admin_only_and_ip_limited",
+]
+kind = "local"
+fresh = "hours72"
+note = "自定义 passthrough 管理资源写入后路由即刻生效；组织端点强制认证、只注入自身凭证；auth none 仅平台管理员可建且限流"
+
+[[evidence]]
+id = "a3-14-passthrough-managed-object-ids"
+rows = [
+  "A3.14:general_settings.passthrough_managed_object_ids",
+]
+tests = [
+  "app::passthrough::core::managed_resource_ids_in_body_are_rewritten_both_ways",
+  "domain::managed::id::managed_ids_from_production_generator_are_random_and_carry_no_provider_info",
+  "domain::managed::id::only_the_canonical_spelling_of_an_id_parses",
+]
+kind = "local"
+fresh = "hours72"
+note = "透传请求/响应中的网关托管 id 与 provider id 双向改写；托管 id 由网关签发、不含 provider 信息、仅规范拼写可解析"
+
+[[evidence]]
+id = "a3-14-password-policy-check-breached-passwords"
+rows = [
+  "A3.14:general_settings.password_policy_check_breached_passwords",
+]
+tests = [
+  "app::identity::onboarding::breached_password_is_refused_on_claim",
+  "app::identity::onboarding::password_policy_is_enforced_on_claim",
+  "app::identity::local::a_password_change_is_unavailable_on_an_outage_and_refuses_a_breached_password",
+]
+kind = "local"
+fresh = "hours72"
+note = "platform_settings 中 password_policy.hibp=true 时泄露密码被拒；hibp=false 时不做泄露检查"
+
+[[evidence]]
+id = "a3-14-password-policy-min-length"
+rows = [
+  "A3.14:general_settings.password_policy_min_length",
+]
+tests = [
+  "domain::identity::password_policy_bounds",
+  "app::identity::onboarding::password_policy_is_enforced_on_claim",
+]
+kind = "local"
+fresh = "hours72"
+note = "min_len 下限 8/上限 128 校验，默认 12；平台设置 min_len=8 时短密码 TooShort{min:8} 被拒"
+
+[[evidence]]
+id = "a3-14-password-policy-require-lowercase"
+rows = [
+  "A3.14:general_settings.password_policy_require_lowercase",
+]
+tests = [
+  "domain::identity::each_required_character_class_refuses_a_password_without_it_and_is_off_by_default",
+  "app::identity::onboarding::a_required_character_class_from_platform_settings_refuses_the_claim",
+]
+kind = "local"
+fresh = "hours72"
+note = "require_lowercase 默认关闭，开启后无小写的密码 MissingLowercase；字符类要求经 platform_settings 作用于设置密码"
+
+[[evidence]]
+id = "a3-14-password-policy-require-numbers"
+rows = [
+  "A3.14:general_settings.password_policy_require_numbers",
+]
+tests = [
+  "domain::identity::each_required_character_class_refuses_a_password_without_it_and_is_off_by_default",
+  "app::identity::onboarding::a_required_character_class_from_platform_settings_refuses_the_claim",
+]
+kind = "local"
+fresh = "hours72"
+note = "require_numbers 默认关闭；平台设置开启后无数字的密码在 claim 时 MissingNumber 被拒"
+
+[[evidence]]
+id = "a3-14-password-policy-require-special-characters"
+rows = [
+  "A3.14:general_settings.password_policy_require_special_characters",
+]
+tests = [
+  "domain::identity::each_required_character_class_refuses_a_password_without_it_and_is_off_by_default",
+  "app::identity::onboarding::a_required_character_class_from_platform_settings_refuses_the_claim",
+]
+kind = "local"
+fresh = "hours72"
+note = "require_special_characters 默认关闭、按 Unicode 判断（Passwörd1234 无特殊字符被拒）；平台设置开启后 claim 时 MissingSpecialCharacter"
+
+[[evidence]]
+id = "a3-14-password-policy-require-uppercase"
+rows = [
+  "A3.14:general_settings.password_policy_require_uppercase",
+]
+tests = [
+  "domain::identity::each_required_character_class_refuses_a_password_without_it_and_is_off_by_default",
+  "app::identity::onboarding::a_required_character_class_from_platform_settings_refuses_the_claim",
+]
+kind = "local"
+fresh = "hours72"
+note = "require_uppercase 默认关闭，开启后无大写的密码 MissingUppercase；字符类要求经 platform_settings 作用于设置密码"
+
+[[evidence]]
+id = "a3-14-plugins"
+rows = [
+  "A3.14:general_settings.plugins",
+]
+tests = [
+  "app::platform::marketplace::an_anonymous_reader_sees_only_enabled_global_plugins",
+  "app::admin::settings_edges::marketplace_override_is_org_level_and_may_only_tighten_the_platform_value",
+  "http_identity::admin_ui_plugins::crud_runs_under_if_match_and_a_stale_version_is_refused",
+  "http_identity::admin_ui_plugins::the_proxy_carries_a_logged_in_administrators_request_and_nobody_elses",
+]
+kind = "local"
+fresh = "hours72"
+note = "claude-code-marketplace 设置与插件资源决定市场可见插件（匿名只见启用的全局插件、组织覆盖只能收紧）；UI 插件 CRUD 与代理路由生效"
+
+[[evidence]]
+id = "a3-14-reject-clientside-metadata-tags"
+rows = [
+  "A3.14:general_settings.reject_clientside_metadata_tags",
+]
+tests = [
+  "app::admission::e2e::request_tags_must_be_allowed_and_registered",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求 tag 不在 key/team allowed_tags 或未注册时准入失败 TagNotAllowed / tag_not_allowed，且不写任何计数"
+
+[[evidence]]
+id = "a3-14-request-tag-mappings"
+rows = [
+  "A3.14:general_settings.request_tag_mappings",
+]
+tests = [
+  "app::inference::request_control_effects::a_baggage_mapped_tag_the_key_may_not_use_or_a_missing_required_key_is_400_and_reaches_no_upstream",
+  "domain::tag_mapping::a_mapped_tag_the_key_may_not_use_is_refused_by_the_tag_rules",
+  "server::config::check_config_refuses_an_invalid_request_tag_mapping",
+]
+kind = "local"
+fresh = "hours72"
+note = "a baggage-mapped tag the key may not use and a missing required key are 400 before any upstream call; an allowed mapped tag is booked"
+
+[[evidence]]
+id = "a3-14-require-end-user-mcp-access-defined"
+rows = [
+  "A3.14:general_settings.require_end_user_mcp_access_defined",
+]
+tests = [
+  "http_mcp::admin_servers::a_server_created_without_a_visibility_reads_back_as_granted",
+  "app::mcp::authz::global_server_needs_a_covering_grant_unless_visible_to_all_keys",
+  "app::mcp::authz::permission_layers_intersect_and_user_layer_applies_only_without_a_key",
+]
+kind = "local"
+fresh = "hours72"
+note = "a server created without a visibility is granted-only and a caller without a covering grant does not see it"
+
+[[evidence]]
+id = "a3-14-require-key-mcp-access-defined"
+rows = [
+  "A3.14:general_settings.require_key_mcp_access_defined",
+]
+tests = [
+  "http_mcp::admin_servers::a_server_created_without_a_visibility_reads_back_as_granted",
+  "app::mcp::authz::global_server_needs_a_covering_grant_unless_visible_to_all_keys",
+]
+kind = "local"
+fresh = "hours72"
+note = "a server created without a visibility is granted-only and a key without a covering grant does not see it"
+
+[[evidence]]
+id = "a3-14-responses-websocket-session-limit-seconds"
+rows = [
+  "A3.14:general_settings.responses_websocket_session_limit_seconds",
+]
+tests = [
+  "app::session::ws_responses::ws_responses_config_accepts_only_60_to_7200_seconds",
+  "server::p4_wiring::new_config_values_out_of_range_are_refused",
+  "app::session::limits::limit_hit_sends_error_event_then_settles_as_disconnect",
+]
+kind = "local"
+fresh = "hours72"
+note = "WsResponsesConfig 只接受 60–7200 秒，responses.ws_session_limit_seconds 59/7201 拒绝加载；会话引擎到达 max_duration 时发 session_limit_reached 并结束"
+
+[[evidence]]
+id = "a3-14-role-permissions"
+rows = [
+  "A3.14:general_settings.role_permissions",
+]
+tests = [
+  "domain::authz_matrix::every_role_scope_resource_action_cell_matches_the_table",
+  "domain::authz_matrix::platform_roles_list_no_provider_connection_permission",
+]
+kind = "local"
+fresh = "hours72"
+note = "角色权限为代码内封闭矩阵，每个 role×scope×resource×action 单元与设计表一致；role_permissions(role) 输出固定"
+
+[[evidence]]
+id = "a3-14-safeguards-classifier-model"
+rows = [
+  "A3.14:general_settings.safeguards_classifier_model",
+]
+tests = [
+  "app::inference::messages_polyfill::a_classified_tool_use_carries_the_verdict_and_the_classifier_is_booked_as_a_child",
+  "app::inference::messages_polyfill::an_unpriced_classifier_is_not_run_and_every_tool_use_is_unavailable",
+  "app::inference::messages_polyfill::a_classifier_the_caller_may_not_use_makes_the_safeguard_unsupported",
+]
+kind = "local"
+fresh = "hours72"
+note = "配置的分类器模型对 tool_use 分类并作为子请求结算；缺价不运行、每个 tool_use 报 unavailable；调用方不可用该模型时为 unsupported"
+
+[[evidence]]
+id = "a3-14-search-tool-deny-by-default"
+rows = [
+  "A3.14:general_settings.search_tool_deny_by_default",
+]
+tests = [
+  "app::auth::deny_by_default_needs_every_layer_to_list_the_search_tool",
+  "app::inference::search_allowances::only_a_platform_admin_writes_the_organization_switch_and_it_is_audited",
+]
+kind = "local"
+fresh = "hours72"
+note = "组织 search_tool_deny_by_default=true 时 key/team/user 每层都列出才放行；该组织开关只能平台管理员写并审计"
+
+[[evidence]]
+id = "a3-14-search-tools"
+rows = [
+  "A3.14:general_settings.search_tools",
+]
+tests = [
+  "app::inference::search::only_a_platform_admin_registers_a_global_tool_and_an_org_admin_only_its_own",
+  "app::inference::search::the_callers_allowance_decides_which_tools_resolve_and_list",
+  "app::auth::search_tool_layers_of_key_team_and_user_intersect",
+]
+kind = "local"
+fresh = "hours72"
+note = "search tool 作为管理资源注册（全局仅平台管理员）；调用方的许可决定可解析/列出的工具；key/team/user 层取交集"
+
+[[evidence]]
+id = "a3-14-service-account-settings"
+rows = [
+  "A3.14:general_settings.service_account_settings",
+]
+tests = [
+  "app::inference::request_control_effects::a_service_account_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream",
+  "app::inference::request_control_effects::a_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream",
+]
+kind = "local"
+fresh = "hours72"
+note = "a service account key is held to its team enforced_params: 400 before any upstream call without the parameter, 200 with it"
+
+[[evidence]]
+id = "a3-14-spend-capture-rate-check"
+rows = [
+  "A3.14:general_settings.spend_capture_rate_check",
+]
+tests = [
+  "app::alerting::capture::ratio_below_threshold_alerts_and_writes_the_check_row",
+  "app::alerting::capture::unconfigured_provider_does_not_run_and_clears_the_gauge",
+  "server::p8_wiring::spend_capture_endpoint_that_could_leak_the_admin_key_exits_2",
+]
+kind = "local"
+fresh = "hours72"
+note = "对比 provider 账单与网关 rollup，捕获率低于阈值告警并写检查行；未配置 provider 不运行；spend_capture 端点配置不安全时退出 2"
+
+[[evidence]]
+id = "a3-14-spend-report-frequency"
+rows = [
+  "A3.14:general_settings.spend_report_frequency",
+]
+tests = [
+  "app::alerting::detectors_b::weekly_and_monthly_reports_dedup_by_period_start",
+]
+kind = "local"
+fresh = "hours72"
+note = "运行 SpendReports 检测器：周一生成上周周报、每月 1 日生成上月月报，按周期起点去重，非报表日（周二）不生成，验证固定的周报/月报频率。"
+
+[[evidence]]
+id = "a3-14-store-model-in-db"
+rows = [
+  "A3.14:general_settings.store_model_in_db",
+]
+tests = [
+  "app::admin::models_admin::write_bumps_scope_revision_and_snapshot_follows",
+  "http_identity::admin_models::group_lifecycle_needs_the_version_last_read",
+]
+kind = "local"
+fresh = "hours72"
+note = "经管理 API 写入 model group/deployment，验证落 PG 并使 scope revision 与快照随之更新；HTTP 层按版本完成增改删的完整生命周期，即模型恒存 DB 并由管理 API 维护。"
+
+[[evidence]]
+id = "a3-14-store-prompts-in-spend-logs"
+rows = [
+  "A3.14:general_settings.store_prompts_in_spend_logs",
+]
+tests = [
+  "api_http::request_log_mw::bodies_are_stored_only_under_a_policy_that_keeps_them_and_a_masked_only_policy_without_a_masked_version_keeps_none",
+  "app::request_log::policy::without_stored_rows_the_privacy_first_default_applies",
+  "domain::request_log::errors_only_mode_skips_successful_bodies",
+]
+kind = "local"
+fresh = "hours72"
+note = "端到端验证 body_mode 默认 none 时不存正文、All 时保存请求与响应正文；默认策略解析为 BodyMode::None；errors_only 只存失败请求的正文。"
+
+[[evidence]]
+id = "a3-14-team-admin-editable-team-fields"
+rows = [
+  "A3.14:general_settings.team_admin_editable_team_fields",
+]
+tests = [
+  "app::admin::tenancy_orgs::team_admin_cannot_update_team_fields_only_members",
+  "domain::authz_matrix::team_admin_writes_projects_of_own_team_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "team admin 调用 update_team 被判 Forbidden（团队字段只有 P/O 能写，team admin 只管成员）；authz 矩阵钉住 team admin 的写权限范围，即代码中的封闭规则。"
+
+[[evidence]]
+id = "a3-14-token-rate-limit-type"
+rows = [
+  "A3.14:general_settings.token_rate_limit_type",
+]
+tests = [
+  "domain::ratelimit::d_t2_cache_read_counting_and_n_multiplier",
+  "infra_redis::limiter_diff::d_t2",
+  "domain::limits::policy_defaults_and_duplicate_rejection",
+]
+kind = "local"
+fresh = "hours72"
+note = "按 tpm_basis=input/total 计算预留 token 数（含 cache read 计数），并在 Redis limiter 中按 input 口径执行；默认 TpmBasis::Total。"
+
+[[evidence]]
+id = "a3-14-tracing"
+rows = [
+  "A3.14:general_settings.tracing",
+]
+tests = [
+  "infra_telemetry::platform_otel::spans_export_with_the_documented_structure_and_no_content",
+]
+kind = "local"
+fresh = "hours72"
+note = "[telemetry] exports the gateway spans; the Lens part of the legacy key is not applicable (section 16.1 item 2)"
+
+[[evidence]]
+id = "a3-14-transcribe-media-buckets"
+rows = [
+  "A3.14:general_settings.transcribe_media_buckets",
+]
+tests = [
+  "domain::passthrough::usage::usage_parser_transcribe_extracts_tokens_or_units",
+]
+kind = "local"
+fresh = "hours72"
+note = "Transcribe passthrough usage is read from the response without the gateway reading any media or result bucket"
+
+[[evidence]]
+id = "a3-14-trusted-proxy-ranges"
+rows = [
+  "A3.14:general_settings.trusted_proxy_ranges",
+]
+tests = [
+  "domain::identity::client_ip_ignores_client_supplied_left_entries",
+  "app::identity::api_auth::client_ip_from_context_feeds_failure_throttle",
+  "api_http::admin_header_auth::an_identity_header_from_an_untrusted_peer_is_ignored",
+]
+kind = "local"
+fresh = "hours72"
+note = "只有 peer 在可信 CIDR 内时才按 xff_hops 逐跳剥离 XFF 取客户端 IP，不可信 peer 取 peer 地址；得到的客户端 IP 用于认证失败限流（同一代理后面的另一客户端不受影响），即旧键“登录限流取客户端 IP”的承接。"
+
+[[evidence]]
+id = "a3-14-ui-access-mode"
+rows = [
+  "A3.14:general_settings.ui_access_mode",
+]
+tests = [
+  "http_identity::admin_me::permissions_equal_permissions_of_for_every_role",
+  "domain::permissions::permissions_of_matches_authorize_for_every_name",
+  "server::p10_wiring::admin_and_console_routes_exist_for_all_and_admin_roles_and_are_absent_for_data_plane",
+]
+kind = "local"
+fresh = "hours72"
+note = "/me 返回的控制台权限对每个角色都与 role_permissions/authorize 一致，控制台与管理路由的存在由角色/部署形态决定，即控制台访问由角色权限表判定，而不是全局开关。"
+
+[[evidence]]
+id = "a3-14-use-azure-key-vault"
+rows = [
+  "A3.14:general_settings.use_azure_key_vault",
+]
+tests = [
+  "infra_secrets::live_cloud::azure_kv_reads_over_a_real_exchange_with_bearer_auth",
+  "infra_secrets::live_cloud::azure_kv_status_codes_map_to_not_found_and_denied",
+  "infra_secrets::live_cloud::azure_endpoint_override_applies_only_to_its_own_vault",
+]
+kind = "local"
+fresh = "hours72"
+note = "Azure KV 后端用 bearer 认证经真实 HTTP 交换读出 secret，并把错误状态映射为 not_found/denied，端点覆盖只作用于自身 vault。"
+
+[[evidence]]
+id = "a3-14-use-google-kms"
+rows = [
+  "A3.14:general_settings.use_google_kms",
+]
+tests = [
+  "infra_secrets::live_cloud::gcp_sm_reads_over_a_real_exchange_with_bearer_auth",
+  "infra_secrets::live_cloud::gcp_sm_crc_mismatch_over_the_wire_is_integrity",
+  "infra_secrets::live_cloud::gcp_sm_status_codes_map_to_not_found_and_denied",
+]
+kind = "local"
+fresh = "hours72"
+note = "[secrets] 的 GCP 后端经真实交换读出 secret 并校验 CRC，状态码按约定映射；验证 GCP 后端承接（注意 Rust 用 Secret Manager，不是 KMS 解密）。"
+
+[[evidence]]
+id = "a3-14-use-shared-health-check"
+rows = [
+  "A3.14:general_settings.use_shared_health_check",
+]
+tests = [
+  "app::router::health::local_cache_refreshes_each_second",
+  "app::admin::health_admin::the_manual_check_window_holds_across_instances_sharing_redis",
+  "infra_redis::health::only_one_probe_after_open_expires",
+]
+kind = "local"
+fresh = "hours72"
+note = "直接写入 Redis 的健康状态被 HealthView 在 1 秒刷新后读到；手动检查窗口在共享 Redis 的多实例之间成立；探测权跨调用方只发放一次，即健康态恒存 Redis、跨实例共享。"
+
+[[evidence]]
+id = "a3-14-use-spend-logs-partitioning"
+rows = [
+  "A3.14:general_settings.use_spend_logs_partitioning",
+]
+tests = [
+  "app::request_log::jobs::partitions_ensure_creates_7_days_and_3_months_idempotently",
+  "app::request_log::jobs::retention_drops_only_partitions_older_than_the_policy_and_never_the_default_partition",
+  "infra_postgres::request_log_schema::partitioned_tables_are_range_partitioned_with_default_partition",
+  "app::jobs_p2::partitions_are_created_three_partitions_ahead",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求日志表恒为 range 分区表并带 default 分区；作业幂等地预建日/月分区，保留期清理按整分区删除，从不删 default 分区。"
+
+[[evidence]]
+id = "a3-14-use-x-forwarded-for"
+rows = [
+  "A3.14:general_settings.use_x_forwarded_for",
+]
+tests = [
+  "domain::identity::client_ip_ignores_client_supplied_left_entries",
+  "domain::identity::client_ip_accepts_every_entry_form",
+  "app::identity::api_auth::trusted_headers_from_untrusted_peer_are_stripped",
+]
+kind = "local"
+fresh = "hours72"
+note = "客户端在 XFF 左侧伪造的条目被忽略，只取可信代理逐跳剥离 xff_hops 后的地址，peer 不可信时直接用 peer 地址；不存在“直接采信 XFF”的模式。"
+
+[[evidence]]
+id = "a3-14-user-api-key-cache-max-size"
+rows = [
+  "A3.14:general_settings.user_api_key_cache_max_size",
+]
+tests = [
+  "app::auth::keys_over_the_cache_capacity_are_looked_up_again_and_keys_within_it_are_not",
+]
+kind = "local"
+fresh = "hours72"
+note = "auth.cache_capacity bounds the key cache: over the capacity keys are looked up again, within the default capacity they are not"
+
+[[evidence]]
+id = "a3-14-user-api-key-cache-ttl"
+rows = [
+  "A3.14:general_settings.user_api_key_cache_ttl",
+]
+tests = [
+  "app::auth::unknown_hash_is_negatively_cached",
+  "app::auth::cached_key_survives_an_attack_on_its_prefix",
+]
+kind = "local"
+fresh = "hours72"
+note = "negative_ttl=300ms：TTL 内未知 hash 由负缓存应答、不查 PG，过期后才再查一次；有效 key 被缓存后重复认证不再查 PG。注意：正向 cache_ttl 的过期没有单独断言。"
+
+[[evidence]]
+id = "a3-14-user-header-mappings"
+rows = [
+  "A3.14:general_settings.user_header_mappings",
+]
+tests = [
+  "app::admission::e2e::key_end_user_sources_override_the_team",
+  "app::inference::request_control_effects::end_user_and_spend_metadata_are_open_controls_with_their_limits",
+  "http_identity::admin_tenancy::team_patch_with_an_unknown_end_user_source_is_422_naming_the_field_and_writes_nothing",
+]
+kind = "local"
+fresh = "hours72"
+note = "key 的 end_user_sources=[header] 覆盖 team 设置：只有来自 header 的身份创建 end user，来自 body 的不创建；x-litellm-end-user-id 头与 litellm.end_user 都解析为 end user；未知来源被 422 拒绝。"
+
+[[evidence]]
+id = "a3-14-user-header-name"
+rows = [
+  "A3.14:general_settings.user_header_name",
+]
+tests = [
+  "app::inference::request_control_effects::end_user_and_spend_metadata_are_open_controls_with_their_limits",
+  "app::inference::request_control_rows::legacy_name_without_a_successor_is_refused_as_rejected_before_any_upstream_call",
+  "domain::controls::rule_table_is_static_per_field",
+]
+kind = "local"
+fresh = "hours72"
+note = "end user 只能经 x-litellm-end-user-id 或 litellm.end_user 指定；请求体中的旧名 user_header_name 在任何上游调用之前即被拒绝（REJECTED）。"
+
+[[evidence]]
+id = "a3-14-user-mcp-management-mode"
+rows = [
+  "A3.14:general_settings.user_mcp_management_mode",
+]
+tests = [
+  "app::mcp::authz::management_view_follows_the_configured_mode",
+  "server::mcp_wiring::startup_logs_the_effective_mcp_settings",
+  "server::mcp_wiring::mcp_keys_outside_their_range_or_unknown_exit_2_with_the_key_path_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "restricted 模式下 management_servers 只返回已授权的 server，view_all 模式返回全部；mcp.user_management_mode 在启动时被解析并写入日志，非法值以 exit 2 拒绝。"
+
+[[evidence]]
+id = "a3-14-vertex-ai-pass-through-drop-anthropic-betas"
+rows = [
+  "A3.14:general_settings.vertex_ai_pass_through_drop_anthropic_betas",
+]
+tests = [
+  "infra_providers::google::vertex_claude_client_beta_header_needs_forward_headers_and_stays_narrowed",
+  "infra_providers::google::vertex_claude_without_a_catalog_sends_no_beta",
+  "infra_providers::anthropic::beta_header_whitelist",
+]
+kind = "local"
+fresh = "hours72"
+note = "Vertex 上的 Claude 只透传白名单/目录内的 anthropic-beta，没有目录时一个都不发；Anthropic 适配器按 betas 白名单过滤。注意：没有专门针对 /vertex_ai 透传路由丢弃 beta 头的断言（该 handler 不声明任何头）。"
+
+[[evidence]]
+id = "a3-14-anthropic-prompt-caching-ttl"
+rows = [
+  "A3.14:litellm_settings.anthropic_prompt_caching_ttl",
+]
+tests = [
+  "domain::cache_control_injection::a_list_message_is_marked_on_its_last_block_that_takes_a_mark",
+  "domain::cache_control_injection::a_client_mark_is_counted_against_the_cap_and_never_overwritten",
+  "app::inference::cache_control::an_attempt_served_by_anthropic_carries_the_groups_cache_control",
+]
+kind = "local"
+fresh = "hours72"
+note = "注入点的 control.ttl=\"1h\" 原样写到消息块的 cache_control 上，客户端自己的标记不被覆盖；不带 ttl 的默认点只发 {\"type\":\"ephemeral\"}（即 Anthropic 默认 5m）。"
+
+[[evidence]]
+id = "a3-14-apply-search-free-tier"
+rows = [
+  "A3.14:litellm_settings.apply_search_free_tier",
+]
+tests = [
+  "infra_postgres::free_quota::spend_event_records_free_units_and_discounted_cost",
+  "infra_postgres::free_quota::concurrent_settlements_never_free_more_than_the_allowance",
+  "app::billing::free_quota::a_per_query_entry_claims_every_search_against_its_shared_group_and_month",
+]
+kind = "local"
+fresh = "hours72"
+note = "目录声明了免费额度的搜索单元在结算事务内按 free_quota_counters 扣减，spend_event 记录免费数量与折后成本；并发结算不会超出额度；按共享组与月份计数。"
+
+[[evidence]]
+id = "a3-14-audit-log-callbacks"
+rows = [
+  "A3.14:litellm_settings.audit_log_callbacks",
+]
+tests = [
+  "infra_integrations::generic_api::event_kinds_filter_applies_before_send",
+  "app::integrations::internal_consumer::consumes_filter_limits_the_event_kinds_it_sees",
+  "app::keys::create_returns_plaintext_once_and_persists_only_hash",
+]
+kind = "local"
+fresh = "hours72"
+note = "管理操作（创建 key）产生 admin_audit 事件；订阅了 admin_audit 的集成实例只收到并发出该类事件，其他类型在发送前被过滤。"
+
+[[evidence]]
+id = "a3-14-aws-sqs-callback-params"
+rows = [
+  "A3.14:litellm_settings.aws_sqs_callback_params",
+]
+tests = [
+  "infra_integrations::aws_sinks::sqs_sends_one_message_per_event",
+  "infra_integrations::aws_sinks::sqs_encryption_roundtrip_and_aad_binding",
+  "infra_integrations::aws_sinks::bucket_queue_table_region_and_path_names_are_allow_listed",
+]
+kind = "local"
+fresh = "hours72"
+note = "aws_sqs 驱动按实例配置向 fake SQS 每个事件发一条消息，加密可往返并绑定 AAD，队列/区域名按白名单校验。"
+
+[[evidence]]
+id = "a3-14-azure-content-safety-params"
+rows = [
+  "A3.14:litellm_settings.azure_content_safety_params",
+]
+tests = [
+  "infra_guardrails::cloud_b::a_category_at_or_above_its_threshold_blocks",
+  "infra_guardrails::cloud_b::a_blocklist_hit_blocks_and_the_blocklists_are_sent",
+  "infra_guardrails::cloud_b::an_unusable_text_moderation_config_is_refused",
+]
+kind = "local"
+fresh = "hours72"
+note = "azure/text_moderations 驱动按配置的类别阈值与 blocklist 拦截，并把 blocklist 发给 vendor；无效配置被拒绝。"
+
+[[evidence]]
+id = "a3-14-block-requests-for-models-without-pricing"
+rows = [
+  "A3.14:litellm_settings.block_requests_for_models_without_pricing",
+]
+tests = [
+  "app::inference::pipeline::an_unpriced_model_is_refused_under_no_soft_or_hard_budget",
+  "app::admission::e2e::a_missing_required_price_is_refused_without_a_hard_budget",
+  "http_identity::admin_settings::the_removed_unpriced_model_switch_is_refused_and_stores_nothing",
+]
+kind = "local"
+fresh = "hours72"
+note = "无价模型在无预算、软预算、硬预算三种情况下都在准入阶段被拒且不发上游；缺少必需价格时没有硬预算也拒绝；已删除的 pricing 开关写入被拒且不落库（ruling 194）。"
+
+[[evidence]]
+id = "a3-14-budget-reset-time"
+rows = [
+  "A3.14:litellm_settings.budget_reset_time",
+]
+tests = [
+  "domain::limits::period_uses_utc_even_for_offset_input",
+  "infra_postgres::billing::admit::refresh_limit_copies_matches_domain_period_starts",
+  "domain::budget_window::rolling_window_is_calendar_aware_and_resets_at_expiry",
+]
+kind = "local"
+fresh = "hours72"
+note = "带 +08:00 偏移的时间也按 UTC 日历归入日/月周期；PG 准入的周期起点与 domain 一致；窗口按日历对齐并在到期时重置。"
+
+[[evidence]]
+id = "a3-14-cache"
+rows = [
+  "A3.14:litellm_settings.cache",
+]
+tests = [
+  "app::inference::success::a_cache_hit_settles_at_zero_without_calling_the_provider",
+  "e2e::recorded::compat::chat_cache_hit_non_stream",
+  "app::cache::store_only_after_commit",
+]
+kind = "local"
+fresh = "hours72"
+note = "开启缓存策略的 group 第二次相同请求命中缓存，不调用 provider，按 0 结算；写缓存只在结算提交之后发生。"
+
+[[evidence]]
+id = "a3-14-cache-params"
+rows = [
+  "A3.14:litellm_settings.cache_params",
+]
+tests = [
+  "app::cache::semantic::score_at_the_threshold_hits_and_just_below_misses",
+  "app::cache::l2_hit_is_promoted_with_the_lifetime_it_has_left",
+  "app::admin::cache_admin::delete_key_reaches_the_configured_object_l2_as_well_as_redis",
+  "server::config::redis_batch_section_is_refused_out_of_range_and_beside_an_object_l2",
+]
+kind = "local"
+fresh = "hours72"
+note = "[cache] 的 semantic 阈值决定命中与否；object L2 命中后带剩余寿命提升到 L1，删除同时作用到 object L2；redis_batch 子段按范围校验，且不能与 object L2 同时配置。"
+
+[[evidence]]
+id = "a3-14-callbacks"
+rows = [
+  "A3.14:litellm_settings.callbacks",
+]
+tests = [
+  "infra_integrations::generic_api::event_kinds_filter_applies_before_send",
+  "api_http::integrations::team_callbacks::team_admin_adds_lists_and_deletes_only_its_own_team_callbacks",
+  "app::integrations::internal_consumer::consumes_filter_limits_the_event_kinds_it_sees",
+]
+kind = "local"
+fresh = "hours72"
+note = "集成实例按 event_kinds 只投递订阅的事件；callback 作为集成实例经管理 API 增、查、删。"
+
+[[evidence]]
+id = "a3-14-code-interpreter-interception-params"
+rows = [
+  "A3.14:litellm_settings.code_interpreter_interception_params",
+]
+tests = [
+  "app::sandbox::code_exec::the_code_interpreter_tool_becomes_the_code_execution_function_tool",
+  "app::sandbox::code_exec::loop_stops_at_10_rounds_and_120s_per_round",
+  "app::sandbox::code_exec_edges::code_exec_config_refuses_zero_rounds_a_sub_second_or_huge_timeout_and_a_blank_backend",
+]
+kind = "local"
+fresh = "hours72"
+note = "code_interpreter 工具被拦截改写为在 sandbox 中执行的函数工具，循环受 [code_exec] 的轮数与单轮超时限制，非法 [code_exec] 配置被拒绝。"
+
+[[evidence]]
+id = "a3-14-compression-interception-params"
+rows = [
+  "A3.14:litellm_settings.compression_interception_params",
+]
+tests = [
+  "app::platform::compression::below_trigger_or_non_messages_or_nested_loop_is_untouched",
+  "app::platform::compression::the_model_retrieves_dropped_content_through_a_rerun",
+  "app::platform::compression_edges::compression_settings_refuse_a_zero_trigger_lifetime_or_rerun_budget",
+]
+kind = "local"
+fresh = "hours72"
+note = "低于 [compression] 触发阈值的请求原样放行，高于阈值时压缩，模型可经 rerun 取回被删的内容；非法的 trigger/lifetime/rerun 设置被拒绝。"
+
+[[evidence]]
+id = "a3-14-cost-discount-config"
+rows = [
+  "A3.14:litellm_settings.cost_discount_config",
+]
+tests = [
+  "app::admin::pricing_admin::a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically",
+  "domain::cost_backfill::a_margin_and_a_discount_scale_every_billed_rate",
+]
+kind = "local"
+fresh = "hours72"
+note = "按 provider 的 cost_adjustment discount 使结算成本与估算同幅降低，且结算记录写明所用的调整；discount 按比例缩放每个计费费率。"
+
+[[evidence]]
+id = "a3-14-cost-margin-config"
+rows = [
+  "A3.14:litellm_settings.cost_margin_config",
+]
+tests = [
+  "app::admin::pricing_admin::a_cost_adjustment_changes_the_settled_cost_and_the_estimate_identically",
+  "app::admin::pricing_admin::a_margin_and_an_org_override_reach_every_pricing_seam_the_billing_paths_use",
+  "domain::cost_backfill::a_margin_and_a_discount_scale_every_billed_rate",
+]
+kind = "local"
+fresh = "hours72"
+note = "按 provider 的 margin 0.25 使结算与估算都变为 ×1.25 并记录所用调整；margin 作用到每一条计费路径。"
+
+[[evidence]]
+id = "a3-14-custom-provider-map"
+rows = [
+  "A3.14:litellm_settings.custom_provider_map",
+]
+tests = [
+  "infra_providers::p5_spec_loader::an_attested_spec_is_served_as_attested_only_for_its_exact_hash",
+  "infra_providers::p5_spec_loader::removed_spec_disables_deployments_that_reference_it",
+  "infra_providers::p5_spec_loader::appended_spec_cannot_shadow_a_builtin_id_or_alias",
+]
+kind = "local"
+fresh = "hours72"
+note = "spec_dirs 中的声明式 provider spec 被加载并对外提供，移除后引用它的 deployment 被停用，追加的 spec 不能遮蔽内置 id 或别名。"
+
+[[evidence]]
+id = "a3-14-datadog-llm-observability-params"
+rows = [
+  "A3.14:litellm_settings.datadog_llm_observability_params",
+]
+tests = [
+  "infra_integrations::rest_b::datadog_span_carries_the_event_and_its_failure",
+  "infra_integrations::rest_b::datadog_counts_only_202_as_accepted",
+  "infra_integrations::rest_b::invalid_configuration_is_refused_with_the_field_path",
+]
+kind = "local"
+fresh = "hours72"
+note = "datadog_llm_observability 驱动按实例配置把事件作为 span 发到 fake Datadog，只把 202 计为接受，无效配置按字段路径拒绝。"
+
+[[evidence]]
+id = "a3-14-datadog-params"
+rows = [
+  "A3.14:litellm_settings.datadog_params",
+]
+tests = [
+  "infra_integrations::log_sinks::datadog_splits_over_four_megabytes_and_stays_under_1000_events",
+  "infra_integrations::log_sinks::datadog_agent_mode_needs_no_key_and_only_the_platform_may_use_it",
+  "infra_integrations::rest_b::datadog_agent_mode_to_private_host_refused_for_org_scope",
+]
+kind = "local"
+fresh = "hours72"
+note = "datadog 日志 sink 按实例 config 分批投递（4 MB/1000 条上限），agent 模式无需 key 且只允许平台级使用，org 级不能指向私有主机。"
+
+[[evidence]]
+id = "a3-14-default-internal-user-params"
+rows = [
+  "A3.14:litellm_settings.default_internal_user_params",
+]
+tests = [
+  "app::admin::tenant_defaults::tenant_defaults_apply_to_a_new_team_and_a_new_user",
+  "http_identity::admin_settings_legacy_equivalents::tenant_defaults_team_and_user_round_trip_with_the_version_rule_and_refuse_wide_roles",
+  "domain::settings::team_defaults_stay_inside_the_organization_and_user_defaults_are_never_administrators",
+]
+kind = "local"
+fresh = "hours72"
+note = "tenant-defaults.user 的 platform_role=platform_viewer 作用于新用户，范围更大的角色被拒绝，用户默认值永远不能是管理员。"
+
+[[evidence]]
+id = "a3-14-default-max-internal-user-budget"
+rows = [
+  "A3.14:litellm_settings.default_max_internal_user_budget",
+]
+tests = [
+  "app::admin::tenant_defaults::tenant_defaults_apply_to_a_new_team_and_a_new_user",
+  "app::admin::tenant_defaults::tenant_defaults_wider_than_the_org_limit_are_refused_not_clamped",
+]
+kind = "local"
+fresh = "hours72"
+note = "tenant-defaults.team.limit_policy 作为默认预算写到新建 team 上；超出组织上限的默认值被拒绝，不截断。"
+
+[[evidence]]
+id = "a3-14-default-team-params"
+rows = [
+  "A3.14:litellm_settings.default_team_params",
+]
+tests = [
+  "app::admin::tenant_defaults::tenant_defaults_apply_to_a_new_team_and_a_new_user",
+  "app::admin::tenant_defaults::tenant_defaults_wider_than_the_org_limit_are_refused_not_clamped",
+  "domain::settings::a_team_default_with_an_invalid_limit_policy_is_refused",
+]
+kind = "local"
+fresh = "hours72"
+note = "新建 team 的空字段按字段取 tenant-defaults.team 的 {limit_policy, allowed_models}，显式给出的值优先；非法或越过组织上限的默认值被拒绝。"
+
+[[evidence]]
+id = "a3-14-default-team-settings"
+rows = [
+  "A3.14:litellm_settings.default_team_settings",
+]
+tests = [
+  "app::admin::tenant_defaults::tenant_defaults_apply_to_a_new_team_and_a_new_user",
+  "app::admin::tenant_defaults::tenant_defaults_org_override_is_org_admin_only",
+]
+kind = "local"
+fresh = "hours72"
+note = "新建 team 套用 tenant-defaults.team；组织级覆盖只有 org admin 能写。"
+
+[[evidence]]
+id = "a3-14-drop-params"
+rows = [
+  "A3.14:litellm_settings.drop_params",
+]
+tests = [
+  "infra_providers::bedrock::converse_refuses_unsupported_parameters_and_n_but_drops_under_drop",
+  "infra_providers::compat::unsupported_params_follow_the_deployment_policy",
+  "app::inference::request_control_effects::agentic_cli_requests_drop_unsupported_parameters_unless_the_group_or_the_client_says_otherwise",
+]
+kind = "local"
+fresh = "hours72"
+note = "不支持的参数默认被拒，drop 打开时被丢弃；deployment 的 unsupported_params 策略生效；客户端显式给出的 litellm.drop_params 优先于 group 默认值。"
+
+[[evidence]]
+id = "a3-14-enable-anthropic-prompt-caching"
+rows = [
+  "A3.14:litellm_settings.enable_anthropic_prompt_caching",
+]
+tests = [
+  "app::inference::cache_control::an_attempt_served_by_anthropic_carries_the_groups_cache_control",
+  "app::inference::cache_control::a_group_with_no_injection_policy_is_left_unmarked_on_both_providers",
+  "app::inference::cache_control::an_attempt_served_by_another_provider_id_is_left_unmarked",
+]
+kind = "local"
+fresh = "hours72"
+note = "group 配了 auto_cache_control 时，发往 anthropic 部署的请求带 cache_control；没配策略的 group 不加标记；其他 provider id 的部署也不加标记。"
+
+[[evidence]]
+id = "a3-14-failure-callback"
+rows = [
+  "A3.14:litellm_settings.failure_callback",
+]
+tests = [
+  "infra_integrations::generic_api::event_kinds_filter_applies_before_send",
+  "infra_integrations::otlp::only_consumed_kinds_leave_and_a_poisoned_event_is_named",
+  "app::integrations::internal_consumer::consumes_filter_limits_the_event_kinds_it_sees",
+]
+kind = "local"
+fresh = "hours72"
+note = "集成 event_kinds 过滤：只订阅/包含 usage_failed 时失败事件被投递、未订阅的种类不出站，等价旧 failure_callback"
+
+[[evidence]]
+id = "a3-14-global-bitbucket-config"
+rows = [
+  "A3.14:litellm_settings.global_bitbucket_config",
+]
+tests = [
+  "app::prompts::sources::a_bitbucket_custom_base_url_is_honored_and_the_token_is_a_bearer",
+  "app::prompts::sources::the_ref_is_the_requested_one_then_the_managers_then_the_branch",
+]
+kind = "local"
+fresh = "hours72"
+note = "bitbucket prompt 源按配置的 base_url/workspace/repo/branch 拉取文件并以 Bearer 认证，结果成为 prompt 版本"
+
+[[evidence]]
+id = "a3-14-global-gitlab-config"
+rows = [
+  "A3.14:litellm_settings.global_gitlab_config",
+]
+tests = [
+  "app::prompts::sources::a_gitlab_file_is_requested_by_its_encoded_project_path_ref_and_token",
+  "app::prompts::sources::sync_inserts_a_version_only_when_the_content_hash_changes",
+]
+kind = "local"
+fresh = "hours72"
+note = "gitlab prompt 源按编码的 project/path/ref 与 PRIVATE-TOKEN 拉取模板并存为版本"
+
+[[evidence]]
+id = "a3-14-global-prompt-directory"
+rows = [
+  "A3.14:litellm_settings.global_prompt_directory",
+]
+tests = [
+  "app::prompts::service::convert_reads_front_matter_into_the_stored_shape",
+  "http_identity::admin_prompts::convert_dotprompt_splits_front_matter_and_rejects_bad_yaml_and_alias_bombs",
+  "domain::prompt::dotprompt_front_matter_gives_model_params_and_the_text_after_the_blank_lines",
+]
+kind = "local"
+fresh = "hours72"
+note = "dotprompt 文本经 convert-dotprompt 转为存储模板（front matter→model/参数、正文→content）并可创建 prompt，替代目录加载"
+
+[[evidence]]
+id = "a3-14-guardrails"
+rows = [
+  "A3.14:litellm_settings.guardrails",
+]
+tests = [
+  "e2e::p8_exit::guardrail_eight_modes_at_their_hooks",
+  "e2e::drills::rollback::guardrails_switched_off_let_a_request_through_that_the_guardrail_blocks",
+  "api_http::guardrails::writes_are_validated_audited_and_published",
+]
+kind = "local"
+fresh = "hours72"
+note = "guardrail 实例与挂载经管理面写入后在 pre/during/post/logging_only 钩子生效；[guardrails] enabled=false 时整体撤下"
+
+[[evidence]]
+id = "a3-14-json-logs"
+rows = [
+  "A3.14:litellm_settings.json_logs",
+]
+tests = [
+  "infra_telemetry::logging::json_lines_have_timestamp_level_target_message_and_fields",
+  "infra_telemetry::logging::sensitive_keys_and_bearer_tokens_are_redacted",
+]
+kind = "local"
+fresh = "hours72"
+note = "进程日志每行为结构化 JSON（timestamp/level/target/message/fields/span）且敏感字段脱敏，恒开"
+
+[[evidence]]
+id = "a3-14-key-alias-pattern"
+rows = [
+  "A3.14:litellm_settings.key_alias_pattern",
+]
+tests = [
+  "app::keys::key_name_outside_the_configured_pattern_is_refused_at_issue_and_rename",
+  "domain::keys::key_name_pattern_matches_the_whole_name_within_255_characters",
+  "server::config::check_config_refuses_a_key_name_pattern_that_does_not_compile",
+]
+kind = "local"
+fresh = "hours72"
+note = "[keys] name_pattern：签发/改名整串匹配否则 Validation，255 上限；空或不可编译的正则 check-config 退出 2"
+
+[[evidence]]
+id = "a3-14-log-auth-failure-key-identity"
+rows = [
+  "A3.14:litellm_settings.log_auth_failure_key_identity",
+]
+tests = [
+  "api_http::request_log_mw::a_served_call_and_a_bad_key_each_produce_exactly_one_record",
+  "app::request_log::hook::auth_failure_record_has_the_key_prefix_only_and_no_tenant_columns",
+]
+kind = "local"
+fresh = "hours72"
+note = "成功请求日志行带 org/team/key id，认证失败行只带调用方 key 前缀且消息脱敏"
+
+[[evidence]]
+id = "a3-14-max-budget"
+rows = [
+  "A3.14:litellm_settings.max_budget",
+]
+tests = [
+  "infra_postgres::billing::admit::budget_exceeded_rolls_back_everything",
+  "app::billing::budget_adjustment_raises_available",
+]
+kind = "local"
+fresh = "hours72"
+note = "上级（team）LimitPolicy 硬预算在 PG 准入事务内拒绝超额 admission（BudgetExceeded 并回滚）"
+
+[[evidence]]
+id = "a3-14-max-internal-user-budget"
+rows = [
+  "A3.14:litellm_settings.max_internal_user_budget",
+]
+tests = [
+  "domain::settings::team_defaults_stay_inside_the_organization_and_user_defaults_are_never_administrators",
+  "domain::limits::a_policy_is_within_its_parent_only_when_it_binds_at_least_as_tightly",
+  "domain::admission::allowed_models_intersect_and_inherit",
+  "app::admission::e2e::an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_peers",
+]
+kind = "local"
+fresh = "hours72"
+note = "team 限额须包含于 org 上限（check_within_org 拒绝更宽的），用户默认不持限额，membership 层参与收窄"
+
+[[evidence]]
+id = "a3-14-mcp-aliases"
+rows = [
+  "A3.14:litellm_settings.mcp_aliases",
+]
+tests = [
+  "app::mcp::catalog::aggregation_applies_prefix_alias_and_short_prefix",
+]
+kind = "local"
+fresh = "hours72"
+note = "MCP server 的 alias 作为聚合工具名前缀生效（al-t1），short_prefix 模式另行验证"
+
+[[evidence]]
+id = "a3-14-mcp-semantic-tool-filter"
+rows = [
+  "A3.14:litellm_settings.mcp_semantic_tool_filter",
+]
+tests = [
+  "app::mcp::semantic_filter::semantic_filter_keeps_top_k_above_threshold_and_only_over_min_tools",
+  "app::mcp::semantic_filter::semantic_filter_disabled_or_missing_query_does_nothing",
+  "app::mcp::settings_edges::a_platform_document_without_a_semantic_filter_section_runs_the_default_filter",
+]
+kind = "local"
+fresh = "hours72"
+note = "语义过滤按 top_k/threshold/min_tools 裁剪工具列表，关闭或无查询时不动，设置资源缺段走默认"
+
+[[evidence]]
+id = "a3-14-mcp-tool-search"
+rows = [
+  "A3.14:litellm_settings.mcp_tool_search",
+]
+tests = [
+  "app::mcp::features::keyword_search_scores_without_embedding_settings",
+  "app::mcp::features::tool_search_lists_only_core_and_two_virtual_tools",
+  "app::mcp::settings_edges::an_organization_without_an_override_runs_the_platform_tool_search",
+  "domain::mcp::a_tool_search_override_may_switch_the_default_off_but_never_on",
+]
+kind = "local"
+fresh = "hours72"
+note = "mcp-settings 工具搜索开关按平台/org 层生效，开启时只列核心+两个虚拟工具，无 embedding 设置时按关键词打分（语义打分分支无独立用例）"
+
+[[evidence]]
+id = "a3-14-model-group-settings"
+rows = [
+  "A3.14:litellm_settings.model_group_settings",
+]
+tests = [
+  "infra_providers::anthropic::a_clients_betas_pass_only_when_the_deployment_forwards_the_header_and_the_policy_allows",
+  "infra_providers::bedrock::converse_client_beta_header_needs_forward_headers_and_the_catalog",
+  "domain::router::policy::forward_headers_cannot_allowlist_never_forwarded_headers",
+]
+kind = "local"
+fresh = "hours72"
+note = "deployment forward_headers 白名单决定客户端头是否转发上游，且凭据/框架类头不可被列入"
+
+[[evidence]]
+id = "a3-14-newrelic-params"
+rows = [
+  "A3.14:litellm_settings.newrelic_params",
+]
+tests = [
+  "infra_integrations::otlp_presets::request_construction_matches_manifest",
+  "infra_integrations::otlp_presets::every_preset_resolves_to_the_otlp_driver",
+  "infra_integrations::otlp_presets::validate_rejects_bad_config_with_field_path",
+]
+kind = "local"
+fresh = "hours72"
+note = "newrelic preset 解析为 OTLP 驱动，请求以 license_key→api-key 头与 protobuf 发送，坏配置按字段路径拒绝"
+
+[[evidence]]
+id = "a3-14-openai-system-messages-first"
+rows = [
+  "A3.14:litellm_settings.openai_system_messages_first",
+]
+tests = [
+  "app::inference::cache_control::an_openai_attempt_of_a_group_that_asks_for_it_sends_the_system_message_first",
+  "domain::cache_control_injection::instruction_messages_move_before_the_others_and_each_kind_keeps_its_order",
+  "domain::cache_control_injection::a_group_moves_no_message_unless_its_policy_says_so",
+]
+kind = "local"
+fresh = "hours72"
+note = "group cache_policy.system_messages_first 打开时 openai 尝试把 system/developer 消息前移，未开启不动"
+
+[[evidence]]
+id = "a3-14-personal-key-model-access-from-teams"
+rows = [
+  "A3.14:litellm_settings.personal_key_model_access_from_teams",
+]
+tests = [
+  "domain::admission::allowed_models_intersect_and_inherit",
+  "cli::keys::create_without_a_team_takes_the_only_team_and_refuses_none_or_several",
+  "app::agents::call::message_send_is_denied_for_an_agent_outside_the_key_and_team_intersection",
+  "app::mcp::authz::permission_layers_intersect_and_user_layer_applies_only_without_a_key",
+]
+kind = "local"
+fresh = "hours72"
+note = "key 必属一个 team（无 team 不签发），模型/agent/MCP 可达范围为 key 与 team 等层交集"
+
+[[evidence]]
+id = "a3-14-pointfive-params"
+rows = [
+  "A3.14:litellm_settings.pointfive_params",
+]
+tests = [
+  "infra_integrations::log_sinks::pointfive_two_step_upload_and_size_limits",
+  "infra_integrations::log_sinks::pointfive_presigned_url_is_checked_and_a_redirect_is_never_followed",
+]
+kind = "local"
+fresh = "hours72"
+note = "pointfive 驱动两步上传（取 upload-url→PUT gzip ndjson），key 不达预签名主机，大小限制与重定向拒绝"
+
+[[evidence]]
+id = "a3-14-post-call-rules"
+rows = [
+  "A3.14:litellm_settings.post_call_rules",
+]
+tests = [
+  "app::guardrails::plugin::post_call_checks_the_response_and_rewrites_or_refuses_it",
+  "app::policy::pipeline::post_call_pipeline_checks_the_complete_response",
+  "e2e::p8_exit::guardrail_eight_modes_at_their_hooks",
+]
+kind = "local"
+fresh = "hours72"
+note = "响应后规则以 post_call guardrail 实例表达：检查完整响应并改写或拒绝"
+
+[[evidence]]
+id = "a3-14-presidio-logging-only"
+rows = [
+  "A3.14:litellm_settings.presidio_logging_only",
+]
+tests = [
+  "app::guardrails::logging_only::never_blocks_and_writes_results_and_verdict_event",
+  "app::guardrails::logging_only::reads_payload_only_when_policy_allowed",
+  "domain::request_log::body_redactor_applies_the_extra_patterns",
+  "api_http::request_log_mw::bodies_are_stored_only_under_a_policy_that_keeps_them_and_a_masked_only_policy_without_a_masked_version_keeps_none",
+]
+kind = "local"
+fresh = "hours72"
+note = "a logging_only guardrail checks the logged content after the request and never blocks; log redaction applies to the stored body only"
+
+[[evidence]]
+id = "a3-14-priority-reservation-settings"
+rows = [
+  "A3.14:litellm_settings.priority_reservation_settings",
+]
+tests = [
+  "app::admission::e2e::low_class_key_cannot_use_the_default_share",
+  "infra_redis::limiter_diff::d_p1",
+  "app::admin::models_admin::admission_write_is_gated_narrowing_allowed",
+  "app::admission::d_p4_unlicensed_priority_reservation_falls_back_to_fair_share",
+]
+kind = "local"
+fresh = "hours72"
+note = "group admission.priority_reservation 按类别份额准入（低类别超份额返回 PriorityShare 限流），写入需授权，无授权回退公平份额"
+
+[[evidence]]
+id = "a3-14-prometheus-deployment-and-latency-caller-identity"
+rows = [
+  "A3.14:litellm_settings.prometheus_deployment_and_latency_caller_identity",
+]
+tests = [
+  "infra_telemetry::mapping::defaults_have_no_tenant_labels",
+  "infra_telemetry::mapping::tenant_labels_fold_at_the_series_cap",
+  "app::inference::metrics::a_stream_and_a_plain_call_carry_the_same_tenant_labels",
+  "server::metrics_port::a_whitelisted_organizations_requests_are_labelled_with_it",
+]
+kind = "local"
+fresh = "hours72"
+note = "tenant_labels 默认不带，配置后指标带调用方身份标签，超 max_series_per_metric 折叠"
+
+[[evidence]]
+id = "a3-14-prometheus-metrics-config"
+rows = [
+  "A3.14:litellm_settings.prometheus_metrics_config",
+]
+tests = [
+  "server::metrics_port::prometheus_tenant_labels_refuse_request_id_and_widening_with_exit_2",
+  "infra_telemetry::mapping::per_metric_label_subset_cannot_widen",
+  "infra_telemetry::metrics::no_tenant_labels_by_default",
+]
+kind = "local"
+fresh = "hours72"
+note = "[telemetry.prometheus] 的 tenant_labels/metrics 子集被解析并作用到指标，request_id 与放宽被拒（exit 2）"
+
+[[evidence]]
+id = "a3-14-prompt-injection-params"
+rows = [
+  "A3.14:litellm_settings.prompt_injection_params",
+]
+tests = [
+  "infra_guardrails::local_b::heuristic_threshold_boundary_cases",
+  "infra_guardrails::local_b::reject_as_response_uses_content_filter_presentation",
+  "e2e::drills::rollback::guardrails_switched_off_let_a_request_through_that_the_guardrail_blocks",
+]
+kind = "local"
+fresh = "hours72"
+note = "prompt_injection_heuristic 驱动按相似度阈值拦截注入，reject_as_response 改为 content_filter 呈现，端到端拦截不达上游"
+
+[[evidence]]
+id = "a3-14-public-agent-groups"
+rows = [
+  "A3.14:litellm_settings.public_agent_groups",
+]
+tests = [
+  "app::agents::service::make_public_requires_platform_admin_and_a_global_agent",
+  "http_identity::public_model_hub::agent_hub_lists_only_enabled_global_public_agents_with_the_gateway_endpoint",
+  "infra_postgres::p9_schema::public_agent_must_be_global",
+]
+kind = "local"
+fresh = "hours72"
+note = "agent visibility=public 只允许全局 agent 且需 platform_admin，agent hub 只列启用的全局公开 agent"
+
+[[evidence]]
+id = "a3-14-public-mcp-servers"
+rows = [
+  "A3.14:litellm_settings.public_mcp_servers",
+]
+tests = [
+  "http_mcp::admin_me::public_listing_query_returns_only_active_global_public_listed_servers",
+  "http_mcp::admin_servers::public_listing_needs_the_version_and_stays_with_global_servers",
+  "http_mcp::admin_me::public_registry_is_off_by_default_and_gated_by_the_platform_setting",
+]
+kind = "local"
+fresh = "hours72"
+note = "MCP server public_listing 只能设在全局 server，公开注册表只列活动的全局公开 server"
+
+[[evidence]]
+id = "a3-14-public-model-groups"
+rows = [
+  "A3.14:litellm_settings.public_model_groups",
+]
+tests = [
+  "http_identity::public_model_hub::catalog_lists_only_global_public_groups_with_provider_and_status",
+  "http_identity::public_model_hub::catalog_is_off_until_the_hub_settings_switch_it_on",
+  "http_identity::public_model_hub::v1_list_pages_sorts_searches_and_filters_public_groups",
+]
+kind = "local"
+fresh = "hours72"
+note = "全局 model group 的 public 列决定 model hub 目录内容，私有组不出现"
+
+[[evidence]]
+id = "a3-14-public-model-groups-links"
+rows = [
+  "A3.14:litellm_settings.public_model_groups_links",
+]
+tests = [
+  "http_identity::admin_models::legacy_routes::hub_useful_links_are_https_only_and_platform_written",
+]
+kind = "local"
+fresh = "hours72"
+note = "hub-settings.useful_links 只收 https，平台管理员写、读回一致，其他角色 403（100 个上限未单独断言）"
+
+[[evidence]]
+id = "a3-14-request-timeout"
+rows = [
+  "A3.14:litellm_settings.request_timeout",
+]
+tests = [
+  "app::inference::controls::a_request_timeout_shorter_than_a_slow_upstream_ends_the_call_as_a_timeout_and_never_cools_the_deployment",
+  "domain::controls::unknown_litellm_field_is_400",
+]
+kind = "local"
+fresh = "hours72"
+note = "请求级 litellm.timeout 短于慢上游时以超时结束且不冷却 deployment；旧 request_timeout 拼写被拒并指向 litellm.timeout"
+
+[[evidence]]
+id = "a3-14-responses"
+rows = [
+  "A3.14:litellm_settings.responses",
+]
+tests = [
+  "app::responses::background::over_max_background_executions_is_429_and_nothing_is_admitted",
+  "server::p4_wiring::new_config_values_out_of_range_are_refused",
+  "domain::responses::store_policy::retention_cap_shortens_default",
+  "app::responses::background::poll_returns_partial_output_folded_from_persisted_events",
+]
+kind = "local"
+fresh = "hours72"
+note = "[responses] max_background_executions 超限 429 不准入、越界配置拒绝、保留期上限生效，轮询从 PG 持久事件折叠"
+
+[[evidence]]
+id = "a3-14-s3-callback-params"
+rows = [
+  "A3.14:litellm_settings.s3_callback_params",
+]
+tests = [
+  "infra_integrations::aws_sinks::s3_batch_ndjson_object_contains_every_event_once",
+  "infra_integrations::aws_sinks::s3_key_template_variants_and_hour_partition",
+  "infra_integrations::aws_sinks::s3_server_side_encryption_headers_and_put_concurrency_bound",
+]
+kind = "local"
+fresh = "hours72"
+note = "s3 驱动按配置的路径/格式/SSE 把 usage 事件写成对象，每个事件恰好一次"
+
+[[evidence]]
+id = "a3-14-scim-admin-group"
+rows = [
+  "A3.14:litellm_settings.scim_admin_group",
+]
+tests = [
+  "app::identity::scim::admin_group_promotion_only_via_confirmed_platform_mapping",
+]
+kind = "local"
+fresh = "hours72"
+note = "scim_group→platform_admin 映射只在平台级 provider 且显式确认时生效，org provider 拒绝"
+
+[[evidence]]
+id = "a3-14-scim-upsert-user"
+rows = [
+  "A3.14:litellm_settings.scim_upsert_user",
+]
+tests = [
+  "app::identity::scim::okta_and_entra_doc_requests_round_trip",
+  "app::identity::scim::external_ids_are_idempotent",
+  "app::identity::scim::fifty_concurrent_provisions_take_exactly_one_last_seat",
+]
+kind = "local"
+fresh = "hours72"
+note = "SCIM Users 写入按需开户（201），externalId 唯一，开户受 users 席位限额"
+
+[[evidence]]
+id = "a3-14-store-audit-logs"
+rows = [
+  "A3.14:litellm_settings.store_audit_logs",
+]
+tests = [
+  "p10_closure::every_write_route_writes_one_audit_row",
+  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_without_a_license",
+]
+kind = "local"
+fresh = "hours72"
+note = "每个管理面写路由恒写一条 audit_log，无授权也记录，不可关闭"
+
+[[evidence]]
+id = "a3-14-success-callback"
+rows = [
+  "A3.14:litellm_settings.success_callback",
+]
+tests = [
+  "infra_integrations::generic_api::event_kinds_filter_applies_before_send",
+  "infra_integrations::otlp::only_consumed_kinds_leave_and_a_poisoned_event_is_named",
+  "app::integrations::internal_consumer::consumes_filter_limits_the_event_kinds_it_sees",
+]
+kind = "local"
+fresh = "hours72"
+note = "集成 event_kinds 过滤：只订阅 usage 时只投递成功事件，替代 success_callback"
+
+[[evidence]]
+id = "a3-14-turn-off-message-logging"
+rows = [
+  "A3.14:litellm_settings.turn_off_message_logging",
+]
+tests = [
+  "domain::logging_policy::default_is_content_none_with_secret_detection",
+  "infra_integrations::otlp::content_none_sends_no_content",
+  "app::integrations::payloads::destination_content_none_overrides_policy_full",
+  "api_http::request_log_mw::bodies_are_stored_only_under_a_policy_that_keeps_them_and_a_masked_only_policy_without_a_masked_version_keeps_none",
+]
+kind = "local"
+fresh = "hours72"
+note = "集成日志策略 content 默认 none 不发正文，request-logging 默认不存 body，只能经策略放开"
+
+[[evidence]]
+id = "a3-14-content-policy-fallbacks"
+rows = [
+  "A3.14:router_settings.content_policy_fallbacks",
+]
+tests = [
+  "app::router::fallback::fallback_classified_chain_first",
+  "domain::router::retry::fallback_classified_before_generic",
+  "app::inference::request_control_rows::group_opt_controls_are_refused_while_the_group_has_not_opted_in",
+]
+kind = "local"
+fresh = "hours72"
+note = "group 的 content_policy fallback 链在 ContentPolicy 错误时优先于 generic；请求级 content_policy_fallbacks 需 group opt-in"
+
+[[evidence]]
+id = "a3-14-fallbacks"
+rows = [
+  "A3.14:router_settings.fallbacks",
+]
+tests = [
+  "app::router::fallback::all_cooling_with_fallback_switches",
+  "app::admin::routing_admin::put_fallbacks_takes_effect_in_the_snapshot_after_revision",
+  "app::inference::request_control_effects::request_fallbacks_are_honoured_only_in_a_group_that_opted_in",
+  "app::inference::success::a_fallback_success_is_marked_and_names_the_serving_group",
+]
+kind = "local"
+fresh = "hours72"
+note = "group fallback 配置写入后生效，失败切到 fallback group 并标注服务组；请求级 litellm.fallbacks 只在 opt-in 组生效"
+
+[[evidence]]
+id = "a3-14-model-group-alias"
+rows = [
+  "A3.14:router_settings.model_group_alias",
+]
+tests = [
+  "domain::admission::resolution_order",
+  "app::admin::models_admin::alias_collision_with_another_group_is_refused",
+]
+kind = "local"
+fresh = "hours72"
+note = "模型组 aliases 在解析时把别名解析到目标组（可见性与优先级规则），别名冲突写入被拒"
+
+[[evidence]]
+id = "a3-14-routing-groups"
+rows = [
+  "A3.14:router_settings.routing_groups",
+]
+tests = [
+  "app::router::select::disabled_and_cooling_filtered",
+  "app::router::select::deployment_pin_narrows_to_one_deployment_of_the_group",
+  "app::admin::models_admin::write_bumps_scope_revision_and_snapshot_follows",
+]
+kind = "local"
+fresh = "hours72"
+note = "model group 与其 deployment 成员构成路由集合，路由只在组成员间选择并随快照更新"
+
+[[evidence]]
+id = "a3-14-weights"
+rows = [
+  "A3.14:router_settings.weights",
+]
+tests = [
+  "domain::router::strategy::weighted_random_respects_weights",
+  "app::router::affinity::weighted_random_draw_is_injectable",
+  "app::passthrough::provider::the_deployment_is_chosen_by_weight_then_by_id",
+  "domain::controls::unknown_litellm_field_is_400",
+]
+kind = "local"
+fresh = "hours72"
+note = "deployment weight 决定加权随机选择比例（3:1），请求级 _router_weights 被拒"

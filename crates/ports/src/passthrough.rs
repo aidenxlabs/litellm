@@ -17,6 +17,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::config::DeploymentRow;
+use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::provider::ResolvedCredentials;
 use crate::tenancy::AuditEntry;
 
@@ -129,6 +130,15 @@ pub enum CredentialRefusal {
     Unusable,
     #[error("the credential store is unavailable")]
     Unavailable,
+}
+
+impl CredentialRefusal {
+    /// Opening or exchanging the credential failed with `cause`: logged once at ERROR (ruling
+    /// 146 C1), answered as [`CredentialRefusal::Unusable`]. The cause never holds the secret.
+    pub fn unusable(cause: &dyn std::fmt::Display) -> CredentialRefusal {
+        crate::cause::report("credential", crate::cause::Severity::Unexpected, cause);
+        CredentialRefusal::Unusable
+    }
 }
 
 /// The credential an endpoint injects.
@@ -342,12 +352,15 @@ pub trait PassthroughAdminRepo: Send + Sync {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<EndpointRow>, PassthroughStoreError>> + Send;
 
+    /// Creates the endpoint under the caller's idempotency key: the claim, the row and the
+    /// completed record are one transaction; a retry of the same request reads the first row again.
     fn create(
         &self,
         audit: &AuditEntry,
         id: PassthroughEndpointId,
         draft: &EndpointDraft,
-    ) -> impl Future<Output = Result<EndpointRow, PassthroughStoreError>> + Send;
+        idem: &IdempotencyKey,
+    ) -> impl Future<Output = Result<Guarded<EndpointRow>, PassthroughStoreError>> + Send;
 
     /// Replaces the endpoint while it is at `expected_version`; the owner never changes.
     fn update(

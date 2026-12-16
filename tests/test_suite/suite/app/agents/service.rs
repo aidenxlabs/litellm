@@ -72,6 +72,8 @@ const CANARY: &str = "canary-secret-7f3a91";
 struct Peer {
     addr: SocketAddr,
     connections: Arc<AtomicUsize>,
+    /// What `/echo` received, as it also answered it.
+    seen: Arc<Mutex<Vec<Value>>>,
     task: JoinHandle<()>,
 }
 
@@ -84,6 +86,8 @@ impl Peer {
         let connections = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&connections);
         let location = redirect_to.unwrap_or_else(|| "/ok".to_owned());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
         let mut app = Router::new()
             .route("/ok", get(|| async { "ok" }))
             .route("/big", get(|| async { vec![b'x'; 2048] }))
@@ -92,7 +96,10 @@ impl Peer {
                 "/redirect",
                 any(move || async move { (StatusCode::FOUND, [(header::LOCATION, location)]) }),
             )
-            .route("/echo", any(echo));
+            .route(
+                "/echo",
+                any(move |request: Request| echo(request, Arc::clone(&recorder))),
+            );
         if let Some((path, body)) = card {
             app = app.route(path, get(move || async move { json_reply(&body) }));
         }
@@ -107,6 +114,7 @@ impl Peer {
         Peer {
             addr,
             connections,
+            seen,
             task,
         }
     }
@@ -117,6 +125,15 @@ impl Peer {
 
     fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    fn last_seen(&self) -> Value {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 }
 
@@ -133,7 +150,10 @@ fn json_reply(body: &Value) -> ([(header::HeaderName, &'static str); 1], String)
     )
 }
 
-async fn echo(request: Request) -> ([(header::HeaderName, &'static str); 1], String) {
+async fn echo(
+    request: Request,
+    seen: Arc<Mutex<Vec<Value>>>,
+) -> ([(header::HeaderName, &'static str); 1], String) {
     let (parts, body) = request.into_parts();
     let bytes: Bytes = axum::body::to_bytes(body, 1 << 20)
         .await
@@ -144,14 +164,18 @@ async fn echo(request: Request) -> ([(header::HeaderName, &'static str); 1], Str
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
-    json_reply(&json!({
+    let received = json!({
         "method": parts.method.as_str(),
         "query": parts.uri.query(),
         "authorization": header_of(&parts.headers, "authorization"),
         "x_api_key": header_of(&parts.headers, "x-api-key"),
         "content_type": header_of(&parts.headers, "content-type"),
         "body": String::from_utf8_lossy(&bytes),
-    }))
+    });
+    seen.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(received.clone());
+    json_reply(&received)
 }
 
 #[derive(Default)]
@@ -170,7 +194,7 @@ impl Creds {
     }
 }
 
-struct SharedCreds(Arc<Creds>);
+pub(super) struct SharedCreds(Arc<Creds>);
 
 impl AgentCredentials for SharedCreds {
     fn owner(
@@ -210,7 +234,7 @@ impl Asked {
     }
 }
 
-struct SharedEmbed(Arc<Asked>);
+pub(super) struct SharedEmbed(Arc<Asked>);
 
 fn vector_of(text: &str) -> Vec<f32> {
     let lower = text.to_lowercase();
@@ -242,13 +266,14 @@ impl Embedder for SharedEmbed {
     }
 }
 
-type Svc = AgentService<Repo, HttpAgentOutbound, SharedCreds, SharedEmbed, PgSearchModels, UlidGen>;
+pub(super) type Svc =
+    AgentService<Repo, HttpAgentOutbound, SharedCreds, SharedEmbed, PgSearchModels, UlidGen>;
 pub(super) type Sealer = TeamSealer<KeyRing, PgTeamDekRepo>;
 pub(super) type Repo = PgAgentRepo<SystemTeamSealer<Sealer>>;
 
 pub(super) struct Env {
     pub(super) rig: Rig,
-    svc: Svc,
+    pub(super) svc: Svc,
     pub(super) repo: Repo,
     platform_team: TeamId,
     pool: PgPool,
@@ -256,7 +281,7 @@ pub(super) struct Env {
     asked: Arc<Asked>,
     pub(super) org: OrgId,
     other: OrgId,
-    platform: Actor,
+    pub(super) platform: Actor,
     org_admin: Actor,
 }
 
@@ -443,6 +468,7 @@ pub(super) fn audit_entry() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -742,9 +768,13 @@ async fn kill_switch_secret_comes_from_the_credential_in_the_configured_form() {
                 .await
                 .unwrap()
                 .unwrap();
-            let seen: Value =
-                serde_json::from_str(fired.response_body.as_deref().unwrap()).unwrap();
+            // The webhook received the credential in the configured form; its echo of it never
+            // comes back in the reply excerpt (security re-audit C1-2).
+            let seen = peer.last_seen();
             assert_eq!(seen[field], expected);
+            let excerpt = fired.response_body.as_deref().unwrap();
+            assert!(!excerpt.contains("s3cret"), "{excerpt}");
+            assert!(!excerpt.contains("b3BzOnMzY3JldA=="), "{excerpt}");
             assert_eq!(seen["method"], "POST");
             assert_eq!(seen["query"], "reason=test");
             assert_eq!(seen["content_type"], "application/json");
@@ -754,6 +784,42 @@ async fn kill_switch_secret_comes_from_the_credential_in_the_configured_form() {
                 "the reported url has no query"
             );
         }
+        env.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn kill_switch_echoed_credential_never_reaches_the_reply_or_the_audit_row() {
+    bounded(async {
+        let env = env("agent_kill_echo_canary").await;
+        let peer = Peer::start(None, None).await;
+        let credential = credential(&env, None, CANARY).await;
+        let kill = KillSwitchConfig {
+            auth: Some(KillAuth::Bearer),
+            credential_id: Some(credential),
+            ..webhook(&peer.url("/echo"), KillMethod::Post)
+        };
+        let agent = env
+            .svc
+            .create(&env.platform, with_kill(None, "echo-canary", kill))
+            .await
+            .unwrap();
+        let fired = env
+            .svc
+            .fire_kill_switch(&env.platform, agent.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            peer.last_seen()["authorization"],
+            format!("Bearer {CANARY}")
+        );
+        let excerpt = fired.response_body.unwrap();
+        assert!(!excerpt.contains(CANARY), "{excerpt}");
+        let rows = audit_rows(&env.pool, "agent.kill_switch_fired").await;
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].to_string().contains(CANARY), "{}", rows[0]);
         env.rig.close().await;
     })
     .await;
@@ -1282,6 +1348,54 @@ async fn agent_name_is_unique_per_owner_org() {
     .await;
 }
 
+/// A retried agent grant under its `Idempotency-Key` answers the first grant id and writes
+/// nothing; another request under the key is refused (design §8.11, ruling 145 C2).
+#[tokio::test]
+async fn agent_grant_replays_under_the_same_key_and_refuses_another_body() {
+    bounded(async {
+        let env = env("agent_grant_idempotent").await;
+        let global = env
+            .svc
+            .create(&env.platform, spec(None, "shared"))
+            .await
+            .unwrap();
+        let team = Grantee::Team(env.rig.stack.fx.team);
+        let first = env
+            .svc
+            .grant(&env.platform, global.id, team, Some("ag-1"))
+            .await
+            .unwrap();
+        let replay = env
+            .svc
+            .grant(&env.platform, global.id, team, Some("ag-1"))
+            .await
+            .unwrap();
+        assert_eq!(replay, first, "the retry answers the first grant");
+        assert_eq!(
+            env.svc
+                .grant(
+                    &env.platform,
+                    global.id,
+                    Grantee::Org(env.org),
+                    Some("ag-1")
+                )
+                .await,
+            Err(AgentError::IdempotencyMismatch)
+        );
+        assert_eq!(
+            env.svc
+                .grants(&env.platform, global.id)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the replay wrote nothing"
+        );
+        env.rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn agent_grants_and_access_group_membership_roundtrip() {
     bounded(async {
@@ -1314,7 +1428,8 @@ async fn agent_grants_and_access_group_membership_roundtrip() {
                 .grant(
                     &env.org_admin,
                     global.id,
-                    Grantee::Team(env.rig.stack.fx.team)
+                    Grantee::Team(env.rig.stack.fx.team),
+                    None,
                 )
                 .await
         ));
@@ -1324,6 +1439,7 @@ async fn agent_grants_and_access_group_membership_roundtrip() {
                 &env.platform,
                 global.id,
                 Grantee::Team(env.rig.stack.fx.team),
+                None,
             )
             .await
             .unwrap();
@@ -1347,12 +1463,12 @@ async fn agent_grants_and_access_group_membership_roundtrip() {
 
         assert!(is_not_found(
             env.svc
-                .grant(&env.org_admin, private.id, Grantee::Org(env.other))
+                .grant(&env.org_admin, private.id, Grantee::Org(env.other), None)
                 .await,
         ));
         assert!(matches!(
             env.svc
-                .grant(&env.platform, private.id, Grantee::Org(env.other))
+                .grant(&env.platform, private.id, Grantee::Org(env.other), None)
                 .await,
             Err(AgentError::NotFound)
         ));
@@ -1432,7 +1548,12 @@ async fn agent_grants_and_access_group_membership_roundtrip() {
     .await;
 }
 
-async fn named_agent(env: &Env, owner: Option<OrgId>, name: &str, description: &str) -> AgentId {
+pub(super) async fn named_agent(
+    env: &Env,
+    owner: Option<OrgId>,
+    name: &str,
+    description: &str,
+) -> AgentId {
     let created = AgentSpec {
         card: json!({"name": name, "description": description, "skills": [{"name": name, "description": description, "tags": []}]}),
         ..spec(owner, name)
@@ -1767,6 +1888,39 @@ async fn a_key_whose_allowlist_excludes_an_agent_does_not_list_it() {
 }
 
 #[tokio::test]
+async fn an_organization_that_denies_agents_by_default_lists_only_explicitly_granted_ones() {
+    bounded(async {
+        let env = env("agent_listing_default_deny").await;
+        let granted = insert_direct(&env, &spec(Some(env.org), "granted")).await;
+        insert_direct(&env, &spec(Some(env.org), "other")).await;
+        let caller = principal(&env).await;
+        assert_eq!(listed_names(&env, &caller).await, ["granted", "other"]);
+        sqlx::query!(
+            "UPDATE organizations SET agent_access_default_deny = true WHERE id = $1",
+            to_uuid(caller.org.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        assert!(
+            listed_names(&env, &caller).await.is_empty(),
+            "no key or team grant: nothing is reachable under default deny"
+        );
+        sqlx::query!(
+            "UPDATE teams SET allowed_agents = $1 WHERE id = $2",
+            &[to_uuid(granted.ulid())][..],
+            to_uuid(caller.team.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(listed_names(&env, &caller).await, ["granted"]);
+        env.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_identity_managed_agent_is_not_listed() {
     bounded(async {
         let env = env("agent_listing_identity_managed").await;
@@ -1801,12 +1955,12 @@ async fn a_reader_sees_only_the_grants_of_its_own_organizations() {
             .unwrap();
         let to_a = env
             .svc
-            .grant(&env.platform, global.id, Grantee::Org(env.org))
+            .grant(&env.platform, global.id, Grantee::Org(env.org), None)
             .await
             .unwrap();
         let to_b = env
             .svc
-            .grant(&env.platform, global.id, Grantee::Org(env.other))
+            .grant(&env.platform, global.id, Grantee::Org(env.other), None)
             .await
             .unwrap();
 
@@ -2076,10 +2230,30 @@ async fn secrets_are_sealed_at_rest_under_the_owners_system_team() {
         let read = env.svc.get(&env.platform, global_agent.id).await.unwrap();
         assert!(read.spec.kill_switch.is_some());
 
-        sqlx::query!(
+        let cross_org = sqlx::query!(
             "UPDATE agents SET secrets_team = $2 WHERE id = $1",
             to_uuid(org_agent.id.ulid()),
             to_uuid(env.platform_team.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            cross_org
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("23503"),
+            "an org agent's secrets are sealed under a team of its own org"
+        );
+        let mut corrupt = sealed.clone();
+        if let Some(last) = corrupt.last_mut() {
+            *last ^= 0x01;
+        }
+        sqlx::query!(
+            "UPDATE agents SET secrets = $2 WHERE id = $1",
+            to_uuid(org_agent.id.ulid()),
+            corrupt
         )
         .execute(&env.pool)
         .await
@@ -2136,6 +2310,7 @@ async fn create_with_an_idempotency_key_is_replayed_and_a_different_request_is_r
                         KeyScope::AdminRead,
                         KeyScope::AdminWrite,
                     ]),
+                    jwt_subject: None,
                 },
                 grants: vec![RoleGrant {
                     role: Role::PlatformAdmin,
@@ -2639,7 +2814,12 @@ async fn agents_list_and_get_agree_for_every_role_in_the_matrix() {
         let foreign = insert_direct(&env, &spec(Some(env.other), "other-org-private")).await;
         let team_owned = insert_direct(
             &env,
-            &definition_spec(Some(env.org), "team-def", pinned.clone(), (Some(team), None)),
+            &definition_spec(
+                Some(env.org),
+                "team-def",
+                pinned.clone(),
+                (Some(team), None),
+            ),
         )
         .await;
         let mine = insert_direct(

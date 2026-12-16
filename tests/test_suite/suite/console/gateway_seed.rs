@@ -33,6 +33,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "console-test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -49,6 +50,7 @@ async fn user(
                 email: email.to_owned(),
                 platform_role: None,
             },
+            None,
         )
         .await
         .unwrap();
@@ -144,7 +146,7 @@ pub(crate) async fn seed(fx: &Fixture, server: &ServerProcess) -> String {
         membership(org_admin, Some(team), Role::Member),
         membership(org_admin, None, Role::OrgAdmin),
     ] {
-        tenancy.add_membership(&root, new).await.unwrap();
+        tenancy.add_membership(&root, new, None).await.unwrap();
     }
     // A user's own MCP credentials belong to the organization they call home; an invitation or a
     // sign-in sets it, so the seed sets it for the two users who hold a membership.

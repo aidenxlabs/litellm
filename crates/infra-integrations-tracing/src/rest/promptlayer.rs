@@ -108,7 +108,9 @@ async fn log_one(
         &track_metadata(run, request_id, key),
     )
     .await
-    .map_err(|_| permanent("track_metadata_failed"))
+    .map_err(|e| {
+        litellm_ports::cause::transient("promptlayer", &e, permanent("track_metadata_failed"))
+    })
 }
 
 async fn deliver(cx: &DeliveryCx<'_>, batch: &[IntegrationEvent]) -> Result<(), DeliveryError> {

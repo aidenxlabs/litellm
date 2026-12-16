@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -13,7 +15,7 @@ use crate::parity::ratchet::{
 };
 use crate::parity::results::load as load_run;
 use crate::parity::rows::{extract_all, extract_base_rows};
-use crate::repo::{git_text, tip_valid};
+use crate::repo::{git_text, inside_repo, tip_valid};
 
 pub const USAGE: &str = "usage: xtask parity --profile rc|cutover --design <path> --ledger <path> --runs <dir>... [--against <rev>] [--rc-report <file>] [--out <file>]";
 
@@ -125,6 +127,63 @@ pub fn build_run_artifact(
     })
 }
 
+/// The source tip an evidence artifact records (design D10: every artifact records the tip it was
+/// produced on): the top-level `source_tip` of a JSON or TOML file, or of the `report.json` of a
+/// run directory. `None` when the artifact is outside the repository, absent, of another kind, or
+/// records no tip; an unreadable or malformed artifact is an error.
+fn recorded_source_tip(root: &Path, artifact: &str) -> Result<Option<String>, XtaskError> {
+    if !inside_repo(artifact) {
+        return Ok(None);
+    }
+    let path = root.join(artifact);
+    let file = if path.is_dir() {
+        path.join("report.json")
+    } else {
+        path
+    };
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&file)?;
+    let malformed = |err: String| XtaskError::Parity(format!("artifact `{artifact}`: {err}"));
+    let tip = match file.extension().and_then(OsStr::to_str) {
+        Some("json") => serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|err| malformed(err.to_string()))?
+            .get("source_tip")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        Some("toml") => toml::from_str::<toml::Value>(&text)
+            .map_err(|err| malformed(err.to_string()))?
+            .get("source_tip")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    };
+    Ok(tip.filter(|tip| !tip.trim().is_empty()))
+}
+
+/// Whether each evidence artifact of the ledger exists and records a source tip that is valid at
+/// `head` (ruling 218: existence alone does not make an artifact current).
+pub fn artifact_validity(
+    root: &Path,
+    ledger: &Ledger,
+    head: &str,
+) -> Result<BTreeMap<String, bool>, XtaskError> {
+    let mut out = BTreeMap::new();
+    for artifact in ledger
+        .evidence
+        .iter()
+        .filter_map(|evidence| evidence.artifact.as_deref())
+    {
+        let valid = match recorded_source_tip(root, artifact)? {
+            Some(tip) => tip_valid(root, &tip, head)?,
+            None => false,
+        };
+        out.insert(artifact.to_owned(), valid);
+    }
+    Ok(out)
+}
+
 fn ratchet_findings(
     root: &Path,
     args: &Args,
@@ -136,14 +195,18 @@ fn ratchet_findings(
 ) -> Result<Vec<ParityFinding>, XtaskError> {
     let base_rev = match (&args.rc_report, &args.against) {
         (Some(path), _) => {
-            let report = load_rc_report(path)?;
-            if !is_ancestor(root, &report.head_at_report, head)? {
+            let Some(base) = load_rc_report(path)?.head_at_report else {
                 return Err(XtaskError::Parity(format!(
-                    "rc report head `{}` is not an ancestor of HEAD",
-                    report.head_at_report
+                    "rc report `{}` was produced on a dirty tree and has no head_at_report",
+                    path.display()
+                )));
+            };
+            if !is_ancestor(root, &base, head)? {
+                return Err(XtaskError::Parity(format!(
+                    "rc report head `{base}` is not an ancestor of HEAD"
                 )));
             }
-            report.head_at_report
+            base
         }
         (None, Some(rev)) => rev.clone(),
         (None, None) => return Ok(Vec::new()),
@@ -183,7 +246,8 @@ pub fn run_with_current(
         .map(|dir| load_run_artifact(root, dir, &head))
         .collect::<Result<Vec<_>, _>>()?;
     runs.extend(current);
-    let artifact_ok = |artifact: &str| root.join(artifact).exists();
+    let artifacts = artifact_validity(root, &ledger, &head)?;
+    let artifact_ok = |artifact: &str| artifacts.get(artifact).copied().unwrap_or(false);
     let mut report = evaluate(
         &inventory.rows,
         &Evaluation {

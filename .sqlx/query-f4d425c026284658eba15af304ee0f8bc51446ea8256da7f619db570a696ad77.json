@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.owner_org, a.owner_team, a.owner_user, a.enabled, a.execution_mode,\n                      a.identity_managed,\n                      i.active AS \"active?\", i.issuer AS \"issuer?\", i.tenant_id AS \"tenant_id?\",\n                      i.client_id AS \"client_id?\", i.service_principal_id,\n                      i.required_roles AS \"required_roles?\", i.required_scopes AS \"required_scopes?\",\n                      i.revision AS \"revision?\"\n                 FROM agents a LEFT JOIN agent_identities i ON i.agent_id = a.id\n                WHERE a.id = $1 AND a.deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "owner_org"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_team",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "owner_team"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_user",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "owner_user"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "execution_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "execution_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "identity_managed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "identity_managed"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "active?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "active"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "issuer?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "issuer"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "tenant_id?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "client_id?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "client_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "service_principal_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "service_principal_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "required_roles?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "required_roles"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "required_scopes?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "required_scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "revision?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "f4d425c026284658eba15af304ee0f8bc51446ea8256da7f619db570a696ad77"
+}

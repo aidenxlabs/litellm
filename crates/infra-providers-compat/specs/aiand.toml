@@ -1,5 +1,17 @@
 # Aiand (plan P5 Task 27, batch C4). Evidence: reference litellm/llms/openai_like/providers.json (pre-rewrite gateway), no vendor documentation was checked.
 # Base URL and the declared endpoints follow the reference, reachability is a live case. The gateway always calls responses with store = false.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). A1 = https://docs.aiand.com/api/chat-completions/: max_completion_tokens
+# "Upper bound on generated tokens, including reasoning tokens.", max_tokens "Maximum tokens to generate (deprecated — use
+# max_completion_tokens). Same limits as max_completion_tokens", stream_options "{ "include_usage": true } to include token
+# counts in the final stream event". A2 = https://docs.aiand.com/capabilities/reasoning/: "max_tokens covers the reasoning
+# and the answer together, so a low limit can end the reply inside the reasoning, with finish_reason: "length" and no
+# content". A3 = https://docs.aiand.com/capabilities/streaming/: "Anthropic streams always carry usage in
+# message_delta". A4 = https://docs.aiand.com/errors/: 400 "Request validation failed", 401 "Missing or invalid API key / JWT
+# token", 402 "Billing account balance is too low to process the request", 403 "Valid credentials but insufficient
+# permissions for the requested resource", 404 "Resource not found", 410 "Resource gone", 413 "Request too large", 429 "Rate
+# limit exceeded". A5 = https://docs.aiand.com/api/responses/ (max_output_tokens "Upper bound on generated tokens.", nothing
+# on reasoning) and https://docs.aiand.com/api/messages/ (max_tokens is only checked against the model limits). Chat: the
+# cap is enforced and counts reasoning [A1][A2]. Responses and Messages stay unenforced (matrix unverified for them).
 schema_version = 1
 id = "aiand"
 display_name = "Aiand"
@@ -21,17 +33,18 @@ kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
 
-# Streamed usage is not documented: estimated until recorded.
+# A1: include_usage puts the token counts in the final stream event.
 [protocols.chat]
 stream = true
-stream_usage = "none"
+stream_usage = "stream_options"
 
 [protocols.responses]
 stream = true
 
+# A3: an Anthropic-shaped stream always carries usage in message_delta.
 [protocols.messages]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
 
 [params.chat]
 output_cap = "max_tokens"
@@ -62,18 +75,19 @@ mapping = "openai_chat"
 [errors]
 retry_after_headers = ["retry-after"]
 
-# No documented status proves the request did not run: nothing settles at zero on a status alone.
+# No status is stated as unbilled (A4 lists rejections without saying they are not charged).
 [settlement]
 proven_zero = []
 
-# The output cap is not documented as enforced: a hard budget refuses the request until it is recorded.
+# The chat cap is enforced and counts reasoning (A1, A2); Responses and Messages are not documented as enforced.
 [cost_bound]
 input = "context_window"
-output_cap_enforced = false
+output_cap_enforced = true
+output_cap_unenforced = ["messages", "responses"]
 default_output_cap = "catalog"
 image_input = "unbounded"
 tool_schema_overhead = "context_window"
-reasoning_in_cap = false
+reasoning_in_cap = true
 server_tools = "unbounded"
 file_input = "unbounded"
 

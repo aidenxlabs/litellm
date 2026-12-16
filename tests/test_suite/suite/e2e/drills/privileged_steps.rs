@@ -16,7 +16,6 @@ use litellm_test_suite::pg::test_pool_sizes;
 use litellm_test_suite::tenant::TenantFixture;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
-use serial_test::serial;
 use sqlx::PgPool;
 
 use ulid::Ulid;
@@ -90,8 +89,8 @@ async fn audited(
 /// The uncertain operation is made through the billing repository before the server starts: a
 /// dispatched operation whose lease runs out is taken over by `expire`, the recovery path.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn rehearsal_privileged_steps_leave_audit_rows() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let fx = Fixture::new("e2e_drills_audit");
     let uncertain = uncertain_operation(&fx).await;
     let server = fx.spawn(
@@ -273,7 +272,7 @@ async fn uncertain_operation(fx: &Fixture) -> String {
         price,
     );
     let op = repo.admit(batch).await.unwrap().ops[0].id;
-    repo.dispatch(&[op], InstanceId::new(Ulid::new()))
+    repo.dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap();
     tokio::time::sleep(LEASE * 2).await;

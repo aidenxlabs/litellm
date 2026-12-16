@@ -91,6 +91,10 @@ struct CreateBody {
     /// `s-maxage`. Absent: every cache control; an empty list: none.
     #[serde(default)]
     allowed_cache_controls: Option<Vec<String>>,
+    /// The body parameters every inference request through the key must carry, on top of its
+    /// team's: `name` or `name.field`. A non-empty list needs the `enforced_params` license.
+    #[serde(default)]
+    enforced_params: Vec<String>,
 }
 
 fn caller_user(caller: &AdminCaller) -> Result<UserId, AdminError> {
@@ -155,6 +159,7 @@ fn request_of(body: CreateBody, caller: &AdminCaller) -> Result<KeyRequest, Admi
         allowed_cidrs: body.allowed_cidrs,
         allowed_routes: body.allowed_routes,
         allowed_cache_controls: body.allowed_cache_controls,
+        enforced_params: body.enforced_params,
     })
 }
 
@@ -283,7 +288,7 @@ async fn unblock<Au: AdminAuthority, K: KeyFlows>(
 
 use axum::extract::RawQuery;
 use axum::routing::get;
-use litellm_app::admin::key_views::{BulkStart, KeyListFilter, KeyPatch, KeyRow, KeyViewFlows};
+use litellm_app::admin::key_views::{KeyListFilter, KeyPatch, KeyRow, KeyViewFlows};
 
 use super::etag::with_etag;
 use super::extract::{IfMatch, Page};
@@ -324,6 +329,8 @@ fn key_json(key: &KeyRow) -> Value {
         "allowed_tags": key.allowed_tags,
         "default_tags": key.default_tags,
         "allowed_agents": key.allowed_agents,
+        "allowed_vector_stores": key.allowed_vector_stores,
+        "enforced_params": key.enforced_params,
         "expires_at": key.expires_at.map(|at| at.to_string()),
         "origin": key.origin,
         "disable_global_guardrails": key.disable_global_guardrails,
@@ -414,6 +421,14 @@ struct PatchBody {
     #[serde(default, deserialize_with = "nullable_list")]
     #[schema(value_type = Option<Vec<String>>)]
     allowed_agents: Option<Option<Vec<String>>>,
+    /// Absent: unchanged; null: no restriction; a list of vector store ids: the stores the key may
+    /// address.
+    #[serde(default, deserialize_with = "nullable_list")]
+    #[schema(value_type = Option<Vec<String>>)]
+    allowed_vector_stores: Option<Option<Vec<String>>>,
+    /// Absent: unchanged; a list (empty requires none): the body parameters the key requires. A
+    /// non-empty list needs the `enforced_params` license.
+    enforced_params: Option<Vec<String>>,
 }
 
 fn nullable_list<'de, D: serde::Deserializer<'de>>(
@@ -447,6 +462,8 @@ impl TryFrom<PatchBody> for KeyPatch {
             denied_passthrough_routes: body.denied_passthrough_routes,
             disable_global_guardrails: body.disable_global_guardrails,
             allowed_agents,
+            allowed_vector_stores: super::vector_store_list(body.allowed_vector_stores)?,
+            enforced_params: body.enforced_params,
         })
     }
 }
@@ -504,32 +521,27 @@ async fn bulk_update<Au: AdminAuthority, V: KeyViewFlows>(
     if body.items.is_empty() || body.items.len() > BULK_MAX {
         return Err(AdminError::bad_request("`items` holds 1 to 100 entries"));
     }
-    let record = match st.service.bulk_begin(&caller.actor, &idem, &raw).await? {
-        BulkStart::Replay(original) => return Ok(ok(&original)),
-        BulkStart::Run(record) => record,
-    };
-    let mut results = Vec::with_capacity(body.items.len());
-    for item in body.items {
-        let outcome = match path_id::<ApiKeyId>(&item.id) {
-            Err(error) => Err(error),
-            Ok(id) => match KeyPatch::try_from(item.patch) {
+    let (service, actor) = (&st.service, &caller.actor);
+    let work = async move {
+        let mut results = Vec::with_capacity(body.items.len());
+        for item in body.items {
+            let outcome = match path_id::<ApiKeyId>(&item.id) {
                 Err(error) => Err(error),
-                Ok(patch) => st
-                    .service
-                    .update(&caller.actor, id, item.version, patch)
-                    .await
-                    .map_err(AdminError::from),
-            },
-        };
-        results.push(match outcome {
-            Ok(version) => json!({"id": item.id, "ok": true, "version": version}),
-            Err(error) => json!({"id": item.id, "ok": false, "code": error.code()}),
-        });
-    }
-    let reply = json!({"results": results});
-    if let Err(error) = st.service.bulk_complete(&record, &reply).await {
-        st.service.bulk_abandon(&record).await;
-        return Err(error.into());
-    }
+                Ok(id) => match KeyPatch::try_from(item.patch) {
+                    Err(error) => Err(error),
+                    Ok(patch) => service
+                        .update(actor, id, item.version, patch)
+                        .await
+                        .map_err(AdminError::from),
+                },
+            };
+            results.push(match outcome {
+                Ok(version) => json!({"id": item.id, "ok": true, "version": version}),
+                Err(error) => json!({"id": item.id, "ok": false, "code": error.code()}),
+            });
+        }
+        json!({"results": results})
+    };
+    let reply = st.service.bulk_run(actor, &idem, &raw, work).await?;
     Ok(ok(&reply))
 }

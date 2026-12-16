@@ -295,6 +295,59 @@ async fn partial_load_returns_requested_scopes_and_full_vector() {
     .await;
 }
 
+/// User ruling 262: the platform row of the `websearch-interception` settings is part of the
+/// global snapshot, the defaults (off) without a row, and a row that does not validate fails the
+/// load so the snapshot in force stays.
+#[tokio::test]
+async fn the_websearch_interception_settings_are_read_into_the_global_snapshot() {
+    bounded(async {
+        let h = harness("snapshot_websearch_settings").await;
+        let empty = h.source.load_full().await.unwrap();
+        assert_eq!(
+            empty.global.websearch_interception,
+            litellm_domain::admin::settings::WebsearchInterceptionSettings::default()
+        );
+        let value = serde_json::json!({"enabled": true, "enabled_providers": ["bedrock"],
+            "search_tool_name": "tavily", "max_agentic_loops": 4});
+        sqlx::query!(
+            "INSERT INTO settings (namespace, value) VALUES ('websearch-interception', $1)",
+            value
+        )
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        let loaded = h
+            .source
+            .load_full()
+            .await
+            .unwrap()
+            .global
+            .websearch_interception;
+        assert!(loaded.enabled);
+        assert_eq!(loaded.search_tool_name.as_deref(), Some("tavily"));
+        assert_eq!(loaded.max_loops(), 4);
+        assert!(loaded.applies_to(&["bedrock".to_owned()]));
+        let unloadable = serde_json::json!({"enabled": true, "search_tool_name": "tavily",
+            "max_agentic_loops": 0});
+        sqlx::query!(
+            "UPDATE settings SET value = $1 WHERE namespace = 'websearch-interception'",
+            unloadable
+        )
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            h.source.load_full().await,
+            Err(SnapshotError::Decode {
+                table: "settings",
+                ..
+            })
+        ));
+        h.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn deleted_org_is_reported_as_none() {
     bounded(async {

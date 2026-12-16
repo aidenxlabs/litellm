@@ -2,7 +2,7 @@
 //! settled request's logged content is checked after the fact, never blocks, is read only through
 //! the content rules, and a guardrail that costs money is not run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,14 +20,19 @@ use litellm_domain::billing::OperationRole;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::{DriverFailure, GuardrailStatus};
 use litellm_domain::guardrails::input::Direction;
-use litellm_domain::guardrails::verdict::{BlockPresentation, BlockStatus, Blocked, Verdict};
+use litellm_domain::guardrails::verdict::{
+    BlockPresentation, BlockStatus, Blocked, Detection, Score, Verdict,
+};
 use litellm_domain::ids::{GuardrailId, RequestId, TeamId};
 use litellm_domain::integrations::policy::ContentMode;
-use litellm_domain::integrations::{EventBody, EventContent, EventKind, IntegrationEvent};
+use litellm_domain::integrations::{
+    DeliveryError, EventBody, EventContent, EventKind, IntegrationEvent,
+};
 use litellm_domain::usage::GuardrailUnitName;
 use litellm_domain::usage::event::{EventControls, UsageEvent};
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
 use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
+use litellm_ports::event_payloads::PayloadRepoError;
 use litellm_ports::guardrail::{
     Capabilities, DriverMetering, GuardrailCx, GuardrailDriver, GuardrailVerdict,
     GuardrailVerdictWriter, Metering, ModeSet, ResolvedGuardrail, UnitBasis, UnitRule, Unmetered,
@@ -252,6 +257,21 @@ fn chat_content() -> EventContent {
     }
 }
 
+/// The log event of `usage` at `seq`.
+fn usage_at(seq: u64, usage: UsageEvent) -> IntegrationEvent {
+    IntegrationEvent {
+        schema_version: 1,
+        seq,
+        event_id: usage.event_id,
+        kind: EventKind::Usage,
+        org: Some(usage.org),
+        team: Some(usage.team),
+        key: None,
+        body: EventBody::Usage(Box::new(usage)),
+        content: None,
+    }
+}
+
 struct Rig {
     world: GuardrailWorld,
     checks: LoggingOnlyChecks,
@@ -264,7 +284,6 @@ struct Rig {
 
 impl Rig {
     async fn new(case: &str, metered: bool) -> Rig {
-        let world = GuardrailWorld::new(case).await;
         let calls = Arc::new(AtomicU64::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let driver: Arc<dyn GuardrailDriver> = Arc::new(Scripted {
@@ -272,6 +291,18 @@ impl Rig {
             calls: Arc::clone(&calls),
             seen: Arc::clone(&seen),
         });
+        Rig::over(case, driver, calls, seen).await
+    }
+
+    /// The consumer over `driver`, which counts its checks in `calls` and the texts it saw in
+    /// `seen`.
+    async fn over(
+        case: &str,
+        driver: Arc<dyn GuardrailDriver>,
+        calls: Arc<AtomicU64>,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> Rig {
+        let world = GuardrailWorld::new(case).await;
         let registry = StaticGuardrailRegistry::new()
             .register(&[DRIVER], driver)
             .unwrap();
@@ -347,18 +378,7 @@ impl Rig {
     }
 
     async fn handle(&self, seq: u64, usage: UsageEvent) {
-        let event = IntegrationEvent {
-            schema_version: 1,
-            seq,
-            event_id: usage.event_id,
-            kind: EventKind::Usage,
-            org: Some(usage.org),
-            team: Some(usage.team),
-            key: None,
-            body: EventBody::Usage(Box::new(usage)),
-            content: None,
-        };
-        self.checks.handle(&[event]).await.unwrap();
+        self.checks.handle(&[usage_at(seq, usage)]).await.unwrap();
     }
 
     fn seen(&self) -> Vec<String> {
@@ -684,9 +704,10 @@ async fn a_messages_body_served_on_the_chat_route_is_read_by_its_recorded_route(
 }
 
 impl Rig {
-    /// The consumer over the same guardrails and content with another route record.
-    fn with_routes(&self, routes: Routes) -> LoggingOnlyChecks {
-        LoggingOnlyChecks::new(LoggingOnlyServices {
+    /// The services of the consumer over the rig's guardrails, content and writer, with no
+    /// route record.
+    fn services(&self) -> LoggingOnlyServices {
+        LoggingOnlyServices {
             resolver: Arc::new(self.world.resolver_with(
                 Arc::new(NoPolicySource),
                 Arc::new(Facts),
@@ -696,8 +717,16 @@ impl Rig {
             drivers: Arc::new(Facts),
             content: Arc::clone(&self.content) as Arc<dyn LoggedContent>,
             writer: Arc::clone(&self.writer) as Arc<dyn GuardrailVerdictWriter>,
-            routes: Arc::new(routes),
+            routes: Arc::new(Routes(None)),
             default_timeout: std::time::Duration::from_secs(5),
+        }
+    }
+
+    /// The consumer over the same guardrails and content with another route record.
+    fn with_routes(&self, routes: Routes) -> LoggingOnlyChecks {
+        LoggingOnlyChecks::new(LoggingOnlyServices {
+            routes: Arc::new(routes),
+            ..self.services()
         })
     }
 }
@@ -864,18 +893,7 @@ impl Billed {
 
     async fn handle(&self, seq: u64, usage: UsageEvent) {
         self.content.keep(seq, Stored::Content(chat_content()));
-        let event = IntegrationEvent {
-            schema_version: 1,
-            seq,
-            event_id: usage.event_id,
-            kind: EventKind::Usage,
-            org: Some(usage.org),
-            team: Some(usage.team),
-            key: None,
-            body: EventBody::Usage(Box::new(usage)),
-            content: None,
-        };
-        self.checks.handle(&[event]).await.unwrap();
+        self.checks.handle(&[usage_at(seq, usage)]).await.unwrap();
     }
 
     async fn operations(&self) -> i64 {
@@ -1316,6 +1334,306 @@ async fn an_end_user_over_its_hard_budget_gets_no_check_while_key_team_and_org_a
             litellm_domain::alerting::AlertType::BudgetAlerts
         );
         b.rig.close().await;
+    })
+    .await;
+}
+
+/// A route record that cannot be read.
+struct UnreadableRoutes;
+
+impl RequestRoutes for UnreadableRoutes {
+    fn route_family<'a>(
+        &'a self,
+        _request: RequestId,
+    ) -> BoxFuture<'a, Result<Option<String>, RequestLogError>> {
+        Box::pin(async { Err(RequestLogError::Timeout) })
+    }
+}
+
+/// A verdict store that refuses every write.
+struct RefusingWriter;
+
+impl GuardrailVerdictWriter for RefusingWriter {
+    fn write<'a>(
+        &'a self,
+        _verdict: &'a GuardrailVerdict,
+    ) -> BoxFuture<'a, Result<(), VerdictWriteError>> {
+        Box::pin(async { Err(VerdictWriteError("the verdict store is down".to_owned())) })
+    }
+}
+
+/// Logged content that cannot be read: the payload store failed (`store_down`) or the body
+/// could not be opened.
+struct UnreadableContent {
+    store_down: bool,
+}
+
+impl LoggedContent for UnreadableContent {
+    fn read<'a>(
+        &'a self,
+        _seq: u64,
+        _team: TeamId,
+        _destination: ContentMode,
+    ) -> BoxFuture<'a, Result<LoggedBody, PayloadError>> {
+        Box::pin(async move {
+            Err(if self.store_down {
+                PayloadError::Repo(PayloadRepoError("read"))
+            } else {
+                PayloadError::Open
+            })
+        })
+    }
+}
+
+/// Driver facts that know no driver.
+struct NoRules;
+
+impl DriverFacts for NoRules {
+    fn rule(&self, _driver: &str) -> Option<DriverRule> {
+        None
+    }
+}
+
+/// A driver that answers each check with the next scripted outcome (`Allow` once they run out).
+struct Answering {
+    answers: Mutex<VecDeque<Result<Verdict, DriverFailure>>>,
+    calls: Arc<AtomicU64>,
+}
+
+impl GuardrailDriver for Answering {
+    fn name(&self) -> &'static str {
+        DRIVER
+    }
+
+    fn supported_modes(&self) -> ModeSet {
+        ModeSet::of(&[Mode::LoggingOnly])
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn metering(&self, _cfg: &ResolvedGuardrail) -> DriverMetering {
+        DriverMetering::Unmetered(Unmetered::InProcess)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _cx: &'a GuardrailCx<'a>,
+    ) -> BoxFuture<'a, Result<Verdict, DriverFailure>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or(Ok(Verdict::Allow))
+        })
+    }
+
+    fn validate<'a>(
+        &'a self,
+        _cfg: &'a ResolvedGuardrail,
+    ) -> BoxFuture<'a, Result<(), ConfigError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A rig whose driver answers the request side and then the response side with `answers`.
+async fn answering(case: &str, answers: Vec<Result<Verdict, DriverFailure>>) -> Rig {
+    let calls = Arc::new(AtomicU64::new(0));
+    let driver: Arc<dyn GuardrailDriver> = Arc::new(Answering {
+        answers: Mutex::new(answers.into()),
+        calls: Arc::clone(&calls),
+    });
+    Rig::over(case, driver, calls, Arc::new(Mutex::new(Vec::new()))).await
+}
+
+fn flagged(score: f32) -> Result<Verdict, DriverFailure> {
+    Ok(Verdict::Flag(Detection {
+        categories: Vec::new(),
+        score: Score::new(score),
+        entities: Vec::new(),
+    }))
+}
+
+#[tokio::test]
+async fn an_unreadable_route_record_is_retried_and_records_nothing() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_routes_down", false).await;
+        rig.checks = LoggingOnlyChecks::new(LoggingOnlyServices {
+            routes: Arc::new(UnreadableRoutes),
+            ..rig.services()
+        });
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(31, Stored::Content(chat_content()));
+        let outcome = rig.checks.handle(&[usage_at(31, rig.usage(31))]).await;
+        assert_eq!(outcome, Err(DeliveryError::Retryable { retry_after: None }));
+        assert!(rig.writer.written().is_empty());
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_verdict_the_store_refuses_is_retried_after_the_check_ran() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_writer_down", false).await;
+        rig.checks = LoggingOnlyChecks::new(LoggingOnlyServices {
+            writer: Arc::new(RefusingWriter),
+            ..rig.services()
+        });
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(32, Stored::Content(chat_content()));
+        let outcome = rig.checks.handle(&[usage_at(32, rig.usage(32))]).await;
+        assert_eq!(outcome, Err(DeliveryError::Retryable { retry_after: None }));
+        assert_eq!(
+            rig.calls.load(Ordering::SeqCst),
+            2,
+            "both sides were checked before the write failed"
+        );
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_event_that_is_not_a_usage_event_is_passed_over() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_other_event", false).await;
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(33, Stored::Content(chat_content()));
+        let usage = rig.usage(33);
+        let other = IntegrationEvent {
+            kind: EventKind::Mcp,
+            body: EventBody::Other(json!({ "tool": "search" })),
+            ..usage_at(33, usage)
+        };
+        assert_eq!(rig.checks.handle(&[other]).await, Ok(()));
+        assert!(rig.writer.written().is_empty());
+        assert!(rig.content.reads().is_empty());
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_payload_store_failure_is_retried_and_an_unopenable_body_fails_closed() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_content_unreadable", false).await;
+        rig.mount("watch", true, &["content"]).await;
+
+        rig.checks = LoggingOnlyChecks::new(LoggingOnlyServices {
+            content: Arc::new(UnreadableContent { store_down: true }),
+            ..rig.services()
+        });
+        let outcome = rig.checks.handle(&[usage_at(34, rig.usage(34))]).await;
+        assert_eq!(outcome, Err(DeliveryError::Retryable { retry_after: None }));
+        assert!(rig.writer.written().is_empty());
+
+        rig.checks = LoggingOnlyChecks::new(LoggingOnlyServices {
+            content: Arc::new(UnreadableContent { store_down: false }),
+            ..rig.services()
+        });
+        rig.handle(35, rig.usage(35)).await;
+        let written = rig.writer.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].status, GuardrailStatus::FailedClosed);
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guardrail_whose_driver_has_no_rule_is_not_run() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_no_rule", false).await;
+        rig.checks = LoggingOnlyChecks::new(LoggingOnlyServices {
+            drivers: Arc::new(NoRules),
+            ..rig.services()
+        });
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(36, Stored::Content(chat_content()));
+        rig.handle(36, rig.usage(36)).await;
+        let written = rig.writer.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].status, GuardrailStatus::NotRun);
+        assert!(rig.content.reads().is_empty());
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guardrail_whose_configuration_cannot_be_bound_records_failed_closed() {
+    bounded(async {
+        let mut rig = Rig::new("gr_logging_only_invalid_instance", false).await;
+        let id = rig.mount("watch", true, &["content"]).await;
+        GuardrailFixture::set_params(
+            &rig.world.pool,
+            id,
+            &json!({ "data_categories": ["content"], "api_base": 5 }),
+        )
+        .await
+        .unwrap();
+        rig.world.publish().await;
+        rig.content.keep(37, Stored::Content(chat_content()));
+        rig.handle(37, rig.usage(37)).await;
+        let written = rig.writer.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].guardrail, id);
+        assert_eq!(written[0].status, GuardrailStatus::FailedClosed);
+        assert!(rig.content.reads().is_empty());
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_recorded_status_is_the_worst_of_the_request_and_response_checks() {
+    bounded(async {
+        let mut rig = answering(
+            "gr_logging_only_worst_status",
+            vec![Ok(Verdict::Allow), Err(DriverFailure::Error)],
+        )
+        .await;
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(38, Stored::Content(chat_content()));
+        rig.handle(38, rig.usage(38)).await;
+        let written = rig.writer.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(
+            written[0].status,
+            GuardrailStatus::FailedClosed,
+            "a failed side outweighs a clean one"
+        );
+        assert_eq!(written[0].score, None);
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 2);
+        rig.world.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_recorded_score_is_the_highest_of_the_request_and_response_checks() {
+    bounded(async {
+        let mut rig = answering(
+            "gr_logging_only_highest_score",
+            vec![flagged(0.25), flagged(0.75)],
+        )
+        .await;
+        rig.mount("watch", true, &["content"]).await;
+        rig.content.keep(39, Stored::Content(chat_content()));
+        rig.handle(39, rig.usage(39)).await;
+        let written = rig.writer.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].status, GuardrailStatus::Flagged);
+        assert_eq!(written[0].score, Some(0.75));
+        rig.world.close().await;
     })
     .await;
 }

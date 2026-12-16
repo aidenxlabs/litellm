@@ -6,8 +6,23 @@
 //! object is the deployment's, written by its administrator as the `parameters` provider
 //! parameter, and the output cap lives there, so the cap is not enforced as far as the gateway
 //! knows. The protocol defines no authentication, a bearer key is sent for a server behind a proxy
-//! that wants one. Streaming (`generate_stream`), `infer` and embeddings are not served, only
-//! text completion is.
+//! that wants one. Streaming (`generate_stream`) and `infer` for text are not served.
+//!
+//! Embeddings [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference
+//! (`litellm/llms/triton/embedding/transformation.py:64-118` and `149-154`, git a713ed6bab): the KServe v2
+//! `infer` body `{"inputs": [{"name": "input_text", "shape": [n], "datatype": "BYTES", "data":
+//! texts}]}`, answered by `outputs[].shape` `[n, dim]` and the flat `outputs[].data`, split into
+//! `n` vectors of `dim` numbers. The reference posts to the deployment's `api_base` as it is
+//! (`main.py:7415-7431`); here the base is the server root that text completion uses too, so the
+//! call goes to `POST {base}/v2/models/{model}/infer`, the protocol's own path. The reference
+//! takes no parameter, so every one is refused. The server reports no token count, so the call
+//! settles on the gateway's estimate (the reference counts with its own tokenizer). An answer with
+//! anything but one output whose shape is `[n, dim]` over exactly `n * dim` numbers is a failure,
+//! where the reference re-numbers the vectors of every output from zero.
+//!
+//! Cost bound evidence (re-read 2026-12-11): the generate extension page above names no parameter,
+//! the output cap is the model's own and the deployment's: no public evidence that it is enforced
+//! (matrix unverified).
 
 use std::sync::Arc;
 
@@ -20,14 +35,56 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::rest::{
-    Attempt, Backend, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter, Request, Rest, RestDeps,
-    header_credentials, json_of, malformed, model_url, refused, sent_failure,
+    Attempt, Backend, EmbedJob, Embedded, Generation, Job, MAX_RESPONSE_BYTES, PromptAdapter,
+    Request, Rest, RestDeps, header_credentials, json_of, malformed, model_url, refused,
+    sent_failure,
 };
 
 pub const PROVIDER_ID: &str = "triton";
 /// Deployment parameter: the JSON object sent as `parameters` of every call.
 pub const PARAM_PARAMETERS: &str = "parameters";
 const JSON: &str = "application/json";
+
+/// The name and datatype of the one input tensor an embeddings call sends.
+const EMBEDDING_INPUT: &str = "input_text";
+const EMBEDDING_DATATYPE: &str = "BYTES";
+
+#[derive(Deserialize)]
+struct InferReply {
+    outputs: Vec<InferOutput>,
+}
+
+#[derive(Deserialize)]
+struct InferOutput {
+    shape: Vec<u64>,
+    data: Vec<f64>,
+}
+
+/// The `count` vectors of an `infer` answer: one output of shape `[count, dim]` holding
+/// `count * dim` numbers.
+fn infer_vectors(
+    reply: InferReply,
+    count: usize,
+) -> Result<Vec<litellm_protocol::embeddings::Vector>, UpstreamError> {
+    let mut outputs = reply.outputs.into_iter();
+    let (Some(output), None) = (outputs.next(), outputs.next()) else {
+        return Err(malformed());
+    };
+    let [rows, dim] = output.shape.as_slice() else {
+        return Err(malformed());
+    };
+    let rows = usize::try_from(*rows).map_err(|_| malformed())?;
+    let dim = usize::try_from(*dim).map_err(|_| malformed())?;
+    let expected = rows.checked_mul(dim).ok_or_else(malformed)?;
+    if rows != count || dim == 0 || output.data.len() != expected {
+        return Err(malformed());
+    }
+    Ok(output
+        .data
+        .chunks(dim)
+        .map(|vector| litellm_protocol::embeddings::Vector::Floats(vector.to_vec()))
+        .collect())
+}
 
 #[derive(Deserialize)]
 struct Reply {
@@ -125,6 +182,48 @@ impl Backend for Triton {
                     Err(sent_failure(UpstreamErrorClass::Server))
                 }
             }
+        })
+    }
+
+    fn serves_embeddings(&self) -> bool {
+        true
+    }
+
+    /// `POST {base}/v2/models/{model}/infer` with the texts as one `BYTES` input tensor
+    /// (ruling 189); no parameter is declared and the call settles on the gateway's estimate.
+    fn embed<'a>(
+        &'a self,
+        rest: &'a Rest,
+        attempt: &'a Attempt<'a>,
+        job: EmbedJob<'a>,
+    ) -> BoxFuture<'a, Result<Embedded, UpstreamError>> {
+        Box::pin(async move {
+            let count = job.texts.len();
+            let body = serde_json::json!({"inputs": [{
+                "name": EMBEDDING_INPUT,
+                "shape": [count],
+                "datatype": EMBEDDING_DATATYPE,
+                "data": job.texts,
+            }]});
+            let request = Request {
+                method: Method::POST,
+                url: model_url(
+                    attempt.deployment.base_url,
+                    &["v2", "models", job.model, "infer"],
+                )?,
+                content_type: Some(JSON),
+                headers: Vec::new(),
+                body: serde_json::to_vec(&body)
+                    .map_err(|_| refused(UpstreamErrorClass::Server))?
+                    .into(),
+            };
+            let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
+            let reply: InferReply =
+                serde_json::from_value(json_of(&bytes)?).map_err(|_| malformed())?;
+            Ok(Embedded {
+                vectors: infer_vectors(reply, count)?,
+                prompt_tokens: None,
+            })
         })
     }
 }

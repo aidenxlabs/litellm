@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use futures_util::future::join_all;
+use http::HeaderMap;
 use jiff::Timestamp;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::models::Resolution;
@@ -38,6 +39,7 @@ use litellm_ports::provider::{
     ProviderResourceRef, ResolvedCredentials, UploadPart, UpstreamError, upstream_model_of,
 };
 use litellm_ports::resources::{MetadataPatch, ResourceRow};
+use litellm_ports::upload::{TEXT_FIELDS_BYTES, UploadError, UploadParser};
 use litellm_protocol::{Extra, assistants, containers, evals, gemini_agents, skills};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -46,16 +48,17 @@ use url::Url;
 
 use super::service::{Activation, CreateSpec, Provisioned};
 use super::{BindingTarget, Deleters, IdRewriter, ResolvedRef, ResourceEndpoint, ResourceRefSet};
-use crate::admission::{AdmissionShape, CallPlan, PlannedOp, SettleError};
+use crate::admission::{AdmissionShape, CallPlan, PlannedOp};
 use crate::auth::{Principal, resolve_requested_model};
-use crate::billing::{Pricing, settle_item_for_end};
+use crate::billing::Pricing;
 use crate::error::{AppError, bounded_count};
 use crate::identity::api_auth::ApiAuthentication;
 use crate::inference::CredentialResolver;
 use crate::inference::PipelineServices;
 use crate::inference::count_tokens::counted_in_rate;
-use crate::inference::zero_bound;
+use crate::inference::{failed, failed_item, settle_with_retries, zero_bound};
 use crate::responses::read::Read;
+use crate::uploads::{BodyLimits, BodyStream, Fanout, FanoutEnd, FanoutSpec, UploadRoute};
 
 pub const ASSISTANT: &str = "assistant";
 pub const THREAD: &str = "thread";
@@ -951,6 +954,7 @@ impl<P: ?Sized> Upstream<P> {
             row,
             captured_model: captured,
             base_url: &self.base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         }
@@ -1897,15 +1901,6 @@ impl ResourceEndpoint for GeminiAgentVersionsEndpoint {
     ) -> BoxFuture<'a, Result<Self::View, UpstreamError>> {
         match *req {}
     }
-
-    /// The row is the agent's, so deleting it deletes the agent.
-    fn delete_on<'a>(
-        &'a self,
-        target: &'a BindingTarget<'a>,
-        provider: &'a ProviderResourceRef,
-    ) -> BoxFuture<'a, Result<DeleteOutcome, UpstreamError>> {
-        delete_gemini_agent_on(&self.access, target, provider)
-    }
 }
 
 /// The deleters of the kinds of this module, for the compensation and the cascade.
@@ -1964,6 +1959,107 @@ impl ListQuery {
         }
         Ok(parsed)
     }
+}
+
+/// Reads the multipart form of `POST /v1/containers/{id}/files` (design §8.18.2,
+/// [协调方按推荐裁定 2026-12-07：ruling 174]): the one `file` part the reference forwards
+/// (`proxy/container_endpoints/handler_factory.py` `_process_multipart_upload_request`), under
+/// the `container_files` route limits, judged by its name, declared type and first bytes, and
+/// streamed to the container's deployment as a multipart upload. A file past the limit, an empty
+/// file, a second file or any text part is refused, never cut; a container file created before
+/// the refusal was known is deleted again.
+pub struct ContainerFileUploads {
+    parser: Arc<dyn UploadParser>,
+    limits: BodyLimits,
+}
+
+impl ContainerFileUploads {
+    pub fn new(parser: Arc<dyn UploadParser>, limits: BodyLimits) -> ContainerFileUploads {
+        ContainerFileUploads { parser, limits }
+    }
+
+    /// Creates a container file in `container` from the multipart `body`.
+    pub async fn upload<A: ApiAuthentication + 'static>(
+        &self,
+        misc: &MiscResources<A>,
+        p: &Principal,
+        container: &str,
+        headers: &HeaderMap,
+        body: BodyStream,
+    ) -> Result<Read<Value>, AppError> {
+        let route = UploadRoute::ContainerFiles;
+        let cap = self.limits.resolve(route, None);
+        let limits = self.limits.upload_limits(route, None);
+        let mut source = self.parser.parse(headers, body, limits).await?;
+        source.next_text_fields(TEXT_FIELDS_BYTES).await?;
+        let part = source
+            .next_file_part()
+            .await?
+            .ok_or_else(|| invalid("the file part is missing"))?;
+        let check = self.limits.check_file(
+            route,
+            part.filename.as_deref(),
+            part.content_type.as_deref(),
+        )?;
+        let file = (
+            check.filename.as_str().to_owned(),
+            check.content_type.clone(),
+        );
+        let spec = FanoutSpec {
+            check,
+            max_bytes: cap.file_bytes,
+            tap: None,
+        };
+        let (fanout, stream) = Fanout::single(part.body, spec);
+        let upload = UploadPart {
+            field: "file".to_owned(),
+            filename: Some(file.0),
+            content_type: Some(file.1),
+            body: stream,
+        };
+        let created = misc
+            .create_container_file(
+                p,
+                container,
+                containers::CreateFileRequest::default(),
+                vec![upload],
+            )
+            .await;
+        if let Some(FanoutEnd::Rejected(error)) = fanout.take_end() {
+            if let Ok(read) = &created {
+                undo(misc, p, container, read).await?;
+            }
+            return Err(error);
+        }
+        let created = created?;
+        let trailing = match source.next_file_part().await {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(UploadError::TooManyFiles { limit: 1 }),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = trailing {
+            undo(misc, p, container, &created).await?;
+            return Err(error.into());
+        }
+        Ok(created)
+    }
+}
+
+/// Deletes the container file `created` answered, after its upload turned out to be refused.
+async fn undo<A: ApiAuthentication + 'static>(
+    misc: &MiscResources<A>,
+    p: &Principal,
+    container: &str,
+    created: &Read<Value>,
+) -> Result<(), AppError> {
+    let id = created
+        .body
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(AppError::Internal("a created container file has no id"))?;
+    misc.delete_container_file(p, container, id)
+        .await
+        .map(|_| ())
 }
 
 /// The use cases of the misc kinds over the services of the call pipeline.
@@ -3101,11 +3197,12 @@ impl<A: ApiAuthentication + 'static> MiscResources<A> {
                 });
                 CallEnd::CompletedWithUsage
             }
-            Err(AppError::Upstream(error)) => failed_end(error, &declared),
+            Err(AppError::Upstream(error)) => failed(error, &declared),
             Err(_) => CallEnd::NoEvidence,
         };
-        let item = settle_item_for_end(admitted.id, end, detail, &pricing)
-            .map_err(|_| AppError::Internal("the container cannot be settled"))?;
+        // A failure before any answer settles on the one session it was admitted for (user ruling
+        // 245); every other end as it ended.
+        let item = failed_item(admitted.id, end, detail, &pricing, |_| Ok(session_usage()))?;
         self.settle(ticket, item).await?;
         let made = outcome?;
         let body = self.created_view(&scoped.refs, &made).await?;
@@ -3126,6 +3223,7 @@ impl<A: ApiAuthentication + 'static> MiscResources<A> {
             row,
             captured_model: None,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         })
@@ -3136,25 +3234,15 @@ impl<A: ApiAuthentication + 'static> MiscResources<A> {
         ticket: crate::admission::Ticket,
         item: litellm_ports::billing::SettleItem,
     ) -> Result<(), AppError> {
-        let retries = self.svc.cfg.settle_retries;
-        let mut ticket = ticket;
-        let mut items = vec![item];
-        for retry in 0..=retries {
-            match self.svc.admission.settle(ticket, items, 0).await {
-                Ok(_) => return Ok(()),
-                Err(SettleError::Uncertain { .. }) => return Err(AppError::SettlementUncertain),
-                Err(SettleError::Failed(error)) => {
-                    return Err(AppError::Admission(error.into()));
-                }
-                Err(SettleError::Retry(again)) => {
-                    tracing::warn!(event = "container_settlement_retry", retry, error = %again.error);
-                    ticket = again.ticket;
-                    items = again.items;
-                    tokio::time::sleep(Duration::from_millis(100) * (retry + 1)).await;
-                }
-            }
-        }
-        Err(AppError::SettlementUnavailable)
+        settle_with_retries(
+            &*self.svc.admission,
+            self.svc.cfg.settle_retries,
+            ticket,
+            vec![item],
+            0,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -3170,15 +3258,6 @@ fn note_unrecognised_status(body: &Value) {
             event = "eval_run_status_unrecognised",
             status = status.as_str()
         );
-    }
-}
-
-fn failed_end(error: &UpstreamError, declared: &std::collections::BTreeSet<u16>) -> CallEnd {
-    match (error.sent, error.status) {
-        (false, _) => CallEnd::NotInvoked,
-        (true, status) => CallEnd::ErrorBeforeCommit {
-            no_charge_declared: status.is_some_and(|code| declared.contains(&code)),
-        },
     }
 }
 

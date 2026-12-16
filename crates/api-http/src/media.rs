@@ -293,6 +293,7 @@ async fn upload<A: ApiAuthentication + 'static>(
         Ok(admitted) => admitted,
         Err(error) => return fail(&error, PROTOCOL),
     };
+    crate::inbound::lift_size_limit(parts);
     let stream: BodyStream = body
         .into_data_stream()
         .map(|chunk| chunk.map_err(|_| BodyError::Read))

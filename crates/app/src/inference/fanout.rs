@@ -35,9 +35,12 @@ use super::attempt::{AttemptEnd, DriveState, Opened, Prepared, Served, Stop, Suc
 use super::continuity::unwrap_request;
 use super::embeddings::malformed;
 use super::pipeline::{
-    CallPipeline, Frozen, Source, charge_of_group, deployment_url, frozen_request, plugin_error,
+    CallPipeline, Frozen, Source, Spent, charge_of_group, deployment_url, frozen_request,
+    plugin_aborted, plugin_error, request_deadline,
 };
-use super::settle::{Admitted, extra_tokens, failed, settle_with_retries, tokens_of};
+use super::settle::{
+    Admitted, evidence_usage, failed, failed_item, settle_with_retries, tokens_of,
+};
 use super::stream::{LiveAttempt, PartState, PartsLive, UpstreamStream, sum_usage};
 use super::{PartMerge, PartMergeFailed};
 use crate::admission::{CallPlan, PlannedOp};
@@ -63,7 +66,12 @@ fn total_usage<'a>(usages: impl Iterator<Item = &'a Usage>) -> Usage {
 /// How one part of a fanned-out call ended.
 enum PartEnd<R> {
     Done(R, Usage),
-    Failed(UpstreamError),
+    /// The part's call failed; `prompt` is the gateway count of its inputs, the count it was
+    /// admitted on (ruling 203), which a failure before any answer settles on (user ruling 245).
+    Failed {
+        error: UpstreamError,
+        prompt: u64,
+    },
     /// Never called: an earlier part failed or the client was gone.
     Skipped,
 }
@@ -116,6 +124,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             row,
             captured_model: captured,
             base_url: &base,
+            client_base: false,
             provider_params: &row.params.provider,
             flags: None,
         });
@@ -215,18 +224,19 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         if halted.load(Ordering::SeqCst) || routed.stop.token.is_cancelled() {
             return PartEnd::Skipped;
         }
-        let request = E::part(&routed.prepared.request, range);
+        let request = E::part(&routed.prepared.request, range.clone());
         let bridge = match self.bridge_for(f, routed.target, &routed.prepared, &request) {
             Ok(bridge) => bridge,
             Err(_) => {
                 halted.store(true, Ordering::SeqCst);
-                return PartEnd::Failed(UpstreamError {
+                let refused = UpstreamError {
                     class: litellm_domain::router::UpstreamErrorClass::BadRequest,
                     status: None,
                     provider_code: None,
                     retry_after: None,
                     sent: false,
-                });
+                };
+                return self.failed_part(f, range, refused).await;
             }
         };
         let outcome = self
@@ -240,16 +250,39 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             )
             .await;
         match outcome {
-            Ok(Opened::Complete(response, usage)) => PartEnd::Done(response, usage),
+            Ok(Opened::Complete(response, usage)) => {
+                // [协调方按推荐裁定 2026-12-07：ruling 203] A part whose upstream gives no count
+                // settles on the gateway's count of its own inputs, the count it was admitted on,
+                // so the parts together settle the gateway count of the whole request.
+                let counted = self
+                    .count_text(E::estimate_text(&E::part(&f.req, range)))
+                    .await;
+                PartEnd::Done(response, E::gateway_counted(usage, counted))
+            }
             Ok(Opened::Stream(_)) => {
                 halted.store(true, Ordering::SeqCst);
-                PartEnd::Failed(super::attempt::internal_failure())
+                self.failed_part(f, range, super::attempt::internal_failure())
+                    .await
             }
             Err(error) => {
                 halted.store(true, Ordering::SeqCst);
-                PartEnd::Failed(error)
+                self.failed_part(f, range, error).await
             }
         }
+    }
+
+    /// The end of a part whose call failed with `error`, with the gateway count of the part's
+    /// inputs it settles on when the failure came before any answer.
+    async fn failed_part(
+        &self,
+        f: &Frozen<E>,
+        range: Range<usize>,
+        error: UpstreamError,
+    ) -> PartEnd<E::Resp> {
+        let prompt = self
+            .count_text(E::estimate_text(&E::part(&f.req, range)))
+            .await;
+        PartEnd::Failed { error, prompt }
     }
 
     async fn open_part(
@@ -311,12 +344,15 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 Ok(stream) => opened.push(stream),
                 Err(error) => {
                     cancel.cancel();
+                    let prompt = self
+                        .count_text(E::estimate_text(&E::part(&f.req, range.clone())))
+                        .await;
                     return self
                         .parts_not_opened(
                             f,
                             routed,
                             (root, &parts),
-                            (opened.len(), error),
+                            (opened.len(), error, prompt),
                             in_flight,
                         )
                         .await;
@@ -360,16 +396,16 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     }
 
     /// Settles an attempt one of whose parts could not be opened: the parts opened before it have
-    /// no evidence, it failed as the upstream said, the rest were never called.
+    /// no evidence, it failed as the upstream said (on `prompt`, the count of its inputs), the rest
+    /// were never called.
     async fn parts_not_opened(
         &self,
         f: &Frozen<E>,
         routed: Routed<'_, E>,
         (root, parts): (Admitted, &[Admitted]),
-        (opened, error): (usize, UpstreamError),
+        (opened, error, prompt): (usize, UpstreamError, u64),
         in_flight: InFlight,
     ) -> Result<AttemptEnd<E>, AppError> {
-        let proven_zero = self.proven_zero(&routed.deployment, routed.target.captured.as_deref());
         let items: Result<Vec<SettleItem>, AppError> =
             std::iter::once(self.zero_item(f, &routed, root, CallEnd::NotInvoked))
                 .chain(parts.iter().enumerate().map(|(index, part)| {
@@ -378,7 +414,13 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                             self.zero_item(f, &routed, *part, CallEnd::NoEvidence)
                         }
                         std::cmp::Ordering::Equal => self
-                            .zero_item(f, &routed, *part, failed(&error, &proven_zero))
+                            .failed_end_item(
+                                f,
+                                (routed.target, &routed.deployment, routed.fallback),
+                                *part,
+                                &error,
+                                prompt,
+                            )
                             .map(|mut item| {
                                 item.meta.error = Some(ErrorClass::Upstream(error.class));
                                 item
@@ -459,6 +501,39 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         Ok(item)
     }
 
+    /// The item of an operation of `target` whose call on `deployment` failed with `error`, as
+    /// [`failed`] says it ended, with no usage of its own; a failure before any answer settles on
+    /// `prompt`, the count of the inputs it was admitted on (user ruling 245).
+    pub(super) fn failed_end_item(
+        &self,
+        f: &Frozen<E>,
+        (target, deployment, fallback): (&ResolvedModel, &DeploymentRow, bool),
+        admitted: Admitted,
+        error: &UpstreamError,
+        prompt: u64,
+    ) -> Result<SettleItem, AppError> {
+        let captured = target.captured.as_deref();
+        let proven_zero = self.proven_zero(deployment, captured);
+        let pricing = self.pricing(f, admitted.event_at, deployment, captured);
+        let detail = super::settle::llm_detail(
+            f.requested.group,
+            target.group,
+            deployment.id,
+            &deployment.provider,
+            captured,
+            Usage::default(),
+        );
+        let mut item = failed_item(
+            admitted.op,
+            failed(error, &proven_zero),
+            detail,
+            &pricing.view(),
+            |evidence| evidence_usage::<E>(&f.req, evidence, prompt),
+        )?;
+        item.meta = self.event_meta(f, deployment, target.group, admitted, fallback);
+        Ok(item)
+    }
+
     /// The items of every operation of the attempt: the root and each part by how it ended.
     fn part_items(
         &self,
@@ -469,7 +544,6 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         ends: &[PartEnd<E::Resp>],
         halted_by_plugin: bool,
     ) -> Result<Vec<SettleItem>, AppError> {
-        let proven_zero = self.proven_zero(&routed.deployment, routed.target.captured.as_deref());
         let root_item = self.zero_item(f, routed, root, CallEnd::NotInvoked)?;
         let part_items = parts.iter().zip(ends).map(|(admitted, end)| match end {
             PartEnd::Done(_, usage) => self.completion_item(
@@ -480,11 +554,17 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 usage,
                 routed.fallback,
             ),
-            PartEnd::Failed(_) if halted_by_plugin => {
+            PartEnd::Failed { .. } if halted_by_plugin => {
                 self.zero_item(f, routed, *admitted, CallEnd::NoEvidence)
             }
-            PartEnd::Failed(error) => self
-                .zero_item(f, routed, *admitted, failed(error, &proven_zero))
+            PartEnd::Failed { error, prompt } => self
+                .failed_end_item(
+                    f,
+                    (routed.target, &routed.deployment, routed.fallback),
+                    *admitted,
+                    error,
+                    *prompt,
+                )
                 .map(|mut item| {
                     item.meta.error = Some(ErrorClass::Upstream(error.class));
                     item
@@ -573,7 +653,13 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .collect();
         let mut routed = routed;
         if let Err(error) = self
-            .dispatch_attempt(f, &mut routed.ticket, &keys, routed.attempt)
+            .dispatch_attempt(
+                f,
+                &mut routed.ticket,
+                &keys,
+                routed.attempt,
+                Some(&routed.deployment),
+            )
             .await
         {
             self.svc.admission.abandon(routed.ticket).await;
@@ -649,11 +735,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             sum.checked_add(item.cost.total.amount())
                 .unwrap_or(Decimal::MAX)
         });
-        let mut spent = f.spent.lock().unwrap_or_else(PoisonError::into_inner);
-        spent.tokens_in = usage.input_uncached.saturating_add(usage.cache_read);
-        spent.tokens_out = usage.output_text.saturating_add(usage.output_reasoning);
-        spent.cost = cost;
-        spent.extra_tokens = extra_tokens(usage);
+        Spent::add(&f.spent, cost, usage);
     }
 
     /// Settles the attempt on its items and says how it ended.
@@ -673,10 +755,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         Self::remember_spent(f, &items, &ran.usage);
         self.settle_parts(routed.ticket, items, ran.tokens).await;
         if ran.plugin_halted {
-            return f.chain.await_during().await.map_or_else(
-                |rejection| Err(plugin_error(rejection)),
-                |()| Err(AppError::PluginAborted),
-            );
+            return Err(f.chain.await_during().await.map_or_else(
+                |rejection| plugin_error(crate::plugins::Hook::DuringCall, rejection),
+                |()| plugin_aborted(),
+            ));
         }
         if ran.any_done {
             return Err(AppError::Upstream(error));
@@ -716,7 +798,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .zip(ends)
             .map(|(range, end)| match end {
                 PartEnd::Done(response, _) => Some((range, response)),
-                PartEnd::Failed(_) | PartEnd::Skipped => None,
+                PartEnd::Failed { .. } | PartEnd::Skipped => None,
             })
             .collect();
         let Some(parts) = done else {
@@ -761,14 +843,14 @@ impl<R> Ran<R> {
     fn of(ends: Vec<PartEnd<R>>, plugin_halted: bool, latency: Duration) -> Ran<R> {
         let usage = total_usage(ends.iter().filter_map(|end| match end {
             PartEnd::Done(_, usage) => Some(usage),
-            PartEnd::Failed(_) | PartEnd::Skipped => None,
+            PartEnd::Failed { .. } | PartEnd::Skipped => None,
         }));
         Ran {
             plugin_halted,
             latency,
             tokens: tokens_of(&usage),
             first_error: ends.iter().find_map(|end| match end {
-                PartEnd::Failed(error) => Some(error.clone()),
+                PartEnd::Failed { error, .. } => Some(error.clone()),
                 PartEnd::Done(..) | PartEnd::Skipped => None,
             }),
             any_done: ends.iter().any(|end| matches!(end, PartEnd::Done(..))),
@@ -995,7 +1077,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let mut f = f;
         let now = Instant::now();
         f.started = now;
-        f.deadline = now + Duration::from_millis(f.policy.budget_ms);
+        f.deadline = request_deadline(now, f.policy.budget_ms, f.internal);
         let admitted = Admitted {
             op: op.id,
             key: op.key,
@@ -1069,6 +1151,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         );
         match outcome {
             Ok(Opened::Complete(response, usage)) => {
+                let usage = E::gateway_counted(usage, f.input.uncached);
                 let item =
                     self.completion_item(&f, admitted, &deployment, target.group, &usage, false)?;
                 let body = serde_json::to_value(&response)
@@ -1087,14 +1170,12 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 &AppError::Internal("an upstream streamed to a batch line"),
             ),
             Err(error) => {
-                let proven_zero = self.proven_zero(&deployment, target.captured.as_deref());
-                let item = self.end_item(
+                let item = self.failed_end_item(
                     &f,
-                    &target,
-                    &deployment,
-                    false,
+                    (&target, &deployment, false),
                     admitted,
-                    failed(&error, &proven_zero),
+                    &error,
+                    f.input.uncached,
                 )?;
                 Ok(LineEnd {
                     result: LineResult::Failed {

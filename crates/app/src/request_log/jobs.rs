@@ -239,6 +239,7 @@ impl<M: RequestLogMaintenance, G: IdGen> Job for RequestLogErasure<M, G> {
                         id: EventId::new(self.ids.ulid()),
                         actor_kind: AuditActorKind::System,
                         actor_id: format!("job:{ERASURE}"),
+                        jwt_subject: None,
                     };
                     self.repo.finish_erasure(lease, &work, &audit).await?;
                     break;

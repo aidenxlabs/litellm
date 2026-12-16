@@ -62,6 +62,7 @@ impl UpstreamCredentialStore for MemCreds {
         let key = (credential.user, credential.server, credential.kind.name());
         let mut rows = self.0.lock().unwrap();
         let version = rows.get(&key).map_or(1, |row| row.version + 1);
+        let row_id = rows.get(&key).map_or_else(Ulid::new, |row| row.row_id);
         rows.insert(
             key,
             StoredUserCredential {
@@ -76,6 +77,7 @@ impl UpstreamCredentialStore for MemCreds {
                 subject: credential.subject.clone(),
                 binding_proof: credential.binding_proof.clone(),
                 version,
+                row_id,
             },
         );
         Ok(version)
@@ -104,9 +106,28 @@ impl UpstreamCredentialStore for MemCreds {
             .is_some())
     }
 
+    async fn delete_if_unchanged(
+        &self,
+        seen: &StoredUserCredential,
+        _: &AuditEntry,
+    ) -> Result<bool, UserCredentialError> {
+        let mut rows = self.0.lock().unwrap();
+        let key = (seen.user, seen.server, seen.kind.name());
+        let unchanged = rows
+            .get(&key)
+            .is_some_and(|row| row.row_id == seen.row_id && row.version == seen.version);
+        if unchanged {
+            rows.remove(&key);
+        }
+        Ok(unchanged)
+    }
+
     async fn list_for_server(
         &self,
         _: McpServerId,
+        _: Option<UserId>,
+        _: Option<(UserId, UserCredentialKind)>,
+        _: u32,
     ) -> Result<Vec<UserCredentialMeta>, UserCredentialError> {
         Ok(Vec::new())
     }
@@ -199,6 +220,9 @@ impl UserVariableStore for MemVars {
 struct FakeOAuth {
     result: Arc<Mutex<Option<Result<&'static str, UserOAuthError>>>>,
     calls: Arc<AtomicUsize>,
+    renewed: Arc<Mutex<Vec<String>>>,
+    discarded: Arc<Mutex<Vec<String>>>,
+    discard_fails: Arc<Mutex<Option<UserOAuthError>>>,
 }
 
 impl FakeOAuth {
@@ -220,6 +244,40 @@ impl UserOAuth for FakeOAuth {
             .unwrap()
             .unwrap_or(Err(UserOAuthError::ReauthorizationRequired));
         result.map(|token| SecretValue::new(token.to_owned()))
+    }
+
+    async fn renew(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<SecretValue, UserOAuthError> {
+        self.renewed
+            .lock()
+            .unwrap()
+            .push(rejected.expose().to_owned());
+        let result = self
+            .result
+            .lock()
+            .unwrap()
+            .unwrap_or(Err(UserOAuthError::ReauthorizationRequired));
+        result.map(|token| SecretValue::new(token.to_owned()))
+    }
+
+    async fn discard(
+        &self,
+        _: &CredentialUser,
+        _: McpServerId,
+        rejected: &SecretValue,
+    ) -> Result<(), UserOAuthError> {
+        if let Some(failure) = *self.discard_fails.lock().unwrap() {
+            return Err(failure);
+        }
+        self.discarded
+            .lock()
+            .unwrap()
+            .push(rejected.expose().to_owned());
+        Ok(())
     }
 }
 
@@ -349,6 +407,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::User,
         actor_id: "credential-test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -394,6 +453,98 @@ fn query(url: &Url) -> BTreeMap<String, String> {
     url.query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect()
+}
+
+#[tokio::test]
+async fn a_refused_oauth_token_is_renewed_and_an_unrenewable_grant_asks_for_authorization() {
+    let rig = Rig::new();
+    let (alice, id, auth, global) = (user(), server_id(), auth_code(), Resolved::new());
+    let server = spec(id, &auth, &[], &global);
+    rig.oauth.answer(Ok("renewed-token"));
+    let TokenOutcome::Token(token) = rig
+        .service
+        .renew_token(&alice, &server, &SecretValue::new("refused-token"))
+        .await
+        .unwrap()
+    else {
+        panic!("a renewable grant must hand out the new token");
+    };
+    assert_eq!(token.expose(), "renewed-token");
+    assert_eq!(
+        *rig.oauth.renewed.lock().unwrap(),
+        vec!["refused-token".to_owned()]
+    );
+
+    rig.oauth
+        .answer(Err(UserOAuthError::ReauthorizationRequired));
+    let TokenOutcome::NeedsAuthorization { url } = rig
+        .service
+        .renew_token(&alice, &server, &SecretValue::new("refused-token"))
+        .await
+        .unwrap()
+    else {
+        panic!("a grant that cannot be refreshed must ask for authorization");
+    };
+    assert_eq!(query(&url)["server"], id.to_string());
+    rig.oauth.answer(Err(UserOAuthError::Unavailable));
+    assert_eq!(
+        rig.service
+            .renew_token(&alice, &server, &SecretValue::new("refused-token"))
+            .await
+            .unwrap_err(),
+        CredError::Unavailable
+    );
+
+    let byok_auth = byok();
+    let byok_server = spec(id, &byok_auth, &[], &global);
+    assert!(matches!(
+        rig.service
+            .renew_token(&alice, &byok_server, &SecretValue::new("refused-token"))
+            .await
+            .unwrap(),
+        TokenOutcome::NoUserCredential
+    ));
+    assert_eq!(
+        rig.oauth.renewed.lock().unwrap().len(),
+        3,
+        "a key the user typed is never renewed"
+    );
+}
+
+#[tokio::test]
+async fn a_discarded_oauth_token_is_announced_to_every_instance_and_a_store_failure_is_reported() {
+    let rig = Rig::new();
+    let (alice, id) = (user(), server_id());
+    let link = rig
+        .service
+        .discard_token(&alice, id, &SecretValue::new("refused-token"))
+        .await
+        .unwrap();
+    assert_eq!(
+        link.path(),
+        "/base/authorize/flow",
+        "where the user authorizes again"
+    );
+    assert_eq!(query(&link)["server"], id.to_string());
+    assert_eq!(
+        *rig.oauth.discarded.lock().unwrap(),
+        vec!["refused-token".to_owned()]
+    );
+    assert_eq!(rig.bus.published(), vec![(alice.id, id)]);
+
+    *rig.oauth.discard_fails.lock().unwrap() = Some(UserOAuthError::Unavailable);
+    assert_eq!(
+        rig.service
+            .discard_token(&alice, id, &SecretValue::new("refused-token"))
+            .await
+            .unwrap_err(),
+        CredError::Unavailable
+    );
+    assert_eq!(
+        rig.bus.published().len(),
+        1,
+        "nothing is announced for a credential that was not deleted"
+    );
 }
 
 #[tokio::test]

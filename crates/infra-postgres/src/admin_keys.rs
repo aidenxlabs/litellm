@@ -46,6 +46,8 @@ struct Raw {
     allowed_tags: Vec<String>,
     default_tags: Vec<String>,
     allowed_agents: Option<Vec<Uuid>>,
+    allowed_vector_stores: Option<Vec<String>>,
+    enforced_params: Vec<String>,
     expires_us: Option<i64>,
     origin: String,
     disable_global_guardrails: bool,
@@ -75,6 +77,8 @@ fn row(raw: Raw) -> Result<KeyRow, KeyError> {
                 .map(|id| AgentId::new(from_uuid(id)))
                 .collect()
         }),
+        allowed_vector_stores: raw.allowed_vector_stores,
+        enforced_params: raw.enforced_params,
         expires_at: raw
             .expires_us
             .map(ts_from_micros)
@@ -176,7 +180,7 @@ impl KeyAdminRepo for PgKeyAdminRepo {
         let rows = sqlx::query_as!(
             Raw,
             r#"SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,
-                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents,
+                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,
                       (extract(epoch from expires_at) * 1000000)::bigint AS "expires_us",
                       origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS "deleted!"
                  FROM api_keys
@@ -218,7 +222,7 @@ impl KeyAdminRepo for PgKeyAdminRepo {
         let raw = sqlx::query_as!(
             Raw,
             r#"SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,
-                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents,
+                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,
                       (extract(epoch from expires_at) * 1000000)::bigint AS "expires_us",
                       origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS "deleted!"
                  FROM api_keys WHERE id = $1"#,
@@ -266,6 +270,11 @@ impl KeyAdminRepo for PgKeyAdminRepo {
             .as_ref()
             .and_then(|list| list.as_ref())
             .map(|list| list.iter().map(|id| to_uuid(id.ulid())).collect());
+        let allowed_vector_stores: Option<Vec<String>> = patch
+            .allowed_vector_stores
+            .as_ref()
+            .and_then(|list| list.as_ref())
+            .map(|list| list.iter().map(ToString::to_string).collect());
         let updated = sqlx::query!(
             r#"UPDATE api_keys
                   SET name = COALESCE($3, name),
@@ -279,6 +288,8 @@ impl KeyAdminRepo for PgKeyAdminRepo {
                       denied_passthrough_routes = CASE WHEN $12 THEN $13::text[] ELSE denied_passthrough_routes END,
                       disable_global_guardrails = COALESCE($14, disable_global_guardrails),
                       allowed_agents = CASE WHEN $15 THEN $16::uuid[] ELSE allowed_agents END,
+                      allowed_vector_stores = CASE WHEN $17 THEN $18::text[] ELSE allowed_vector_stores END,
+                      enforced_params = COALESCE($19::text[], enforced_params),
                       version = version + 1, updated_at = now()
                 WHERE id = $1 AND version = $2 AND deleted_at IS NULL
                   AND state IN ('active', 'rotating', 'blocked')
@@ -298,7 +309,10 @@ impl KeyAdminRepo for PgKeyAdminRepo {
             patch.denied_passthrough_routes.as_ref().and_then(|v| v.as_deref()),
             patch.disable_global_guardrails,
             patch.allowed_agents.is_some(),
-            allowed_agents.as_deref()
+            allowed_agents.as_deref(),
+            patch.allowed_vector_stores.is_some(),
+            allowed_vector_stores.as_deref(),
+            patch.enforced_params.as_deref()
         )
         .fetch_optional(&mut *tx)
         .await

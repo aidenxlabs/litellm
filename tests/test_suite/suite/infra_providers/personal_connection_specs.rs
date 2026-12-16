@@ -4,18 +4,27 @@
 //! gateway (`litellm/llms/{github_copilot,chatgpt}/`, git a713ed6bab), reference behaviour, not
 //! recorded.
 
+use std::sync::Arc;
+
 use litellm_infra_providers_compat::BUILTIN_SPECS;
 use litellm_infra_providers_compat::quirks::{QuirkCx, UpstreamRequest, builtin_registry};
 use litellm_infra_providers_compat::spec::{
-    KnownIds, OverrideRefused, ProviderSpec, SpecError, ValidatedSpec,
+    KnownIds, OverrideRefused, ProviderSpec, SpecError, SpecProtocol, ValidatedSpec,
 };
 use litellm_infra_providers_compat::validate::validate;
-use litellm_ports::provider::{CallerCredential, FrozenBody, ModelFlags, Protocol, Provider};
-use litellm_protocol::{chat, responses};
+use litellm_ports::provider::{
+    CallerCredential, CostBoundProvider, EmbeddingsProvider, FrozenBody, MessagesProvider,
+    ModelFlags, Outcome, Protocol, Provider,
+};
+use litellm_protocol::{chat, embeddings, messages, responses};
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
+use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::p5_services::adapter;
+use super::agent_platforms::prices;
+use super::p5_services::{adapter, adapter_priced, frozen};
+use super::wire::{SECRET, Target, call, price};
 
 const PERSONAL: [&str; 2] = ["github_copilot", "chatgpt"];
 
@@ -348,4 +357,312 @@ fn chatgpt_sends_system_turns_as_developer_turns() {
     assert_eq!(body["input"][0]["role"], "developer");
     assert_eq!(body["input"][1]["role"], "user");
     assert!(rewritten.contains(&"input"));
+}
+
+/// The shipped Copilot spec with the personal connection and the pinned host lifted, so a call
+/// can reach a loopback server with a plain bearer key; everything else is the shipped text.
+fn copilot_on_loopback() -> String {
+    edited("github_copilot", "personal_connection = true\n", "").replacen(
+        "base_url_override = \"never\"",
+        "base_url_override = \"deployment\"",
+        1,
+    )
+}
+
+const COPILOT_EMBEDDING: &str = "text-embedding-3-small";
+
+fn copilot_embedding(extra: Value) -> embeddings::Request {
+    let mut body = json!({"model": "client-name", "input": "hi"});
+    if let (Some(target), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        target.extend(extra);
+    }
+    serde_json::from_value(body).unwrap()
+}
+
+async fn copilot_embed(
+    extra: Value,
+) -> (
+    Result<(), litellm_ports::provider::UpstreamError>,
+    RecordingServer,
+) {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(
+        200,
+        &json!({
+            "object": "list", "model": COPILOT_EMBEDDING,
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.5, 0.25]}],
+            "usage": {"prompt_tokens": 2, "total_tokens": 2}
+        }),
+    ));
+    let target = Target::new("github_copilot", &server.base_url(), COPILOT_EMBEDDING);
+    let view = target.view();
+    let adapter = adapter(&copilot_on_loopback());
+    let creds = adapter
+        .credentials_for(Some(SpecProtocol::Embeddings), &SecretValue::new(SECRET))
+        .unwrap();
+    let span = tracing::Span::none();
+    let result = adapter
+        .embed(call(copilot_embedding(extra), &view, &creds, &span))
+        .await
+        .map(|_| ());
+    (result, server)
+}
+
+#[test]
+fn copilot_serves_chat_responses_embeddings_and_messages_with_each_protocols_own_headers() {
+    let spec = check(spec_text("github_copilot")).unwrap();
+    let served = spec.services();
+    let protocols: Vec<_> = spec.spec().protocols.declared().collect();
+    for protocol in [
+        SpecProtocol::Chat,
+        SpecProtocol::Responses,
+        SpecProtocol::Embeddings,
+        SpecProtocol::Messages,
+    ] {
+        assert!(protocols.contains(&protocol), "{protocol}");
+    }
+    assert!(
+        served.is_empty(),
+        "no declared service besides the protocols"
+    );
+    let auth = &spec.spec().auth;
+    assert!(auth.personal_connection);
+    let messages = auth.protocol(SpecProtocol::Messages).unwrap();
+    assert_eq!(messages.static_headers["openai-intent"], "messages-proxy");
+    assert_eq!(
+        messages.static_headers["x-github-api-version"],
+        "2026-06-01"
+    );
+    for protocol in [
+        SpecProtocol::Chat,
+        SpecProtocol::Responses,
+        SpecProtocol::Embeddings,
+    ] {
+        let own = auth.protocol(protocol).unwrap();
+        assert_eq!(
+            own.static_headers["openai-intent"], "conversation-panel",
+            "{protocol}"
+        );
+        assert_eq!(
+            own.static_headers["x-github-api-version"], "2025-04-01",
+            "{protocol}"
+        );
+    }
+    assert!(!auth.static_headers.contains_key("openai-intent"));
+}
+
+#[tokio::test]
+async fn copilot_embeddings_post_the_openai_body_with_the_editor_headers_and_the_callers_token() {
+    let (result, server) =
+        copilot_embed(json!({"dimensions": 256, "encoding_format": "float"})).await;
+    result.unwrap();
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].method.as_str(), sent[0].path.as_str()),
+        ("POST", "/embeddings")
+    );
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert_eq!(
+        sent[0].header("copilot-integration-id"),
+        Some("vscode-chat")
+    );
+    assert_eq!(sent[0].header("openai-intent"), Some("conversation-panel"));
+    assert_eq!(sent[0].header("x-github-api-version"), Some("2025-04-01"));
+    assert_eq!(
+        sent[0].header("user-agent"),
+        Some("GitHubCopilotChat/0.26.7")
+    );
+    assert_eq!(sent[0].header("x-interaction-type"), None);
+    let body = sent[0].json();
+    assert_eq!(body["model"], COPILOT_EMBEDDING);
+    assert_eq!(body["input"], "hi");
+    assert_eq!(body["dimensions"], 256);
+}
+
+#[tokio::test]
+async fn copilot_embeddings_refuse_a_field_the_reference_does_not_forward_before_sending() {
+    let (result, server) = copilot_embed(json!({"input_type": "query"})).await;
+    assert!(result.is_err());
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn copilot_messages_post_the_anthropic_body_to_the_messages_proxy_with_its_own_headers() {
+    let server = RecordingServer::start().await.unwrap();
+    server.queue(Reply::json(
+        200,
+        &json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 2}
+        }),
+    ));
+    let target = Target::new("github_copilot", &server.base_url(), "claude-sonnet-4");
+    let view = target.view();
+    let adapter = adapter(&copilot_on_loopback());
+    let creds = adapter
+        .credentials_for(Some(SpecProtocol::Messages), &SecretValue::new(SECRET))
+        .unwrap();
+    let span = tracing::Span::none();
+    let request: messages::Request = serde_json::from_value(json!({
+        "model": "client-name", "max_tokens": 8,
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let Outcome::Complete(_, usage) = adapter
+        .messages(call(request, &view, &creds, &span))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a complete outcome");
+    };
+    assert_eq!((usage.input_uncached, usage.output_text), (3, 2));
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].method.as_str(), sent[0].path.as_str()),
+        ("POST", "/v1/messages")
+    );
+    assert_eq!(
+        sent[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert_eq!(sent[0].header("openai-intent"), Some("messages-proxy"));
+    assert_eq!(sent[0].header("x-interaction-type"), Some("messages-proxy"));
+    assert_eq!(sent[0].header("x-github-api-version"), Some("2026-06-01"));
+    assert_eq!(sent[0].header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(
+        sent[0].header("copilot-integration-id"),
+        Some("vscode-chat")
+    );
+    assert_eq!(
+        sent[0].header("user-agent"),
+        Some("GitHubCopilotChat/0.26.7")
+    );
+    assert_eq!(sent[0].header("x-initiator"), None);
+    assert_eq!(sent[0].header("x-api-key"), None);
+    let body = sent[0].json();
+    assert_eq!(body["model"], "claude-sonnet-4");
+    assert_eq!(body["max_tokens"], 8);
+}
+
+#[test]
+fn copilot_quirk_names_the_client_on_embeddings_and_messages_without_the_chat_turn_headers() {
+    let embedding = FrozenBody::Embeddings(copilot_embedding(json!({})));
+    let (req, rewritten) = rewrite("github_copilot", Protocol::Embeddings, embedding);
+    assert_eq!(header(&req, "user-agent"), Some("GitHubCopilotChat/0.26.7"));
+    assert_eq!(header(&req, "x-initiator"), None);
+    assert!(rewritten.is_empty());
+    let message = FrozenBody::Messages(
+        serde_json::from_value(json!({
+            "model": "m", "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap(),
+    );
+    let (req, _) = rewrite("github_copilot", Protocol::Messages, message);
+    assert_eq!(header(&req, "user-agent"), Some("GitHubCopilotChat/0.26.7"));
+    assert_eq!(header(&req, "copilot-vision-request"), None);
+}
+
+#[test]
+fn an_unpriced_copilot_embedding_model_is_refused_at_admission_and_a_priced_one_is_bounded() {
+    let target = Target::new(
+        "github_copilot",
+        "https://api.githubcopilot.com",
+        COPILOT_EMBEDDING,
+    );
+    let view = target.view();
+    let body = || frozen(FrozenBody::Embeddings(copilot_embedding(json!({}))));
+    let refused = adapter(spec_text("github_copilot"))
+        .bound(&view, &body(), &price())
+        .unwrap_err();
+    assert_eq!(refused.reason, "price_missing");
+    let priced = adapter_priced(
+        spec_text("github_copilot"),
+        Arc::new(prices(json!({
+            "github_copilot/text-embedding-3-small": {
+                "litellm_provider": "github_copilot", "mode": "embedding",
+                "max_input_tokens": 8191, "input_cost_per_token": 0.00000002
+            }
+        }))),
+    );
+    assert!(priced.bound(&view, &body(), &price()).is_ok());
+}
+
+/// Plan P5 Task 33a, design §7.5.1 R4: the ChatGPT backend serves only the responses protocol,
+/// so a chat request reaches it through the B2 bridge; the bridged request of a streaming chat is
+/// one the hook takes (stored nothing, encrypted reasoning asked back), and a chat that does not
+/// stream bridges to a request the hook refuses, as the backend answers only as a stream.
+#[test]
+fn chatgpt_quirk_responses_only_provider_bridges_chat() {
+    use litellm_app::bridge::{Bridge, BridgeCx, EffortTable, ModelCaps, b2, select_target};
+
+    let target = Target::new(
+        "chatgpt",
+        "https://chatgpt.com/backend-api/codex",
+        "gpt-5-codex",
+    );
+    let native = adapter(spec_text("chatgpt"))
+        .capabilities(&target.view())
+        .native;
+    assert!(native.contains(Protocol::Responses));
+    assert!(!native.contains(Protocol::Chat));
+    assert_eq!(
+        select_target(Protocol::Chat, native),
+        Some((Protocol::Responses, Some(Bridge::B2)))
+    );
+
+    let table = EffortTable::default();
+    let cx = BridgeCx {
+        target_model: "gpt-5-codex",
+        target_model_caps: ModelCaps::default(),
+        same_provider_family: false,
+        unsupported: litellm_domain::router::policy::UnsupportedPolicy::Reject,
+        catalog_max_output: None,
+        effort_table: &table,
+    };
+    let chat_request = |stream: bool| -> chat::Request {
+        serde_json::from_value(json!({
+            "model": "group",
+            "stream": stream,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap()
+    };
+    let (bridged, _) = b2::request(&chat_request(true), &cx).unwrap();
+    let (req, _) = rewrite(
+        "chatgpt",
+        Protocol::Responses,
+        FrozenBody::Responses(bridged),
+    );
+    let body = sent(&req.body);
+    assert_eq!(body["stream"], json!(true));
+    assert_eq!(body["store"], json!(false));
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+
+    let (quiet, _) = b2::request(&chat_request(false), &cx).unwrap();
+    let spec = check(spec_text("chatgpt")).unwrap();
+    let hook = builtin_registry().get("chatgpt").unwrap();
+    let hook_cx = QuirkCx {
+        spec: &spec,
+        protocol: Protocol::Responses,
+        model: "gpt-5-codex",
+        flags: ModelFlags::default(),
+    };
+    let mut req = UpstreamRequest {
+        body: FrozenBody::Responses(quiet),
+        headers: http::HeaderMap::new(),
+    };
+    assert_eq!(
+        hook.rewrite_request(&hook_cx, &mut req)
+            .expect_err("a chat that does not stream cannot reach the backend")
+            .quirk,
+        "chatgpt"
+    );
 }

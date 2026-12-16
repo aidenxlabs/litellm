@@ -38,8 +38,16 @@ fn state_of(name: &str) -> Result<InstanceState, InstanceViewError> {
     .ok_or_else(|| db(format!("unknown instance state `{name}`")))
 }
 
-impl SandboxInstanceView for SandboxInstancesView {
-    async fn list(&self, org: Option<OrgId>) -> Result<Vec<InstanceViewRow>, InstanceViewError> {
+impl SandboxInstancesView {
+    /// The instances of `org` (all when `None`), or the one `id`, with an id above `after`, at
+    /// most `limit`, in id order (the keyset of the list, ruling 144 C1).
+    async fn select(
+        &self,
+        org: Option<OrgId>,
+        id: Option<InstanceId>,
+        after: Option<InstanceId>,
+        limit: u32,
+    ) -> Result<Vec<InstanceViewRow>, InstanceViewError> {
         let rows = sqlx::query!(
             r#"SELECT id AS "id!", server_id AS "server_id!", org_id, user_id,
                       spec_version AS "spec_version!", isolation_key AS "isolation_key!",
@@ -48,9 +56,14 @@ impl SandboxInstanceView for SandboxInstancesView {
                       (extract(epoch from last_used_at) * 1000000)::bigint AS "used_us!",
                       (extract(epoch from expires_at) * 1000000)::bigint AS "expires_us!"
                  FROM sandbox.instances_view
-                WHERE ($1::uuid IS NULL OR org_id = $1)
-                ORDER BY created_at DESC, id"#,
-            org.map(|org| to_uuid(org.ulid()))
+                WHERE ($1::uuid IS NULL OR org_id = $1) AND ($2::uuid IS NULL OR id = $2)
+                  AND ($3::uuid IS NULL OR id > $3)
+                ORDER BY id
+                LIMIT $4"#,
+            org.map(|org| to_uuid(org.ulid())),
+            id.map(|id| to_uuid(id.ulid())),
+            after.map(|id| to_uuid(id.ulid())),
+            i64::from(limit)
         )
         .fetch_all(&self.pool)
         .await
@@ -71,6 +84,38 @@ impl SandboxInstanceView for SandboxInstancesView {
                     expires_at: ts_from_micros(row.expires_us).map_err(db)?,
                 })
             })
+            .collect()
+    }
+}
+
+impl SandboxInstanceView for SandboxInstancesView {
+    async fn list(
+        &self,
+        org: Option<OrgId>,
+        after: Option<InstanceId>,
+        limit: u32,
+    ) -> Result<Vec<InstanceViewRow>, InstanceViewError> {
+        self.select(org, None, after, limit).await
+    }
+
+    async fn get(&self, id: InstanceId) -> Result<Option<InstanceViewRow>, InstanceViewError> {
+        Ok(self
+            .select(None, Some(id), None, 1)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn count_by_state(&self) -> Result<Vec<(InstanceState, u64)>, InstanceViewError> {
+        let rows = sqlx::query!(
+            r#"SELECT state AS "state!", count(*) AS "count!"
+                 FROM sandbox.instances_view GROUP BY state"#
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|row| Ok((state_of(&row.state)?, u64::try_from(row.count).map_err(db)?)))
             .collect()
     }
 }

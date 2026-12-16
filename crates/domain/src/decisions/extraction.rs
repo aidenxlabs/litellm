@@ -264,8 +264,7 @@ fn parse_image(value: &Value, path: &str) -> Result<ExtractionImage, DecisionsEr
                     &join(path, "content_type"),
                 )?
                 .to_owned(),
-                base64: as_str(required(map, "base64", path)?, &join(path, "base64"))?
-                    .to_owned(),
+                base64: as_str(required(map, "base64", path)?, &join(path, "base64"))?.to_owned(),
             })
         }
         _ => Err(invalid(path, "must be a data URL or an object")),

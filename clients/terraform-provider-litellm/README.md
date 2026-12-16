@@ -8,13 +8,15 @@ Terraform provider for the LiteLLM gateway management API (`/admin/v1`), built o
 ```hcl
 provider "litellm" {
   endpoint       = "https://gateway.example.com"   # https, or http on a loopback IP literal
-  api_key        = var.litellm_api_key             # sensitive; or LITELLM_API_KEY
+  api_key        = var.litellm_api_key             # required, sensitive
   ca_bundle_file = "/etc/ssl/internal-ca.pem"      # optional, only adds trust
 }
 ```
 
-* `api_key` is a ServiceAccount key with the `admin:write` scope. `LITELLM_API_KEY` is the only
-  environment variable the provider reads, as the fallback of `api_key`.
+* `api_key` is a ServiceAccount key with the `admin:write` scope. It is required: the provider
+  reads no environment variable, so pass it from a sensitive Terraform variable. A key issues and
+  edits keys only in its own team and within its own scopes, models, limits, lifetime and network
+  controls (the mint ceiling): give it every scope the keys it manages carry.
 * There is no attribute that skips certificate verification.
 * Updates send `If-Match` with the version read from the gateway; a concurrent change is reported as a
   `version_conflict` error, never overwritten. Creates send an `Idempotency-Key` that one create call
@@ -35,8 +37,6 @@ provider "litellm" {
 Data sources: `litellm_model_group`, `litellm_organization`, `litellm_team`, `litellm_credential`,
 `litellm_vector_store` (read-only: the admin API has no create)
 (by `id`, or by a unique `name`).
-
-`litellm_router_profile` and `litellm_vector_store` need routes of branches not yet merged (see the repository ledger).
 
 ### Rules every resource follows
 

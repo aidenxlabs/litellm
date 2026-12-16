@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE smart_router_daily_rollups SET\n               saved_cost = saved_cost + $5,\n               estimated_turns = estimated_turns + $6,\n               estimated_actual_cost = estimated_actual_cost + $7,\n               estimated_saved_cost = estimated_saved_cost + $8\n             WHERE day = ((timestamptz 'epoch' + $1::bigint * interval '1 microsecond')\n                          AT TIME ZONE 'UTC')::date\n               AND principal_id = $2 AND user_id IS NOT DISTINCT FROM $3 AND router_group_id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Int4",
+        "Numeric",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b60602d464451b6e381b4eab658f84b0cfc2db4ab0e8fb956371bc4d8b7b016a"
+}

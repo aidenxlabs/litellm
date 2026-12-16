@@ -28,6 +28,7 @@ use litellm_ports::telemetry::{
     ServiceMetrics, ShapeLabel, StatusClass, Suppressed,
 };
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
@@ -387,7 +388,15 @@ async fn leader_switch_leaves_events_in_outbox_until_new_leader_runs() {
         old_leader.stop().await;
 
         env.seed("late", 50).await;
-        tokio::time::sleep(ELECTION_INTERVAL * 4).await;
+        let seq_env = &env;
+        wait::holds_for(
+            "no sequencing while no leader runs",
+            ELECTION_INTERVAL * 4,
+            move || async move {
+                seq_env.outbox_len().await == 50 && high(&seq_env.pool).await == 100
+            },
+        )
+        .await;
         assert_eq!(
             env.outbox_len().await,
             50,
@@ -583,7 +592,13 @@ async fn only_admin_roles_run_it() {
         assert!(Job::admin_only(&OutboxSequencer::new(env.log(), noop())));
 
         let data_plane = start_instance(&env.db, Role::DataPlane).await;
-        tokio::time::sleep(ELECTION_INTERVAL * 5).await;
+        let seq_env = &env;
+        wait::holds_for(
+            "no sequencing by a data-plane instance",
+            ELECTION_INTERVAL * 5,
+            move || async move { seq_env.outbox_len().await == 20 },
+        )
+        .await;
         data_plane.stop().await;
         assert_eq!(
             env.outbox_len().await,

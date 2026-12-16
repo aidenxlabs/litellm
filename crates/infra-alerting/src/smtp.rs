@@ -16,6 +16,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use litellm_domain::alerting::AlertType;
 use litellm_domain::ids::ApiKeyId;
 use litellm_domain::integrations::DeliveryError;
+use litellm_infra_http::{PolicyLookup, PolicyViolation};
 use litellm_ports::alerting::{
     AlertChannel, AlertDelivery, AlertRepo, ChannelCx, ChannelKind, EmailError, EmailSender, Mail,
     RecipientRepo, RenderedAlert, address_sha256,
@@ -97,9 +98,17 @@ impl SmtpSettings {
     }
 }
 
+/// Sends through the platform SMTP server: its host is resolved under the platform URL policy
+/// (`PolicyLookup`, design §8.14: metadata, link-local and internal addresses the operator did not
+/// allow are refused) and each send connects to the checked address, the certificate still
+/// verified against the configured host name.
 pub struct SmtpSender {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    host: String,
+    port: u16,
+    tls: Tls,
+    credentials: Option<Credentials>,
     sender: Mailbox,
+    lookup: PolicyLookup,
 }
 
 fn tls_parameters(settings: &SmtpSettings) -> Result<TlsParameters, EmailError> {
@@ -114,7 +123,7 @@ fn tls_parameters(settings: &SmtpSettings) -> Result<TlsParameters, EmailError> 
 }
 
 impl SmtpSender {
-    pub fn new(settings: &SmtpSettings) -> Result<SmtpSender, EmailError> {
+    pub fn new(settings: &SmtpSettings, lookup: PolicyLookup) -> Result<SmtpSender, EmailError> {
         let sender: Mailbox = settings
             .sender
             .parse()
@@ -124,19 +133,42 @@ impl SmtpSender {
             TlsMode::Implicit => Tls::Wrapper(params),
             TlsMode::Starttls => Tls::Required(params),
         };
-        let mut builder =
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(settings.host.clone())
-                .port(settings.port)
-                .tls(tls)
-                .timeout(Some(TIMEOUT));
-        if let Some((user, password)) = &settings.credentials {
-            builder =
-                builder.credentials(Credentials::new(user.clone(), password.expose().to_owned()));
-        }
+        let credentials = settings
+            .credentials
+            .as_ref()
+            .map(|(user, password)| Credentials::new(user.clone(), password.expose().to_owned()));
         Ok(SmtpSender {
-            transport: builder.build(),
+            host: settings.host.clone(),
+            port: settings.port,
+            tls,
+            credentials,
             sender,
+            lookup,
         })
+    }
+
+    /// The transport to the checked address of the configured host; a host with no address the
+    /// policy allows is refused before any connection.
+    async fn transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, EmailError> {
+        let addresses = self.lookup.resolve(&self.host).await.map_err(|error| {
+            if error.downcast_ref::<PolicyViolation>().is_some() {
+                tracing::warn!(%error, "smtp_host_refused");
+                EmailError::NotConfigured
+            } else {
+                tracing::warn!(%error, "smtp_host_unresolved");
+                EmailError::Retryable
+            }
+        })?;
+        let address = addresses.first().ok_or(EmailError::NotConfigured)?;
+        let mut builder =
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(address.to_string())
+                .port(self.port)
+                .tls(self.tls.clone())
+                .timeout(Some(TIMEOUT));
+        if let Some(credentials) = &self.credentials {
+            builder = builder.credentials(credentials.clone());
+        }
+        Ok(builder.build())
     }
 }
 
@@ -168,7 +200,8 @@ impl EmailSender for SmtpSender {
                 return Err(EmailError::Permanent);
             }
             let message = message(&self.sender, mail)?;
-            self.transport
+            self.transport()
+                .await?
                 .send(message)
                 .await
                 .map(|_| ())
@@ -194,6 +227,8 @@ fn delivery_error(error: EmailError) -> DeliveryError {
 pub struct SmtpChannel {
     recipients: Arc<dyn RecipientRepo>,
     log: Arc<dyn AlertRepo>,
+    /// Resolution of the SMTP host under the platform URL policy (SMTP channels are gateway-wide).
+    lookup: PolicyLookup,
 }
 
 /// One event mail: who it goes to, the template name the delivery log keeps and the text.
@@ -210,8 +245,16 @@ fn unreadable(error: RepoError) -> DeliveryError {
 }
 
 impl SmtpChannel {
-    pub fn new(recipients: Arc<dyn RecipientRepo>, log: Arc<dyn AlertRepo>) -> SmtpChannel {
-        SmtpChannel { recipients, log }
+    pub fn new(
+        recipients: Arc<dyn RecipientRepo>,
+        log: Arc<dyn AlertRepo>,
+        lookup: PolicyLookup,
+    ) -> SmtpChannel {
+        SmtpChannel {
+            recipients,
+            log,
+            lookup,
+        }
     }
 
     async fn record(
@@ -297,7 +340,7 @@ impl SmtpChannel {
             return Err(permanent("no_recipients"));
         }
         let sender = SmtpSettings::from_config(&config, cx.secrets)
-            .and_then(|settings| SmtpSender::new(&settings))
+            .and_then(|settings| SmtpSender::new(&settings, self.lookup.clone()))
             .map_err(delivery_error)?;
         let mut delivered = 0usize;
         let mut first_error = None;

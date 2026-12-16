@@ -537,3 +537,61 @@ fn the_compacted_history_keeps_instructions_then_the_summary_then_the_tail() {
 fn the_compaction_beta_is_the_dated_header_value_the_catalog_places() {
     assert_eq!(COMPACTION_BETA, "compact-2026-09-04");
 }
+
+#[test]
+fn responses_function_calls_pair_with_their_outputs_by_call_id() {
+    let items = [
+        json!({"role": "user", "content": "list the files"}),
+        json!({"type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{}"}),
+        json!({"type": "function_call_output", "call_id": "c1", "output": "a.rs"}),
+        json!({"role": "user", "content": "now read a.rs"}),
+    ];
+    let split = split_history(&items).unwrap();
+    assert_eq!((split.prefix.len(), split.tail.len()), (3, 1));
+
+    let unpaired = [
+        json!({"role": "user", "content": "list the files"}),
+        json!({"type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{}"}),
+        json!({"type": "function_call_output", "call_id": "c2", "output": "a.rs"}),
+        json!({"role": "user", "content": "now read a.rs"}),
+    ];
+    assert_eq!(split_history(&unpaired), Err(Refusal::NoClosedHistory));
+}
+
+#[test]
+fn the_judge_reads_string_and_text_parts_and_skips_other_parts() {
+    use litellm_domain::smart_routing::shadow::conversation_text;
+    let chat = json!({"messages": [
+        {"role": "user", "content": ["see ", {"type": "text", "text": "this"}, 7, null]},
+        {"content": "no role"}
+    ]});
+    assert_eq!(conversation_text(&chat), "user: see this\nuser: no role");
+}
+
+#[test]
+fn a_tool_call_without_arguments_is_shown_with_empty_parentheses() {
+    use litellm_domain::smart_routing::shadow::{Surface, reply_text};
+    let chat = json!({"choices": [{"message": {"content": null, "tool_calls": [
+        {"type": "function", "function": {"name": "lookup"}},
+        {"type": "function", "function": {"name": "fetch", "arguments": null}}
+    ]}}]});
+    assert_eq!(
+        reply_text(Surface::Chat, &chat),
+        "[tool call] lookup(), [tool call] fetch()"
+    );
+    let messages = json!({"content": [{"type": "tool_use", "name": "probe"}]});
+    assert_eq!(
+        reply_text(Surface::Messages, &messages),
+        "[tool call] probe()"
+    );
+}
+
+#[test]
+fn a_replay_of_a_request_that_is_not_an_object_is_left_as_it_is() {
+    use litellm_domain::smart_routing::shadow::replay_request;
+    assert_eq!(replay_request(&json!("hello"), "m"), json!("hello"));
+    assert_eq!(
+        replay_request(&json!({"stream": true, "user": "u", "messages": []}), "m"),
+        json!({"model": "m", "stream": false, "messages": []})
+    );
+}

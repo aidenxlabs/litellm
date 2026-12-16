@@ -285,6 +285,39 @@ async fn refusals_are_mapped_and_the_provider_list_names_the_served_providers() 
             .await;
         assert_eq!(again.status(), StatusCode::CONFLICT);
         assert_eq!(code_of(again).await, "duplicate");
+
+        let own_fallback = Req::post("/admin/v1/search-tools")
+            .json(
+                &json!({"name": "loop", "owner_org_id": org, "provider": "brave",
+                          "fallbacks": ["loop"]}),
+            )
+            .send(&env.admin)
+            .await;
+        assert_eq!(own_fallback.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code_of(own_fallback).await, "invalid_fallbacks");
+
+        // A gateway credential is not the organization's: its tool cannot use it.
+        let credential = Ulid::new();
+        sqlx::query!(
+            "INSERT INTO credentials (id, owner_org, name, credential_kind, ciphertext,
+                                      wrapped_dek, kek_id)
+             VALUES ($1, NULL, 'platform-search', 'api_key', $2, $3, 'kek')",
+            to_uuid(credential),
+            b"canary-ciphertext".as_slice(),
+            b"w".as_slice()
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let foreign_credential = Req::post("/admin/v1/search-tools")
+            .json(
+                &json!({"name": "borrowed", "owner_org_id": org, "provider": "brave",
+                          "credential_id": credential}),
+            )
+            .send(&env.admin)
+            .await;
+        assert_eq!(foreign_credential.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code_of(foreign_credential).await, "credential_not_usable");
         env.close().await;
     })
     .await;

@@ -185,8 +185,10 @@ impl PgJobLock {
             .commands
             .send(command(reply))
             .await
-            .map_err(|_| JobError::LockLost)?;
-        response.await.map_err(|_| JobError::LockLost)?
+            .map_err(|e| litellm_ports::cause::transient("jobs", &e, JobError::LockLost))?;
+        response
+            .await
+            .map_err(|e| litellm_ports::cause::transient("jobs", &e, JobError::LockLost))?
     }
 
     async fn unlock(&self, key: i64, epoch: Option<LeaderEpoch>) -> Result<(), JobError> {

@@ -26,7 +26,6 @@ use litellm_test_suite::runner_harness::{
 use litellm_test_suite::server::ServerProcess;
 use litellm_test_suite::stalled_sse_peer::StalledSsePeer;
 use serde_json::{Value, json};
-use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use ulid::Ulid;
@@ -36,7 +35,7 @@ use super::rolling_sessions::{exits_cleanly, open_operations, publish_config_cha
 use crate::server::p3_wiring::{DEFAULT_UPSTREAM_MODEL, Gateway, Upstream, post_request, send};
 use crate::server::p6_wiring::{ADMIN_EMAIL, MASTER, http};
 use crate::server::p9_wiring::{PUBLIC_ORIGIN, with_harness_runner, with_public_base_url};
-use crate::server::set;
+use crate::server::{case_secret_ref, set, set_pdf_worker};
 
 const SETTLE_WAIT: Duration = Duration::from_secs(30);
 const STREAM_WAIT: Duration = Duration::from_secs(30);
@@ -54,7 +53,11 @@ async fn open_gateway(case: &str, tune: impl FnOnce(&mut toml::Table)) -> (Gatew
         DEFAULT_UPSTREAM_MODEL,
         None,
         |_, config| {
-            set(config, "auth.master_key", MASTER.into());
+            set(
+                config,
+                "auth.master_key",
+                case_secret_ref(case, "master_key", MASTER).into(),
+            );
             set(config, "auth.break_glass", true.into());
             tune(config);
         },
@@ -279,8 +282,8 @@ async fn create_session(gateway: &Gateway, profile: &str, runner_log: &LogCaptur
 /// is signalled. The turn is interrupted and settled as partial evidence of the client having
 /// gone, the stream of the caller ends and the server leaves within the worst shutdown time.
 #[tokio::test]
-#[serial(pg_heavy)]
 async fn sigterm_interrupts_a_harness_turn_and_settles_partial_evidence() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let (runner_log, _log_guard) = capture_logs();
     let case = "e2e_drills_shutdown_harness";
     let root = dist_dir(&format!("{case}_runner")).unwrap();
@@ -344,8 +347,8 @@ async fn sigterm_interrupts_a_harness_turn_and_settles_partial_evidence() {
 /// stalls. The signalled server cancels the relay after the drain grace, settles the call as
 /// partial evidence, ends the stream of the caller and the peer sees its stream end.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_cancels_an_a2a_stream_and_settles_partial_evidence() {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let peer = StalledSsePeer::start(
         &json!({"jsonrpc": "2.0", "id": 1, "result": {
             "kind": "message", "role": "agent", "messageId": "agent-1",
@@ -485,17 +488,13 @@ async fn insert_store(gateway: &Gateway) {
 /// the caller has gone when the server is signalled. The worker is killed and reaped before the
 /// server leaves, nothing is stored and no operation stays open.
 #[tokio::test(flavor = "multi_thread")]
-#[serial(pg_heavy)]
 async fn sigterm_during_a_rag_pdf_ingest_with_the_client_gone_leaves_no_worker_and_nothing_stored()
 {
+    let _heavy = litellm_test_suite::pg::heavy_exclusive();
     let dir = dist_dir("e2e_drills_shutdown_rag_worker").unwrap();
     let (script, pidfile) = write_hanging_worker(&dir);
     let (mut gateway, _upstream) = open_gateway("e2e_drills_shutdown_rag", |config| {
-        set(
-            config,
-            "rag.pdf_worker_path",
-            script.to_str().unwrap().into(),
-        );
+        set_pdf_worker(config, script.to_str().unwrap());
     })
     .await;
     insert_store(&gateway).await;

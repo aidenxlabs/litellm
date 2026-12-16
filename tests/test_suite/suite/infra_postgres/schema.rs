@@ -252,11 +252,23 @@ async fn p6_license_singletons_exist() {
     .await
     .unwrap();
     let usage: Vec<(String, i64)> = usage.into_iter().map(|r| (r.name, r.value)).collect();
-    let core: Vec<(String, i64)> = ["idp_users", "orgs", "teams", "users"]
-        .into_iter()
-        .map(|n| (n.to_owned(), 0))
-        .collect();
-    assert_eq!(usage, core);
+    let seeded: Vec<(String, i64)> = [
+        "auto_router:capability",
+        "auto_router:customization",
+        "auto_router:heuristic_v2",
+        "auto_router:llm_v2",
+        "idp_users",
+        "orgs",
+        "teams",
+        "users",
+    ]
+    .into_iter()
+    .map(|n| (n.to_owned(), 0))
+    .collect();
+    assert_eq!(
+        usage, seeded,
+        "the core counters and one row per licensed router capability"
+    );
 
     let upserted = sqlx::query_scalar!(
         r#"INSERT INTO license_usage (name, value) VALUES ($1, 1)
@@ -843,23 +855,35 @@ async fn org_deks_mirror_team_deks() {
 }
 
 #[tokio::test]
-async fn credential_kind_check_matches_domain_all_seventeen() {
+async fn credential_kind_check_matches_every_domain_kind() {
     let db = TestDb::fresh("schema_credential_kinds").unwrap();
     let pool = db.pool().await.unwrap();
-    assert_eq!(CredentialKind::ALL.len(), 17);
+    assert_eq!(
+        CredentialKind::ALL.len(),
+        18,
+        "webhook_url is the eighteenth"
+    );
     for kind in CredentialKind::ALL {
         // [用户裁定 2026-12-05：ruling 47] `oauth_device` is only a personal connection template:
         // its row must be marked `per_user_oauth` for a personal-connection provider.
         let personal = kind == CredentialKind::OauthDevice;
+        // [协调方按推荐裁定 2026-12-07：ruling 147] C1-1: a webhook URL is sent only to its
+        // allowed origins, at least one.
+        let origins: Vec<String> = if kind == CredentialKind::WebhookUrl {
+            vec!["https://hooks.example.test".to_owned()]
+        } else {
+            Vec::new()
+        };
         sqlx::query!(
             "INSERT INTO credentials (id, name, credential_kind, allowed_provider, per_user_oauth,
-                                      ciphertext, wrapped_dek, kek_id)
-             VALUES ($1, $2, $3, $4, $5, decode('01', 'hex'), decode('02', 'hex'), 'k1')",
+                                      allowed_origins, ciphertext, wrapped_dek, kek_id)
+             VALUES ($1, $2, $3, $4, $5, $6, decode('01', 'hex'), decode('02', 'hex'), 'k1')",
             to_uuid(Ulid::new()),
             kind.name(),
             kind.name(),
             personal.then_some("github_copilot"),
-            personal
+            personal,
+            &origins[..]
         )
         .execute(&pool)
         .await
@@ -913,9 +937,8 @@ async fn sandbox_privileges_split_between_runner_and_gateway_roles() {
     if !can_create {
         let mode = litellm_test_suite::live::mode().unwrap();
         let log = litellm_test_suite::live::skip_log().unwrap();
-        let name =
-            "infra_postgres::schema::sandbox_privileges_split_between_runner_and_gateway_roles";
-        litellm_test_suite::live::evaluate(mode, name, &["test account with CREATEROLE"], log)
+        let name = litellm_test_suite::test_id!();
+        litellm_test_suite::live::evaluate(mode, &name, &["test account with CREATEROLE"], log)
             .unwrap();
         return;
     }
@@ -927,17 +950,22 @@ async fn sandbox_privileges_split_between_runner_and_gateway_roles() {
     let grants = SCHEMA_SQL[start..end]
         .replace("sandbox_runner", &runner)
         .replace("gateway", &gateway);
-    sqlx::raw_sql(&format!("CREATE ROLE {runner}; CREATE ROLE {gateway};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {runner}; CREATE ROLE {gateway};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(grants))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(&grants).execute(&pool).await.unwrap();
 
     let denied = |role: String, statement: &'static str| {
         let pool = pool.clone();
         async move {
             let mut conn = pool.acquire().await.unwrap();
-            sqlx::raw_sql(&format!("SET ROLE {role}"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET ROLE {role}")))
                 .execute(&mut *conn)
                 .await
                 .unwrap();
@@ -977,9 +1005,9 @@ async fn sandbox_privileges_split_between_runner_and_gateway_roles() {
         None
     );
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP OWNED BY {runner}, {gateway}; DROP ROLE {runner}; DROP ROLE {gateway};"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();

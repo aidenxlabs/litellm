@@ -9,6 +9,7 @@ rows = [
   ["GET", "/v1/mcp/server/health", "route", "GET /admin/v1/mcp-servers/{id}/health"],
   ["POST", "/v1/mcp/server/import", "route", "POST /admin/v1/mcp-servers:import"],
   ["POST", "/v1/mcp/server/register", "route", "POST /admin/v1/mcp-server-submissions"],
+  ["GET", "/v1/mcp/server/submissions", "route", "GET /admin/v1/mcp-servers (with org_id; the organization administrator sees the pending_review items)"],
   ["PUT", "/v1/mcp/server/{server_id}/approve", "route", "POST /admin/v1/mcp-server-submissions/{id}/approve"],
   ["PUT", "/v1/mcp/server/{server_id}/reject", "route", "POST /admin/v1/mcp-server-submissions/{id}/reject"],
   ["POST", "/v1/mcp/server/oauth/session", "route", "POST /admin/v1/mcp-server-drafts"],

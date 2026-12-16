@@ -154,6 +154,43 @@ async fn only_a_credential_header_is_accepted_never_the_session_cookie() {
     .send(&rig.app)
     .await;
     assert_eq!(old_version.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(old_version).await,
+        json!({"error": "unsupported_protocol_version"})
+    );
+}
+
+#[tokio::test]
+async fn a_version_without_stateless_http_or_an_unreadable_body_is_refused_before_the_service() {
+    let rig = licensed("admin_mcp_transport").await;
+    let initialize = rpc(
+        "initialize",
+        json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "suite", "version": "1"},
+        }),
+    );
+    let (status, body) = master(&rig.app, &initialize).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "unsupported_protocol_transport"}));
+    let frames: [Result<bytes::Bytes, std::io::Error>; 1] =
+        [Err(std::io::Error::other("connection reset"))];
+    let resp = Req::post(URI)
+        .header("host", HOST)
+        .header("accept", "application/json, text/event-stream")
+        .header(
+            "authorization",
+            &format!("Bearer {}", super::admin_identity::MASTER),
+        )
+        .raw(
+            "application/json",
+            axum::body::Body::from_stream(futures_util::stream::iter(frames)),
+        )
+        .send(&rig.app)
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await, json!({"error": "unreadable_body"}));
 }
 
 #[tokio::test]
@@ -315,7 +352,14 @@ async fn read_only_and_allowed_tools_narrow_the_catalog_and_refuse_the_rest() {
         allowed_tools: vec!["get_admin_v1_no_such_route".to_owned()],
         ..config()
     });
-    assert!(unknown.is_err(), "an unknown allowed tool stops the mount");
+    assert_eq!(
+        unknown.err().as_deref(),
+        Some(
+            "admin_mcp.allowed_tools names tools the management API lacks: \
+             get_admin_v1_no_such_route"
+        ),
+        "an unknown allowed tool stops the mount"
+    );
 }
 
 #[tokio::test]

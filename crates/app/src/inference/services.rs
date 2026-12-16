@@ -32,7 +32,7 @@ use super::attached::AttachedRuntime;
 use super::prompt::PromptExpander;
 use crate::admission::{
     AdmissionFailure, AdmissionService, AdmissionShape, CallPlan, JobBudget, NotArmed,
-    SessionLimits, SettleError, Ticket,
+    SessionLimits, SettleError, SettleRetry, Ticket,
 };
 use crate::auth::Principal;
 use crate::cache::{
@@ -140,10 +140,18 @@ pub trait CallAdmission: Send + Sync {
         actual_tokens: u64,
     ) -> BoxFuture<'_, Result<Settled, SettleError>>;
 
+    /// Takes over a settlement PostgreSQL has not confirmed for one lease TTL, to finish in the
+    /// background (ruling 148); hands it back when nothing can take it.
+    fn settle_later(
+        &self,
+        again: Box<SettleRetry>,
+        actual_tokens: u64,
+    ) -> Result<(), Box<SettleRetry>>;
+
     fn rebound<'a>(
         &'a self,
         p: &'a Principal,
-        t: &'a Ticket,
+        t: &'a mut Ticket,
         key: &'a OperationKey,
         new_bound: UpperBound,
     ) -> BoxFuture<'a, Result<(), AdmissionFailure>>;
@@ -278,10 +286,18 @@ where
         Box::pin(AdmissionService::settle(self, t, items, actual_tokens))
     }
 
+    fn settle_later(
+        &self,
+        again: Box<SettleRetry>,
+        actual_tokens: u64,
+    ) -> Result<(), Box<SettleRetry>> {
+        AdmissionService::settle_later(self, again, actual_tokens)
+    }
+
     fn rebound<'a>(
         &'a self,
         p: &'a Principal,
-        t: &'a Ticket,
+        t: &'a mut Ticket,
         key: &'a OperationKey,
         new_bound: UpperBound,
     ) -> BoxFuture<'a, Result<(), AdmissionFailure>> {
@@ -479,6 +495,12 @@ pub struct PipelineServices<A: ApiAuthentication> {
     pub shadow: Arc<dyn crate::router::smart::shadow_stage::ShadowStaging>,
     /// Checks the agent `x-litellm-agent-id` names against the caller's agent grants (A.3.13.1).
     pub agents: Arc<dyn crate::agents::AgentCallGate>,
+    /// The `baggage` header to request tag rules (`[inference] request_tag_mappings`); the tags
+    /// they map join the requested tags, which admission judges like any other.
+    pub tag_mappings: Arc<litellm_domain::admission::tag_mapping::RequestTagMappings>,
+    /// The model groups of the `/v1/messages` safeguards classifier and `context_management`
+    /// summary sub-calls (`[inference.messages_safeguards]`, `[inference.context_management]`).
+    pub messages_polyfill: super::MessagesPolyfillConfig,
 }
 
 /// A cache whose lookup ends after `lookup_timeout`: a slow store is a miss (`StoreUnavailable`),

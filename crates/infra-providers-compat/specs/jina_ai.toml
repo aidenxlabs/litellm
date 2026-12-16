@@ -1,5 +1,7 @@
 # Jina AI (plan P5 Task 38). Evidence: the vendor's OpenAPI document https://api.jina.ai/openapi.json (read 2026-11-21, doc, not recorded, through a summary) for POST /v1/embeddings (model and input required, embedding_type, normalized, truncate, task, dimensions and late_chunking on the models that take them, a data list of index and embedding and a usage object with total_tokens and prompt_tokens) and POST /v1/rerank (model, query and documents required, top_n, return_documents, a results list of index, relevance_score and document, usage.total_tokens), Authorization: Bearer, and the error body {detail, code, request_id}.
 # Which model takes which embedding parameter is per model on the document, so the parameters are declared and the upstream refuses the combinations a model does not take. The multi-vector output (return_multivector), the multimodal input objects, the sparse and ELSER shapes and the rerank embeddings are not declared. Failed requests are not documented as free on the document and nothing settles at zero on a status alone. The rerank usage is read as tokens and, when it cannot be read, the call settles at the admission bound.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): no generative protocol is declared, so the output cap cells do not apply
+# (不适用); the service is bounded by its own unit and the [cost_bound] output fields are not read.
 schema_version = 1
 id = "jina_ai"
 display_name = "Jina AI"

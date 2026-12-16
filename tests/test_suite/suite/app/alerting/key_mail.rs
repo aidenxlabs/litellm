@@ -126,7 +126,11 @@ async fn a_claim_sends_one_rotated_mail_to_the_active_owner_and_rotation_pending
         assert_eq!(rotated[0].1.key, Some(pending));
 
         let alerts_repo = Arc::new(PgAlerts::new(&fx.h.pools));
-        let channel = SmtpChannel::new(alerts_repo.clone(), alerts_repo);
+        let channel = SmtpChannel::new(
+            alerts_repo.clone(),
+            alerts_repo,
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        );
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
         let config = json!({
             "host": "localhost",
@@ -265,7 +269,11 @@ fn sender(fx: &Fx) -> ChannelSender {
     let clock: Arc<dyn litellm_ports::clock::Clock> = Arc::new(litellm_app::SystemClock);
     ChannelSender::new(
         alerts.clone(),
-        vec![Arc::new(SmtpChannel::new(alerts.clone(), alerts.clone()))],
+        vec![Arc::new(SmtpChannel::new(
+            alerts.clone(),
+            alerts.clone(),
+            litellm_test_suite::fake_smtp::smtp_lookup().unwrap(),
+        ))],
         Arc::new(NoEgressEnv),
         Arc::new(PgOpsAlertWriter::new(&fx.h.pools, clock.clone())),
         clock,

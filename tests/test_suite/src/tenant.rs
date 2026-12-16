@@ -412,6 +412,22 @@ impl GuardrailFixture {
         Ok(())
     }
 
+    /// Sets the instance's `timeout_ms`: how long one check may take.
+    pub async fn set_timeout_ms(
+        pool: &PgPool,
+        id: GuardrailId,
+        timeout_ms: i32,
+    ) -> Result<(), SupportError> {
+        sqlx::query!(
+            "UPDATE guardrail_configs SET timeout_ms = $1 WHERE id = $2",
+            timeout_ms,
+            to_uuid(id.ulid())
+        )
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn set_stream_policy(
         pool: &PgPool,
         id: GuardrailId,

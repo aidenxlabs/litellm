@@ -21,19 +21,11 @@ use litellm_app::jobs::{
 };
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::admission::models::{Discover, ModelGroupKind, WildcardPolicy};
-use litellm_domain::billing::SettlementBasis;
-use litellm_domain::cost::apply::CostBreakdown;
-use litellm_domain::cost::bound::UpperBound;
-use litellm_domain::ids::{
-    CredentialId, DeploymentId, InstanceId, ModelGroupId, OperationId, OrgId, TeamId, UserId,
-};
-use litellm_domain::limits::account::AccountKey;
-use litellm_domain::money::Money;
+use litellm_domain::ids::{CredentialId, DeploymentId, InstanceId, ModelGroupId, OrgId, TeamId};
 use litellm_domain::router::affinity::AffinityKey;
 use litellm_domain::router::cooldown::{FailureClass, MinuteStats};
 use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::{CooldownPolicy, RoutingPolicy};
-use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::models::PgDiscoveryRepo;
 use litellm_infra_redis::{KeySpace, RedisHealthStore};
@@ -43,6 +35,7 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::health::{
     CooldownOpened, FailureSample, HealthError, HealthKey, HealthReport, HealthStore, MinuteUsage,
 };
+use litellm_ports::health_log::ManualCheckError;
 use litellm_ports::jobs::{JobError, JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::models::DiscoveryRepo;
 use litellm_ports::provider::{
@@ -55,7 +48,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 use url::Url;
 
-use crate::app::admission::e2e::Setup;
+use crate::app::admission::e2e::{FaultyLedger, Setup};
 use crate::app::inference::rig::{
     Rig, closed_port, offset_from_now, ollama_adapter, price_content,
 };
@@ -611,14 +604,25 @@ async fn insert_system_team(rig: &Rig) -> (OrgId, TeamId) {
 /// cannot be a local server (its endpoint must be public, §8.14), so only gateway-wide ones are
 /// probed against a `FakeOllama`.
 async fn probe_world(case: &str, interval: Option<u32>, answer: Behavior) -> ProbeWorld {
-    let mut rig = Rig::open(case, Setup::default()).await;
     let upstream = FakeOllama::start(answer).await.unwrap();
+    let at = base(&upstream);
+    probe_world_at(case, interval, upstream, at, "llama3").await
+}
+
+/// [`probe_world`] with the deployment at `at` serving `model`; `upstream` is the fake the world
+/// keeps, which a deployment elsewhere never reaches.
+async fn probe_world_at(
+    case: &str,
+    interval: Option<u32>,
+    upstream: FakeOllama,
+    at: Url,
+    model: &str,
+) -> ProbeWorld {
+    let mut rig = Rig::open(case, Setup::default()).await;
     let group = rig
         .group("probed", ModelGroupKind::Exact, probing(interval))
         .await;
-    let deployment = rig
-        .deployment(group, OLLAMA, base(&upstream), "llama3")
-        .await;
+    let deployment = rig.deployment(group, OLLAMA, at, model).await;
     rig.publish().await;
     let store = Arc::new(RedisHealthStore::new(
         connect(&rig._health).await,
@@ -997,13 +1001,12 @@ async fn a_probe_whose_operation_cannot_be_settled_is_not_repeated() {
         .await;
         insert_system_team(&world.rig).await;
         let lease = lease_of(&world.rig, PROBE, 1).await;
-        let down = Arc::new(AtomicBool::new(true));
+        let ledger = FaultyLedger::over(world.rig.stack.repo.clone());
+        let down = Arc::clone(&ledger.settle_down);
+        down.store(true, Ordering::SeqCst);
         let providers = Arc::clone(&world.rig.services().providers);
         let job = world.job_over(
-            LedgerDown {
-                inner: world.rig.stack.repo.clone(),
-                down: Arc::clone(&down),
-            },
+            ledger,
             Arc::clone(&world.store) as Arc<dyn HealthStore>,
             world.rig.stack.repo.clone(),
             providers,
@@ -1116,265 +1119,6 @@ async fn a_probe_right_that_cannot_be_taken_leaves_no_dispatched_operation() {
         world.rig.close().await;
     })
     .await;
-}
-
-/// A ledger whose settlements fail while `down`; everything else is the real ledger.
-struct LedgerDown {
-    inner: litellm_infra_postgres::billing::PgBillingRepo,
-    down: Arc<AtomicBool>,
-}
-
-impl BillingRepo for LedgerDown {
-    fn lease_ttl(&self) -> Duration {
-        self.inner.lease_ttl()
-    }
-
-    async fn admit(
-        &self,
-        b: ledger::AdmissionBatch,
-    ) -> Result<ledger::Admitted, ledger::AdmitError> {
-        self.inner.admit(b).await
-    }
-
-    async fn dispatch(
-        &self,
-        ops: &[OperationId],
-        owner: InstanceId,
-    ) -> Result<ledger::Dispatched, ledger::BillingError> {
-        self.inner.dispatch(ops, owner).await
-    }
-
-    async fn settle_and_arm(
-        &self,
-        settlement: ledger::SettlementBatch,
-        next: ledger::AdmissionBatch,
-        owner: InstanceId,
-    ) -> Result<ledger::ArmedTurn, ledger::AdmitError> {
-        if self.down.load(Ordering::SeqCst) {
-            return Err(ledger::AdmitError::Persistence("injected".to_owned()));
-        }
-        self.inner.settle_and_arm(settlement, next, owner).await
-    }
-
-    async fn settle(
-        &self,
-        b: ledger::SettlementBatch,
-    ) -> Result<ledger::Settled, ledger::BillingError> {
-        if self.down.load(Ordering::SeqCst) {
-            return Err(ledger::BillingError::Persistence("injected".to_owned()));
-        }
-        self.inner.settle(b).await
-    }
-
-    async fn rebound(
-        &self,
-        op: OperationId,
-        new_bound: UpperBound,
-        lease: Option<ledger::Lease>,
-    ) -> Result<(), ledger::AdmitError> {
-        self.inner.rebound(op, new_bound, lease).await
-    }
-
-    async fn continue_async_job(
-        &self,
-        op: OperationId,
-        job: litellm_domain::managed::ManagedId,
-        phase: UpperBound,
-        deadline_at: jiff::Timestamp,
-        first_poll_in: std::time::Duration,
-    ) -> Result<u64, ledger::AdmitError> {
-        self.inner
-            .continue_async_job(op, job, phase, deadline_at, first_poll_in)
-            .await
-    }
-
-    async fn accept_async(
-        &self,
-        op: OperationId,
-        job: litellm_ports::async_jobs::NewAsyncJob,
-        lease: ledger::Lease,
-    ) -> Result<litellm_domain::managed::ManagedId, ledger::BillingError> {
-        self.inner.accept_async(op, job, lease).await
-    }
-
-    async fn record_provider_job(
-        &self,
-        op: OperationId,
-        lease: ledger::Lease,
-        sealed: litellm_ports::responses::SealedBytes,
-    ) -> Result<(), ledger::BillingError> {
-        self.inner.record_provider_job(op, lease, sealed).await
-    }
-
-    async fn accept_stopped_run(
-        &self,
-        op: OperationId,
-        run: litellm_ports::async_jobs::StreamedRun,
-        abandon_at: jiff::Timestamp,
-        observed_usage: Option<serde_json::Value>,
-        lease: ledger::Lease,
-    ) -> Result<litellm_domain::managed::ManagedId, ledger::BillingError> {
-        self.inner
-            .accept_stopped_run(op, run, abandon_at, observed_usage, lease)
-            .await
-    }
-
-    async fn suspend_async_job(
-        &self,
-        op: OperationId,
-        job: litellm_domain::managed::ManagedId,
-        poll_generation: u64,
-        cause: ledger::Suspension,
-    ) -> Result<(), ledger::BillingError> {
-        self.inner
-            .suspend_async_job(op, job, poll_generation, cause)
-            .await
-    }
-
-    async fn apply_effects(
-        &self,
-        effects: Vec<ledger::SettleEffect>,
-    ) -> Result<(), ledger::BillingError> {
-        self.inner.apply_effects(effects).await
-    }
-
-    async fn abort_before_dispatch(
-        &self,
-        ops: &[OperationId],
-    ) -> Result<ledger::Settled, ledger::BillingError> {
-        self.inner.abort_before_dispatch(ops).await
-    }
-
-    async fn accrue(&self, a: ledger::Accrual) -> Result<ledger::Settled, ledger::BillingError> {
-        self.inner.accrue(a).await
-    }
-
-    async fn submit_evidence(
-        &self,
-        op: OperationId,
-        basis: SettlementBasis,
-        detail: UsageDetail,
-        cost: CostBreakdown,
-        evidence: Value,
-    ) -> Result<ledger::SettleOutcome, ledger::BillingError> {
-        self.inner
-            .submit_evidence(op, basis, detail, cost, evidence)
-            .await
-    }
-
-    async fn take_over(
-        &self,
-        op: OperationId,
-        owner: InstanceId,
-    ) -> Result<ledger::Lease, ledger::BillingError> {
-        self.inner.take_over(op, owner).await
-    }
-
-    async fn resolve(
-        &self,
-        op: OperationId,
-        lease: ledger::Lease,
-        verified: Money,
-        evidence: Value,
-        actor: UserId,
-    ) -> Result<ledger::SettleOutcome, ledger::BillingError> {
-        self.inner
-            .resolve(op, lease, verified, evidence, actor)
-            .await
-    }
-
-    async fn resolve_not_executed(
-        &self,
-        op: OperationId,
-        lease: ledger::Lease,
-        evidence: Value,
-        actor: UserId,
-    ) -> Result<ledger::SettleOutcome, ledger::BillingError> {
-        self.inner
-            .resolve_not_executed(op, lease, evidence, actor)
-            .await
-    }
-
-    async fn adjust_budget(
-        &self,
-        account: AccountKey,
-        amount: Money,
-        reason: String,
-        actor: UserId,
-        idem: Option<&litellm_ports::idempotency::IdempotencyKey>,
-    ) -> Result<ledger::AdjustOutcome, ledger::BillingError> {
-        self.inner
-            .adjust_budget(account, amount, reason, actor, idem)
-            .await
-    }
-
-    async fn contract_pauses(&self) -> Result<BTreeSet<DeploymentId>, ledger::BillingError> {
-        self.inner.contract_pauses().await
-    }
-
-    async fn clear_contract_pause(
-        &self,
-        deployment: DeploymentId,
-        actor: UserId,
-    ) -> Result<(), ledger::BillingError> {
-        self.inner.clear_contract_pause(deployment, actor).await
-    }
-
-    async fn operation_scope(
-        &self,
-        op: OperationId,
-    ) -> Result<ledger::OperationScope, ledger::BillingError> {
-        self.inner.operation_scope(op).await
-    }
-
-    async fn renew(
-        &self,
-        ops: &[OperationId],
-        lease: ledger::Lease,
-    ) -> Result<jiff::Timestamp, ledger::BillingError> {
-        self.inner.renew(ops, lease).await
-    }
-
-    async fn claim_expired(
-        &self,
-        limit: u32,
-        skip_dispatched: bool,
-        retry_after: Duration,
-    ) -> Result<Vec<ledger::ExpiredOp>, ledger::BillingError> {
-        self.inner
-            .claim_expired(limit, skip_dispatched, retry_after)
-            .await
-    }
-
-    async fn expire(
-        &self,
-        op: OperationId,
-        observed_generation: u64,
-        owner: InstanceId,
-    ) -> Result<ledger::ExpireOutcome, ledger::BillingError> {
-        self.inner.expire(op, observed_generation, owner).await
-    }
-
-    async fn backlog(
-        &self,
-        org_threshold: u64,
-        platform_threshold: u64,
-    ) -> Result<ledger::BacklogSnapshot, ledger::BillingError> {
-        self.inner.backlog(org_threshold, platform_threshold).await
-    }
-
-    async fn alert(&self, alert: ledger::AdmissionAlert) -> Result<(), ledger::BillingError> {
-        self.inner.alert(alert).await
-    }
-
-    async fn archive_batch(
-        &self,
-        lease: &LeaderLease,
-        older_than: Duration,
-        limit: u32,
-    ) -> Result<u64, ledger::BillingError> {
-        self.inner.archive_batch(lease, older_than, limit).await
-    }
 }
 
 #[tokio::test]
@@ -1596,6 +1340,69 @@ fn rate_limited() -> litellm_app::router::health::Outcome {
     }
 }
 
+/// The audit row the health admin hands to a manual check of `deployment`.
+fn manual_audit(deployment: DeploymentId) -> litellm_ports::audit::AuditEntry {
+    litellm_ports::audit::AuditEntry {
+        id: litellm_domain::ids::EventId::new(Ulid::new()),
+        actor_kind: litellm_ports::tenancy::AuditActorKind::User,
+        actor_id: "user:admin".to_owned(),
+        jwt_subject: None,
+        action: "deployment.health_check",
+        target_kind: "deployment",
+        target_id: deployment.to_string(),
+        org: None,
+        details: json!({"source": "manual"}),
+    }
+}
+
+/// The audit rows of `audit`'s id: actor, details and whether its `admin_audit` event exists.
+async fn check_audits(
+    world: &ProbeWorld,
+    audit: &litellm_ports::audit::AuditEntry,
+) -> Vec<(String, Value, bool)> {
+    sqlx::query!(
+        r#"SELECT a.actor_id, a.details,
+                  EXISTS (SELECT 1 FROM event_outbox e
+                          WHERE e.event_id = a.id AND e.kind = 'admin_audit') AS "outboxed!"
+             FROM audit_log a WHERE a.id = $1"#,
+        to_uuid(audit.id.ulid())
+    )
+    .fetch_all(&world.rig.stack.fx.h.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.actor_id, r.details, r.outboxed))
+    .collect()
+}
+
+/// A manual check whose settlement fails was sent but not accounted: it answers `Failed` and
+/// leaves no audit row (the row commits only with the settlement).
+#[tokio::test]
+async fn a_manual_check_whose_settlement_fails_answers_failed_and_writes_no_audit_row() {
+    bounded(async {
+        let world = probe_world("jobs_p3_manual_unsettled", None, answer(Some((4, 1)))).await;
+        insert_system_team(&world.rig).await;
+        let providers = Arc::clone(&world.rig.services().providers);
+        let ledger = FaultyLedger::over(world.rig.stack.repo.clone());
+        ledger.settle_down.store(true, Ordering::SeqCst);
+        let job = world.job_over(
+            ledger,
+            Arc::clone(&world.store) as Arc<dyn HealthStore>,
+            world.rig.stack.repo.clone(),
+            providers,
+        );
+        let audit = manual_audit(world.deployment);
+        let answered = job.check_now(world.deployment, audit.clone()).await;
+        assert!(
+            matches!(answered, Err(ManualCheckError::Failed(_))),
+            "{answered:?}"
+        );
+        assert!(check_audits(&world, &audit).await.is_empty());
+        world.rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn manual_check_creates_an_operation_billed_to_the_system_team() {
     bounded(async {
@@ -1603,12 +1410,22 @@ async fn manual_check_creates_an_operation_billed_to_the_system_team() {
         let (platform_org, platform_team) = insert_system_team(&world.rig).await;
         let log = Arc::new(RecordingLog::default());
         let job = world.job().with_health_log(Arc::clone(&log) as Arc<_>);
+        let audit = manual_audit(world.deployment);
         let entry = job
-            .check_now(world.deployment, "user:admin".to_owned())
+            .check_now(world.deployment, audit.clone())
             .await
             .unwrap();
         assert_eq!(entry.status, "healthy");
         assert_eq!(entry.checked_by.as_deref(), Some("user:admin"));
+        assert_eq!(
+            check_audits(&world, &audit).await,
+            [(
+                "user:admin".to_owned(),
+                serde_json::json!({"source": "manual", "status": "healthy"}),
+                true
+            )],
+            "the audit row committed with the check's settlement, with its outbox event"
+        );
         let events = world.events().await;
         assert_eq!(events.len(), 1, "the check is one billed operation");
         assert_eq!(events[0].origin, "system");
@@ -1620,6 +1437,45 @@ async fn manual_check_creates_an_operation_billed_to_the_system_team() {
             world.state().await,
             HealthState::Healthy,
             "a manual check takes no probe right and reports nothing to the breaker"
+        );
+        world.rig.close().await;
+    })
+    .await;
+}
+
+/// A manual check against a real upstream (plan P10 Task 21, live
+/// `live::health_admin::manual_check_against_a_real_upstream`): the production active probe sends
+/// one real chat to a real Ollama, writes a healthy row and books the call as one operation of the
+/// system team, never a tenant's. The URL is a loopback or public address (the gateway-wide
+/// deployment policy of the rig). Without the variables the case is skipped and recorded in
+/// `skipped.tsv`; it is a debt in `docs/parity/live_debts.toml` until it runs.
+#[tokio::test]
+async fn manual_check_against_a_real_upstream_is_healthy_and_billed_to_the_system_team() {
+    let case = litellm_test_suite::test_id!();
+    let vars = ["LITELLM_TEST_OLLAMA_URL", "LITELLM_TEST_OLLAMA_MODEL"];
+    let Some(env) = litellm_test_suite::live::require(&case, &vars).unwrap() else {
+        return;
+    };
+    bounded(async {
+        let unused = FakeOllama::start(answer(None)).await.unwrap();
+        let at = Url::parse(env[vars[0]].trim_end_matches('/')).unwrap();
+        let world = probe_world_at("jobs_p3_manual_live", None, unused, at, &env[vars[1]]).await;
+        let (platform_org, platform_team) = insert_system_team(&world.rig).await;
+        let entry = world
+            .job()
+            .check_now(world.deployment, manual_audit(world.deployment))
+            .await
+            .unwrap();
+        assert_eq!(entry.status, "healthy", "{case}: {entry:?}");
+        let events = world.events().await;
+        assert_eq!(events.len(), 1, "{case}: the check is one billed operation");
+        assert_eq!(events[0].origin, "system");
+        assert_eq!(events[0].team_id, to_uuid(platform_team.ulid()));
+        assert_eq!(events[0].org_id, to_uuid(platform_org.ulid()));
+        assert_eq!(world.tenant_events().await, 0, "{case}: no tenant pays");
+        assert!(
+            world.upstream.requests_to("/api/chat").is_empty(),
+            "{case}: the check went to the real upstream"
         );
         world.rig.close().await;
     })

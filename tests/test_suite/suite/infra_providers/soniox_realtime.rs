@@ -22,10 +22,11 @@ use litellm_infra_providers_media::soniox_realtime::{
     MAX_PENDING_CLIENT_EVENTS, PROVIDER_ID, joined,
 };
 use litellm_ports::passthrough::{SocketMessage, UpstreamScope};
-use litellm_ports::provider::{ProviderId, ProviderPorts, ProviderRegistry};
+use litellm_ports::provider::{ProviderId, ProviderPorts, ProviderRegistry, UpstreamError};
 use litellm_ports::session::{
     ClientFrameBytes, RealtimeProvider, SessionOpen, SocketDialer, UpstreamEvent, UpstreamSession,
 };
+use litellm_test_suite::wait;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
@@ -517,7 +518,7 @@ async fn an_unreadable_soniox_frame_ends_the_session_as_malformed() {
         SocketMessage::Binary(Bytes::from_static(b"\x00\x01")),
         SocketMessage::Text(json!({"tokens": "nope"}).to_string()),
     ] {
-        let (upstream, _) = socket(vec![frame]);
+        let (upstream, _) = socket(vec![frame.clone()]);
         let dialer = ScriptedDialer::with(Ok(upstream));
         let target = target(&[]);
         let mut session = realtime(dialer)
@@ -525,7 +526,17 @@ async fn an_unreadable_soniox_frame_ends_the_session_as_malformed() {
             .await
             .unwrap();
         let first = session.events.next().await.unwrap();
-        assert!(first.is_err());
+        assert_eq!(
+            first.err(),
+            Some(UpstreamError {
+                class: UpstreamErrorClass::Server,
+                status: None,
+                provider_code: None,
+                retry_after: None,
+                sent: true,
+            }),
+            "{frame:?}"
+        );
     }
 }
 
@@ -539,7 +550,7 @@ async fn an_idle_stream_gets_a_keepalive_until_the_client_ends_it() {
         .await
         .unwrap();
     send(&mut session, &append(&[0, 0])).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    tokio::time::sleep(Duration::from_secs(6)).await; // scenario sleep: 6 s of paused-time idleness is the span in which exactly one keepalive is due
     let keepalive = json!({"type": "keepalive"});
     let count = |record: &Sent| {
         sent(record)
@@ -549,7 +560,12 @@ async fn an_idle_stream_gets_a_keepalive_until_the_client_ends_it() {
     };
     assert_eq!(count(&record), 1);
     send(&mut session, &json!({"type": "input_audio_buffer.end"})).await;
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    wait::holds_for(
+        "no keepalive after the end of the stream",
+        Duration::from_secs(20),
+        || std::future::ready(count(&record) == 1),
+    )
+    .await;
     assert_eq!(
         count(&record),
         1,
@@ -566,7 +582,7 @@ async fn a_websocket_session_round_trips_through_the_real_dialer() {
             Arc::new(SystemResolver),
             loopback(),
             Duration::from_secs(5),
-            false,
+            litellm_infra_http::EgressRules::default(),
         )
         .unwrap(),
     );

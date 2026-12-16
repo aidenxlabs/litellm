@@ -404,7 +404,15 @@ async fn dropping_an_unfinished_replay_fails_the_test() {
     .await;
     let upstream = ReplayUpstream::start(&sample).await.unwrap();
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(upstream)));
-    assert!(dropped.is_err());
+    let payload = dropped.unwrap_err();
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(
+        message,
+        Some("ReplayUpstream dropped without finish(): F2 was not checked")
+    );
 }
 
 #[tokio::test]
@@ -414,7 +422,7 @@ async fn recorded_gaps_are_compressed_but_order_is_kept() {
     let release = tokio::spawn(async move {
         for _ in 0..CHUNK_COUNT {
             gate.release_chunks(1);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await; // scenario sleep: the 300 ms gaps between chunks are the recorded timing the replay compresses
         }
     });
     let req = http::Request::get(format!("http://127.0.0.1:{}/chunks", fixture.port()))

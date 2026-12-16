@@ -59,7 +59,7 @@ use litellm_ports::secrets::{Envelope, TeamDekRepo};
 use serde_json::Value;
 
 use super::apply::plan_of;
-use super::billing::{Reserved, priced_bound, settle_reserved};
+use super::billing::{CheckSize, Reserved, priced_bound, settle_reserved};
 use super::binder::{RefusingModels, effective_in_spend, instance_of, params_of};
 use super::resolver::{
     DriverFacts, GuardrailResolver, ResolveRequest, ResolveStage, ResolvedGuardrails,
@@ -323,6 +323,7 @@ impl LoggingOnlyChecks {
             team: Some(usage.team),
             project: usage.project,
             key: usage.key,
+            jwt_subject: None,
             model_group: requested_group(usage),
             tags: usage.tags.clone(),
             policy: PolicyFacts::default(),
@@ -776,11 +777,20 @@ impl LoggingBilling {
         let snapshot = self.snapshot.load();
         let price = price_version(&snapshot).map_err(|_| Declined::Unpriced)?;
         let priced_at = self.clock.now();
-        let bound =
-            priced_bound(&snapshot, (price, priced_at), bill.metering, size).map_err(|reason| {
-                tracing::warn!(event = "logging_only_unpriced", guardrail = %bill.id, ?reason);
-                Declined::Unpriced
-            })?;
+        let bound = priced_bound(
+            &snapshot,
+            (price, priced_at),
+            bill.metering,
+            &[CheckSize {
+                chars: size.0,
+                images: size.1,
+                checks: 1,
+            }],
+        )
+        .map_err(|reason| {
+            tracing::warn!(event = "logging_only_unpriced", guardrail = %bill.id, ?reason);
+            Declined::Unpriced
+        })?;
         let key = OperationKey {
             request_id: usage.request_id,
             attempt_index: usage.attempt_index,

@@ -510,7 +510,12 @@ impl GithubIdentity {
             .header(http::header::USER_AGENT, "litellm-gateway")
             .body(Bytes::new())
             .ok()?;
-        let reply = self.egress.send("github_user", request).await.ok()?;
+        let reply = self
+            .egress
+            .send("github_user", request)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "github user lookup failed"))
+            .ok()?;
         if !reply.status.is_success() {
             return None;
         }

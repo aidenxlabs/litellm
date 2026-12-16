@@ -251,6 +251,7 @@ fn reachable(
         row,
         captured_model: captured,
         base_url,
+        client_base: false,
         provider_params: &row.params.provider,
         flags: None,
     };

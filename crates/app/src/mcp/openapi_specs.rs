@@ -13,6 +13,7 @@ use litellm_domain::ids::{EventId, McpOpenapiSpecId, OrgId};
 use litellm_domain::mcp::openapi::{OpenApiSpec, SpecError, SpecLimits};
 use litellm_domain::mcp::pin::ToolDef;
 use litellm_ports::clock::IdGen;
+use litellm_ports::idempotency::Guarded;
 pub use litellm_ports::mcp_server_ops::StoredOpenApiSpec;
 use litellm_ports::mcp_server_ops::{OpenApiSpecRepo, OpenApiSpecRepoError};
 use litellm_ports::media::{DocumentFetcher, FetchError, FetchScope};
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::servers::admin_list_reach;
+use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::platform::allowed;
 
@@ -46,6 +48,9 @@ pub enum OpenApiSpecError {
     FetchFailed,
     #[error("the spec has no address to refresh from")]
     NoSource,
+    /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
+    #[error("the idempotency key was used with a different request")]
+    IdempotencyMismatch,
     #[error("the service is unavailable")]
     Unavailable,
 }
@@ -88,6 +93,7 @@ pub trait OpenApiSpecFlows: Send + Sync + 'static {
         owner: Option<OrgId>,
         name: String,
         source: SpecSource,
+        idem_key: Option<&str>,
     ) -> impl Future<Output = Result<StoredOpenApiSpec, OpenApiSpecError>> + Send;
 
     fn get(
@@ -180,11 +186,31 @@ where
         owner: Option<OrgId>,
         name: String,
         source: SpecSource,
+        idem_key: Option<&str>,
     ) -> Result<StoredOpenApiSpec, OpenApiSpecError> {
         Self::permit(actor, Action::Write(AdminResource::McpOpenapiSpecs), owner)?;
         if name.is_empty() || name.len() > MAX_NAME_LEN {
             return Err(OpenApiSpecError::Invalid("name"));
         }
+        // A URL source is digested by its address, an inline document by its hash. The claim runs
+        // in the repository transaction, so a retried URL create still fetches before it replays.
+        let source_field = match &source {
+            SpecSource::Url(url) => serde_json::json!({"url": url.as_str()}),
+            SpecSource::Inline(text) => {
+                serde_json::json!({"content_sha256": hex::encode(Sha256::digest(text.as_bytes()))})
+            }
+        };
+        let idem = create_key(
+            actor,
+            "mcp-openapi-specs-create",
+            idem_key,
+            &serde_json::json!({
+                "owner_org": owner.map(|org| org.to_string()),
+                "name": name,
+                "source": source_field,
+            }),
+        )
+        .map_err(|_| OpenApiSpecError::Invalid("Idempotency-Key"))?;
         let (content, source_url, fetched_at) = match source {
             SpecSource::Url(url) => (
                 self.download(owner, &url).await?,
@@ -205,7 +231,10 @@ where
             version: 1,
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
-        Ok(self.repo.create(&audit, &spec).await?)
+        match self.repo.create(&audit, &spec, idem.as_ref()).await? {
+            Guarded::New(stored) | Guarded::Replay(stored) => Ok(stored),
+            Guarded::Mismatch => Err(OpenApiSpecError::IdempotencyMismatch),
+        }
     }
 
     async fn get(

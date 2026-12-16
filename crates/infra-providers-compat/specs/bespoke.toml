@@ -1,5 +1,8 @@
 # Bespoke (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/bespoke/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), no vendor documentation was read, so the cost bound is the catalog context window in and the questions out.
 # The path is the base class default; a deployment base ending in /v1 is read as the server root.
+# Cost-bound matrix (ruling 252, checked 2026-12-11). The output-cap cells do not apply (decisions bounded by the
+# questions out). No public Bespoke Labs reference of the SystemOne route was found (web search, 2026-12-11): every cell
+# stays conservative (matrix unverified).
 schema_version = 1
 id = "bespoke"
 display_name = "Bespoke"

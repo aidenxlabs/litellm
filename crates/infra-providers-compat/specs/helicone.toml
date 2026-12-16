@@ -1,5 +1,9 @@
 # Helicone (plan P5 Task 25, batch C2). Evidence: reference litellm/llms/openai_like/providers.json and litellm/llms/helicone (pre-rewrite gateway), no vendor documentation was checked.
 # Reference base URL ai-gateway.helicone.ai/, the trailing slash is not part of the declared base.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://docs.helicone.ai/gateway/overview,
+# https://docs.helicone.ai/rest/ai-gateway/post-v1-chat-completions.md (max_tokens and max_completion_tokens are schema
+# fields with no description, maximum 9007199254740991) and https://docs.helicone.ai/gateway/concepts/error-handling.md.
+# Conclusion: no public evidence that the output cap is enforced (2026-12-11); output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "helicone"
 display_name = "Helicone"

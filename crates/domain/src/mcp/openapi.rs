@@ -208,10 +208,6 @@ impl<'de> Visitor<'de> for Bounded<'_> {
         Ok(Value::String(v.to_owned()))
     }
 
-    fn visit_string<E: de::Error>(self, v: String) -> Result<Value, E> {
-        Ok(Value::String(v))
-    }
-
     fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
         Ok(Value::Null)
     }
@@ -242,6 +238,19 @@ impl<'de> Visitor<'de> for Bounded<'_> {
     }
 }
 
+/// Spends `budget` on every value of `value` and on every key of its objects, as `Bounded` does.
+fn spend_nodes(budget: &Budget, value: &Value) -> Result<(), serde_json::Error> {
+    budget.spend()?;
+    match value {
+        Value::Array(items) => items.iter().try_for_each(|item| spend_nodes(budget, item)),
+        Value::Object(map) => map.values().try_for_each(|item| {
+            budget.spend()?;
+            spend_nodes(budget, item)
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn read_document(bytes: &[u8], limits: SpecLimits) -> Result<Value, SpecError> {
     if bytes.len() > limits.max_bytes {
         return Err(SpecError::TooLarge);
@@ -254,11 +263,12 @@ fn read_document(bytes: &[u8], limits: SpecLimits) -> Result<Value, SpecError> {
         .iter()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|b| *b == b'{');
+    // A JSON document is read as a `Value` and counted after: under `arbitrary_precision` the
+    // JSON deserializer hands a number that is not an integer to a visitor as a private map, so
+    // `Bounded` would keep it as an object. JSON has no aliases; `max_bytes` bounds its tree.
     let parsed = if json_first {
-        let mut de = serde_json::Deserializer::from_slice(bytes);
-        Bounded(&budget)
-            .deserialize(&mut de)
-            .and_then(|value| de.end().map(|()| value))
+        serde_json::from_slice::<Value>(bytes)
+            .and_then(|value| spend_nodes(&budget, &value).map(|()| value))
             .map_err(|_| ())
     } else {
         let text = std::str::from_utf8(bytes).map_err(|_| ());
@@ -593,7 +603,6 @@ fn fill_path(template: &str, arguments: &Map<String, Value>) -> Result<String, A
 
 fn query_pairs(name: &str, value: &Value) -> Vec<(String, String)> {
     match value {
-        Value::Null => Vec::new(),
         Value::Array(items) => items
             .iter()
             .filter_map(|item| {

@@ -1,7 +1,7 @@
 //! Guardrail refusals at the protocol edge (design §8.20.6, plan P8 Task 42): the OpenAI and
 //! Anthropic block bodies, the driver status clamp, the content-filter presentation of each
 //! protocol with the settled usage, the 503 of an unavailable fail-closed guardrail, the pipeline
-//! body, the in-stream error after the commit point, and the request outcome a block records.
+//! body, and the in-stream error after the commit point.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use litellm_api_http::content_filter::{
     CallIdentity, ContentFilterProtocol, SettledUsage, StreamPosition, response, stream_frames,
 };
-use litellm_api_http::error::{ErrorProtocol, RESERVED_CODES, render, status_and_code};
+use litellm_api_http::error::{ErrorProtocol, render, status_and_code};
 use litellm_app::error::AppError;
 use litellm_app::guardrails::errors::{PipelineBlocked, PipelineStepResult, StepResult};
 use litellm_app::guardrails::view::GuardrailProtocolUnsupported;
@@ -22,7 +22,7 @@ use litellm_domain::guardrails::verdict::{
     BlockPresentation, BlockStatus, Blocked, Detection, DetectionLabel, EntityCount, Score,
 };
 use litellm_domain::ids::GuardrailId;
-use litellm_domain::state::request::{RequestEvent, RequestState, transition};
+use litellm_domain::state::plugin::RESERVED_CODES;
 use litellm_ports::provider::Protocol;
 use serde_json::Value;
 use ulid::Ulid;
@@ -597,40 +597,4 @@ fn a_block_after_the_commit_point_is_the_protocol_in_stream_error() {
         data_of(&frames[0]).1["error"]["type"],
         "guardrail_pipeline_error"
     );
-}
-
-#[test]
-fn usage_event_marks_blocked_by_guardrail_and_aborted_by_plugin() {
-    let block = |mode| blocked_with(mode, BlockPresentation::ContentFilter, "no");
-    let pre = [
-        Mode::PreCall,
-        Mode::PreMcpCall,
-        Mode::RealtimeInputTranscription,
-    ];
-    for mode in pre {
-        let event = block(mode).request_event();
-        assert_eq!(event, RequestEvent::GuardrailBlock, "{mode:?}");
-        for from in [RequestState::Accepted, RequestState::Admitted] {
-            let state = transition(from, event).unwrap();
-            assert_eq!(state, RequestState::BlockedByGuardrail);
-            assert_eq!(state.name(), "blocked_by_guardrail");
-        }
-    }
-    let after = [
-        Mode::DuringCall,
-        Mode::PostCall,
-        Mode::DuringMcpCall,
-        Mode::PostMcpCall,
-    ];
-    for mode in after {
-        let event = block(mode).request_event();
-        assert_eq!(event, RequestEvent::PluginAbort, "{mode:?}");
-        for from in [RequestState::Dispatched, RequestState::Streaming] {
-            let state = transition(from, event).unwrap();
-            assert_eq!(state, RequestState::AbortedByPlugin);
-            assert_eq!(state.name(), "aborted_by_plugin");
-        }
-    }
-    assert!(transition(RequestState::Dispatched, RequestEvent::GuardrailBlock).is_err());
-    assert!(transition(RequestState::Streaming, RequestEvent::GuardrailBlock).is_err());
 }

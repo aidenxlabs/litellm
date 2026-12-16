@@ -44,8 +44,8 @@ func TestProviderRejectsInsecureEndpointAndExposesNoInsecureAttribute(t *testing
 	if strings.Join(names, ",") != "api_key,ca_bundle_file,endpoint" {
 		t.Fatalf("attributes %v", names)
 	}
-	if !schema.Attributes["api_key"].IsSensitive() || !schema.Attributes["endpoint"].IsRequired() {
-		t.Fatal("api_key must be sensitive and endpoint required")
+	if !schema.Attributes["api_key"].IsSensitive() || !schema.Attributes["api_key"].IsRequired() || !schema.Attributes["endpoint"].IsRequired() {
+		t.Fatal("api_key must be sensitive and required, and endpoint required")
 	}
 	check := func(endpoint string) bool {
 		resp := &validator.StringResponse{}

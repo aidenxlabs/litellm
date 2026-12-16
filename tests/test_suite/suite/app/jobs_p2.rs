@@ -17,8 +17,8 @@ use ulid::Ulid;
 use crate::support::bounded;
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn idempotency_records_expire() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let db = TestDb::fresh("jobs_p2_idempotency_expire").unwrap();
         let pool = db.pool().await.unwrap();
@@ -117,6 +117,7 @@ use litellm_ports::jobs::{JobName, LeaderLease};
 use litellm_ports::partitions::{Granularity, PartitionMaintenanceRepo, PartitionedTable};
 use litellm_test_suite::billing::backdate_admitted_operation;
 use litellm_test_suite::spans::SpanCapture;
+use rust_decimal::Decimal;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 use crate::infra_postgres::billing::{
@@ -277,7 +278,7 @@ async fn settled_op(
     }
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -315,7 +316,7 @@ async fn uncertain_at(l: &Ledger, at: Timestamp) -> OperationId {
     backdate_admitted_operation(&l.pool, op, at).await.unwrap();
     let lease = l
         .repo
-        .dispatch(&[op], InstanceId::new(Ulid::new()))
+        .dispatch(&[op], InstanceId::new(Ulid::new()), &[])
         .await
         .unwrap()
         .lease;
@@ -345,7 +346,7 @@ async fn uncertain_at(l: &Ledger, at: Timestamp) -> OperationId {
 async fn resolve_not_executed(l: &Ledger, op: OperationId) {
     let lease = l
         .repo
-        .take_over(op, InstanceId::new(Ulid::new()))
+        .take_over(op, InstanceId::new(Ulid::new()), &l.worker_facts(op).await)
         .await
         .unwrap();
     l.repo
@@ -446,8 +447,8 @@ async fn archivable_op(l: &Ledger, lease: &LeaderLease) -> (AdmissionBatch, Oper
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn partitions_are_created_three_partitions_ahead() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let cap = SpanCapture::install();
         let l = Ledger::open("jobs_p2_partitions_ahead", 2).await;
@@ -488,8 +489,8 @@ async fn partitions_are_created_three_partitions_ahead() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn start_up_unfenced_ensure_records_its_statements_and_lock_hold_on_its_span() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let cap = SpanCapture::install();
         let l = Ledger::open("jobs_p2_partitions_unfenced", 2).await;
@@ -515,8 +516,8 @@ async fn start_up_unfenced_ensure_records_its_statements_and_lock_hold_on_its_sp
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn default_partition_rows_are_reported() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let logs = LogBuf::default();
         let subscriber = tracing_subscriber::fmt()
@@ -572,8 +573,8 @@ async fn default_partition_rows_are_reported() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn cleanup_skips_partitions_with_open_operations() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_cleanup_open_ops", 2).await;
         let (lock, lease, _) = leases(&l, "partition_maintenance").await;
@@ -601,8 +602,8 @@ async fn cleanup_skips_partitions_with_open_operations() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn size_cap_drops_oldest_months_and_stops_at_open_operations() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_size_cap", 2).await;
         let (lock, lease, _) = leases(&l, "partition_maintenance").await;
@@ -638,8 +639,8 @@ async fn size_cap_drops_oldest_months_and_stops_at_open_operations() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn month_start_writes_never_hit_default() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_month_start", 2).await;
         let (lock, lease, _) = leases(&l, "partition_maintenance").await;
@@ -680,8 +681,8 @@ async fn month_start_writes_never_hit_default() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn archive_moves_old_final_operations() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let cap = SpanCapture::install();
         let l = Ledger::open("jobs_p2_archive", 2).await;
@@ -806,8 +807,8 @@ async fn archive_moves_old_final_operations() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn replay_after_archive_is_rejected_by_tombstone() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let cap = SpanCapture::install();
         let l = Ledger::open("jobs_p2_archive_replay", 2).await;
@@ -865,9 +866,121 @@ async fn replay_after_archive_is_rejected_by_tombstone() {
     .await;
 }
 
+/// The reservation rows of `op` as `(account, amount, state, settled amount)`, account order.
+async fn reservation_rows(
+    l: &Ledger,
+    op: OperationId,
+) -> Vec<(sqlx::types::Uuid, Decimal, String, Option<Decimal>)> {
+    sqlx::query!(
+        "SELECT account_id, amount, state, settled_amount FROM budget_reservations
+          WHERE operation_id = $1 ORDER BY account_id",
+        to_uuid(op.ulid())
+    )
+    .fetch_all(&l.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.account_id, r.amount, r.state, r.settled_amount))
+    .collect()
+}
+
+/// The per-account split the archive kept in the tombstone of `op` (ruling 213), account order.
+async fn split_rows(
+    l: &Ledger,
+    op: OperationId,
+) -> Vec<(sqlx::types::Uuid, Decimal, String, Option<Decimal>)> {
+    sqlx::query!(
+        "SELECT account_id, amount, state, settled_amount FROM billing_operation_tombstone_accounts
+          WHERE operation_id = $1 ORDER BY account_id",
+        to_uuid(op.ulid())
+    )
+    .fetch_all(&l.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.account_id, r.amount, r.state, r.settled_amount))
+    .collect()
+}
+
+/// Every budget account whose `settled` differs from what its operations settled on it: the
+/// settled reservations still in the main table plus the settled split rows of archived ones.
+async fn unreconciled_accounts(l: &Ledger) -> Vec<(sqlx::types::Uuid, Decimal, Decimal)> {
+    sqlx::query!(
+        r#"SELECT a.id, a.settled,
+                  COALESCE((SELECT sum(r.settled_amount) FROM budget_reservations r
+                             WHERE r.account_id = a.id AND r.state = 'settled'), 0)
+                  + COALESCE((SELECT sum(t.settled_amount) FROM billing_operation_tombstone_accounts t
+                               WHERE t.account_id = a.id AND t.state = 'settled'), 0)
+                    AS "operations!"
+             FROM budget_accounts a ORDER BY a.id"#
+    )
+    .fetch_all(&l.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .filter(|r| r.settled != r.operations)
+    .map(|r| (r.id, r.settled, r.operations))
+    .collect()
+}
+
+/// Ruling 213 (audit B8): archiving deletes an operation's reservations but keeps each of them in
+/// the tombstone's per-account split, so every budget account still reconciles against its
+/// operations across the archive fence; operations that stay keep their reservations unsplit.
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
+async fn archived_operations_keep_their_per_account_split_and_accounts_still_reconcile() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let l = Ledger::open("jobs_p2_archive_split", 2).await;
+        let (lock, pm_lease, _) = leases(&l, "partition_maintenance").await;
+        let (_, old) = archivable_op(&l, &pm_lease).await;
+        let recent = settled_op(&l, batch(&l, "0.10"), None, "0.10").await;
+        let before = reservation_rows(&l, old).await;
+        assert!(!before.is_empty());
+        assert!(
+            before
+                .iter()
+                .all(|(_, _, state, settled)| state == "settled" && settled.is_some()),
+            "{before:?}"
+        );
+        assert_eq!(unreconciled_accounts(&l).await, Vec::new());
+        let recent_rows = reservation_rows(&l, recent).await;
+        let lease = lock
+            .try_acquire(JobName("billing_archive"))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            l.repo
+                .archive_batch(&lease, Duration::ZERO, 10)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(reservation_rows(&l, old).await.is_empty());
+        assert_eq!(
+            split_rows(&l, old).await,
+            before,
+            "one split row per reservation"
+        );
+        assert_eq!(reservation_rows(&l, recent).await, recent_rows);
+        assert!(split_rows(&l, recent).await.is_empty());
+        assert_eq!(
+            unreconciled_accounts(&l).await,
+            Vec::new(),
+            "every account reconciles across the archive fence"
+        );
+        lock.release(&lease).await.unwrap();
+        lock.release(&pm_lease).await.unwrap();
+        lock.close().await;
+        l.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn fenced_job_writes_nothing() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_fenced", 2).await;
         let (lock, pm_lease, pm_stale) = leases(&l, "partition_maintenance").await;
@@ -919,8 +1032,8 @@ async fn fenced_job_writes_nothing() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn size_cap_keeps_the_previous_month_just_after_month_start() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_size_cap_margin", 2).await;
         let (lock, lease, _) = leases(&l, "partition_maintenance").await;
@@ -1060,8 +1173,8 @@ mod lifecycle_and_ptu {
     }
 
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn grace_elapsed_expires_rotating_key() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let fx = fixture("jobs_p2_grace_elapsed").await;
             let old = fx.issue("k-1").await;
@@ -1966,8 +2079,8 @@ mod lifecycle_and_ptu {
     /// waited on the key's row) is logged, and the run fails once every due key was tried; the
     /// next run applies it. A listing that cannot be read fails the run at once.
     #[tokio::test]
-    #[serial_test::serial(pg_heavy)]
     async fn lifecycle_write_failures_fail_the_run() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
         bounded(async {
             let fx = fixture("jobs_p2_lifecycle_failures").await;
             let mut req = request(fx.team, OwnerRef::User(fx.owner));
@@ -2036,8 +2149,8 @@ async fn guardrail_result_at(l: &Ledger, at: &str) {
 }
 
 #[tokio::test]
-#[serial_test::serial(pg_heavy)]
 async fn guardrail_results_partitions_expire_whole_and_rollups_stay() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let l = Ledger::open("jobs_p2_guardrail_results_retention", 2).await;
         let (lock, lease, _) = leases(&l, "partition_maintenance").await;

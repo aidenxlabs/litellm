@@ -36,11 +36,18 @@ use serde_json::{Value, json};
 use crate::bound::fail;
 use crate::s3::require_sigv4;
 use crate::transport::{Attempt, Host, Wire};
-use crate::{
-    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PROVEN_ZERO, check_params, malformed, refused,
-};
+use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, check_params, malformed, refused};
 
 pub const PROVIDER_ID: &str = "aws_textract";
+/// Statuses DetectDocumentText documents as rejections before execution, so not billed (user
+/// ruling 260, 2026-12-12). Source read 2026-12-12:
+/// https://docs.aws.amazon.com/textract/latest/APIReference/API_DetectDocumentText.html
+/// "InvalidParameterException An input parameter violated a constraint. ... HTTP Status Code:
+/// 400"; "UnsupportedDocumentException The format of the input document isn't supported. ... HTTP
+/// Status Code: 400"; "AccessDeniedException You aren't authorized to perform the action. ... HTTP
+/// Status Code: 400". The page gives no 403, 404 or 429 (its ThrottlingException is a 500), so
+/// Bedrock's are not borrowed (fail closed).
+const PROVEN_ZERO: [u16; 1] = [400];
 pub const MODEL: &str = "detect-document-text";
 const SERVICE: &str = "textract";
 const TARGET: &str = "Textract.DetectDocumentText";

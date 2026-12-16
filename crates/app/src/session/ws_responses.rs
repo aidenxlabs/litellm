@@ -15,6 +15,7 @@ use litellm_domain::admission::models::Resolution;
 use litellm_domain::ids::{EventId, ModelGroupId, RequestId};
 use litellm_domain::ratelimit::InputTokens;
 use litellm_domain::session::limits::LimitHit;
+use litellm_domain::state::session::{SessionEvent, SessionState};
 use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::tenancy::AuditActorKind;
 use serde_json::{Map, Value, json};
@@ -24,7 +25,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::engine::error_code;
-use super::{ClientSocket, SESSION_LIMIT_CODE, SessionEnd, SessionInbound, SessionSummary};
+use super::{
+    ClientSocket, SESSION_LIMIT_CODE, SessionEnd, SessionInbound, SessionSummary, advance_session,
+};
 use crate::admission::{AdmissionShape, CallPlan, Ticket};
 use crate::auth::{Credentials, Principal, RequestContext, resolve_requested_model};
 use crate::error::AppError;
@@ -68,6 +71,8 @@ struct Fixed {
     name: String,
 }
 
+/// The call in flight. A turn of this session is a complete Call, settled by the call pipeline
+/// itself, so it has no billing window of its own (§6.6 `SessionTurn` is the realtime engine's).
 enum Turn {
     Idle,
     Starting {
@@ -103,6 +108,8 @@ struct Who {
 }
 
 struct Live {
+    /// The session's lifecycle (§6.6 `WsResponsesSession`).
+    state: SessionState,
     principal: Arc<Principal>,
     request_id: RequestId,
     creds: Option<Credentials>,
@@ -157,7 +164,12 @@ impl<A: ApiAuthentication + 'static> WsResponsesEndpoint<A> {
         inbound: SessionInbound,
         mut client: ClientSocket,
     ) -> Result<SessionSummary, AppError> {
-        let span = tracing::info_span!("ws_responses", request_id = %inbound.request_id);
+        let span = tracing::info_span!(
+            "ws_responses",
+            request_id = %inbound.request_id,
+            jwt_subject = tracing::field::Empty,
+            jwt_provider = tracing::field::Empty,
+        );
         async {
             match self.open(&inbound).await {
                 Ok(mut live) => Ok(self.drive(&mut live, &mut client, &inbound.cancel).await),
@@ -180,10 +192,12 @@ impl<A: ApiAuthentication + 'static> WsResponsesEndpoint<A> {
             .auth
             .authenticate_inference(inbound.creds.as_ref(), &inbound.ctx)
             .await?;
+        principal.record_jwt_subject(&tracing::Span::current());
         svc.admission
             .gate(&principal, AdmissionShape::SESSION)
             .await?;
         let mut live = Live {
+            state: SessionState::Connecting,
             principal,
             request_id: inbound.request_id,
             creds: inbound.creds.clone(),
@@ -202,9 +216,13 @@ impl<A: ApiAuthentication + 'static> WsResponsesEndpoint<A> {
             .iter()
             .find(|(name, _)| name == "model")
             .map(|(_, value)| value.as_str());
-        if let Some(name) = named {
-            self.fix_model(&mut live, name).await?;
+        if let Some(name) = named
+            && let Err(error) = self.fix_model(&mut live, name).await
+        {
+            advance_session(&mut live.state, SessionEvent::ConnectFailed);
+            return Err(error);
         }
+        advance_session(&mut live.state, SessionEvent::Established);
         Ok(live)
     }
 
@@ -272,7 +290,9 @@ impl<A: ApiAuthentication + 'static> WsResponsesEndpoint<A> {
                 break end;
             }
         };
+        advance_session(&mut live.state, SessionEvent::CloseRequested);
         self.release(live).await;
+        advance_session(&mut live.state, SessionEvent::UpstreamClosedAndSettled);
         SessionSummary {
             turns: live.turns,
             end,
@@ -455,6 +475,7 @@ impl<A: ApiAuthentication + 'static> WsResponsesEndpoint<A> {
             id: EventId::new(self.svc.ids.ulid()),
             actor_kind,
             actor_id,
+            jwt_subject: who.principal.subject.caller.jwt_subject().cloned(),
             action: "ws_frame_rejected",
             target_kind: "response_session",
             target_id: who.session.to_string(),

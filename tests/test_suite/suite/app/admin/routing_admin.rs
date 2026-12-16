@@ -340,7 +340,10 @@ async fn routing_defaults_write_bumps_global_revision() {
             .unwrap_err(),
         AdminFailure::Forbidden
     );
-    assert!(rig.routing.defaults(&rig.admin_a).await.is_err());
+    assert_eq!(
+        rig.routing.defaults(&rig.admin_a).await,
+        Err(AdminFailure::Forbidden)
+    );
     // The global fallbacks name live global groups only.
     let with = |group: ModelGroupId| json!({"fallbacks": {"generic": [group]}});
     assert_eq!(

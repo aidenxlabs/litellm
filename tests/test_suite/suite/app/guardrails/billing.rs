@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::OUTPUT_CHARS_PER_TOKEN;
-use super::binder::{publish_all, wire};
+use super::binder::{STREAM_BUFFER, publish_all, wire};
 use crate::app::admission::e2e::{Setup, policy};
 use crate::app::inference::attached::{call, events, key_account, ops};
 use crate::app::inference::rig::{
@@ -721,6 +721,32 @@ async fn the_post_check_bound_follows_the_configured_characters_per_token() {
     .await;
 }
 
+/// A response of `n` choices carries up to the output cap in each of them, and the one check of
+/// the answer reads them all: three choices of 10 output tokens at 64 characters each are 1 920
+/// characters, two units, not the one unit of a single choice.
+#[tokio::test]
+async fn a_post_check_bound_counts_every_choice_of_the_answer() {
+    bounded(async {
+        let choices = json!({
+            "model": "main",
+            "max_tokens": 10,
+            "n": 3,
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let ran = run_input("gr_bill_post_choices", at(POST, Answer::Silent), choices).await;
+        ran.outcome.as_ref().unwrap();
+        let rows = ops(&ran.rig, ran.request).await;
+        assert_eq!(rows[1].2.as_deref(), Some("guardrail_post"));
+        assert_eq!(
+            rows[1].11,
+            guardrail_cost(&ran.rig, 2).amount(),
+            "three choices of 640 characters each"
+        );
+        ran.rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_post_check_that_blocks_the_answer_is_still_paid_for() {
     bounded(async {
@@ -878,12 +904,119 @@ fn streaming(policy: &'static str, answer: Answer) -> Case {
     }
 }
 
+/// The output cap of the streamed calls: a stream's checks are reserved per output token (ruling
+/// 262), so an uncapped call would reserve the model's whole output capacity of checks.
+const STREAM_MAX_TOKENS: u64 = 16;
+
 fn streamed_input() -> Value {
     json!({
         "model": "main",
         "stream": true,
+        "max_tokens": STREAM_MAX_TOKENS,
         "messages": [{ "role": "user", "content": "hi" }],
     })
+}
+
+/// Ruling 262 (design §8.18.8): the operation of a streamed check reserves the most checks its
+/// policy can run, at most the whole output each: 16 output tokens of 64 characters is 1 024
+/// characters, two units of 1 000 per check.
+#[tokio::test]
+async fn streaming_checks_are_bounded_by_the_maximum_check_count() {
+    bounded(async {
+        let per_check = 2;
+        let cases = [
+            ("buffer_until_moderated", STREAM_MAX_TOKENS),
+            ("incremental_diff", STREAM_MAX_TOKENS),
+            ("sampled", STREAM_MAX_TOKENS / 5 + 1),
+            ("end_of_stream_only", 1),
+        ];
+        for (policy, checks) in cases {
+            let (rig, _, _) = prepare(
+                &format!("gr_bill_stream_bound_{policy}"),
+                streaming(policy, Answer::Units(1)),
+            )
+            .await;
+            script(&rig, vec![role(), text("alpha")]);
+            let (request, outcome) = call(&rig, streamed_input()).await;
+            drain(stream_of(outcome)).await;
+            settled_ops(&rig, 2).await;
+            let rows = ops(&rig, request).await;
+            assert_eq!(rows[1].2.as_deref(), Some("guardrail_post"), "{policy}");
+            assert_eq!(
+                rows[1].11,
+                guardrail_cost(&rig, checks * per_check).amount(),
+                "{policy}: {checks} checks of {per_check} units"
+            );
+            assert!(amount(rows[1].10) <= rows[1].11, "{policy}");
+            rig.close().await;
+        }
+    })
+    .await;
+}
+
+/// The reservation of the post check of a stream asked with `body` under `policy`.
+async fn streamed_reservation(name: &str, policy: &'static str, body: Value) -> (Rig, Decimal) {
+    let (rig, _, _) = prepare(name, streaming(policy, Answer::Units(1))).await;
+    script(&rig, vec![role(), text("alpha")]);
+    let (request, outcome) = call(&rig, body).await;
+    drain(stream_of(outcome)).await;
+    settled_ops(&rig, 2).await;
+    let rows = ops(&rig, request).await;
+    assert_eq!(rows[1].2.as_deref(), Some("guardrail_post"), "{policy}");
+    let reserved = rows[1].11;
+    (rig, reserved)
+}
+
+/// An `end_of_stream_only` window never passes the stream buffer (its `on_oversize` cuts, clears
+/// or refuses it first), so its one check reads at most the buffer: 4 096 characters, five units,
+/// although 1 024 output tokens of 64 characters could carry 65 536.
+#[tokio::test]
+async fn an_end_of_stream_only_check_is_bounded_by_the_stream_buffer() {
+    bounded(async {
+        let max_tokens: u64 = 1024;
+        assert!(max_tokens * OUTPUT_CHARS_PER_TOKEN > u64::try_from(STREAM_BUFFER).unwrap());
+        let body = json!({
+            "model": "main",
+            "stream": true,
+            "max_tokens": max_tokens,
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let (rig, reserved) =
+            streamed_reservation("gr_bill_stream_end_buffer", "end_of_stream_only", body).await;
+        let units = (u64::try_from(STREAM_BUFFER).unwrap()).div_ceil(CHARS_PER_UNIT);
+        assert_eq!(
+            reserved,
+            guardrail_cost(&rig, units).amount(),
+            "one check of at most the buffer"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A check of a stream's lane reads the text of that one choice: two choices of 16 output tokens
+/// are sampled in at most 32 / 5 + 4 = 10 checks of 1 024 characters (two units) each, not of the
+/// 2 048 characters both choices carry together.
+#[tokio::test]
+async fn a_streamed_check_of_one_choice_reads_that_choice_alone() {
+    bounded(async {
+        let body = json!({
+            "model": "main",
+            "stream": true,
+            "n": 2,
+            "max_tokens": STREAM_MAX_TOKENS,
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let (rig, reserved) =
+            streamed_reservation("gr_bill_stream_lane_choice", "sampled", body).await;
+        assert_eq!(
+            reserved,
+            guardrail_cost(&rig, 10 * 2).amount(),
+            "ten checks of one choice each"
+        );
+        rig.close().await;
+    })
+    .await;
 }
 
 fn role() -> Scripted {
@@ -1135,30 +1268,23 @@ async fn a_holdback_tail_is_sent_when_the_upstream_ends() {
 #[tokio::test]
 async fn a_stream_policy_the_gateway_cannot_run_refuses_only_streams() {
     bounded(async {
-        for (label, policy) in [("unknown", "no_such_policy"), ("reversible", "reversible")] {
-            let case = Case {
-                params: Some(r#"{"stream_holdback_chars":8}"#),
-                ..streaming(policy, Answer::Units(1))
-            };
-            let (rig, calls, _) = prepare(&format!("gr_bill_stream_policy_{label}"), case).await;
-            let (_, refused) = call(&rig, streamed_input()).await;
-            let Err(AppError::GuardrailBind(bind)) = &refused else {
-                panic!("{label}: {:?}", refused.as_ref().err());
-            };
-            assert_eq!(
-                bind.status(),
-                503,
-                "{label}: the instance cannot serve a stream"
-            );
-            let (_, served) = call(&rig, input()).await;
-            served.as_ref().unwrap();
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                1,
-                "{label}: the plain call is checked"
-            );
-            rig.close().await;
-        }
+        // An unknown policy name cannot be stored (the column CHECK mirrors `StreamPolicy`, see
+        // infra_postgres::guardrails); a known policy the gateway cannot run on a stream
+        // (reversible) is refused at bind time.
+        let case = Case {
+            params: Some(r#"{"stream_holdback_chars":8}"#),
+            ..streaming("reversible", Answer::Units(1))
+        };
+        let (rig, calls, _) = prepare("gr_bill_stream_policy_reversible", case).await;
+        let (_, refused) = call(&rig, streamed_input()).await;
+        let Err(AppError::GuardrailBind(bind)) = &refused else {
+            panic!("{:?}", refused.as_ref().err());
+        };
+        assert_eq!(bind.status(), 503, "the instance cannot serve a stream");
+        let (_, served) = call(&rig, input()).await;
+        served.as_ref().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the plain call is checked");
+        rig.close().await;
     })
     .await;
 }

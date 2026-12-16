@@ -1,15 +1,21 @@
 //! The lightweight gate (§4.2 step 1a) and the limiter step shared with admission: Redis, or the
 //! degraded per-instance counters while it is unavailable (§8.2 Redis failure rules, D34).
 
+use std::sync::Arc;
+use std::time::Instant;
+
 use litellm_domain::authz::Action;
+use litellm_domain::ids::InstanceId;
 use litellm_domain::limits::RateLimits;
-use litellm_ports::billing::{AdmissionAlert, BillingRepo};
+use litellm_ports::billing::{AdmissionAlert, BillingRepo, CompensationStep};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::end_users::EndUserRepo;
 use litellm_ports::limits::{
     AdmitOutcome, AdmitRequest, ConcurrencyLimiter, LimiterError, RateLimiter, ScopeRequest,
 };
+use litellm_ports::telemetry::ServiceMetrics;
 
+use super::degrade::AlertPacer;
 use super::{AdmissionFailure, AdmissionService, AdmissionShape, Limited, Via};
 use crate::auth::Principal;
 
@@ -102,15 +108,34 @@ where
             }) => {
                 if !compensated {
                     tracing::warn!(event = "ratelimit_compensation_incomplete", %scope);
+                    self.compensation.raise(CompensationStep::Compensate);
                 }
                 Err(self.rate_limited(r, scope, kind, retry_after, limit_is_zero))
             }
-            Err(LimiterError::Unavailable | LimiterError::Timeout) => self.degraded(r),
-            Err(LimiterError::Command(error)) => {
+            Err(error) => self.limiter_failure(r, error),
+        }
+    }
+
+    /// A failed limiter call: Redis unavailable degrades, anything else refuses. Scopes the
+    /// failed call admitted and could not roll back raise `rate_limit_compensation_failed` first
+    /// (ruling 225).
+    fn limiter_failure(
+        &self,
+        r: &AdmitRequest,
+        error: LimiterError,
+    ) -> Result<Limited, AdmissionFailure> {
+        match error {
+            LimiterError::Unavailable | LimiterError::Timeout => self.degraded(r),
+            LimiterError::Command(error) => {
                 tracing::error!(event = "ratelimit_command_failed", %error);
                 Err(AdmissionFailure::RateLimiterUnavailable)
             }
-            Err(LimiterError::InvalidRequest(reason)) => Err(AdmissionFailure::InvalidPlan(reason)),
+            LimiterError::InvalidRequest(reason) => Err(AdmissionFailure::InvalidPlan(reason)),
+            LimiterError::Uncompensated(cause) => {
+                tracing::error!(event = "ratelimit_compensation_incomplete", %cause);
+                self.compensation.raise(CompensationStep::Compensate);
+                self.limiter_failure(r, *cause)
+            }
         }
     }
 
@@ -133,7 +158,7 @@ where
             return Err(AdmissionFailure::RateLimiterUnavailable);
         }
         self.raise_degraded_alarm();
-        match self.local.admit(r) {
+        match self.local.admit(r, self.clock.now()) {
             AdmitOutcome::Admitted(grants) => Ok(Limited {
                 via: Via::Local,
                 grants,
@@ -163,6 +188,62 @@ where
         let repo = self.repo.clone();
         let alert = AdmissionAlert::RateLimitDegraded {
             instance: self.instance,
+        };
+        tokio::spawn(async move {
+            if let Err(error) = repo.alert(alert).await {
+                tracing::warn!(event = "ops_alert_failed", %error);
+            }
+        });
+    }
+}
+
+/// Raises `rate_limit_compensation_failed` (E-T21-4, ruling 216) when a limiter write admission
+/// had to undo stays in place: off the request path, paced per step by a monotonic clock (the
+/// alert paces database writes, it judges no business time); the outbox further keeps one row
+/// per instance, step and UTC hour.
+pub(super) struct CompensationAlarm<B> {
+    repo: B,
+    instance: InstanceId,
+    /// Counts every failure, paced or not, in `litellm_ratelimit_compensation_failures_total`
+    /// (ruling 225).
+    metrics: Option<Arc<dyn ServiceMetrics>>,
+    started: Instant,
+    compensate: AlertPacer,
+    release: AlertPacer,
+}
+
+impl<B: BillingRepo + Clone + 'static> CompensationAlarm<B> {
+    pub(super) fn new(
+        repo: B,
+        instance: InstanceId,
+        metrics: Option<Arc<dyn ServiceMetrics>>,
+    ) -> CompensationAlarm<B> {
+        CompensationAlarm {
+            repo,
+            instance,
+            metrics,
+            started: Instant::now(),
+            compensate: AlertPacer::default(),
+            release: AlertPacer::default(),
+        }
+    }
+
+    pub(super) fn raise(&self, step: CompensationStep) {
+        if let Some(metrics) = &self.metrics {
+            metrics.ratelimit_compensation_failed(step.name());
+        }
+        let pacer = match step {
+            CompensationStep::Compensate => &self.compensate,
+            CompensationStep::Release => &self.release,
+        };
+        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if !pacer.due(now_ms) {
+            return;
+        }
+        let repo = self.repo.clone();
+        let alert = AdmissionAlert::RateLimitCompensationFailed {
+            instance: self.instance,
+            step,
         };
         tokio::spawn(async move {
             if let Err(error) = repo.alert(alert).await {

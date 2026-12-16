@@ -1,0 +1,8 @@
+# Legacy subscription account routes (appendix A.2 g37) and where they went (design 8.23.20).
+# disposition: route (the served route that replaces the legacy one).
+rows = [
+  ["POST", "/subscription_accounts/new", "route", "POST /admin/v1/subscription-accounts"],
+  ["POST", "/subscription_accounts/update", "route", "PATCH /admin/v1/subscription-accounts/{id}"],
+  ["POST", "/subscription_accounts/delete", "route", "DELETE /admin/v1/subscription-accounts/{id}"],
+  ["GET", "/subscription_accounts/usage", "route", "GET /admin/v1/subscription-accounts/usage"],
+]

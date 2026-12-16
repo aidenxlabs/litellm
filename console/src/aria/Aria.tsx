@@ -27,11 +27,12 @@ export class KeyHolder {
 
   constructor(private readonly team: string) {}
 
-  async current(): Promise<string> {
+  /** The key, minted again when it is about to expire; `signal` abandons the mint of a reader that left. */
+  async current(signal?: AbortSignal): Promise<string> {
     if (this.key !== undefined && this.key.expiresAt - Date.now() > RENEW_BEFORE_MS) {
       return this.key.secret;
     }
-    const { data } = await issuePlaygroundKey(this.team);
+    const { data } = await issuePlaygroundKey(this.team, signal);
     this.key = { secret: data.secret, expiresAt: Date.parse(data.expires_at) };
     return data.secret;
   }
@@ -85,9 +86,9 @@ export function Aria() {
     holder.current ??= new KeyHolder(team);
     void (async () => {
       try {
-        const config = await getUiConfig();
+        const config = await getUiConfig(controller.signal);
         dataPlane.current = config.data.data_plane_base_url;
-        const key = await holder.current?.current();
+        const key = await holder.current?.current(controller.signal);
         if (key === undefined) return;
         const reply = await listModels(dataPlane.current, key, controller.signal);
         const ids = reply.data.data.map((entry) => entry.id);

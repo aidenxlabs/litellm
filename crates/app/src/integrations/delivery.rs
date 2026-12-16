@@ -206,7 +206,7 @@ pub async fn ensure_internal_consumer<R: IntegrationRepo>(
         created_by: "system".to_owned(),
     };
     match repo.create(&rec).await {
-        Ok(()) | Err(RepoError::Conflict) => Ok(id),
+        Ok(()) | Err(RepoError::NameTaken) => Ok(id),
         Err(error) => Err(error),
     }
 }
@@ -904,23 +904,39 @@ where
         let outcome = FailureRecord {
             next_attempt_at: self.svc.clock.now(),
             breaker,
-            error: format!("permanent batch failure: {reason}"),
+            error: misconfigured_error(reason),
             pause: true,
         };
         if let Err(failure) = self.cursors.fail(claimed, outcome).await {
             return self.cursor_stop(rec, &failure);
         }
-        let alert = OpsAlert {
-            alert_type: AlertType::IntegrationMisconfigured,
-            level: AlertType::IntegrationMisconfigured.default_level(),
-            org: scope_owner(&rec.scope),
-            summary: format!("integration {} ({kind}) is misconfigured: {reason}", rec.id),
-            detail: json!({ "integration_id": rec.id.to_string(), "kind": kind, "reason": reason }),
-        };
-        if let Err(error) = self.svc.ops.emit(&alert).await {
-            tracing::warn!(integration = %rec.id, %error, "misconfigured alert was not written");
-        }
+        raise_misconfigured(self.svc.ops.as_ref(), rec, reason).await;
         Stop::Yield
+    }
+}
+
+/// The last error of a destination paused for `reason`.
+pub(crate) fn misconfigured_error(reason: &str) -> String {
+    format!("permanent batch failure: {reason}")
+}
+
+/// Raises `integration_misconfigured` for a destination paused for `reason` (§8.19.3): the one
+/// alert the delivery worker and the scheduled export share. A failed write is logged.
+pub(crate) async fn raise_misconfigured(
+    ops: &dyn OpsAlertWriter,
+    rec: &IntegrationRecord,
+    reason: &str,
+) {
+    let kind = rec.kind.id();
+    let alert = OpsAlert {
+        alert_type: AlertType::IntegrationMisconfigured,
+        level: AlertType::IntegrationMisconfigured.default_level(),
+        org: scope_owner(&rec.scope),
+        summary: format!("integration {} ({kind}) is misconfigured: {reason}", rec.id),
+        detail: json!({ "integration_id": rec.id.to_string(), "kind": kind, "reason": reason }),
+    };
+    if let Err(error) = ops.emit(&alert).await {
+        tracing::warn!(integration = %rec.id, %error, "misconfigured alert was not written");
     }
 }
 
@@ -993,7 +1009,7 @@ fn rejected_index(index: Option<usize>, len: usize) -> Option<usize> {
     }
 }
 
-fn secret_failure(error: SecretOpenError) -> DeliveryError {
+pub(crate) fn secret_failure(error: SecretOpenError) -> DeliveryError {
     match error {
         SecretOpenError::Unavailable => DeliveryError::Retryable { retry_after: None },
         SecretOpenError::OriginNotAllowed => DeliveryError::PermanentBatch {

@@ -199,6 +199,27 @@ pub(crate) fn parsed<T: FromStr>(raw: &str, field: &str) -> Result<T, AdminError
         .map_err(|_| AdminError::bad_request(&format!("`{field}` is not valid")))
 }
 
+/// A body's `allowed_vector_stores` (ruling 157): absent leaves the list, null lifts the
+/// restriction, a list replaces it. Each item must be a vector store's gateway id; anything else
+/// is a bad request.
+pub(crate) fn vector_store_list(
+    sent: Option<Option<Vec<String>>>,
+) -> Result<Option<Option<Vec<litellm_domain::managed::ManagedId>>>, AdminError> {
+    sent.map(|list| {
+        list.map(|ids| {
+            ids.iter()
+                .map(|raw| {
+                    litellm_domain::managed::vector_store_id(raw).ok_or_else(|| {
+                        AdminError::bad_request("`allowed_vector_stores` is not valid")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()
+    })
+    .transpose()
+}
+
 /// The optional query parameter `name`, parsed.
 pub(crate) fn query_param<T: FromStr>(
     query: &Option<String>,

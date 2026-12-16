@@ -19,6 +19,7 @@ use litellm_ports::platform::{
     AgentOutbound, NetworkScope, OutboundCall, OutboundFailure, OutboundReply,
 };
 use litellm_ports::tenancy::Actor;
+use litellm_test_suite::wait;
 use serde_json::{Map, Value, json};
 use ulid::Ulid;
 
@@ -586,7 +587,7 @@ async fn remote_refresh_to_private_range_is_refused() {
 async fn enrich_stream_reports_status_competitors_and_the_outcome_last() {
     let model = Scripted::of(vec![Scripted::text("Rival A\nRival B"), Scripted::text("")]);
     let service = PolicyTemplates::new(&model, Fixed(Vec::new()));
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(16);
     service
         .enrich_streamed(&org_admin(), request(None, None), events)
         .await;
@@ -608,7 +609,7 @@ async fn enrich_stream_reports_status_competitors_and_the_outcome_last() {
     assert_eq!(names, ["Rival A", "Rival B"]);
     assert!(matches!(seen.last(), Some(EnrichEvent::Done(_))));
 
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(16);
     service
         .enrich_streamed(
             &actor(Role::Member, RoleScope::Org(OrgId::new(Ulid::new()))),
@@ -680,6 +681,11 @@ async fn periodic_refresh_fetches_again_each_interval_keeps_the_list_on_failure_
         watcher
     );
     let after = source.fetched();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    wait::holds_for(
+        "no fetch after the stop",
+        std::time::Duration::from_millis(100),
+        || std::future::ready(source.fetched() == after),
+    )
+    .await;
     assert_eq!(source.fetched(), after, "no fetch after the stop");
 }

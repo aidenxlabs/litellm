@@ -140,12 +140,12 @@ fn the_saml_stack_is_pinned_vendored_and_free_of_c_libraries() {
     let packages = lock_packages();
     let find = |name: &str| packages.iter().find(|p| p["name"].as_str() == Some(name));
     for (name, version) in [
-        ("bergshamra-dsig", "0.11.1"),
-        ("bergshamra-keys", "0.11.1"),
-        ("bergshamra-xml", "0.11.1"),
-        ("bergshamra-c14n", "0.11.1"),
-        ("uppsala", "0.12.0"),
-        ("kryptering", "0.7.0"),
+        ("bergshamra-dsig", "0.12.2"),
+        ("bergshamra-keys", "0.12.2"),
+        ("bergshamra-xml", "0.12.2"),
+        ("bergshamra-c14n", "0.12.2"),
+        ("uppsala", "0.12.1"),
+        ("kryptering", "0.7.1"),
     ] {
         let package = find(name).unwrap_or_else(|| panic!("{name} missing from Cargo.lock"));
         assert_eq!(package["version"].as_str(), Some(version), "{name}");
@@ -173,7 +173,7 @@ fn the_saml_stack_is_pinned_vendored_and_free_of_c_libraries() {
     .unwrap();
     for name in ["bergshamra-dsig", "bergshamra-keys"] {
         let dep = &manifest["workspace"]["dependencies"][name];
-        assert_eq!(dep["version"].as_str(), Some("=0.11.1"), "{name}");
+        assert_eq!(dep["version"].as_str(), Some("=0.12.2"), "{name}");
         assert_eq!(dep["default-features"].as_bool(), Some(false), "{name}");
         let features: Vec<&str> = dep["features"]
             .as_array()
@@ -185,6 +185,80 @@ fn the_saml_stack_is_pinned_vendored_and_free_of_c_libraries() {
     }
     assert_eq!(
         manifest["workspace"]["dependencies"]["uppsala"].as_str(),
-        Some("=0.12.0")
+        Some("=0.12.1")
     );
+}
+
+/// Global rule 16: no pre-release dependency. Ruling 172 removed the pre-release rsa and
+/// crypto-bigint; ruling 230 removed ed448-goldilocks, x448 and slh-dsa by moving them behind
+/// non-default features of the vendored kryptering / bergshamra-keys (adr_034), which ended the
+/// dated exception of ruling 191. Build metadata (`+...`) is not a pre-release.
+#[test]
+fn the_lock_file_holds_no_pre_release() {
+    let mut found = Vec::new();
+    for package in lock_packages() {
+        let name = package["name"].as_str().unwrap().to_owned();
+        let version = package["version"].as_str().unwrap().to_owned();
+        let release = version.split('+').next().unwrap_or_default();
+        if release.contains('-') {
+            found.push(format!("{name} {version}"));
+        }
+    }
+    assert!(found.is_empty(), "pre-release dependencies: {found:?}");
+}
+
+/// Ruling 243: sqlx 0.9 (whose sqlx-mysql takes rsa ^0.10) left rsa 0.10 the only rsa in
+/// Cargo.lock; an rsa 0.9 entry, compiled or not, must not come back.
+#[test]
+fn the_lock_file_holds_rsa_only_at_0_10() {
+    let rsa: Vec<String> = lock_packages()
+        .iter()
+        .filter(|p| p["name"].as_str() == Some("rsa"))
+        .filter_map(|p| p["version"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        !rsa.is_empty() && rsa.iter().all(|v| v.starts_with("0.10.")),
+        "{rsa:?}"
+    );
+}
+
+#[test]
+fn the_cel_engine_is_the_stable_cel_crate_without_its_optional_features() {
+    let packages = lock_packages();
+    for retired in ["cel-parser", "cel-interpreter"] {
+        assert!(
+            packages.iter().all(|p| p["name"].as_str() != Some(retired)),
+            "{retired} is still in Cargo.lock"
+        );
+    }
+    let versions = |name: &str| -> Vec<String> {
+        packages
+            .iter()
+            .filter(|p| p["name"].as_str() == Some(name))
+            .filter_map(|p| p["version"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let cel = versions("cel");
+    assert_eq!(cel.len(), 1, "{cel:?}");
+    assert!(cel[0].starts_with("0.16."), "{cel:?}");
+    let antlr = versions("antlr4rust");
+    assert!(!antlr.is_empty(), "the CEL grammar runtime is missing");
+    for version in &antlr {
+        assert!(
+            !version.contains('-'),
+            "antlr4rust {version} is a pre-release"
+        );
+    }
+    let manifest: toml::Value = toml::from_str(
+        &std::fs::read_to_string(litellm_test_suite::workspace_root().join("Cargo.toml")).unwrap(),
+    )
+    .unwrap();
+    let dep = &manifest["workspace"]["dependencies"]["cel"];
+    assert_eq!(dep["version"].as_str(), Some("0.16.1"));
+    assert_eq!(
+        dep["default-features"].as_bool(),
+        Some(false),
+        "the regex feature would declare a standard matches that bypasses the bounded one"
+    );
+    assert!(dep.get("features").is_none(), "{dep:?}");
 }

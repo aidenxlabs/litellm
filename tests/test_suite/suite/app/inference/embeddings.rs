@@ -19,7 +19,7 @@ use litellm_app::inference::{
 };
 use litellm_app::integrations::RequestEventControls;
 use litellm_domain::admission::models::ModelGroupKind;
-use litellm_domain::billing::BillingEvent;
+use litellm_domain::billing::{BillingEvent, SettlementBasis};
 use litellm_domain::controls::ControlError;
 use litellm_domain::controls::RequestControls;
 use litellm_domain::controls::rules::Capability;
@@ -589,11 +589,26 @@ async fn embeddings_sub_batch_failure_fails_whole_and_bills_successes() {
             5,
             "every operation of the attempt is settled"
         );
+        let estimated = |item: &&litellm_ports::billing::SettleItem| {
+            matches!(
+                item.event,
+                BillingEvent::Settle {
+                    basis: SettlementBasis::PartialEvidence
+                }
+            )
+        };
+        let failed: Vec<_> = settled.iter().filter(estimated).collect();
+        assert_eq!(
+            failed.len(),
+            1,
+            "the part that failed with a 500 before answering settles on its input (user ruling 245)"
+        );
+        assert!(failed[0].cost.total > Money::ZERO);
         let paid: Vec<_> = settled
             .iter()
-            .filter(|item| item.cost.total > Money::ZERO)
+            .filter(|item| item.cost.total > Money::ZERO && !estimated(item))
             .collect();
-        assert_eq!(paid.len(), 1, "only the part that succeeded is billed");
+        assert_eq!(paid.len(), 1, "only the part that succeeded is billed on its answer");
         assert_eq!(paid[0].cost.total, priced(&rig, TOKENS_PER_INPUT));
         assert_eq!(
             settled
@@ -606,8 +621,8 @@ async fn embeddings_sub_batch_failure_fails_whole_and_bills_successes() {
         assert_eq!(rig.stack.in_state("dispatched").await, 0);
         assert_eq!(
             rig.stack.in_state("uncertain").await,
-            1,
-            "the part that failed after the send cannot prove it was not billed"
+            0,
+            "the part that failed before answering is settled, not left uncertain"
         );
         rig.close().await;
     })
@@ -655,13 +670,25 @@ async fn a_failed_attempt_without_a_success_is_tried_on_another_deployment() {
             (6, 1),
             "two attempts, each its own root and two parts"
         );
+        let settled = rig.settled.lock().unwrap().clone();
+        let estimated = |item: &&litellm_ports::billing::SettleItem| {
+            matches!(
+                item.event,
+                BillingEvent::Settle {
+                    basis: SettlementBasis::PartialEvidence
+                }
+            )
+        };
         assert!(
-            rig.settled
-                .lock()
-                .unwrap()
+            settled.iter().any(|item| estimated(&item)),
+            "a part that failed with a 500 before answering settles on its input (user ruling 245)"
+        );
+        assert!(
+            settled
                 .iter()
-                .all(|item| item.cost.total == Money::ZERO),
-            "nothing succeeded, so nothing is billed"
+                .filter(|item| item.cost.total > Money::ZERO)
+                .all(|item| estimated(&item)),
+            "nothing answered, so only the estimates of the unanswered parts are billed"
         );
         rig.close().await;
     })
@@ -1342,7 +1369,9 @@ async fn a_failed_fan_out_still_counts_the_parts_it_billed() {
             (2 * TOKENS_PER_INPUT).to_f64().unwrap(),
             "the two parts that succeeded were billed: {text}"
         );
-        let billed = priced(&rig, 2 * TOKENS_PER_INPUT)
+        // The part that failed with a 502 before answering settles on its admitted input (user
+        // ruling 245), so the spend is that of all three parts.
+        let billed = priced(&rig, 3 * TOKENS_PER_INPUT)
             .amount()
             .to_f64()
             .unwrap();
@@ -1355,6 +1384,55 @@ async fn a_failed_fan_out_still_counts_the_parts_it_billed() {
             (spend - billed).abs() <= 1e-9 * billed,
             "spend {spend} against billed {billed}: {text}"
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The input tokens each settled operation was billed for, in settlement order.
+fn settled_inputs(rig: &Rig) -> Vec<u64> {
+    rig.settled
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|item| match &item.usage_detail {
+            litellm_domain::usage::detail::UsageDetail::Llm { usage, .. } => {
+                Some(usage.input_uncached)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// [协调方按推荐裁定 2026-12-07：ruling 203] The parts of a split call whose upstream gives no count
+/// settle on the gateway's count of their own inputs, never at 0: together exactly what the same
+/// inputs settle as unsplit calls.
+#[tokio::test]
+async fn split_parts_without_an_upstream_count_settle_the_gateway_count_of_their_inputs() {
+    bounded(async {
+        let mut rig = open("emb_uncounted", Setup::default(), 2048, 8).await;
+        rig.stub_embed.max_batch.store(1, Ordering::SeqCst);
+        rig.stub_embed.uncounted.store(true, Ordering::SeqCst);
+        stub_group(&mut rig, "embedder", &[DeploymentParams::default()]).await;
+        let inputs = texts(3);
+        let (_, outcome) = embed(&rig, body("embedder", &inputs)).await;
+        outcome.unwrap();
+        let split = settled_inputs(&rig);
+        assert_eq!(split.len(), 4, "the root and three parts");
+        assert_eq!(
+            split.iter().filter(|tokens| **tokens > 0).count(),
+            3,
+            "{split:?}"
+        );
+        rig.settled.lock().unwrap().clear();
+        for input in &inputs {
+            let (_, outcome) = embed(&rig, body("embedder", std::slice::from_ref(input))).await;
+            outcome.unwrap();
+        }
+        let whole = settled_inputs(&rig);
+        assert_eq!(whole.len(), 3, "one plain call each");
+        assert_eq!(split.iter().sum::<u64>(), whole.iter().sum::<u64>());
+        assert!(whole.iter().all(|tokens| *tokens > 0), "{whole:?}");
         rig.close().await;
     })
     .await;

@@ -9,7 +9,7 @@ use ipnet::IpNet;
 use litellm_app::admin::failure::AdminFailure;
 use litellm_app::catalog::SnapshotBetaPlacements;
 use litellm_app::config::{ReloadConfig, Reloader, SnapshotHandle};
-use litellm_app::jobs::Job;
+use litellm_app::jobs::{Job, Schedule};
 use litellm_app::platform::beta_headers::{
     BetaHeaderAdmin, BetaHeaderLimits, BetaHeadersRefreshJob, MAX_INTERVAL_HOURS, ReloadOutcome,
     summary_of,
@@ -29,12 +29,13 @@ use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_ports::catalog::{BetaHeaderRepo, CatalogStore, DocKind};
-use litellm_ports::jobs::{JobLock, JobName, LeaderLease};
+use litellm_ports::jobs::{JobError, JobLock, JobName, LeaderLease};
 use litellm_ports::pricing_admin::CatalogAdminRepo;
 use litellm_ports::provider::BetaPlacements;
 use litellm_ports::tenancy::Actor;
 use litellm_test_suite::catalog_fixture::Server;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+use litellm_test_suite::wait;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -294,6 +295,7 @@ fn audit() -> litellm_ports::tenancy::AuditEntry {
         id: litellm_domain::ids::EventId::new(Ulid::new()),
         actor_kind: litellm_ports::tenancy::AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -463,7 +465,20 @@ async fn a_version_that_does_not_load_keeps_the_last_good_catalog_in_the_snapsho
             .activate(&audit(), stored.id, DocKind::BetaHeaders)
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait::holds_for(
+            "the catalog held before staying in service",
+            Duration::from_millis(300),
+            || {
+                std::future::ready(
+                    handle
+                        .load()
+                        .beta_headers
+                        .as_ref()
+                        .is_some_and(|catalog| catalog.content_sha256() == good),
+                )
+            },
+        )
+        .await;
         assert_eq!(
             handle
                 .load()
@@ -779,6 +794,51 @@ async fn refresh_fetches_only_once_the_interval_has_elapsed_and_keeps_the_old_ve
         assert_eq!(schedule.last_run_at, Some(third_at));
         assert!(schedule.last_error.is_some());
         e.lock.release(&lease).await.unwrap();
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_refresh_job_is_an_admin_only_job_woken_every_poll_interval() {
+    bounded(async {
+        let e = env("beta_job_identity").await;
+        let server = Server::start(EMBEDDED_BETA_HEADERS, 0).await.unwrap();
+        let job = e.job(remote(&server, loopback(), MAX_BETA_CATALOG_BYTES));
+        assert_eq!(job.name(), JOB);
+        assert_eq!(job.schedule(), Schedule::Every(Duration::from_secs(60)));
+        assert!(job.admin_only());
+        e.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_deposed_leader_activates_nothing_and_leaves_the_run_unrecorded() {
+    bounded(async {
+        let e = env("beta_job_fenced").await;
+        let before = e.active_sha(DocKind::BetaHeaders).await;
+        let versions = e.versions("beta_headers").await;
+        e.repo().set_schedule(&audit(), 1).await.unwrap();
+        let server = Server::start(&renamed_document(), 0).await.unwrap();
+        let job = e.job(remote(&server, loopback(), MAX_BETA_CATALOG_BYTES));
+        let deposed = e.lease().await;
+        e.lock.release(&deposed).await.unwrap();
+        let current = e.lease().await;
+        assert_ne!(current.epoch, deposed.epoch, "a new leader was elected");
+
+        let refused = job.run_once(&deposed).await.unwrap_err();
+
+        assert!(matches!(refused, JobError::Fenced { .. }), "{refused:?}");
+        assert_eq!(server.requests(), 1, "the changed document was fetched");
+        assert_eq!(e.active_sha(DocKind::BetaHeaders).await, before);
+        assert_eq!(e.versions("beta_headers").await, versions);
+        let schedule = e.repo().schedule().await.unwrap().unwrap();
+        assert_eq!(
+            schedule.last_run_at, None,
+            "a fenced run is left for the current leader to record"
+        );
+        e.lock.release(&current).await.unwrap();
         e.close().await;
     })
     .await;

@@ -41,6 +41,14 @@ const API_VERSION: &str = "v1beta";
 const JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 const MODEL_PREFIX: &str = "models/";
+/// Statuses the Gemini API documents as rejections before execution (user ruling 260,
+/// 2026-12-12). Source read 2026-12-12: https://aistudio.google.com/docs/api-errors
+/// "`invalid_request` | 400 Bad Request | The request payload is malformed or contains invalid
+/// parameters."; "`authentication` | 401 Unauthorized | The API key is missing, invalid, or
+/// expired."; "`permission_denied` | 403 Forbidden | Your API key lacks permission for this
+/// resource"; "`not_found` | 404 Not Found | The requested resource was not found.";
+/// "`rate_limit_exceeded` | 429 Too Many Requests | You have exceeded the per-minute or per-second
+/// request or token limit."
 const PROVEN_ZERO: [u16; 5] = [400, 401, 403, 404, 429];
 
 #[derive(Clone)]
@@ -132,35 +140,85 @@ impl GoogleAdapter {
         Ok(url)
     }
 
-    fn prepare(
-        &self,
-        call: &Call<'_, Invocation>,
-        stream: bool,
-    ) -> Result<(Transport, http::Request<Bytes>), UpstreamError> {
-        let method = if stream {
-            "streamGenerateContent"
-        } else {
-            "generateContent"
-        };
-        let mut url = Self::url(call.deployment, method, stream)?;
-        let body = serde_json::to_vec(&call.request.request)
-            .map_err(|_| refused(UpstreamErrorClass::Server))?;
+    /// The Gemini API URL of `call` and its credential, as a header or the `key` query parameter.
+    fn target(call: &Call<'_, Invocation>) -> Result<(Url, HeaderMap), UpstreamError> {
+        let stream = call.request.stream;
+        let mut url = Self::url(call.deployment, generate_method(stream), stream)?;
         let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static(if stream { EVENT_STREAM } else { JSON }),
-        );
         Self::authorize(&mut headers, &mut url, call.credentials)?;
-        let request = build_request(Method::POST, &url, headers, Bytes::from(body))?;
-        let transport = Transport::new(
-            self.deps.http.clone(),
-            self.deps.global_policy.clone(),
-            call.deployment,
-            PodRoute::of(call),
-        )?;
-        Ok((transport, request))
+        Ok((url, headers))
     }
+}
+
+/// The `generateContent` method of a call, streamed or not.
+pub(crate) fn generate_method(stream: bool) -> &'static str {
+    if stream {
+        "streamGenerateContent"
+    } else {
+        "generateContent"
+    }
+}
+
+/// One `generateContent` exchange of `call` at `url` with the credential `headers`: the answer
+/// and its usage, or the stream of its chunks. The Gemini API and Vertex AI
+/// ([协调方按推荐裁定 2026-12-07：ruling 189]) share it.
+pub(crate) async fn send_generate(
+    http: &HttpClients,
+    policy: &UrlPolicy,
+    clock: &dyn Clock,
+    call: &Call<'_, Invocation>,
+    url: &Url,
+    mut headers: HeaderMap,
+) -> Result<Outcome<generate_content::Response, generate_content::Chunk>, UpstreamError> {
+    let stream = call.request.stream;
+    let body = serde_json::to_vec(&call.request.request)
+        .map_err(|_| refused(UpstreamErrorClass::Server))?;
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static(if stream { EVENT_STREAM } else { JSON }),
+    );
+    let request = build_request(Method::POST, url, headers, Bytes::from(body))?;
+    let transport = Transport::new(
+        http.clone(),
+        policy.clone(),
+        call.deployment,
+        PodRoute::of(call),
+    )?;
+    let now = clock.now();
+    if !stream {
+        let (_, body) = body_of(
+            &transport,
+            request,
+            &call.timeouts,
+            call.request_budget,
+            now,
+            &[],
+        )
+        .await?;
+        let response: generate_content::Response = parse_json(&body)?;
+        let usage = usage_of(&response).unwrap_or_else(|| Usage {
+            requests: 1,
+            ..Usage::default()
+        });
+        return Ok(Outcome::Complete(response, usage));
+    }
+    let (response, first_by) = open_stream(
+        &transport,
+        request,
+        &call.timeouts,
+        call.request_budget,
+        now,
+        &[],
+    )
+    .await?;
+    let events = sse_items(response, event);
+    Ok(Outcome::Stream(
+        stream_by(events, first_by, call.timeouts.idle, |item| {
+            matches!(item, StreamItem::Event(_))
+        })
+        .boxed(),
+    ))
 }
 
 /// The usage a response reports; `None` when it reports none the gateway can read.
@@ -211,42 +269,17 @@ impl GeminiGenerateProvider for GoogleAdapter {
         call: Call<'a, Invocation>,
     ) -> CallResult<'a, generate_content::Response, generate_content::Chunk> {
         Box::pin(async move {
-            let stream = call.request.stream;
-            let (transport, request) = self.prepare(&call, stream)?;
-            let now = self.deps.clock.now();
-            if !stream {
-                let (_, body) = body_of(
-                    &transport,
-                    request,
-                    &call.timeouts,
-                    call.request_budget,
-                    now,
-                    &[],
-                )
-                .await?;
-                let response: generate_content::Response = parse_json(&body)?;
-                let usage = usage_of(&response).unwrap_or_else(|| Usage {
-                    requests: 1,
-                    ..Usage::default()
-                });
-                return Ok(Outcome::Complete(response, usage));
-            }
-            let (response, first_by) = open_stream(
-                &transport,
-                request,
-                &call.timeouts,
-                call.request_budget,
-                now,
-                &[],
+            let (url, headers) = Self::target(&call)?;
+            let deps = &self.deps;
+            send_generate(
+                &deps.http,
+                &deps.global_policy,
+                &*deps.clock,
+                &call,
+                &url,
+                headers,
             )
-            .await?;
-            let events = sse_items(response, event);
-            Ok(Outcome::Stream(
-                stream_by(events, first_by, call.timeouts.idle, |item| {
-                    matches!(item, StreamItem::Event(_))
-                })
-                .boxed(),
-            ))
+            .await
         })
     }
 }
@@ -256,11 +289,8 @@ const fn fail(unit: &'static str, reason: &'static str) -> Unboundable {
 }
 
 impl CostBoundProvider for GoogleAdapter {
-    /// Input: the counted tokens, else the catalog context window (always the window when the
-    /// request carries media, which a count does not cover); output: the request's
-    /// `maxOutputTokens` capped by the model's limit, for every candidate. A request with a
-    /// built-in tool (search, maps, code execution) bills calls the bound does not know. The
-    /// joined gemini provider sends every family body here, so an interaction of the Gemini API
+    /// A `generateContent` call is bounded by [`generate_bound`], thinking within the cap (G2).
+    /// The joined gemini provider sends every family body here, so an interaction of the Gemini API
     /// is bounded here too, by `interactions::bound`, and a transcription by
     /// `gemini_transcription::bound`.
     fn bound(
@@ -306,48 +336,88 @@ impl CostBoundProvider for GoogleAdapter {
                 return Err(fail("cost", "protocol_not_served"));
             }
         };
-        let request = &invocation.request;
-        let entry = entry_of()?;
-        let ctx = PricingContext {
-            at: self.deps.clock.now(),
-            explicit_cache: request.cached_content.is_some(),
-            price_version: *price,
-        };
-        let prices = &entry.lowered.prices;
-        let adjustments = &entry.lowered.adjustments;
-        let billed = BilledUnits::of(&Usage::estimated())
-            .input_tokens()
-            .output_tokens();
-        require_prices(prices, adjustments, &billed, &ctx)?;
-        if request
-            .tools
-            .iter()
-            .flatten()
-            .any(|tool| !tool.extra.is_empty())
-        {
-            return Err(fail("server_tool", "unbounded"));
-        }
-        let caps = &entry.capabilities;
-        let config = request.generation_config.as_ref();
-        let output = output_cap(
-            config.and_then(|c| c.max_output_tokens),
-            None,
-            caps.max_output_tokens,
-        )?;
-        let input = match req.input_tokens {
-            Some(tokens) if !req.has_images => tokens,
-            _ => caps
-                .max_input_tokens
-                .ok_or(fail("input_uncached", "missing_input"))?,
-        };
-        let inputs = BoundInputs {
-            input_tokens: Some(input),
-            output_cap: Some(output),
-            n: config.and_then(|c| c.candidate_count).unwrap_or(1),
-            streaming: req.streaming,
-            ..BoundInputs::default()
-        };
-        let usage = token_bound_usage(prices, adjustments, &inputs, &Usage::estimated(), &ctx)?;
-        price_upper_bound(prices, adjustments, &usage, &ctx)
+        generate_bound(
+            &*self.deps.prices,
+            &*self.deps.clock,
+            &self.id(),
+            true,
+            d,
+            req,
+            invocation,
+            price,
+        )
     }
+}
+
+/// The bound of a `generateContent` call. Input: the counted tokens, else the catalog context
+/// window (always the window when the request carries media, which a count does not cover);
+/// output: the request's `maxOutputTokens` capped by the model's limit, for every candidate. A
+/// request with a built-in tool (search, maps, code execution) bills calls the bound does not know,
+/// and an image generation model's image tokens are outside the cap (`crate::image_output_bound`).
+/// Where thinking does not count against the cap (`reasoning_in_cap` false), a reasoning model or a
+/// request that turns thinking on is unboundable; the Gemini API (G2) and Vertex AI (V5) count it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_bound(
+    prices: &dyn PriceLookup,
+    clock: &dyn Clock,
+    provider: &ProviderId,
+    reasoning_in_cap: bool,
+    d: &DeploymentView<'_>,
+    req: &FrozenRequest,
+    invocation: &Invocation,
+    price: &PriceVersion,
+) -> Result<UpperBound, Unboundable> {
+    let model = upstream_model_of(d.row, d.captured_model);
+    let request = &invocation.request;
+    let entry = prices
+        .model_for(price, d.row, provider, &model, req.priced_at)
+        .ok_or(fail("cost", PRICE_MISSING))?;
+    let ctx = PricingContext {
+        at: clock.now(),
+        explicit_cache: request.cached_content.is_some(),
+        price_version: *price,
+    };
+    let prices = &entry.lowered.prices;
+    let adjustments = &entry.lowered.adjustments;
+    let billed = BilledUnits::of(&Usage::estimated())
+        .input_tokens()
+        .output_tokens();
+    require_prices(prices, adjustments, &billed, &ctx)?;
+    if request
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| !tool.extra.is_empty())
+    {
+        return Err(fail("server_tool", "unbounded"));
+    }
+    let caps = &entry.capabilities;
+    crate::image_output_bound(caps)?;
+    let config = request.generation_config.as_ref();
+    let thinking = config
+        .and_then(|c| c.thinking_config.as_ref())
+        .is_some_and(|thinking| thinking.thinking_budget != Some(0));
+    if !reasoning_in_cap && (caps.supports.contains(crate::REASONING) || thinking) {
+        return Err(fail("output_reasoning", "reasoning_not_in_cap"));
+    }
+    let output = output_cap(
+        config.and_then(|c| c.max_output_tokens),
+        None,
+        caps.max_output_tokens,
+    )?;
+    let input = match req.input_tokens {
+        Some(tokens) if !req.has_images => tokens,
+        _ => caps
+            .max_input_tokens
+            .ok_or(fail("input_uncached", "missing_input"))?,
+    };
+    let inputs = BoundInputs {
+        input_tokens: Some(input),
+        output_cap: Some(output),
+        n: config.and_then(|c| c.candidate_count).unwrap_or(1),
+        streaming: req.streaming,
+        ..BoundInputs::default()
+    };
+    let usage = token_bound_usage(prices, adjustments, &inputs, &Usage::estimated(), &ctx)?;
+    price_upper_bound(prices, adjustments, &usage, &ctx)
 }

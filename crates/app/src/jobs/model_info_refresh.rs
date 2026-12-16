@@ -98,12 +98,8 @@ impl ModelInfoRefresh {
             }
         }
         self.cache.entries.store(Arc::new(next));
-        if report.failed == 0 {
-            self.metrics
-                .success(LoopName::ModelInfoRefresh, jiff::Timestamp::now());
-        } else {
-            self.metrics.failure(LoopName::ModelInfoRefresh);
-        }
+        self.metrics
+            .pass(LoopName::ModelInfoRefresh, report.failed == 0);
         report
     }
 

@@ -1,5 +1,6 @@
 # Cognition (plan P5 Task 24, batch C1). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway).
 # Base URL follows the reference; reachability is a live case.
+# Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.cognition.ai/ (NXDOMAIN), https://api.cognition.ai/v1/models (unreachable). Conclusion: 无公开证据 (2026-12-11): no official API documentation was found (web search 2026-12-11 returned only third-party pages): unreachable. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "cognition"
 display_name = "Cognition"

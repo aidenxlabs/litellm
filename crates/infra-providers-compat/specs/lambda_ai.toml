@@ -1,5 +1,8 @@
 # Lambda AI (plan P5 Task 28, batch C5). Evidence: reference litellm/llms/lambda_ai (pre-rewrite gateway). The vendor documentation moved to docs.lambda.com on 2026-11-14 and its inference API page could not be read, so nothing is vendor checked.
 # Base URL follows the reference, reachability is a live case.
+# Cost-bound matrix (ruling 252, checked 2026-12-11): source checked https://docs.lambda.ai/public-cloud/lambda-inference-api/
+# answers 301 to docs.lambda.com, whose page only redirects to the documentation home: the inference API page cannot be
+# read (无法访问). Conclusion: no public evidence (2026-12-11); output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "lambda_ai"
 display_name = "Lambda AI"
@@ -12,6 +15,7 @@ base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+text_completion = "/completions"
 models = "/models"
 
 [auth]
@@ -24,6 +28,11 @@ format = "Bearer {key}"
 stream = true
 stream_usage = "none"
 
+# Text completion ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/constants.py openai_text_completion_compatible_providers and main.py, which send a lambda_ai text completion to {base}/completions through the OpenAI text completion client): the vendor page could not be read, so the route is the reference's, a live case. The parameters are the reference's text completion list (litellm/llms/openai/completion/transformation.py) that the chat table above also lists; any other field is refused before sending. Streamed usage follows the chat stream of the same base. Tokens are priced from the catalog; a model the catalog does not price is refused at admission (ruling 118).
+[protocols.text_completion]
+stream = true
+stream_usage = "none"
+
 [params.chat]
 output_cap = "max_tokens"
 supported = [
@@ -32,6 +41,13 @@ supported = [
   "presence_penalty", "frequency_penalty",
 ]
 renames = { max_completion_tokens = "max_tokens" }
+
+[params.text_completion]
+output_cap = "max_tokens"
+supported = [
+  "max_tokens", "temperature", "top_p", "n", "stop", "stream", "stream_options", "seed", "user", "logprobs",
+  "logit_bias", "presence_penalty", "frequency_penalty",
+]
 
 [usage]
 source = "upstream"

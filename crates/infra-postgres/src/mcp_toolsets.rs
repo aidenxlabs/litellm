@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use litellm_domain::ids::{McpServerId, McpToolsetId, OrgId};
 use litellm_domain::mcp::permission::ToolsetDef;
 use litellm_ports::config::McpToolsetRow;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp::{McpToolsetRepo, ToolsetRepoError};
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::AuditEntry;
@@ -14,6 +15,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::mcp::scope_of;
 use crate::memories::reach_params;
@@ -234,8 +236,19 @@ impl McpToolsetRepo for PgMcpToolsetRepo {
         owner: Option<OrgId>,
         name: &str,
         tools: &ToolsetDef,
-    ) -> Result<(), ToolsetRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<McpToolsetId>, ToolsetRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<McpToolsetId>()
+                    .map(Guarded::Replay)
+                    .map_err(|_| db("unreadable idempotent toolset id"));
+            }
+        }
         check_members(&mut tx, owner, tools).await?;
         sqlx::query!(
             "INSERT INTO mcp_toolsets (id, owner_org, name) VALUES ($1, $2, $3)",
@@ -268,7 +281,11 @@ impl McpToolsetRepo for PgMcpToolsetRepo {
             json!({"name": name}),
         )
         .await?;
-        tx.commit().await.map_err(db)
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Guarded::New(id))
     }
 
     async fn replace_tools(

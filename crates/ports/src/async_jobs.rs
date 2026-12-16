@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::ids::{
-    ApiKeyId, DeploymentId, InstanceId, ModelGroupId, OperationId, RequestId,
+    ApiKeyId, DeploymentId, InstanceId, ModelGroupId, OperationId, OrgId, RequestId,
 };
 use litellm_domain::jobs::JobKind;
 use litellm_domain::managed::ManagedId;
@@ -274,4 +274,10 @@ impl PollOutcome {
 /// Where the poller reports each poll it makes.
 pub trait JobMetrics: Send + Sync {
     fn poll(&self, kind: JobKind, outcome: PollOutcome);
+
+    /// A job whose finishing settlement applied, `took` after the job was created
+    /// (`litellm_managed_batch_duration_seconds{provider}` for the batch kinds, design §8.19.7).
+    /// `org` is the owner of an organization-private deployment; its provider folds like every
+    /// per-deployment series.
+    fn finished(&self, kind: JobKind, org: Option<OrgId>, provider: &str, took: Duration);
 }

@@ -6,7 +6,13 @@
       {
         "ordinal": 0,
         "name": "revision",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_identities",
+            "name": "revision"
+          }
+        }
       }
     ],
     "parameters": {

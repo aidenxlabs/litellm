@@ -35,6 +35,7 @@ use litellm_infra_secrets::{
 };
 use litellm_ports::secrets::{SecretError, SecretResolver};
 use litellm_test_suite::http_fixture::generate_identity;
+use litellm_test_suite::process::{is_relay_child, relay_to_child};
 use litellm_test_suite::{dist_dir, live};
 use litellm_util::secret::SecretValue;
 use url::Url;
@@ -860,6 +861,16 @@ async fn vault_token_auth_reads_kv2_field() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::vault_token_auth_reads_kv2_field",
+            &[("LITELLM_TEST_VAULT_TOKEN", &env["LITELLM_TEST_VAULT_TOKEN"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = vault_ref(
         &env,
         &env["LITELLM_TEST_VAULT_PATH"],
@@ -887,6 +898,19 @@ async fn vault_approle_auth_reads_kv2_field() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::vault_approle_auth_reads_kv2_field",
+            &[(
+                "LITELLM_TEST_VAULT_SECRET_ID",
+                &env["LITELLM_TEST_VAULT_SECRET_ID"],
+            )],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let resolver = live_vault_resolver(
         &env["LITELLM_TEST_VAULT_ADDR"],
         VaultAuth::AppRole {
@@ -913,6 +937,16 @@ async fn vault_missing_path_is_not_found() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::vault_missing_path_is_not_found",
+            &[("LITELLM_TEST_VAULT_TOKEN", &env["LITELLM_TEST_VAULT_TOKEN"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = vault_ref(
         &env,
         &format!("ltmissing{}", random_suffix()),
@@ -934,6 +968,16 @@ async fn vault_missing_field_is_not_found() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::vault_missing_field_is_not_found",
+            &[("LITELLM_TEST_VAULT_TOKEN", &env["LITELLM_TEST_VAULT_TOKEN"])],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = vault_ref(
         &env,
         &env["LITELLM_TEST_VAULT_PATH"],
@@ -985,6 +1029,19 @@ async fn cyberark_reads_variable() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::cyberark_reads_variable",
+            &[(
+                "LITELLM_TEST_CYBERARK_API_KEY",
+                &env["LITELLM_TEST_CYBERARK_API_KEY"],
+            )],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = cyberark_ref(&env, &env["LITELLM_TEST_CYBERARK_VARIABLE_ID"]);
     let value = live_cyberark(&env, "secret://env/LITELLM_TEST_CYBERARK_API_KEY")
         .resolve(&r)
@@ -1002,6 +1059,19 @@ async fn cyberark_missing_variable_is_not_found() {
     .unwrap() else {
         return;
     };
+    // The product reads this credential from `secret://env/`: only the child run has it.
+    if !is_relay_child() {
+        relay_to_child(
+            "infra_secrets::live_vault_cyberark::cyberark_missing_variable_is_not_found",
+            &[(
+                "LITELLM_TEST_CYBERARK_API_KEY",
+                &env["LITELLM_TEST_CYBERARK_API_KEY"],
+            )],
+        )
+        .await
+        .unwrap();
+        return;
+    }
     let r = cyberark_ref(&env, &format!("ltmissing{}", random_suffix()));
     let err = live_cyberark(&env, "secret://env/LITELLM_TEST_CYBERARK_API_KEY")
         .resolve(&r)

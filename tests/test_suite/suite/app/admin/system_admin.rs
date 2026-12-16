@@ -509,7 +509,7 @@ async fn org_admin_gets_403_on_every_system_route() {
             rig.service.secret_backends(oa, true).await,
             Err(AdminFailure::Forbidden)
         );
-        assert!(rig.service.kek(oa).await.is_err());
+        assert_eq!(rig.service.kek(oa).await, Err(AdminFailure::Forbidden));
         assert_eq!(
             rig.service.rotate_kek(oa, KekId("kek-b".to_owned())).await,
             Err(AdminFailure::Forbidden)

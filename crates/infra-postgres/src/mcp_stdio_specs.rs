@@ -3,12 +3,14 @@
 
 use litellm_domain::ids::{McpStdioSpecId, UserId};
 use litellm_domain::sandbox::wire::WireSpec;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp::{NewStdioSpec, StdioSpecRepo, StdioSpecRepoError, StoredStdioSpec};
 use litellm_ports::tenancy::AuditEntry;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::tenancy::{Audited, write_audit_details};
@@ -102,8 +104,22 @@ impl StdioSpecRepo for PgStdioSpecRepo {
         &self,
         audit: &AuditEntry,
         new: &NewStdioSpec,
-    ) -> Result<StoredStdioSpec, StdioSpecRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<StoredStdioSpec>, StdioSpecRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<McpStdioSpecId>()
+                    .map_err(|_| db("unreadable idempotent stdio spec id"))?;
+                return fetch(&mut tx, first)
+                    .await?
+                    .map(Guarded::Replay)
+                    .ok_or(StdioSpecRepoError::NotFound);
+            }
+        }
         let id = to_uuid(new.id.ulid());
         let spec = serde_json::to_value(&new.spec).map_err(db)?;
         sqlx::query!(
@@ -137,8 +153,11 @@ impl StdioSpecRepo for PgStdioSpecRepo {
         )
         .await
         .map_err(db)?;
+        finish_create(&mut tx, idem, &new.id.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(created)
+        Ok(Guarded::New(created))
     }
 
     async fn get(&self, id: McpStdioSpecId) -> Result<Option<StoredStdioSpec>, StdioSpecRepoError> {

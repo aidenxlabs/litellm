@@ -5,9 +5,11 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
-use litellm_api_http::error::{ErrorProtocol, RESERVED_CODES, render, status_and_code};
+use litellm_api_http::error::{ErrorProtocol, render, status_and_code};
+use litellm_api_http::refusal_codes;
 use litellm_app::error::AppError;
 use litellm_app::platform::error::{PlatformError, RenderReason};
+use litellm_domain::state::plugin::RESERVED_CODES;
 use serde_json::Value;
 
 const QUEUE_WAIT: Duration = Duration::from_secs(3);
@@ -52,7 +54,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 #[test]
 fn every_platform_error_has_a_stable_status_and_code_in_the_openai_and_anthropic_shapes() {
-    let expected: [(PlatformError, u16, &str, &str, &str); 12] = [
+    let expected: [(PlatformError, u16, &str, &str, &str); 14] = [
         (
             PlatformError::PromptRender {
                 reason: RenderReason::Invalid,
@@ -138,6 +140,20 @@ fn every_platform_error_has_a_stable_status_and_code_in_the_openai_and_anthropic
             PlatformError::NoDeploymentsWithProviderBudgetRouting { retry_after: None },
             503,
             "no_deployments_with_provider_budget_routing",
+            "server_error",
+            "api_error",
+        ),
+        (
+            PlatformError::AgentBackendUnavailable,
+            409,
+            refusal_codes::AGENT_BACKEND_UNAVAILABLE,
+            "conflict",
+            "invalid_request_error",
+        ),
+        (
+            PlatformError::AgentBackendNotServed,
+            501,
+            refusal_codes::AGENT_BACKEND_NOT_SERVED,
             "server_error",
             "api_error",
         ),

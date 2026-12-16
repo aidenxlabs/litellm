@@ -1,10 +1,15 @@
 use std::process::{Command, Stdio};
 
-use super::{read_text, repo_path, require_live};
+use super::{
+    IMAGE_PDF_WORKER, at, image_pdf_worker_line, memory_mib, read_text, read_yaml, repo_path,
+    require_live, required_memory_mib,
+};
 
 const SERVER: &str = "deploy/docker/Dockerfile";
 const CLI: &str = "deploy/docker/Dockerfile.cli";
-const SERVER_RUNTIME: &str = "gcr.io/distroless/cc-debian12:nonroot@";
+const SERVER_RUNTIME: &str = "docker.io/library/ubuntu:26.04@";
+/// The only packages the server image adds to its base image (design 8.27.4).
+const SERVER_RUNTIME_PACKAGES: [&str; 2] = ["ca-certificates", "tzdata"];
 const CLI_RUNTIME: &str = "gcr.io/distroless/static-debian12:nonroot@";
 
 #[derive(Debug, Clone)]
@@ -71,8 +76,22 @@ fn assert_final_user_is_nonroot(stage: &[Instruction]) {
     assert_ne!(uid, 0, "final stage runs as root");
 }
 
+/// The package names of the `apt-get install` command in `run`, its options left out.
+fn installed_packages(run: &str) -> Vec<&str> {
+    let install = run
+        .split("&&")
+        .map(str::trim)
+        .find(|command| command.starts_with("apt-get install"))
+        .unwrap_or_else(|| panic!("`{run}` installs nothing with apt-get"));
+    install
+        .split_whitespace()
+        .skip(2)
+        .filter(|word| !word.starts_with('-'))
+        .collect()
+}
+
 #[test]
-fn final_stage_is_nonroot_distroless_without_shell() {
+fn final_stage_is_nonroot_ubuntu_that_adds_only_ca_certificates_and_tzdata() {
     let all = instructions(SERVER);
     let stage = final_stage(&all);
     assert!(
@@ -81,11 +100,12 @@ fn final_stage_is_nonroot_distroless_without_shell() {
         stage[0].args
     );
     assert!(
-        stage
-            .iter()
-            .all(|i| i.keyword != "RUN" && i.keyword != "SHELL"),
-        "the final stage runs a command or sets a shell"
+        stage.iter().all(|i| i.keyword != "SHELL"),
+        "the final stage sets a shell"
     );
+    let runs: Vec<&Instruction> = stage.iter().filter(|i| i.keyword == "RUN").collect();
+    assert_eq!(runs.len(), 1, "the final stage runs more than the install");
+    assert_eq!(installed_packages(&runs[0].args), SERVER_RUNTIME_PACKAGES);
     assert_final_user_is_nonroot(stage);
 }
 
@@ -146,16 +166,132 @@ fn entrypoint_and_healthcheck_use_exec_form() {
     assert!(argv.iter().any(|a| a == "--config"));
 }
 
+/// The final stage copies the server and the PDF worker the deploy bootstraps name in
+/// `rag.pdf_worker_path` ([协调方按推荐裁定 2026-12-07：ruling 154]), both from the builder, and
+/// nothing else.
 #[test]
-fn final_stage_copies_only_the_server_binary() {
+fn final_stage_copies_only_the_server_and_the_pdf_worker_binaries() {
     let all = instructions(SERVER);
     let stage = final_stage(&all);
     assert!(stage.iter().all(|i| i.keyword != "ADD"));
-    let copies: Vec<&Instruction> = stage.iter().filter(|i| i.keyword == "COPY").collect();
-    assert_eq!(copies.len(), 1, "final stage copies more than one thing");
-    let words: Vec<&str> = copies[0].args.split_whitespace().collect();
-    assert!(words.contains(&"--from=builder"));
-    assert_eq!(words.last(), Some(&"/litellm-server"));
+    let targets: Vec<&str> = stage
+        .iter()
+        .filter(|i| i.keyword == "COPY")
+        .map(|copy| {
+            let words: Vec<&str> = copy.args.split_whitespace().collect();
+            assert!(words.contains(&"--from=builder"), "COPY {}", copy.args);
+            *words.last().unwrap()
+        })
+        .collect();
+    assert_eq!(targets, ["/litellm-server", IMAGE_PDF_WORKER]);
+    let build = &cargo_build_lines(SERVER)[0];
+    for bin in ["--bin litellm-server", "--bin litellm-pdf-worker"] {
+        assert!(build.contains(bin), "the server image build lacks `{bin}`");
+    }
+}
+
+/// Each deploy bootstrap that runs the gateway image, as TOML text.
+fn deploy_bootstraps() -> Vec<(&'static str, String)> {
+    let compose = read_yaml("deploy/compose/compose.yaml");
+    let helm = read_yaml("deploy/helm/litellm/values.yaml");
+    vec![
+        (
+            "deploy/compose/compose.yaml",
+            compose["configs"]["litellm.toml"]["content"]
+                .as_str()
+                .expect("the compose bootstrap is an inline config")
+                .to_owned(),
+        ),
+        (
+            "deploy/compose/production/config/litellm.toml",
+            read_text("deploy/compose/production/config/litellm.toml"),
+        ),
+        (
+            "deploy/helm/litellm/values.yaml",
+            at(&helm, "config.bootstrap")
+                .as_str()
+                .expect("the chart bootstrap is a string")
+                .to_owned(),
+        ),
+    ]
+}
+
+/// Every bootstrap of the gateway image names the worker the image ships and none accepts
+/// in-process PDF parsing ([协调方按推荐裁定 2026-12-07：ruling 154], ruling 147 C4-04).
+#[test]
+fn every_deploy_bootstrap_names_the_image_pdf_worker_and_never_parses_in_process() {
+    for (file, bootstrap) in deploy_bootstraps() {
+        let table: toml::Table =
+            toml::from_str(&bootstrap).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let rag = table
+            .get("rag")
+            .and_then(toml::Value::as_table)
+            .unwrap_or_else(|| panic!("{file} has no [rag] section"));
+        assert_eq!(
+            rag.get("pdf_worker_path").and_then(toml::Value::as_str),
+            Some(IMAGE_PDF_WORKER),
+            "{file}"
+        );
+        assert!(
+            !rag.contains_key("pdf_in_process"),
+            "{file} parses PDFs in process"
+        );
+    }
+    // The Terraform modules build their bootstrap from HCL strings, one line each.
+    let line = format!("\"{}\"", image_pdf_worker_line().replace('"', "\\\""));
+    for file in [
+        "deploy/terraform/aws/main.tf",
+        "deploy/terraform/gcp/main.tf",
+    ] {
+        let text = read_text(file);
+        assert!(
+            text.contains(&line),
+            "{file} does not name {IMAGE_PDF_WORKER}"
+        );
+        assert!(
+            !text.contains("pdf_in_process"),
+            "{file} parses PDFs in process"
+        );
+    }
+}
+
+/// The PDF workers share the gateway container's memory limit, so each limit a deploy sets
+/// covers the gateway baseline plus `pdf_max_concurrent` workers of `pdf_worker_memory_mib`
+/// ([协调方按推荐裁定 2026-12-07：ruling 168]). The local trial compose sets no limit; the AWS task
+/// memory is checked in `deploy::terraform_modules`.
+#[test]
+fn every_gateway_memory_limit_covers_the_baseline_and_the_pdf_workers() {
+    let rag_of = |file: &str| {
+        let (_, bootstrap) = deploy_bootstraps()
+            .into_iter()
+            .find(|(name, _)| *name == file)
+            .unwrap();
+        let table: toml::Table = toml::from_str(&bootstrap).unwrap();
+        table.get("rag").and_then(toml::Value::as_table).cloned()
+    };
+    let production = read_yaml("deploy/compose/production/compose.yaml");
+    let required =
+        required_memory_mib(rag_of("deploy/compose/production/config/litellm.toml").as_ref());
+    for gateway in ["gateway-1", "gateway-2"] {
+        let limit = at(&production, &format!("services.{gateway}.mem_limit"))
+            .as_str()
+            .unwrap_or_else(|| panic!("{gateway} sets no mem_limit"));
+        assert!(
+            memory_mib(limit) >= required,
+            "{gateway}: mem_limit {limit} is below {required} MiB"
+        );
+    }
+    let helm = read_yaml("deploy/helm/litellm/values.yaml");
+    let required = required_memory_mib(rag_of("deploy/helm/litellm/values.yaml").as_ref());
+    for kind in ["requests", "limits"] {
+        let quantity = at(&helm, &format!("resources.{kind}.memory"))
+            .as_str()
+            .unwrap_or_else(|| panic!("resources.{kind}.memory is not set"));
+        assert!(
+            memory_mib(quantity) >= required,
+            "helm resources.{kind}.memory {quantity} is below {required} MiB"
+        );
+    }
 }
 
 fn cargo_build_lines(file: &str) -> Vec<String> {
@@ -246,10 +382,44 @@ fn real_image_build_and_run_is_skipped_without_docker() {
         String::from_utf8_lossy(&build.stderr)
     );
     let user = run_docker(&["image", "inspect", "--format", "{{.Config.User}}", tag]);
-    let shell = run_docker(&["run", "--rm", "--entrypoint", "/bin/sh", tag, "-c", "true"]);
+    let release = run_docker(&[
+        "run",
+        "--rm",
+        "--entrypoint",
+        "/bin/sh",
+        tag,
+        "-c",
+        ". /etc/os-release && printf %s \"$VERSION_ID\"",
+    ]);
+    // The worker enters its landlock sandbox under the runtime's default seccomp profile, as a
+    // parse does; a sandbox the kernel or the profile refuses exits non-zero (required mode).
+    let sandbox = run_docker(&[
+        "run",
+        "--rm",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--entrypoint",
+        IMAGE_PDF_WORKER,
+        tag,
+        "--check-sandbox",
+    ]);
     run_docker(&["image", "rm", "--force", tag]);
     assert_eq!(String::from_utf8_lossy(&user.stdout).trim(), "65532:65532");
-    assert!(!shell.status.success(), "the image contains a shell");
+    assert_eq!(String::from_utf8_lossy(&release.stdout).trim(), "26.04");
+    assert!(
+        sandbox.status.success(),
+        "the PDF worker refuses its sandbox in the image: {}",
+        String::from_utf8_lossy(&sandbox.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&sandbox.stdout).unwrap();
+    assert_ne!(report["enforcement"], "none", "{report}");
+    assert_eq!(report["read_denied"], true, "{report}");
+    assert_eq!(report["write_denied"], true, "{report}");
 }
 
 #[test]

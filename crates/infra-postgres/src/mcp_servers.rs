@@ -11,7 +11,7 @@ use litellm_domain::mcp::server::{ApprovalStatus, McpServerDef, ProtocolPin};
 use litellm_domain::money::Money;
 use litellm_ports::config::{ConfigScope, McpServerRow, ServerSettings};
 use litellm_ports::credentials::CredentialRepoError;
-use litellm_ports::idempotency::IdempotencyKey;
+use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp::{
     LinkedClientChange, McpServerRepo, ReferencedCredential, ServerCredentialRefs, ServerRepoError,
     SigningKeyRepo, SigningKeyRow, SigningKeyState,
@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::credentials::{
     audit_credential, insert_row as insert_credential_row, require_active_kek,
 };
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{duration_to_micros, from_uuid, to_uuid, ts_from_micros};
 use crate::mcp::{
     McpRepoError, fetch_scope_servers, fetch_server, fetch_visible_servers, insert_row, scope_of,
@@ -198,7 +199,9 @@ impl McpServerRepo for PgMcpServerRepo {
     ) -> Result<Vec<McpServerRow>, ServerRepoError> {
         let (all, orgs) = reach_params(reach);
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        fetch_visible_servers(&mut conn, all, &orgs, org).await.map_err(db)
+        fetch_visible_servers(&mut conn, all, &orgs, org)
+            .await
+            .map_err(db)
     }
 
     async fn create(
@@ -514,6 +517,7 @@ impl McpServerRepo for PgMcpServerRepo {
 fn credential_failure(error: CredentialRepoError) -> ServerRepoError {
     match error {
         CredentialRepoError::DuplicateName => db("the client credential name is taken"),
+        CredentialRepoError::StaleKek => ServerRepoError::StaleKek,
         other => db(other),
     }
 }
@@ -1015,8 +1019,28 @@ impl SigningKeyRepo for PgMcpServerRepo {
         server: McpServerId,
         credential: CredentialId,
         added_by: UserId,
-    ) -> Result<SigningKeyRow, ServerRepoError> {
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<Guarded<SigningKeyRow>, ServerRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Ok(Guarded::Mismatch),
+            CreateSlot::Replay(stored) => {
+                let first = stored
+                    .parse::<CredentialId>()
+                    .map_err(|_| db("unreadable idempotent signing key credential"))?;
+                // The replay changes nothing: end the claim's transaction before the read takes a
+                // connection of its own (a held connection plus a second acquire exhausts a small pool).
+                tx.rollback().await.map_err(db)?;
+                return self
+                    .signing_keys(server)
+                    .await?
+                    .into_iter()
+                    .find(|key| key.credential == first)
+                    .map(Guarded::Replay)
+                    .ok_or(ServerRepoError::NotFound);
+            }
+        }
         let owner = sqlx::query_scalar!(
             "SELECT owner_org FROM mcp_servers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
             to_uuid(server.ulid())
@@ -1058,15 +1082,18 @@ impl SigningKeyRepo for PgMcpServerRepo {
             json!({"credential_id": credential.to_string()}),
         )
         .await?;
+        finish_create(&mut tx, idem, &credential.to_string())
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(SigningKeyRow {
+        Ok(Guarded::New(SigningKeyRow {
             server,
             credential,
             state: SigningKeyState::Next,
             created_at: micros(created_us)?,
             retired_at: None,
             publish_until: None,
-        })
+        }))
     }
 
     async fn promote_signing_key(

@@ -3,10 +3,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use litellm_cli::cmd::debug::{RECENT_TURNS, turns_to_expand};
 use serde_json::json;
 
-use super::{Home, run_cli, stderr, stdout};
+use super::{Home, run_cli, run_cli_with_key, stderr, stdout};
 use crate::client::fixture::{Reply, Script};
 
-const API_KEY: &[(&str, &str)] = &[("LITELLM_API_KEY", "admin-key")];
+const API_KEY: &str = "admin-key";
 
 fn logs() -> Reply {
     Reply::json(
@@ -36,10 +36,11 @@ async fn report_includes_bodies_only_with_read_body_permission() {
     })
     .await;
     let home = Home::new("cli_debug_bodies");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
         API_KEY,
+        &[],
         None,
         &["debug", "claude", "sess1"],
     )
@@ -67,10 +68,11 @@ async fn forbidden_body_degrades_to_metadata_only_and_the_report_file_is_0600() 
     .await;
     let home = Home::new("cli_debug_forbidden");
     let out = home.root.join("report.md");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
         API_KEY,
+        &[],
         None,
         &["debug", "claude", "sess1", "--out", out.to_str().unwrap()],
     )
@@ -98,10 +100,11 @@ async fn forbidden_body_degrades_to_metadata_only_and_the_report_file_is_0600() 
 async fn unknown_session_exits_5() {
     let script = Script::start(|_| Reply::json(200, r#"{"items":[],"next_cursor":null}"#)).await;
     let home = Home::new("cli_debug_unknown");
-    let output = run_cli(
+    let output = run_cli_with_key(
         &home,
         script.url().as_str(),
         API_KEY,
+        &[],
         None,
         &["debug", "claude", "nope"],
     )
@@ -142,4 +145,64 @@ async fn install_claude_command_is_idempotent_and_backed_up() {
         .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
         .collect();
     assert_eq!(after.len(), 1, "an unchanged command makes no new backup");
+}
+
+#[tokio::test]
+async fn a_body_that_is_gone_is_noted_and_a_failing_body_read_fails_the_report() {
+    let gone = Script::start(|seen| {
+        if seen.target.ends_with("/body") {
+            Reply::json(404, r#"{"error":{"code":"not_found","message":"gone"}}"#)
+        } else {
+            logs()
+        }
+    })
+    .await;
+    let home = Home::new("cli_debug_body_gone");
+    let output = run_cli_with_key(
+        &home,
+        gone.url().as_str(),
+        API_KEY,
+        &[],
+        None,
+        &["debug", "claude", "sess1"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output)
+            .matches("Body: expired or not stored.")
+            .count(),
+        4,
+        "{}",
+        stdout(&output)
+    );
+
+    let failing = Script::start(|seen| {
+        if seen.target.ends_with("/body") {
+            Reply::json(500, "{}")
+        } else {
+            logs()
+        }
+    })
+    .await;
+    let home = Home::new("cli_debug_body_failing");
+    let output = run_cli_with_key(
+        &home,
+        failing.url().as_str(),
+        API_KEY,
+        &[],
+        None,
+        &["debug", "claude", "sess1"],
+    )
+    .await;
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("server error 500"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !stdout(&output).contains("## Turn"),
+        "no partial report is printed"
+    );
 }

@@ -119,6 +119,9 @@ pub struct ScanUnavailable;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookRefusal {
     pub reason: String,
+    /// A guardrail's block, as opposed to a check that could not complete or an edit that could
+    /// not be used; only a block before the call is `blocked_by_guardrail` (§8.20.6).
+    pub blocked: bool,
 }
 
 /// What a guardrail sees of a tool call: the server, the tool by the name the server knows, and

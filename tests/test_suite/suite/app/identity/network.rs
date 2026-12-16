@@ -1,7 +1,7 @@
 //! Layered IP allowlists and key route ACLs on the single API authentication entry (plan Task 25;
 //! design §8.21.9, §8.17.4 `scoped_ip_allowlist` and `key_route_acl`; D4, D44, L-3, R-16).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ use crate::app::auth::{CountingRepo, Running, start};
 use crate::app::keys::{Fx, TestClock, body, fixture, request};
 use crate::infra_identity::webhook::{Redirected, SECRET, StaticSecrets, loopback_policy};
 use crate::infra_redis::limiter::connect;
-use crate::support::bounded;
+use crate::support::{LogBuf, bounded, capture_logs};
 
 const PROXY: [u8; 4] = [10, 0, 0, 2];
 const MASTER: &str = "bootstrap-master-key-for-tests-0001";
@@ -112,6 +112,7 @@ fn audit() -> AuditEntry {
         id: EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
+        jwt_subject: None,
     }
 }
 
@@ -755,6 +756,60 @@ async fn denials_count_toward_ip_throttle() {
     .await;
 }
 
+/// A login session refused by the platform allowlist counts against its client IP in the counter
+/// refused keys feed (design §8.21.9, §8.1 `authfail:{ip}`): after the threshold of session
+/// refusals a key from that address is throttled, while the session from inside the list works.
+#[tokio::test]
+async fn session_refusals_outside_the_platform_allowlist_count_toward_ip_throttle() {
+    bounded(async {
+        let case = "net_session_throttle";
+        let rig = Rig::new(case).await;
+        let key = rig.create("plain", None, None).await.unwrap();
+        let redis = TestRedis::new(case).unwrap();
+        let sessions = Sessions::new(
+            Arc::new(PgLoginRepo::new(&rig.fx.h.pools)),
+            RedisSessionStore::new(connect(&redis).await, KeySpace::new(redis.prefix())),
+            rig.directory.clone(),
+            rig.fx.clock.clone(),
+            Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(
+                &rig.fx.h.pools,
+            )),
+        )
+        .with_ip_failures(rig.run.authenticator());
+        let inside = from("10.1.2.9");
+        let issued = sessions.issue(rig.fx.owner, None, &inside).await.unwrap();
+        rig.settings(|s| s.ip_allowlist = Some(nets(&["10.0.0.0/8"])))
+            .await;
+
+        let outsider = from("192.0.2.7");
+        for n in 1..=AuthConfig::default().fail_threshold {
+            assert_eq!(
+                sessions
+                    .authenticate(&issued.session_id, None, None, false, &outsider)
+                    .await
+                    .map(drop),
+                Err(AuthError::Forbidden),
+                "session refusal {n}"
+            );
+        }
+        let refused = rig.inference(&key, &outsider).await;
+        assert!(
+            matches!(refused, Err(AuthError::Throttled { .. })),
+            "the session refusals were counted against the address: {refused:?}"
+        );
+        assert!(
+            sessions
+                .authenticate(&issued.session_id, None, None, false, &inside)
+                .await
+                .is_ok(),
+            "the same session from inside the list is served"
+        );
+        assert_eq!(rig.inference(&key, &inside).await, Ok(()));
+        rig.stop().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn rotation_copies_allowlist_and_routes() {
     bounded(async {
@@ -1153,17 +1208,33 @@ async fn restricted_keys_issue_only_keys_within_their_own_controls() {
             .await
             .unwrap();
         let open = rig.create("open", None, None).await.unwrap();
-        let caller = Actor {
+        let as_restricted = |scopes: &[KeyScope]| Actor {
             subject: Subject {
                 caller: Caller::Key {
                     key: restricted.key,
                     owner_user: None,
-                    scopes: BTreeSet::from([KeyScope::AdminWrite]),
+                    scopes: scopes.iter().copied().collect(),
+                    jwt_subject: None,
                 },
                 grants: rig.fx.admin.subject.grants.clone(),
             },
             audit_id: restricted.key.to_string(),
         };
+        // A key mints only keys within its own scopes (mint ceiling, ruling 257, design §8.11.3):
+        // `admin:write` alone mints no inference key, even inside its network controls.
+        assert_eq!(
+            rig.keys
+                .create(
+                    &as_restricted(&[KeyScope::AdminWrite]),
+                    rig.key_request(&[KeyScope::Inference], None, None),
+                    "admin-only",
+                    &body("admin-only"),
+                )
+                .await
+                .map(|i| i.key),
+            Err(KeyError::Forbidden)
+        );
+        let caller = as_restricted(&[KeyScope::Inference, KeyScope::AdminWrite]);
         let issue = |name: &'static str, cidrs: Option<&[&str]>, routes: Option<&[&str]>| {
             let req = rig.key_request(&[KeyScope::Inference], cidrs, routes);
             let caller = &caller;
@@ -1322,6 +1393,69 @@ async fn a_harness_session_key_reaches_only_the_harness_inference_routes_on_ever
             );
             assert_eq!(rig.admin(&plain, &route(path)).await, Ok(()), "{path}");
         }
+        rig.stop().await;
+    })
+    .await;
+}
+
+/// The reason of the latest `auth_rejected` line the authenticator logged.
+fn last_rejection(logs: &LogBuf) -> String {
+    let text = logs.text();
+    text.lines()
+        .rev()
+        .find(|line| line.contains("auth_rejected"))
+        .unwrap_or_else(|| panic!("no auth_rejected line in {text}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn route_denials_are_forbidden_and_name_the_route_control_that_refused() {
+    bounded(async {
+        let cfg = AuthConfig {
+            fail_threshold: 1_000,
+            ..AuthConfig::default()
+        };
+        let rig = Rig::with_config("net_route_reasons", cfg).await;
+        rig.grant(&LICENSED).await;
+        rig.settings(|s| s.admin_only_routes = texts(&["/v1/fine_tuning/*"]))
+            .await;
+        let embeddings = rig
+            .create("embed", None, Some(&["/v1/embeddings"]))
+            .await
+            .unwrap();
+        let plain = rig.create("plain", None, None).await.unwrap();
+        let session = rig.create("session", None, None).await.unwrap();
+        sqlx::query!(
+            "UPDATE api_keys SET kind = 'sandbox_session' WHERE id = $1",
+            to_uuid(session.key.ulid())
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        let (logs, _guard) = capture_logs();
+
+        assert_eq!(
+            rig.inference(&embeddings, &route("/v1/chat/completions"))
+                .await,
+            Err(AuthError::Forbidden)
+        );
+        let line = last_rejection(&logs);
+        assert!(line.contains("key_route_denied"), "{line}");
+
+        assert_eq!(
+            rig.inference(&session, &route("/v1/chat/completions"))
+                .await,
+            Err(AuthError::Forbidden)
+        );
+        let line = last_rejection(&logs);
+        assert!(line.contains("harness_route_denied"), "{line}");
+
+        assert_eq!(
+            rig.inference(&plain, &route("/v1/fine_tuning/jobs")).await,
+            Err(AuthError::Forbidden)
+        );
+        let line = last_rejection(&logs);
+        assert!(line.contains("admin_only_route"), "{line}");
         rig.stop().await;
     })
     .await;

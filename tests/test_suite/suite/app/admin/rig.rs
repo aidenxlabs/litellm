@@ -166,6 +166,7 @@ impl Rig {
                     email: email.to_owned(),
                     platform_role: None,
                 },
+                None,
             )
             .await
             .unwrap()
@@ -190,6 +191,7 @@ impl Rig {
                     project: None,
                     role,
                 },
+                None,
             )
             .await
             .unwrap();

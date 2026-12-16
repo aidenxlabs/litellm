@@ -22,7 +22,7 @@ use litellm_domain::mcp::name::Prefix;
 use litellm_domain::mcp::server::{
     ApprovalStatus, McpServerDef, NetworkExposure, ProtocolPin, UpstreamTransport, Visibility,
 };
-use litellm_infra_http::{Egress, HttpClients, HttpConfig, UrlPolicy};
+use litellm_infra_http::{HttpClients, HttpConfig, TargetScope, UrlPolicy};
 use litellm_infra_mcp::oauth::{
     Assertion, AuthCodeConfig, AuthorizationCodeClient, ClientAuthError, ClientCreds,
     Corroboration, DiscoveryError, ExchangeError, GatewayUser, IdJagClient, InsufficientScope,
@@ -47,6 +47,7 @@ use litellm_ports::secrets::{
     EnvelopeError, KekId, KekState, KekStore, OrgDekError, OrgDekRepo, RewrapPhase, SealedDek,
     StoredOrgDek,
 };
+use litellm_ports::sessions::{FlowKind, FlowStore};
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::browser::Browser;
 use litellm_test_suite::keycloak::{KeycloakAdmin, OidcClientSpec, UserSpec};
@@ -55,6 +56,7 @@ use litellm_test_suite::oauth_fixture::{FakeIdTokenVerifier, FakeOAuthConfig, Fa
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::spans::set_thread_default;
+use litellm_test_suite::wait;
 use litellm_util::jws::{Jws, KeySet, SigningKey, unverified_payload};
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
@@ -81,8 +83,7 @@ fn loopback() -> UrlPolicy {
 fn http_with(policy: UrlPolicy, timeout: Duration) -> OAuthHttp {
     OAuthHttp::new(
         HttpClients::new(HttpConfig::default()).unwrap(),
-        policy,
-        Egress::Configured,
+        TargetScope::Platform(policy),
         OAuthLimits {
             timeout,
             connect_timeout: Duration::from_secs(2),
@@ -956,12 +957,24 @@ async fn lock_release_checks_holder_token() {
             .is_some()
     );
 
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let second = lock
-        .try_acquire("name", Duration::from_secs(5))
-        .await
-        .unwrap()
-        .unwrap();
+    // Acquiring is refused until the first holder's lock expires; the first success holds it.
+    let acquired = Mutex::new(None);
+    let (shared, slot) = (&lock, &acquired);
+    wait::until(
+        "the first holder's lock expiring",
+        Duration::from_secs(5),
+        move || async move {
+            let holder = shared
+                .try_acquire("name", Duration::from_secs(5))
+                .await
+                .unwrap();
+            let done = holder.is_some();
+            *slot.lock().unwrap() = holder;
+            done
+        },
+    )
+    .await;
+    let second = acquired.into_inner().unwrap().unwrap();
     assert_ne!(first, second);
     assert!(!lock.release("name", &first).await.unwrap());
     assert!(
@@ -1388,7 +1401,7 @@ fn key_families() -> Vec<(&'static str, Arc<SigningKey>)> {
         (
             "RS256",
             Arc::new(SigningKey::Rsa(
-                rsa::RsaPrivateKey::new(&mut OsRng, 2048).unwrap(),
+                rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap(),
             )),
         ),
     ]
@@ -1401,7 +1414,7 @@ fn jwks_of(key: &SigningKey, kid: &str) -> String {
             "x": b64(k.verifying_key().as_bytes()),
         }),
         SigningKey::P256(k) => {
-            let point = k.verifying_key().to_encoded_point(false);
+            let point = k.verifying_key().to_sec1_point(false);
             json!({
                 "kty": "EC", "crv": "P-256", "kid": kid,
                 "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
@@ -1409,7 +1422,7 @@ fn jwks_of(key: &SigningKey, kid: &str) -> String {
         }
         SigningKey::Rsa(k) => json!({
             "kty": "RSA", "kid": kid,
-            "n": b64(&k.n().to_bytes_be()), "e": b64(&k.e().to_bytes_be()),
+            "n": b64(&k.n_bytes()), "e": b64(&k.e_bytes()),
         }),
     };
     json!({ "keys": [jwk] }).to_string()
@@ -2011,7 +2024,20 @@ async fn state_is_single_use_and_bound_to_user_and_server() {
         .client_with(Lock::Redis(env.rig.lock()), short, Duration::from_secs(3))
         .await;
     let cb = env.authorize(&hasty, &t, &alice).await;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let store = env.rig.flows();
+    let (flows, state) = (&store, cb.state.as_str());
+    wait::until(
+        "the short-lived state expiring",
+        Duration::from_secs(5),
+        move || async move {
+            flows
+                .peek(FlowKind::McpUpstreamState, state)
+                .await
+                .unwrap()
+                .is_none()
+        },
+    )
+    .await;
     assert_eq!(
         env.redeem(&hasty, &t, &alice, &cb).await.unwrap_err(),
         ExchangeError::InvalidState
@@ -2255,7 +2281,10 @@ async fn binding_is_rechecked_on_every_use_and_refresh() {
             ExchangeError::PrincipalMismatch
         );
         assert_eq!(
-            client.refresh(&t.up(), &renamed).await.unwrap_err(),
+            client
+                .refresh(&t.up(), &renamed, &SecretValue::new("rejected"))
+                .await
+                .unwrap_err(),
             ExchangeError::PrincipalMismatch
         );
         env.expire_tokens();
@@ -2304,6 +2333,7 @@ async fn binding_is_rechecked_on_every_use_and_refresh() {
         id: litellm_domain::ids::EventId::new(Ulid::new()),
         actor_kind: AuditActorKind::System,
         actor_id: "oauth-test".to_owned(),
+        jwt_subject: None,
     };
     env.store().await.put(&replayed, &audit).await.unwrap();
     let bob_with_alices_email = GatewayUser {
@@ -2336,7 +2366,7 @@ async fn refresh_rotation_uses_row_version_and_only_one_writer_wins() {
         .configure(|c| c.token_delay = Duration::from_millis(300));
 
     let up = t.up();
-    let results = join_all((0..8).map(|_| client.refresh(&up, &alice))).await;
+    let results = join_all((0..8).map(|_| client.refresh(&up, &alice, &first.access_token))).await;
     let tokens: Vec<UserToken> = results.into_iter().map(Result::unwrap).collect();
     assert_eq!(env.grant_requests("refresh_token"), 8);
     assert!(tokens.iter().all(|t| t.version == 2));
@@ -2439,7 +2469,10 @@ async fn invalid_grant_deletes_credential_and_requires_reauthorization_once() {
             ExchangeError::ReauthorizationRequired
         );
         assert_eq!(
-            client.refresh(&t.up(), &alice).await.unwrap_err(),
+            client
+                .refresh(&t.up(), &alice, &SecretValue::new("rejected"))
+                .await
+                .unwrap_err(),
             ExchangeError::ReauthorizationRequired
         );
     }
@@ -2452,6 +2485,85 @@ async fn invalid_grant_deletes_credential_and_requires_reauthorization_once() {
     let again = env.complete(&client, &t, &alice).await.unwrap();
     assert_eq!(again.version, 1);
     assert!(client.token(&t.up(), &alice).await.is_ok());
+    env.close().await;
+}
+
+#[tokio::test]
+async fn a_refused_token_is_refreshed_while_fresh_and_a_token_already_replaced_is_handed_out() {
+    let env = CodeEnv::new("oauth_code_refused_refresh").await;
+    let t = env
+        .target("refused", binding(BindingMode::Disabled), Vec::new())
+        .await;
+    let client = env.client(Lock::Redis(env.rig.lock())).await;
+    let alice = env.user(ALICE).await;
+    let first = env.complete(&client, &t, &alice).await.unwrap();
+
+    // The stored token is fresh and is not the refused one: another caller refreshed already.
+    let kept = client
+        .refresh(&t.up(), &alice, &SecretValue::new("an-older-token"))
+        .await
+        .unwrap();
+    assert_eq!(kept.version, 1);
+    assert_eq!(kept.access_token.expose(), first.access_token.expose());
+    assert_eq!(env.grant_requests("refresh_token"), 0);
+
+    // The stored token is the refused one: refreshed now although it has not expired.
+    let renewed = client
+        .refresh(&t.up(), &alice, &first.access_token)
+        .await
+        .unwrap();
+    assert_eq!(renewed.version, 2);
+    assert_ne!(renewed.access_token.expose(), first.access_token.expose());
+    assert_eq!(env.grant_requests("refresh_token"), 1);
+
+    // A second caller refused with the same old token gets the renewed one, no second refresh.
+    let again = client
+        .refresh(&t.up(), &alice, &first.access_token)
+        .await
+        .unwrap();
+    assert_eq!(again.version, 2);
+    assert_eq!(again.access_token.expose(), renewed.access_token.expose());
+    assert_eq!(env.grant_requests("refresh_token"), 1);
+    env.close().await;
+}
+
+#[tokio::test]
+async fn discard_deletes_the_credential_only_while_it_still_holds_the_refused_token() {
+    let env = CodeEnv::new("oauth_code_discard").await;
+    let t = env
+        .target("discard", binding(BindingMode::Disabled), Vec::new())
+        .await;
+    let client = env.client(Lock::Redis(env.rig.lock())).await;
+    let alice = env.user(ALICE).await;
+    let first = env.complete(&client, &t, &alice).await.unwrap();
+
+    // The user authorized again meanwhile: the stored token is not the refused one and stays.
+    client
+        .discard(t.id, &alice, &SecretValue::new("an-older-token"))
+        .await
+        .unwrap();
+    assert!(env.stored(&t, &alice).await.is_some());
+
+    client
+        .discard(t.id, &alice, &first.access_token)
+        .await
+        .unwrap();
+    assert!(env.stored(&t, &alice).await.is_none());
+    assert_eq!(
+        client.token(&t.up(), &alice).await.unwrap_err(),
+        ExchangeError::ReauthorizationRequired
+    );
+
+    // A credential that is gone already is done.
+    client
+        .discard(t.id, &alice, &first.access_token)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.grant_requests("refresh_token"),
+        0,
+        "a discard never refreshes"
+    );
     env.close().await;
 }
 
@@ -2627,7 +2739,10 @@ async fn user_token_response_failing_validation_rules_is_not_stored() {
             .unwrap_or_default();
     });
     assert_eq!(
-        client.refresh(&t.up(), &alice).await.unwrap_err(),
+        client
+            .refresh(&t.up(), &alice, &token.access_token)
+            .await
+            .unwrap_err(),
         ExchangeError::TokenValidation
     );
     let row = env.stored(&t, &alice).await.unwrap();
@@ -3396,8 +3511,14 @@ async fn live_okta_or_entra_token_exchange() {
     let subject_token = settings["LITELLM_TEST_IDP_SUBJECT_TOKEN"].clone();
     let rig = Rig::new("oauth_exchange_live").await;
     let endpoint = Url::parse(&endpoint).unwrap();
-    let audience = live::optional("LITELLM_TEST_IDP_AUDIENCE").unwrap_or_default();
-    let profile = if live::optional("LITELLM_TEST_IDP_PROFILE").as_deref() == Some("entra_obo") {
+    let audience = live::optional("LITELLM_TEST_IDP_AUDIENCE")
+        .unwrap()
+        .unwrap_or_default();
+    let profile = if live::optional("LITELLM_TEST_IDP_PROFILE")
+        .unwrap()
+        .as_deref()
+        == Some("entra_obo")
+    {
         ExchangeProfile::EntraObo
     } else {
         ExchangeProfile::Rfc8693
@@ -3973,5 +4094,69 @@ mod draft_relay {
         assert!(weak.fake.authorizations().is_empty());
         weak.close().await;
         env.close().await;
+    }
+}
+
+/// Audit F1: the public codes of the authorization-code exchange are registry codes, one per
+/// failure family.
+#[test]
+fn exchange_errors_answer_their_registered_codes() {
+    use litellm_api_http::refusal_codes;
+    let cases = [
+        (
+            ExchangeError::PrincipalMismatch,
+            refusal_codes::OAUTH_PRINCIPAL_MISMATCH,
+        ),
+        (
+            ExchangeError::IdentityUnverified,
+            refusal_codes::OAUTH_IDENTITY_UNVERIFIED,
+        ),
+        (
+            ExchangeError::ReauthorizationRequired,
+            refusal_codes::OAUTH_REAUTHORIZATION_REQUIRED,
+        ),
+        (
+            ExchangeError::InvalidState,
+            refusal_codes::OAUTH_INVALID_CALLBACK,
+        ),
+        (
+            ExchangeError::MissingIssuer,
+            refusal_codes::OAUTH_INVALID_CALLBACK,
+        ),
+        (
+            ExchangeError::IssuerMismatch,
+            refusal_codes::OAUTH_INVALID_CALLBACK,
+        ),
+        (
+            ExchangeError::Rejected { error: None },
+            refusal_codes::OAUTH_UPSTREAM_REJECTED,
+        ),
+        (
+            ExchangeError::InvalidResponse,
+            refusal_codes::OAUTH_UPSTREAM_REJECTED,
+        ),
+        (
+            ExchangeError::TokenValidation,
+            refusal_codes::OAUTH_UPSTREAM_REJECTED,
+        ),
+        (
+            ExchangeError::NoAuthorizationEndpoint,
+            refusal_codes::OAUTH_UNAVAILABLE,
+        ),
+        (
+            ExchangeError::PkceUnsupported,
+            refusal_codes::OAUTH_UNAVAILABLE,
+        ),
+        (ExchangeError::Blocked, refusal_codes::OAUTH_UNAVAILABLE),
+        (ExchangeError::Timeout, refusal_codes::OAUTH_UNAVAILABLE),
+        (ExchangeError::Unavailable, refusal_codes::OAUTH_UNAVAILABLE),
+        (ExchangeError::Busy, refusal_codes::OAUTH_UNAVAILABLE),
+        (
+            ExchangeError::StoreUnavailable,
+            refusal_codes::OAUTH_UNAVAILABLE,
+        ),
+    ];
+    for (error, code) in cases {
+        assert_eq!(error.code(), code, "{error:?}");
     }
 }

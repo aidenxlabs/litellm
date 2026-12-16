@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
+use litellm_api_http::refusal_codes;
 use litellm_app::UlidGen;
 use litellm_app::alerting::{
     AlertAdmin, AlertAdminError, AlertAdminParts, AlertInvalidReason, ChannelPatch, ChannelTester,
@@ -15,10 +16,11 @@ use litellm_app::alerting::{
 use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::alerting::{AlertPattern, AlertRoute, AlertType, Level, RouteScope};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
-use litellm_domain::ids::{ChannelId, OrgId, UserId};
+use litellm_domain::ids::{ChannelId, CredentialId, OrgId, UserId};
 use litellm_domain::integrations::DeliveryError;
 use litellm_domain::license::feature::FeatureId;
 use litellm_infra_guardrails_local::cel::CelAlertFilter;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::alerting::{
     AlertRepo, ChannelKind, ChannelRow, EmailEventSettings, RenderedAlert,
 };
@@ -125,11 +127,12 @@ async fn second_org(w: &World) -> OrgId {
     )
 }
 
-fn slack(owner: Option<OrgId>) -> NewChannel {
+/// A webhook channel: the kind whose config names its endpoint, so it needs no credential row.
+fn hook_channel(owner: Option<OrgId>) -> NewChannel {
     NewChannel {
-        kind: ChannelKind::Slack,
+        kind: ChannelKind::Webhook,
         owner_org: owner,
-        config: json!({ "webhook": "credential" }),
+        config: json!({ "endpoint": "https://hooks.example.test/alerts" }),
         credential: None,
     }
 }
@@ -160,6 +163,50 @@ async fn audit_actions(w: &World) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn slack_or_teams_channel_with_an_endpoint_or_without_a_webhook_credential_is_refused() {
+    bounded(async {
+        let w = World::open("alert_admin_webhook_credential").await;
+        let a = w.org();
+        let admin = service(&w, RuntimeDecision::Allowed);
+        for kind in [ChannelKind::Slack, ChannelKind::Teams] {
+            let with_endpoint = NewChannel {
+                kind,
+                config: json!({ "endpoint": "https://hooks.slack.com/services/T0/B0/canary" }),
+                credential: Some(CredentialId::new(Ulid::new())),
+                ..hook_channel(Some(a))
+            };
+            assert_eq!(
+                admin
+                    .create_channel(&org_admin(a), with_endpoint)
+                    .await
+                    .unwrap_err(),
+                AlertAdminError::Invalid {
+                    field: "config",
+                    reason: AlertInvalidReason::Config
+                }
+            );
+            let without_credential = NewChannel {
+                kind,
+                config: json!({}),
+                ..hook_channel(Some(a))
+            };
+            assert_eq!(
+                admin
+                    .create_channel(&org_admin(a), without_credential)
+                    .await
+                    .unwrap_err(),
+                AlertAdminError::Invalid {
+                    field: "credential_id",
+                    reason: AlertInvalidReason::WebhookCredential
+                }
+            );
+        }
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn platform_channel_is_platform_admin_only() {
     bounded(async {
         let w = World::open("alert_admin_channels").await;
@@ -169,7 +216,7 @@ async fn platform_channel_is_platform_admin_only() {
 
         assert_eq!(
             admin
-                .create_channel(&org_admin(a), slack(None))
+                .create_channel(&org_admin(a), hook_channel(None))
                 .await
                 .unwrap_err(),
             AlertAdminError::Forbidden,
@@ -177,18 +224,18 @@ async fn platform_channel_is_platform_admin_only() {
         );
         assert_eq!(
             admin
-                .create_channel(&org_admin(a), slack(Some(b)))
+                .create_channel(&org_admin(a), hook_channel(Some(b)))
                 .await
                 .unwrap_err(),
             AlertAdminError::Forbidden,
             "nor a channel of another organization"
         );
         let own = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         let platform_channel = admin
-            .create_channel(&platform(), slack(None))
+            .create_channel(&platform(), hook_channel(None))
             .await
             .unwrap();
 
@@ -232,15 +279,15 @@ async fn org_admin_routes_only_own_scope_and_cannot_touch_platform_types() {
         let b = second_org(&w).await;
         let admin = service(&w, RuntimeDecision::Allowed);
         let own = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         let theirs = admin
-            .create_channel(&org_admin(b), slack(Some(b)))
+            .create_channel(&org_admin(b), hook_channel(Some(b)))
             .await
             .unwrap();
         let shared = admin
-            .create_channel(&platform(), slack(None))
+            .create_channel(&platform(), hook_channel(None))
             .await
             .unwrap();
         let actor_a = org_admin(a);
@@ -275,6 +322,10 @@ async fn org_admin_routes_only_own_scope_and_cannot_touch_platform_types() {
             field: "channel",
             reason: AlertInvalidReason::Channel,
         };
+        assert_eq!(
+            AlertInvalidReason::Channel.code(),
+            refusal_codes::UNKNOWN_CHANNEL
+        );
         assert_eq!(
             admin
                 .create_route(&actor_a, route(RouteScope::Org(a), budget(), theirs.id))
@@ -340,7 +391,7 @@ async fn route_filters_digests_and_inline_secrets_are_validated() {
         let a = w.org();
         let admin = service(&w, RuntimeDecision::Allowed);
         let own = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         let mut bad = route(RouteScope::Org(a), budget(), own.id);
@@ -352,22 +403,30 @@ async fn route_filters_digests_and_inline_secrets_are_validated() {
                 reason: AlertInvalidReason::Filter
             }
         );
+        assert_eq!(
+            AlertInvalidReason::Filter.code(),
+            refusal_codes::INVALID_FILTER
+        );
         let mut good = route(RouteScope::Org(a), budget(), own.id);
         good.filter = Some(r#"level == "high""#.to_owned());
         admin.create_route(&org_admin(a), good).await.unwrap();
         let mut zero = route(RouteScope::Org(a), budget(), own.id);
         zero.digest_interval = Some(std::time::Duration::ZERO);
-        assert!(matches!(
+        assert_eq!(
             admin.create_route(&org_admin(a), zero).await.unwrap_err(),
             AlertAdminError::Invalid {
                 field: "digest_interval",
-                ..
+                reason: AlertInvalidReason::Digest
             }
-        ));
+        );
+        assert_eq!(
+            AlertInvalidReason::Digest.code(),
+            refusal_codes::INVALID_DIGEST_INTERVAL
+        );
 
         let with_secret = NewChannel {
             config: json!({ "webhook": "https://example.test", "api_key": "sk-live-1" }),
-            ..slack(Some(a))
+            ..hook_channel(Some(a))
         };
         assert_eq!(
             admin
@@ -381,7 +440,7 @@ async fn route_filters_digests_and_inline_secrets_are_validated() {
         );
         let smtp = NewChannel {
             kind: ChannelKind::Smtp,
-            ..slack(Some(a))
+            ..hook_channel(Some(a))
         };
         assert_eq!(
             admin.create_channel(&org_admin(a), smtp).await.unwrap_err(),
@@ -415,6 +474,19 @@ async fn silence_roundtrip_and_expiry() {
             .create_silence(&org_admin(a), new(-60, 3600))
             .await
             .unwrap();
+        let row = sqlx::query!(
+            r#"SELECT owner_org, owner_team, matcher ? 'scope' AS "scope_in_json!"
+                 FROM alert_silences WHERE id = $1"#,
+            to_uuid(silence.id)
+        )
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (row.owner_org, row.owner_team, row.scope_in_json),
+            (Some(to_uuid(a.ulid())), None, false),
+            "the owner is a column, never a JSON path"
+        );
         assert_eq!(
             admin
                 .create_silence(&org_admin(a), new(100, 100))
@@ -424,6 +496,27 @@ async fn silence_roundtrip_and_expiry() {
                 field: "ends_at",
                 reason: AlertInvalidReason::Window
             }
+        );
+        // A reason is at most 500 characters.
+        assert_eq!(
+            admin
+                .create_silence(
+                    &org_admin(a),
+                    NewSilence {
+                        reason: Some("r".repeat(501)),
+                        ..new(0, 60)
+                    }
+                )
+                .await
+                .unwrap_err(),
+            AlertAdminError::Invalid {
+                field: "reason",
+                reason: AlertInvalidReason::Reason
+            }
+        );
+        assert_eq!(
+            AlertInvalidReason::Reason.code(),
+            refusal_codes::INVALID_REASON
         );
         assert_eq!(
             admin
@@ -438,14 +531,21 @@ async fn silence_roundtrip_and_expiry() {
                 .unwrap_err(),
             AlertAdminError::Forbidden
         );
-        let listed = admin.silences(&org_admin(a)).await.unwrap();
+        let (listed, _) = admin.silences(&org_admin(a), None, None).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(
             listed[0].silence.filter.as_deref(),
             Some(r#"level == "high""#)
         );
         assert_eq!(listed[0].reason.as_deref(), Some("maintenance"));
-        assert!(admin.silences(&org_admin(b)).await.unwrap().is_empty());
+        assert!(
+            admin
+                .silences(&org_admin(b), None, None)
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
 
         assert_eq!(
             w.repo.silences(now).await.unwrap().len(),
@@ -484,7 +584,7 @@ async fn gated_channels_return_license_required_for_new_config() {
         let a = w.org();
         let pager = |owner| NewChannel {
             kind: ChannelKind::PagerDuty,
-            ..slack(owner)
+            ..hook_channel(owner)
         };
         for decision in [RuntimeDecision::Block, RuntimeDecision::Skip] {
             let admin = service(&w, decision);
@@ -498,7 +598,7 @@ async fn gated_channels_return_license_required_for_new_config() {
         }
         assert!(
             service(&w, RuntimeDecision::Block)
-                .create_channel(&org_admin(a), slack(Some(a)))
+                .create_channel(&org_admin(a), hook_channel(Some(a)))
                 .await
                 .is_ok(),
             "a license-free kind needs none"
@@ -520,7 +620,7 @@ async fn every_write_leaves_an_audit_record_without_secrets() {
         let admin = service(&w, RuntimeDecision::Allowed);
         let actor_a = org_admin(a);
         let channel = admin
-            .create_channel(&actor_a, slack(Some(a)))
+            .create_channel(&actor_a, hook_channel(Some(a)))
             .await
             .unwrap();
         let stored = admin
@@ -588,7 +688,7 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
         let probe = Probe::new();
         let admin = service_with(&w, RuntimeDecision::Allowed, probe.clone());
         let own = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         let actor_a = org_admin(a);
@@ -673,7 +773,7 @@ async fn a_gated_channel_cannot_be_tested_without_its_license() {
                 &org_admin(a),
                 NewChannel {
                     kind: ChannelKind::PagerDuty,
-                    ..slack(Some(a))
+                    ..hook_channel(Some(a))
                 },
             )
             .await
@@ -701,7 +801,7 @@ async fn channel_patch_revalidates_and_is_audited() {
         let b = second_org(&w).await;
         let admin = service(&w, RuntimeDecision::Allowed);
         let own = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         let secret = ChannelPatch {
@@ -765,8 +865,8 @@ async fn alert_history_joins_state_and_deliveries_without_bodies() {
         let a = w.org();
         let b = second_org(&w).await;
         let admin = service(&w, RuntimeDecision::Allowed);
-        let own = admin.create_channel(&org_admin(a), slack(Some(a))).await.unwrap();
-        let theirs = admin.create_channel(&org_admin(b), slack(Some(b))).await.unwrap();
+        let own = admin.create_channel(&org_admin(a), hook_channel(Some(a))).await.unwrap();
+        let theirs = admin.create_channel(&org_admin(b), hook_channel(Some(b))).await.unwrap();
         sqlx::query!(
             "INSERT INTO alert_state (alert_type, dedup_key, first_sent_at, last_sent_at, count)
              VALUES ('budget_alerts', 'k1', now(), now(), 7)"
@@ -804,14 +904,17 @@ async fn alert_history_joins_state_and_deliveries_without_bodies() {
 }
 
 /// Two organizations, each with one channel and two deliveries to it.
-async fn two_org_history(
-    w: &World,
-    admin: &AlertAdmin,
-) -> (OrgId, OrgId, ChannelId, ChannelId) {
+async fn two_org_history(w: &World, admin: &AlertAdmin) -> (OrgId, OrgId, ChannelId, ChannelId) {
     let a = w.org();
     let b = second_org(w).await;
-    let on_a = admin.create_channel(&org_admin(a), slack(Some(a))).await.unwrap();
-    let on_b = admin.create_channel(&org_admin(b), slack(Some(b))).await.unwrap();
+    let on_a = admin
+        .create_channel(&org_admin(a), hook_channel(Some(a)))
+        .await
+        .unwrap();
+    let on_b = admin
+        .create_channel(&org_admin(b), hook_channel(Some(b)))
+        .await
+        .unwrap();
     let deliveries = [
         (on_a.id, "a1"),
         (on_a.id, "a2"),
@@ -905,7 +1008,7 @@ async fn an_org_admin_never_lists_another_orgs_channel_route_silence_or_detector
             admin
                 .create_route(
                     &org_admin(org),
-                    route(RouteScope::Org(org), AlertPattern::Any, channel),
+                    route(RouteScope::Org(org), budget(), channel),
                 )
                 .await
                 .unwrap();
@@ -913,7 +1016,7 @@ async fn an_org_admin_never_lists_another_orgs_channel_route_silence_or_detector
                 .create_silence(
                     &org_admin(org),
                     NewSilence {
-                        pattern: AlertPattern::Any,
+                        pattern: budget(),
                         scope: RouteScope::Org(org),
                         filter: None,
                         starts_at: Timestamp::now(),
@@ -944,9 +1047,13 @@ async fn an_org_admin_never_lists_another_orgs_channel_route_silence_or_detector
         let routes = admin.routes(&reader).await.unwrap();
         assert_eq!(routes.len(), 1);
         assert!(routes.iter().all(|r| r.route.scope == RouteScope::Org(a)));
-        let silences = admin.silences(&reader).await.unwrap();
+        let (silences, _) = admin.silences(&reader, None, None).await.unwrap();
         assert_eq!(silences.len(), 1);
-        assert!(silences.iter().all(|s| s.silence.scope == RouteScope::Org(a)));
+        assert!(
+            silences
+                .iter()
+                .all(|s| s.silence.scope == RouteScope::Org(a))
+        );
         let settings = admin.detector_settings(&reader).await.unwrap();
         assert!(settings.iter().all(|s| s.org == Some(a)), "{settings:?}");
         assert!(!settings.is_empty());
@@ -1188,14 +1295,14 @@ async fn secrets_never_appear_in_responses_or_audit_rows() {
         let admin = service(&w, RuntimeDecision::Allowed);
         let refused = NewChannel {
             config: json!({ "webhook": "https://example.test", "api_key": "sk-secret-value-1" }),
-            ..slack(Some(a))
+            ..hook_channel(Some(a))
         };
         admin
             .create_channel(&org_admin(a), refused)
             .await
             .unwrap_err();
         let kept = admin
-            .create_channel(&org_admin(a), slack(Some(a)))
+            .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
             .unwrap();
         admin.test_channel(&org_admin(a), kept.id).await.unwrap();

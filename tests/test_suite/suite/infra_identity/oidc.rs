@@ -19,10 +19,10 @@ use ulid::Ulid;
 use url::Url;
 
 use super::webhook::{loopback_policy, provider_row};
-use crate::support::bounded;
 use crate::support::fake_idp::{
     FakeClient, FakeIdp, FakeUser, Fault, KeyChoice, Mint, SignAlg, now_s,
 };
+use crate::support::{bounded, capture_logs};
 
 const CLIENT_ID: &str = "gateway";
 const CLIENT_SECRET: &str = "client-secret-for-tests";
@@ -188,8 +188,16 @@ async fn a_provider_without_s256_is_refused() {
     bounded(async {
         let env = Env::new().await;
         env.idp.advertise_pkce(Some(&["plain"]));
+        let (logs, guard) = capture_logs();
         let refused = env.client.begin(&env.row, &env.cfg, &redirect()).await;
+        drop(guard);
         assert_eq!(refused.unwrap_err(), IdpError::Discovery);
+        let text = logs.text();
+        assert!(
+            text.lines()
+                .any(|line| line.contains("discovery document refused") && line.contains("no_s256")),
+            "{text}"
+        );
 
         let silent = Env::new().await;
         silent.idp.advertise_pkce(None);
@@ -284,8 +292,11 @@ async fn the_authorization_request_is_refused_by_a_provider_that_checks_the_redi
         let env = Env::new().await;
         let other = Url::parse("https://evil.example.test/cb").unwrap();
         let begun = env.client.begin(&env.row, &env.cfg, &other).await.unwrap();
-        assert!(
-            env.idp.authorize(&begun.authorize_url, &alice()).is_err(),
+        assert_eq!(
+            env.idp
+                .authorize(&begun.authorize_url, &alice())
+                .unwrap_err(),
+            "redirect_uri https://evil.example.test/cb is not registered",
             "the redirect_uri sent is exactly the one given to begin"
         );
     })
@@ -670,7 +681,7 @@ async fn discovery_is_cached_validated_and_bound_to_the_configured_issuer() {
         );
         let expiring = Env::with(false, |s| s.discovery_ttl = Duration::from_millis(50)).await;
         expiring.trip(&alice()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await; // scenario sleep: the 50 ms discovery TTL has to lapse, and only a trip (which counts a hit) could observe it
         expiring.trip(&alice()).await.unwrap();
         assert_eq!(
             expiring.idp.discovery_hits(),
@@ -729,7 +740,7 @@ async fn jwks_rotation_follows_the_provider_but_cannot_be_forced() {
 
         let expiring = Env::with(false, |s| s.jwks_ttl = Duration::from_millis(50)).await;
         expiring.trip(&alice()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await; // scenario sleep: the 50 ms key-set TTL has to lapse, and only a trip (which counts a hit) could observe it
         expiring.trip(&alice()).await.unwrap();
         assert_eq!(expiring.idp.jwks_hits(), 2);
     })

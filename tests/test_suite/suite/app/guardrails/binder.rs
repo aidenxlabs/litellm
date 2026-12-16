@@ -39,6 +39,7 @@ use litellm_domain::integrations::IntegrationScope;
 use litellm_domain::platform::policy::block::StepResult;
 use litellm_domain::platform::policy::condition::NoCel;
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
+use litellm_infra_guardrails_local::cel::{PolicyCelConfig, PolicyCelRunner};
 use litellm_infra_postgres::policies::PgPolicyRepo;
 use litellm_infra_postgres::revision::bump;
 use litellm_infra_redis::{KeySpace, RedisRoutePins};
@@ -73,7 +74,7 @@ use crate::app::integrations::delivery::Recorder;
 use crate::support::bounded;
 use litellm_infra_postgres::ids::to_uuid;
 
-const STREAM_BUFFER: usize = 4096;
+pub(super) const STREAM_BUFFER: usize = 4096;
 
 struct RouteDriver {
     name: &'static str,
@@ -1033,7 +1034,9 @@ async fn disclosed(name: &str, case: Disclose) -> (Result<(), AppError>, Vec<Req
     let outcome = rig
         .call(
             json!({ "model": "home-facts", "max_tokens": 5, "user": "alice",
-                    "litellm": { "num_retries": 0, "tags": ["prod"] },
+                    "litellm": { "num_retries": 0, "tags": ["prod"],
+                                 "metadata": { "trace_id": "trace-7",
+                                               "documents": [{ "document_id": "d1" }] } },
                     "messages": [{ "role": "user", "content": "hi" }] }),
             &CALLER_HEADERS,
         )
@@ -1050,6 +1053,34 @@ fn names(facts: &RequestFacts) -> Vec<String> {
         .iter()
         .map(|(name, _)| name.to_ascii_lowercase())
         .collect()
+}
+
+/// The request's `litellm.metadata` reaches the drivers that name a key of it (conduct's session,
+/// a CEL rule's `request_metadata_keys`, xecguard's grounding documents): before the fix the
+/// inference path left it empty, so those keys were never seen.
+#[tokio::test]
+async fn request_metadata_reaches_the_driver_facts_strings_as_they_are_and_other_values_as_json() {
+    bounded(async {
+        let (_, facts) = disclosed(
+            "binder_facts_metadata",
+            Disclose {
+                declared: &[],
+                global: false,
+                consented: None,
+            },
+        )
+        .await;
+        let [facts] = facts.as_slice() else {
+            panic!("the guardrail ran once: {facts:?}");
+        };
+        assert_eq!(
+            facts.metadata.get("trace_id").map(String::as_str),
+            Some("trace-7")
+        );
+        let documents: Value = serde_json::from_str(&facts.metadata["documents"]).unwrap();
+        assert_eq!(documents, json!([{ "document_id": "d1" }]));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1770,6 +1801,87 @@ async fn pipeline_managed_guardrail_is_not_also_run_standalone() {
     .await;
 }
 
+/// The `route` of a policy condition is the route the edge matched the request to
+/// (`RequestContext::route`, the value `key_route_acl` judges; design §8.23.2): a policy whose
+/// condition names the chat route binds its guardrail on that route and on no other.
+#[tokio::test]
+async fn a_route_condition_binds_its_policy_on_that_route_only() {
+    bounded(async {
+        let mut rig = Rig::open("binder_route_condition", Setup::default()).await;
+        let calls = Arc::new(AtomicU64::new(0));
+        let (home, _proxy) = serving(&rig, "home-route", true).await;
+        let org = rig.stack.fx.org;
+        GuardrailFixture::instance(
+            rig.pg(),
+            &InstanceSpec::new("route-probe", "route_probe", Some(org)),
+        )
+        .await
+        .unwrap();
+        PolicyFixture::policy(
+            rig.pg(),
+            &PolicySpec {
+                condition: Some(json!({ "cel": "route == '/v1/chat/completions'" })),
+                ..PolicySpec::production("route-pol", Some(org), &["route-probe"])
+            },
+        )
+        .await
+        .unwrap();
+        PolicyFixture::attach(rig.pg(), &AttachmentSpec::new("route-pol", Some(org)))
+            .await
+            .unwrap();
+        publish_all(&mut rig).await;
+        let registry = StaticGuardrailRegistry::new()
+            .register(
+                &["route_probe"],
+                Arc::new(RouteDriver {
+                    name: "route_probe",
+                    target: home,
+                    marker: Some("never-in-a-request"),
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .unwrap();
+        let source = SnapshotPolicySource::new(
+            rig.svc.snapshot.clone(),
+            PolicyResolver::new(
+                PgPolicyRepo::new(&rig.stack.fx.h.pools),
+                Arc::new(PolicyCelRunner::new(PolicyCelConfig::default())),
+                Arc::clone(&rig.stack.gate),
+                DraftCache {
+                    capacity: 16,
+                    ttl: Duration::from_secs(30),
+                },
+            ),
+        );
+        wire_policies(
+            &rig,
+            (registry, Arc::new(LoopbackEgressProvider::new())),
+            Arc::new(source),
+            (Arc::new(NoModelCalls), None),
+        );
+
+        let on_route = rig.call(body("home-route", "hi", None), &[]).await;
+        assert!(reached_upstream(&on_route), "{on_route:?}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the condition matched the chat route, so its policy's guardrail ran"
+        );
+
+        let mut elsewhere = rig.inbound(body("home-route", "hi", None), &[]);
+        elsewhere.ctx.route = "/chat/completions".to_owned();
+        let off_route = rig.pipe.run(elsewhere).await;
+        assert!(reached_upstream(&off_route), "{off_route:?}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "on another route the condition does not match and the guardrail is not bound"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_pipeline_block_reaches_the_client_as_guardrail_pipeline_error() {
     bounded(async {
@@ -2170,6 +2282,7 @@ async fn guardrails_of_the_principals_scopes_are_known_before_the_model_is() {
             group,
             controls: &controls,
             model: Some("no-such-model"),
+            route: None,
         };
         let driver = |name: &'static str| {
             (
