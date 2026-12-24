@@ -85,7 +85,7 @@
 设计上的几个取舍：
 
 - **两个网关实例。** 单实例重启时入口会中断。两个实例可以逐个排空、重启，一个实例崩溃时另一个继续服务。后台任务用 advisory lock 选主，多实例是受支持的形态（Helm chart 默认 `replicaCount: 2`）。
-- **入口在项目之外。** LB 终止 TLS，并在两个实例之间分配请求。两个实例各占一个主机端口，LB 才能分别做健康检查、逐个摘除。网关只相信来自 `server.trusted_proxies` 所列地址的 `X-Forwarded-For`，那里必须是 LB 连接主机时用的地址。
+- **入口在项目之外。** LB 终止 TLS，并在两个实例之间分配请求。两个实例各占一个主机端口，LB 才能分别做健康检查、逐个摘除。网关只相信来自 `server.trusted_proxies` 所列地址的 `X-Forwarded-For`，默认是全部内网网段。
 - **网关用固定 IP。** Prometheus 的抓取目标（`prometheus/prometheus.yml`）写的是这两个地址，固定之后重建网关不需要改它。
 - **数据网络是 internal。** PostgreSQL 与 Redis 既不发布端口，也不能主动出网。网关通过 edge 网络出网访问模型供应商。
 - **同机的主备只防单盘故障。** 主库和备库在同一台主机上，能满足同步复制的就绪检查，并且在两个数据目录位于不同物理盘时防住单盘损坏。它防不住整机丢失：整机丢失时的恢复点是最近一次异地备份。需要防整机故障时，把 `pg-standby` 移到第二台主机（同一份脚本，`primary_conninfo` 指向主库地址），这不在本文范围内。
@@ -251,7 +251,7 @@ deploy/compose/production/
 
 配置都以**目录**方式挂载进容器，不挂载单个文件。编辑器保存文件时通常会替换 inode，单文件挂载的容器会继续看到旧内容，网关对 `log.level` 的热加载会因此失效。
 
-按环境修改过的配置（域名、LB 地址、容量参数）会让检出目录相对仓库有本地改动。升级时先 `git stash` 或把这些改动维护在你们自己的部署分支上。
+按环境修改过的配置（域名、容量参数）会让检出目录相对仓库有本地改动。升级时先 `git stash` 或把这些改动维护在你们自己的部署分支上。
 
 ## 5. 镜像
 
@@ -339,7 +339,7 @@ ssh <主机> 'gunzip -c /tmp/litellm-images.tar.gz | sudo docker load'
 
 ## 6. 配置文件
 
-本节说明部署目录里每个配置文件的内容与取值理由，文件本身在仓库里。需要按环境修改的只有三处：`config/litellm.toml` 里的域名 `gateway.example.com` 与 LB 地址 `203.0.113.0/24`（两者不改的话 `bootstrap.sh` 拒绝启动），以及按第 8.6 节换算的容量参数。
+本节说明部署目录里每个配置文件的内容与取值理由，文件本身在仓库里。不改任何配置就能启动。按环境可能要改的是按第 8.6 节换算的容量参数，以及 `config/litellm.toml` 里的两个可选项 `public_base_url` 与 `trusted_proxies`（第 6.3 节）。
 
 ### 6.1 密钥
 
@@ -386,7 +386,8 @@ ssh <主机> 'gunzip -c /tmp/litellm-images.tar.gz | sudo docker load'
 
 这里只写与默认值不同或必须显式给出的键。其余键的含义与默认值见 `config/litellm.example.toml`。未知的键会被拒绝（退出码 2）。
 
-- `trusted_proxies.cidrs` 只列 LB 连接主机时用的地址。网关从 `X-Forwarded-For` 最右一项取客户端地址（`xff_hops = 1`），这一项由 LB 写入，客户端自己带来的值在它左边，不会被采信。漏配时所有请求都算在 LB 的地址上，而认证失败按客户端地址限流（`auth.fail_threshold`，默认每分钟 20 次），一个人反复失败就会挡住所有人。LB 前面还有 CDN 时，把 CDN 的回源地址也列进来，并把 `xff_hops` 改为 2。
+- `public_base_url` 默认不设：API 与控制台的密码登录都不需要它，启动时会有一条 `public_base_url_unset` 警告。使用 SSO、邀请链接、OAuth 授权服务器或 A2A 之前要设成 `https://<域名>`；不设时 SSO 回调与邀请链接指向 `127.0.0.1`，OAuth 端点返回 503，A2A 路由不挂载。
+- `trusted_proxies.cidrs` 默认是全部内网网段，LB 从内网连接主机时不用改；LB 从公网地址连接时把它的地址加进来。内网里能直连 4001、4002 的机器可以伪造客户端地址，所以这两个端口只对 LB 开放（第 4.5 节）。网关从 `X-Forwarded-For` 最右一项取客户端地址（`xff_hops = 1`），这一项由 LB 写入，客户端自己带来的值在它左边，不会被采信。漏配时所有请求都算在 LB 的地址上，而认证失败按客户端地址限流（`auth.fail_threshold`，默认每分钟 20 次），一个人反复失败就会挡住所有人。LB 前面还有 CDN 时，把 CDN 的回源地址也列进来，并把 `xff_hops` 改为 2。
 - `header_read_timeout = "5m"`（允许的最大值，默认 10 s）：它也是 HTTP/1.1 空闲长连接的关闭时间。取默认值时网关会先于 LB 关闭空闲连接，LB 复用到刚关闭的连接就返回 502。放宽它的代价是慢速请求头能占住连接更久，所以 4001 与 4002 只能对 LB 开放（第 4.5 节）。
 - `telemetry.metrics`：监听地址不是回环时，配置要求 bearer 令牌，并且要么提供 TLS，要么显式 `allow_plaintext = true`（启动时记一条警告）。指标端口只在 compose 的内部网络上可达，不对主机发布，所以这里用明文加令牌。
 - 连接池、并发上限、缓存容量等保持默认值。默认值是测试所用的值，调大之前先按第 8.4 节看指标。
@@ -423,7 +424,7 @@ LB 不在本项目内，部署目录里没有它的配置文件。对它的要�
 
 所有命令在部署目录下以 root 执行。
 
-**第 1 步：准备。** 完成第 4 节的主机准备；把 `config/litellm.toml` 里的 `gateway.example.com` 换成真实域名，`203.0.113.0/24` 换成 LB 连接主机时用的地址；按第 8.3 节配置 LB；数据盘已挂载。
+**第 1 步：准备。** 完成第 4 节的主机准备；按第 8.3 节配置 LB；数据盘已挂载。
 
 **第 2 步：构建并启动。**
 
@@ -440,7 +441,6 @@ cd /opt/litellm/deploy/compose/production
 | 解析摘要 | `digests.yaml` 不存在时解析两个基础镜像的摘要并写入 |
 | 构建 | `docker compose --file compose.yaml --file digests.yaml build`，四个镜像 |
 | 生成密钥 | `secrets/` 下缺少的密钥与派生文件，权限 0444 |
-| 检查输入 | 占位域名与占位 LB 地址已替换 |
 | 数据目录 | 创建 `/srv/litellm` 下的目录并设置属主 |
 | 校验配置 | `check-config`：不建立任何连接，校验引导配置的键、类型与跨字段规则 |
 | 检查 PDF 沙箱 | 在网关镜像里执行 `/litellm-pdf-worker --check-sandbox`，landlock 不生效时停止（第 6.3 节） |

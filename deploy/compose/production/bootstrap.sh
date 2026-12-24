@@ -7,9 +7,6 @@ set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 readonly DATA_ROOT=/srv/litellm
-readonly GATEWAY_CONFIG=config/litellm.toml
-readonly PLACEHOLDER_HOST=gateway.example.com
-readonly PLACEHOLDER_LB_CIDR=203.0.113.0/24
 readonly RUST_IMAGE=docker.io/library/rust:1.98.0-bookworm
 readonly UBUNTU_IMAGE=docker.io/library/ubuntu:26.04
 readonly DIGESTS=digests.yaml
@@ -104,15 +101,6 @@ generate_secrets() {
   )
 }
 
-check_operator_inputs() {
-  if grep --quiet --fixed-strings "$PLACEHOLDER_HOST" "$GATEWAY_CONFIG"; then
-    fail "replace $PLACEHOLDER_HOST with the real host name in $GATEWAY_CONFIG"
-  fi
-  if grep --quiet --fixed-strings "$PLACEHOLDER_LB_CIDR" "$GATEWAY_CONFIG"; then
-    fail "replace $PLACEHOLDER_LB_CIDR with the addresses the load balancer connects from in $GATEWAY_CONFIG"
-  fi
-}
-
 # 999 is the postgres and redis user of the images, 65534 the user Prometheus runs as.
 create_data_directories() {
   step "creating the data directories under $DATA_ROOT"
@@ -163,7 +151,6 @@ main() {
   fi
   [ "$mode" = build ] && return
   generate_secrets
-  check_operator_inputs
   create_data_directories
   start_stack
   step "the stack is up; back up the secrets directory now"

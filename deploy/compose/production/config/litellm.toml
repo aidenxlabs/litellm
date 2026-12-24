@@ -1,6 +1,7 @@
 [server]
 listen = "0.0.0.0:4000"
-public_base_url = "https://gateway.example.com"
+# Optional: public_base_url = "https://<host name>". SSO, invitation links, the OAuth server and
+# A2A need it; the API and password sign-in to the console do not.
 shutdown_grace = "30s"
 # Also closes an idle HTTP/1.1 keep-alive connection, so it must stay above the time the load
 # balancer keeps idle connections to the gateways (section 8.3 of production-deployment.md).
@@ -8,9 +9,10 @@ header_read_timeout = "5m"
 drain_token = "secret://file/run/secrets/litellm_drain_token"
 drain_timeout = "30s"
 
-# The addresses the load balancer connects from: only their X-Forwarded-For is believed.
+# X-Forwarded-For is believed from every private address, so a load balancer in the same network
+# needs no setup. Add its addresses here when it connects from public ones.
 [server.trusted_proxies]
-cidrs = ["203.0.113.0/24"]
+cidrs = ["10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16"]
 xff_hops = 1
 
 [log]
