@@ -1,6 +1,6 @@
 # LiteLLM 网关生产部署手册（Docker Compose，单机）
 
-本文描述在一台 Ubuntu 26.04 LTS 主机上用 Docker Compose 部署 LiteLLM Rust 网关的完整过程。所有组件都在同一个 compose 项目里：TLS 入口（nginx）、两个网关实例、PostgreSQL 19 主库与同步备库、Redis、Prometheus。主机系统与每一个容器镜像的基础层都是 Ubuntu 26.04。
+本文描述在一台 Ubuntu 26.04 LTS 主机上用 Docker Compose 部署 LiteLLM Rust 网关的完整过程。所有组件都在同一个 compose 项目里：两个网关实例、PostgreSQL 19 主库与同步备库、Redis、Prometheus。TLS 由项目之外的负载均衡器（下称 LB）终止，LB 以明文 HTTP 直连两个网关实例。主机系统与每一个容器镜像的基础层都是 Ubuntu 26.04。
 
 本文对应的全部文件在仓库的 `deploy/compose/production/` 下，一条命令 `./bootstrap.sh` 完成构建与启动（第 7 节）。同目录的 `compose.yaml` 与 `README.md` 是本地试用栈（单节点 PostgreSQL，`durability = "single_node_dev"`），不能用于生产，与本文无关。
 
@@ -12,7 +12,7 @@
 | 容器运行时 | Docker Engine（官方源）与 Compose v2 插件 | 第 4.2 节 |
 | PostgreSQL | 19（自建镜像 `litellm-postgres:19-ubuntu26.04`，软件包来自 PGDG 的 `resolute-pgdg`） | 第 5.3 节 |
 | Redis | 8.10.4（自建镜像 `litellm-redis:8.10.4-ubuntu26.04`，源码编译） | 第 5.3 节；本仓库测试所用的本机 Redis 为 8.10.3，同一小版本线 |
-| nginx | 1.30.8 稳定线（自建镜像 `litellm-nginx:1.30.8-ubuntu26.04`，软件包来自 nginx.org） | 第 5.3 节 |
+| 入口 LB | 自备，七层，终止 TLS | 第 8.3 节 |
 | Prometheus | 3.16.0（自建镜像 `litellm-prometheus:3.16.0-ubuntu26.04`，官方二进制包） | 第 5.3 节 |
 | 网关 | `litellm-server:0.1.0`，由 `deploy/docker/Dockerfile` 构建，运行时基础镜像 `ubuntu:26.04`，内含 `/litellm-server` 与 PDF 解析子进程 `/litellm-pdf-worker` | workspace 版本；设计 §8.27.4 |
 
@@ -30,9 +30,9 @@
 
 **已在本地验证（2026-12-06）：**
 
-- PostgreSQL、Redis、nginx、Prometheus 四个镜像构建成功，`/etc/os-release` 的 `VERSION_ID` 都是 `26.04`；版本为 `PostgreSQL 19.0 (Ubuntu 19.0-2.pgdg26.04+1)`、`Redis 8.10.4`（`malloc=jemalloc-5.3.0`）、`nginx/1.30.8`、Prometheus 3.16.0；运行用户为 postgres 999、redis 999、prometheus 65534。
+- PostgreSQL、Redis、Prometheus 三个镜像构建成功，`/etc/os-release` 的 `VERSION_ID` 都是 `26.04`；版本为 `PostgreSQL 19.0 (Ubuntu 19.0-2.pgdg26.04+1)`、`Redis 8.10.4`（`malloc=jemalloc-5.3.0`）、Prometheus 3.16.0；运行用户为 postgres 999、redis 999、prometheus 65534。
 - Redis 用仓库的 `redis/redis.conf` 启动：带密码 `PING` 成功，不带密码被拒绝，`activedefrag` 为 `yes`，`maxmemory-policy` 为 `noeviction`。
-- `nginx -t` 用仓库的 `nginx/` 配置加自签证书通过；`promtool check config` 通过并载入 53 条规则。
+- `promtool check config` 通过并载入 53 条规则。
 - PostgreSQL 主库入口脚本：首次启动建出 `gateway`（属于 `pg_monitor`）、`replicator`、数据库 `litellm`（属主 `gateway`，`en_US.UTF-8`）与 `pg_stat_statements`；仓库的 `postgresql.conf` 被 19.0 接受（本地把 `shared_buffers` 改成 256MB，其余不变）。
 - PostgreSQL 备库入口脚本：建槽、`pg_basebackup`、进入流复制，主库上 `pg_stat_replication` 为 `pg_standby | streaming | sync`；`gateway` 用密码经 TCP 连主库，在 `synchronous_commit = on` 下建表与写入正常返回。两个容器停止后再启动，不重新初始化，复制恢复为 `sync`。本地没有容器间 DNS，备库脚本用的是把 `pg-primary` 换成主库 IP 的副本，其余内容相同。
 
@@ -44,6 +44,7 @@
 4. **生产规格的内存参数。** `shared_buffers = 6GB` 等取值没有在 32 GB 主机上跑过。
 5. **主库故障后的恢复步骤（第 9.5 节）。** 必须先在演练环境走一遍。
 6. **PDF 解析子进程的沙箱。** `litellm-pdf-worker` 在容器里用 landlock 限制自己，它能否在 Docker 默认的 seccomp 配置下生效没有在真实主机上验证过（live 欠账 `deploy::docker::real_image_build_and_run_is_skipped_without_docker`）。`bootstrap.sh` 在启动前检查一次，见第 6.3 节。
+7. **LB 直连网关的链路。** 第 8.3 节的要求来自网关的代码与配置约束，没有接真实的 LB 跑过：流式响应、WebSocket、客户端地址还原与空闲连接复用都要在目标环境确认。
 
 ### 1.2 本文不包含的组件
 
@@ -55,11 +56,12 @@
 
 ```
                  Internet
-                    │ 443 / 80
+                    │ 443
               ┌─────▼─────┐
-              │   nginx   │ 172.30.0.10        网络 edge（172.30.0.0/24，可出网）
+              │  外部 LB  │ 终止 TLS，不在本项目内
               └──┬─────┬──┘
-        ┌────────▼┐   ┌▼────────┐
+                 │     │ HTTP，主机端口 4001 / 4002
+        ┌────────▼┐   ┌▼────────┐          网络 edge（172.30.0.0/24，可出网）
         │gateway-1│   │gateway-2│ 172.30.0.11 / .12，端口 4000（业务）、9464（指标）
         └──┬───┬──┘   └──┬───┬──┘   ◄── prometheus（127.0.0.1:9090）
            │   └────┬────┘   │
@@ -73,8 +75,7 @@
 
 | 服务 | 作用 | 网络 | 对主机发布的端口 |
 |---|---|---|---|
-| `nginx` | TLS 终止，HTTP/2，反向代理到两个网关实例 | edge | 80、443 |
-| `gateway-1`、`gateway-2` | 网关，`--role all` | edge、data | 无 |
+| `gateway-1`、`gateway-2` | 网关，`--role all` | edge、data | 4001、4002（容器内都是 4000） |
 | `db-init` | 一次性任务：在空库上安装 schema，已安装时不执行任何语句并退出 0 | data | 无 |
 | `pg-primary` | PostgreSQL 19 主库 | data | 无 |
 | `pg-standby` | PostgreSQL 19 同步备库（热备，只读） | data | 无 |
@@ -84,7 +85,8 @@
 设计上的几个取舍：
 
 - **两个网关实例。** 单实例重启时入口会中断。两个实例可以逐个排空、重启，一个实例崩溃时另一个继续服务。后台任务用 advisory lock 选主，多实例是受支持的形态（Helm chart 默认 `replicaCount: 2`）。
-- **网关用固定 IP。** nginx 只在启动和 reload 时解析上游名字，容器重建后 IP 变化会让它继续连旧地址。固定 IP 之后重建网关不需要动 nginx。同一个地址也用于 `server.trusted_proxies`：网关只相信来自 `172.30.0.10` 的 `X-Forwarded-For`。
+- **入口在项目之外。** LB 终止 TLS，并在两个实例之间分配请求。两个实例各占一个主机端口，LB 才能分别做健康检查、逐个摘除。网关只相信来自 `server.trusted_proxies` 所列地址的 `X-Forwarded-For`，那里必须是 LB 连接主机时用的地址。
+- **网关用固定 IP。** Prometheus 的抓取目标（`prometheus/prometheus.yml`）写的是这两个地址，固定之后重建网关不需要改它。
 - **数据网络是 internal。** PostgreSQL 与 Redis 既不发布端口，也不能主动出网。网关通过 edge 网络出网访问模型供应商。
 - **同机的主备只防单盘故障。** 主库和备库在同一台主机上，能满足同步复制的就绪检查，并且在两个数据目录位于不同物理盘时防住单盘损坏。它防不住整机丢失：整机丢失时的恢复点是最近一次异地备份。需要防整机故障时，把 `pg-standby` 移到第二台主机（同一份脚本，`primary_conninfo` 指向主库地址），这不在本文范围内。
 - **同步备库不可用时提交会阻塞。** 这是设计要求的 fail closed：备库停止后，主库上的写事务等待，网关的持久化探针超时，实例变为未就绪。恢复备库后自动恢复。不要通过清空 `synchronous_standby_names` 来"先恢复服务"，那会让已确认的计费提交失去保证。
@@ -98,9 +100,9 @@
 | CPU | 8 vCPU |
 | 内存 | 32 GB |
 | 磁盘 | NVMe SSD。系统盘 100 GB，数据盘两块各 200 GB 以上（主库、备库各一块），备份目录放在第三块盘或异地 |
-| 网络 | 公网入口 80、443；出网访问模型供应商 |
+| 网络 | LB 能访问主机的 4001、4002；出网访问模型供应商 |
 
-内存分配（合计 27.5 GB，其余留给系统与页缓存）：
+内存分配（合计 27 GB，其余留给系统与页缓存）：
 
 | 服务 | 内存上限 | 关键参数 |
 |---|---|---|
@@ -108,7 +110,6 @@
 | pg-standby | 4 GB | `shared_buffers = 2GB` |
 | redis | 4 GB | `maxmemory 3gb` |
 | gateway-1、gateway-2 | 各 3 GB | L1 缓存 256 MiB（默认） |
-| nginx | 512 MB | |
 | prometheus | 1 GB | 保留 30 天 |
 
 连接数预算：每个网关实例的连接池上限是 auth 8 + admission 32 + admin 8 + jobs 4 + analytics 4 + logging 4 = 60，另有 LISTEN 会话与任务锁会话各 1 条，共 62 条。两个实例 124 条，加上复制与运维连接，`max_connections = 300` 留有一个实例的余量。
@@ -198,7 +199,7 @@ net.ipv4.tcp_max_syn_backlog = 8192
 | `vm.overcommit_memory = 1` | Redis 重写 AOF 时要 fork，取 0 时 fork 可能因内存记账失败。PostgreSQL 官方建议专用主机取 2，两者同机时取 1，并用 compose 里每个容器的内存上限把 OOM 限制在单个容器内 |
 | `vm.swappiness = 1` | 数据库与 Redis 的内存页不应被换出 |
 | `vm.dirty_background_bytes`、`vm.dirty_bytes` | 64 MB 起后台回写，512 MB 强制回写。32 GB 内存下按比例的默认值会攒出数 GB 脏页，检查点时一次性回写造成延迟尖峰 |
-| `net.core.somaxconn`、`tcp_max_syn_backlog` | 入口的监听队列。容器有自己的网络命名空间，nginx 与 Redis 的 `somaxconn` 另在 compose 里设置 |
+| `net.core.somaxconn`、`tcp_max_syn_backlog` | 入口的监听队列。容器有自己的网络命名空间，Redis 的 `somaxconn` 另在 compose 里设置 |
 
 ```sh
 sudo sysctl --system
@@ -215,7 +216,7 @@ w /sys/kernel/mm/transparent_hugepage/enabled - - - - madvise
 
 ### 4.5 防火墙
 
-Docker 发布的端口由它自己的 iptables 规则放行，不经过 ufw 的规则。本文只发布 80、443 与回环上的 9090，所以对外暴露面就是 80 与 443。云主机再用安全组限制入站为 22（仅运维来源）、80、443。
+Docker 发布的端口由它自己的 iptables 规则放行，不经过 ufw 的规则。本文只发布 4001、4002 与回环上的 9090。4001 与 4002 是明文 HTTP，**必须只对 LB 开放**：云主机用安全组限制入站为 22（仅运维来源）与 4001、4002（仅 LB 的地址）；没有安全组的主机在 iptables 的 `DOCKER-USER` 链里做同样的限制（到这条链时目标端口已被转换成容器的 4000，规则要按 4000 或 `--ctorigdstport` 匹配）。主机有内网网卡且 LB 从内网访问时，再把 `compose.yaml` 里的两个端口改成只绑定内网地址（`"<内网 IP>:4001:4000"`、`"<内网 IP>:4002:4000"`），公网网卡上就没有这两个端口。LB 到主机要经过不可信的网络时，这一段须走 VPN 或专线：API key 与会话 cookie 在其中是明文。
 
 ### 4.6 获取仓库与准备数据盘
 
@@ -238,11 +239,9 @@ deploy/compose/production/
 ├── images/
 │   ├── postgres/{Dockerfile,primary-entrypoint.sh,standby-entrypoint.sh}
 │   ├── redis/Dockerfile
-│   ├── nginx/Dockerfile
 │   └── prometheus/Dockerfile
 ├── postgres/conf/{postgresql.conf,pg_hba.conf}
 ├── redis/redis.conf
-├── nginx/{nginx.conf,upstream.conf}
 ├── prometheus/prometheus.yml
 ├── digests.yaml                 由 bootstrap.sh 生成，不入库
 └── secrets/                     由 bootstrap.sh 生成，0700，不入库，必须备份
@@ -250,13 +249,13 @@ deploy/compose/production/
 
 数据放在 `/srv/litellm` 下：`pg-primary`、`pg-standby`、`redis`、`prometheus`、`backup`。`/srv/litellm/pg-primary` 与 `/srv/litellm/pg-standby` 应是两块不同物理盘的挂载点，在运行 `bootstrap.sh` 之前挂载好；目录本身与属主由脚本创建（999 是 PostgreSQL 与 Redis 镜像里服务用户的 uid，65534 是 Prometheus 的运行用户）。
 
-配置都以**目录**方式挂载进容器，不挂载单个文件。编辑器保存文件时通常会替换 inode，单文件挂载的容器会继续看到旧内容，网关对 `log.level` 的热加载与 nginx 的 reload 都会因此失效。
+配置都以**目录**方式挂载进容器，不挂载单个文件。编辑器保存文件时通常会替换 inode，单文件挂载的容器会继续看到旧内容，网关对 `log.level` 的热加载会因此失效。
 
-按环境修改过的配置（域名、容量参数）会让检出目录相对仓库有本地改动。升级时先 `git stash` 或把这些改动维护在你们自己的部署分支上。
+按环境修改过的配置（域名、LB 地址、容量参数）会让检出目录相对仓库有本地改动。升级时先 `git stash` 或把这些改动维护在你们自己的部署分支上。
 
 ## 5. 镜像
 
-五个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、crates.io、`apt.postgresql.org`、`nginx.org`、`download.redis.io` 与 `github.com`。
+四个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、crates.io、`apt.postgresql.org`、`download.redis.io` 与 `github.com`。
 
 ### 5.1 基础镜像摘要
 
@@ -273,13 +272,12 @@ Dockerfile 都要求以摘要钉住基础镜像，摘要通过构建参数传入
 
 ### 5.3 构建基础组件镜像
 
-PostgreSQL、Redis、nginx 与 Prometheus 都不使用上游的官方镜像（它们基于 Debian 或 busybox），而是在 `ubuntu:26.04` 上自建。四个镜像与网关镜像用同一个基础镜像摘要。
+PostgreSQL、Redis 与 Prometheus 都不使用上游的官方镜像（它们基于 Debian 或 busybox），而是在 `ubuntu:26.04` 上自建。三个镜像与网关镜像用同一个基础镜像摘要。
 
 | 镜像 | 软件来源 | 版本如何固定 |
 |---|---|---|
 | `litellm-postgres:19-ubuntu26.04` | PostgreSQL 官方 apt 源 `apt.postgresql.org` 的 `resolute-pgdg` 套件，包 `postgresql-19` | 主版本固定为 19，小版本取构建时源里的最新版（写本文时是 `19.0-2.pgdg26.04+1`）。PGDG 不保留旧的小版本，所以不钉到具体包版本 |
 | `litellm-redis:8.10.4-ubuntu26.04` | `download.redis.io` 的源码包，在镜像内编译 | 版本号与 SHA-256（取自 `redis/redis-hashes`） |
-| `litellm-nginx:1.30.8-ubuntu26.04` | nginx 官方 apt 源 `nginx.org/packages/ubuntu` 的 `resolute` 套件 | 包版本 `1.30.8-1~resolute` |
 | `litellm-prometheus:3.16.0-ubuntu26.04` | GitHub 发布页的官方二进制包 | 版本号与每个架构的 SHA-256（取自该版本的 `sha256sums.txt`） |
 
 Redis 从源码编译而不用 apt 包，是因为 `activedefrag` 需要 Redis 自带的那份打过补丁的 jemalloc，发行版的包链接系统 jemalloc 时不支持它。这里只编译 Redis 核心，不含查询引擎等模块：Redis 8 源码包顶层的 `make` 默认连同模块一起编译，在这个镜像的工具链上会失败，所以 Dockerfile 用 `make build core`；网关的 Redis 用法（包括语义缓存的 Redis 后端）只用核心命令与 Lua 脚本。
@@ -309,10 +307,6 @@ Redis 从源码编译而不用 apt 包，是因为 `activedefrag` 需要 Redis �
 
 文件 `images/redis/Dockerfile`。
 
-文件 `images/nginx/Dockerfile`。
-
-nginx.org 的包会创建 `nginx` 用户，`nginx.conf` 里的 `user nginx;` 依赖它。`STOPSIGNAL SIGQUIT` 让 `docker stop` 触发平滑退出（处理完在途请求）。
-
 文件 `images/prometheus/Dockerfile`。
 
 只构建、不启动（升级或打补丁时用）：
@@ -321,42 +315,35 @@ nginx.org 的包会创建 `nginx` 用户，`nginx.conf` 里的 `user nginx;` 依
 cd /opt/litellm/deploy/compose/production
 ./bootstrap.sh build
 docker image ls 'litellm-*'
-for image in litellm-postgres:19-ubuntu26.04 litellm-redis:8.10.4-ubuntu26.04 litellm-nginx:1.30.8-ubuntu26.04 litellm-prometheus:3.16.0-ubuntu26.04 litellm-server:0.1.0; do
+for image in litellm-postgres:19-ubuntu26.04 litellm-redis:8.10.4-ubuntu26.04 litellm-prometheus:3.16.0-ubuntu26.04 litellm-server:0.1.0; do
   docker run --rm --entrypoint /bin/sh "$image" -c '. /etc/os-release && echo "$VERSION_ID"'
 done
 docker run --rm --entrypoint postgres litellm-postgres:19-ubuntu26.04 --version
 docker run --rm --entrypoint redis-server litellm-redis:8.10.4-ubuntu26.04 --version
 ```
 
-循环应输出五行 `26.04`。`redis-server --version` 的输出里应有 `malloc=jemalloc`。把 `postgres --version` 输出的小版本记入发布记录。`pg-standby` 与 `pg-primary` 用同一个镜像。
+循环应输出四行 `26.04`。`redis-server --version` 的输出里应有 `malloc=jemalloc`。把 `postgres --version` 输出的小版本记入发布记录。`pg-standby` 与 `pg-primary` 用同一个镜像。
 
 生产主机不能出网或内存不足以编译时，在构建机上检出同一版本并执行 `./bootstrap.sh build`，然后传输镜像：
 
 ```sh
 docker save litellm-server:0.1.0 litellm-postgres:19-ubuntu26.04 litellm-redis:8.10.4-ubuntu26.04 \
-  litellm-nginx:1.30.8-ubuntu26.04 litellm-prometheus:3.16.0-ubuntu26.04 | gzip > litellm-images.tar.gz
+  litellm-prometheus:3.16.0-ubuntu26.04 | gzip > litellm-images.tar.gz
 scp litellm-images.tar.gz <主机>:/tmp/
 ssh <主机> 'gunzip -c /tmp/litellm-images.tar.gz | sudo docker load'
 ```
 
 这种主机上用 `./bootstrap.sh start` 代替 `./bootstrap.sh`：它跳过摘要解析与构建，直接用本地已有的镜像完成其余步骤。
 
-**安全更新由你们自己负责。** 上游官方镜像会随基础层的补丁重建，自建镜像不会。至少每月、以及 Ubuntu 或这四个软件发布安全公告时：删除 `digests.yaml`（升级软件版本时同时改对应 Dockerfile 里的版本号与 SHA-256），执行 `./bootstrap.sh build`，然后按第 9.3 节逐个服务更换。
+**安全更新由你们自己负责。** 上游官方镜像会随基础层的补丁重建，自建镜像不会。至少每月、以及 Ubuntu 或这三个软件发布安全公告时：删除 `digests.yaml`（升级软件版本时同时改对应 Dockerfile 里的版本号与 SHA-256），执行 `./bootstrap.sh build`，然后按第 9.3 节逐个服务更换。
 
 ## 6. 配置文件
 
-本节说明部署目录里每个配置文件的内容与取值理由，文件本身在仓库里。需要按环境修改的只有三处：域名 `gateway.example.com`（`config/litellm.toml` 与 `nginx/nginx.conf`，不改的话 `bootstrap.sh` 拒绝启动）、TLS 证书、以及按第 8.6 节换算的容量参数。
+本节说明部署目录里每个配置文件的内容与取值理由，文件本身在仓库里。需要按环境修改的只有三处：`config/litellm.toml` 里的域名 `gateway.example.com` 与 LB 地址 `203.0.113.0/24`（两者不改的话 `bootstrap.sh` 拒绝启动），以及按第 8.6 节换算的容量参数。
 
 ### 6.1 密钥
 
-`bootstrap.sh` 在 `secrets/` 下生成所有随机密钥及其派生文件。已存在的文件不会被覆盖，所以重复运行不会换掉密钥。只有 TLS 证书需要你提供：
-
-```sh
-cd /opt/litellm/deploy/compose/production
-install -d -m 0700 secrets
-install -m 0444 <证书链文件> secrets/tls_fullchain.pem
-install -m 0400 <私钥文件> secrets/tls_privkey.pem
-```
+`bootstrap.sh` 在 `secrets/` 下生成所有随机密钥及其派生文件。已存在的文件不会被覆盖，所以重复运行不会换掉密钥。TLS 证书与私钥放在 LB 上，不进这个目录。
 
 | 文件 | 内容 | 读取方 |
 |---|---|---|
@@ -370,12 +357,11 @@ install -m 0400 <私钥文件> secrets/tls_privkey.pem
 | `litellm_master_key` | 一次性引导首个平台管理员（至少 32 个字符） | gateway、db-init |
 | `litellm_drain_token` | `/health/drain` 的令牌（至少 16 个字符） | gateway |
 | `litellm_metrics_token` | `/metrics` 的 bearer 令牌（至少 16 个字符） | gateway、prometheus |
-| `tls_fullchain.pem`、`tls_privkey.pem` | 入口证书 | nginx |
 
 注意：
 
 - 口令用十六进制，因为它们出现在连接 URL 里，不能含需要转义的字符。
-- 文件权限是 0444，目录是 0700 且属主为 root：容器内的非 root 用户（网关 65532、PostgreSQL 与 Redis 999、Prometheus 65534）要能读到挂载进去的文件，主机上的其他用户进不了目录。私钥是 0400，nginx 的主进程以 root 读取。
+- 文件权限是 0444，目录是 0700 且属主为 root：容器内的非 root 用户（网关 65532、PostgreSQL 与 Redis 999、Prometheus 65534）要能读到挂载进去的文件，主机上的其他用户进不了目录。
 - **`litellm_kek_k1` 丢失后，它加密的所有凭证都无法解密。** 生成后立即把整个 `secrets/` 目录备份到密钥管理系统，备份不要和数据库备份放在一起。
 - 派生文件必须和源文件一起改：改 `postgres_gateway_password` 要同时改 `litellm_pg_url`，改 `redis_password` 要同时改另外两个文件（见第 9.7 节）。
 
@@ -388,7 +374,7 @@ install -m 0400 <私钥文件> secrets/tls_privkey.pem
 - `compose.yaml` 里没有基础镜像摘要。构建时由 `bootstrap.sh` 叠加 `digests.yaml` 传入；直接执行 `docker compose build` 会因缺少必需的构建参数而失败。启动、停止、查看等其他命令只用 `compose.yaml`。
 - Prometheus 的告警规则直接挂载仓库里的 `deploy/prometheus/rules`，不复制。
 - `stop_grace_period: 150s`：网关最坏停机时间约为 2 × `shutdown_grace` + 5 s + `close_timeout` + 5 s，默认值下是 100 s，带排空是 130 s。Docker 默认的 10 s 会在优雅停机中途杀掉进程。
-- 网关容器只读根文件系统、非 root、丢弃全部 capability、禁止提权，与 Helm chart 的安全上下文一致。PostgreSQL、Redis 与 Prometheus 的镜像本身以非 root 用户运行，compose 里再禁止提权；nginx 的主进程需要 root 来绑定 80 与 443 并读取私钥，worker 以 `nginx` 用户运行。
+- 网关容器只读根文件系统、非 root、丢弃全部 capability、禁止提权，与 Helm chart 的安全上下文一致。PostgreSQL、Redis 与 Prometheus 的镜像本身以非 root 用户运行，compose 里再禁止提权。
 - 数据卷挂在 `/var/lib/postgresql`，数据目录是其下的 `19/docker`（镜像里的 `PGDATA`）。
 - `shm_size: 1g`：并行查询用 `/dev/shm` 分配动态共享内存，Docker 默认的 64 MB 会让并行查询报错。
 - `pg-standby` 的 `start_period: 600s` 覆盖首次基础备份的时间。库很大时首次引导可能超过它，容器会显示 unhealthy，但引导仍会继续。
@@ -400,7 +386,8 @@ install -m 0400 <私钥文件> secrets/tls_privkey.pem
 
 这里只写与默认值不同或必须显式给出的键。其余键的含义与默认值见 `config/litellm.example.toml`。未知的键会被拒绝（退出码 2）。
 
-- `trusted_proxies.cidrs` 只列 nginx 的地址。网关从 `X-Forwarded-For` 最右一项取客户端地址（`xff_hops = 1`），nginx 用 `$remote_addr` 覆盖这个头，客户端伪造不了。
+- `trusted_proxies.cidrs` 只列 LB 连接主机时用的地址。网关从 `X-Forwarded-For` 最右一项取客户端地址（`xff_hops = 1`），这一项由 LB 写入，客户端自己带来的值在它左边，不会被采信。漏配时所有请求都算在 LB 的地址上，而认证失败按客户端地址限流（`auth.fail_threshold`，默认每分钟 20 次），一个人反复失败就会挡住所有人。LB 前面还有 CDN 时，把 CDN 的回源地址也列进来，并把 `xff_hops` 改为 2。
+- `header_read_timeout = "5m"`（允许的最大值，默认 10 s）：它也是 HTTP/1.1 空闲长连接的关闭时间。取默认值时网关会先于 LB 关闭空闲连接，LB 复用到刚关闭的连接就返回 502。放宽它的代价是慢速请求头能占住连接更久，所以 4001 与 4002 只能对 LB 开放（第 4.5 节）。
 - `telemetry.metrics`：监听地址不是回环时，配置要求 bearer 令牌，并且要么提供 TLS，要么显式 `allow_plaintext = true`（启动时记一条警告）。指标端口只在 compose 的内部网络上可达，不对主机发布，所以这里用明文加令牌。
 - 连接池、并发上限、缓存容量等保持默认值。默认值是测试所用的值，调大之前先按第 8.4 节看指标。
 - `[rag] pdf_worker_path = "/litellm-pdf-worker"`：RAG 摄取的 PDF 在子进程里解析，超时或调用方放弃时子进程被杀掉并回收；子进程经 `ulimit` 限制地址空间（`pdf_worker_memory_mib`，默认 1024 MiB）与 CPU 时间（`pdf_worker_cpu_seconds`，默认 30 秒）。不设置这个键时网关拒绝启动，除非显式写 `pdf_in_process = true` 接受在网关线程内解析（该线程无法中断，生产不应这样做）。
@@ -422,11 +409,9 @@ install -m 0400 <私钥文件> secrets/tls_privkey.pem
 
 文件 `redis/redis.conf`。
 
-### 6.6 nginx
+### 6.6 入口 LB
 
-文件 `nginx/upstream.conf`（滚动重启时只改这个文件）。
-
-文件 `nginx/nginx.conf`。
+LB 不在本项目内，部署目录里没有它的配置文件。对它的要求见第 8.3 节。
 
 ### 6.7 Prometheus
 
@@ -438,7 +423,7 @@ install -m 0400 <私钥文件> secrets/tls_privkey.pem
 
 所有命令在部署目录下以 root 执行。
 
-**第 1 步：准备。** 完成第 4 节的主机准备；把 `config/litellm.toml` 与 `nginx/nginx.conf` 里的 `gateway.example.com` 换成真实域名；按第 6.1 节放入 TLS 证书；数据盘已挂载。
+**第 1 步：准备。** 完成第 4 节的主机准备；把 `config/litellm.toml` 里的 `gateway.example.com` 换成真实域名，`203.0.113.0/24` 换成 LB 连接主机时用的地址；按第 8.3 节配置 LB；数据盘已挂载。
 
 **第 2 步：构建并启动。**
 
@@ -453,14 +438,14 @@ cd /opt/litellm/deploy/compose/production
 |---|---|
 | 前置检查 | root 身份；Docker Compose、buildx 与 openssl 可用 |
 | 解析摘要 | `digests.yaml` 不存在时解析两个基础镜像的摘要并写入 |
-| 构建 | `docker compose --file compose.yaml --file digests.yaml build`，五个镜像 |
-| 生成密钥 | `secrets/` 下缺少的密钥与派生文件，权限 0444（私钥 0400） |
-| 检查输入 | TLS 证书已放入；占位域名已替换 |
+| 构建 | `docker compose --file compose.yaml --file digests.yaml build`，四个镜像 |
+| 生成密钥 | `secrets/` 下缺少的密钥与派生文件，权限 0444 |
+| 检查输入 | 占位域名与占位 LB 地址已替换 |
 | 数据目录 | 创建 `/srv/litellm` 下的目录并设置属主 |
 | 校验配置 | `check-config`：不建立任何连接，校验引导配置的键、类型与跨字段规则 |
 | 检查 PDF 沙箱 | 在网关镜像里执行 `/litellm-pdf-worker --check-sandbox`，landlock 不生效时停止（第 6.3 节） |
 | 启动数据库 | 启动主库与备库，等到两者健康（备库健康即已进入流复制） |
-| 启动其余服务 | `db-init` 安装 schema，随后是 Redis、两个网关、nginx 与 Prometheus |
+| 启动其余服务 | `db-init` 安装 schema，随后是 Redis、两个网关与 Prometheus |
 | 等待就绪 | 对每个网关执行 `healthcheck --ready`，最多等 5 分钟 |
 
 一次性命令（`check-config`、`--check-sandbox`、`schema-hash`）都借用 `db-init` 服务来运行：它和网关用同一个镜像、同样的配置与密钥，但没有固定 IP，不会和运行中的网关实例冲突。
@@ -485,7 +470,7 @@ docker compose exec gateway-2 /litellm-server --config /etc/litellm/litellm.toml
 curl --fail --silent --show-error https://gateway.example.com/health/ready
 ```
 
-前两条退出码为 0，第三条返回 200，响应体里每项检查都是 ready。启动日志里不应出现 `single_node_dev` 的警告，`checks.postgres` 不应是 `sync_replication_unavailable` 或 `probe_stale`。
+前两条退出码为 0；第三条经过 LB，返回 200，响应体里每项检查都是 ready。启动日志里不应出现 `single_node_dev` 的警告，`checks.postgres` 不应是 `sync_replication_unavailable` 或 `probe_stale`。
 
 **第 5 步：确认 schema。**
 
@@ -561,33 +546,27 @@ docker compose exec gateway-1 /litellm-server --config /etc/litellm/litellm.toml
 
 `noeviction` 是本文的判断，设计文档没有规定淘汰策略。理由：Redis 里除了缓存，还有限流计数、并发许可、MCP 会话记录等状态，淘汰策略分不清它们。`allkeys-*` 会淘汰会话记录与许可，`volatile-*` 会淘汰带过期时间的限流计数，两者都是静默地改变行为。`noeviction` 在内存写满时让写命令报错，网关把它当作 Redis 故障处理（按 `ratelimit.fail_open` 的设置降级），并且有指标和日志可见。代价是必须监控内存：`used_memory` 超过 `maxmemory` 的 80% 时扩容，或缩短缓存的 TTL。
 
-### 8.3 nginx
+### 8.3 入口 LB
 
-| 设置 | 理由 |
-|---|---|
-| `proxy_buffering off` | SSE 流式响应必须逐块转发，缓冲会让客户端收不到增量 |
-| `proxy_request_buffering off`、`client_max_body_size 0` | 请求体直接流给网关，由网关执行自己的上限（`server.inbound.max_body_bytes` 与各上传路由的限制）并返回它自己的 413。nginx 不再设第二套限制 |
-| `proxy_read_timeout 3700s` | realtime 会话最长 60 分钟，Responses WebSocket 最长 3600 秒，再加余量。更短的值会从中间掐断长会话 |
-| `Upgrade` 与 `Connection` 头 | WebSocket（realtime、Responses）升级。非升级请求的 `Connection` 为空，上游长连接得以复用 |
-| `keepalive 128` | 每个 worker 到上游保持的空闲长连接数，省掉每个请求的建连 |
-| `proxy_next_upstream error timeout` | 只在连不上上游时换另一个实例。POST 请求一旦发出就不重试（nginx 的默认行为）：重试会让同一个调用被执行和计费两次 |
-| `X-Forwarded-For $remote_addr` | 覆盖而不是追加，客户端带来的值被丢弃 |
-| `location = /health/drain` 返回 404 | 排空只从容器内部触发，不暴露到公网 |
-| `ssl_session_tickets off` | 不使用需要轮换密钥才能保证前向保密的会话票据 |
+LB 由你们自己提供，需要满足：
 
-管理面（`/admin`、`/ui`）需要限制来源时，在 `location /` 之前加：
+| 项 | 要求 | 理由 |
+|---|---|---|
+| 类型 | 七层 HTTP，在 LB 上终止 TLS | 网关靠 `X-Forwarded-For` 得到客户端地址，没有实现 PROXY protocol |
+| 后端目标 | `<主机>:4001` 与 `<主机>:4002`，HTTP/1.1，不需要会话保持；能选算法时用最少连接 | 两个实例共享 Redis 与 PostgreSQL 里的状态。流式请求的时长相差很大，按连接数分配比轮询均匀 |
+| 健康检查 | 对每个目标 `GET /health/ready`，只把 200 视为健康 | 未就绪的实例返回 503，不应接流量 |
+| `X-Forwarded-For` | 把直连客户端的地址写在最右一项（追加或覆盖都可以） | 网关只读最右一项（第 6.3 节） |
+| WebSocket | 允许升级 | realtime 与 Responses 的 WebSocket |
+| 响应缓冲 | 关闭 | SSE 流式响应必须逐块转发，缓冲会让客户端收不到增量 |
+| 请求体上限 | 不小于网关自己的上限（`server.inbound.max_body_bytes` 与各上传路由的限制） | 由网关返回它自己的 413 |
+| 读超时 | 3700 秒 | realtime 会话最长 60 分钟，Responses WebSocket 最长 3600 秒，再加余量。更短的值会从中间掐断长会话 |
+| 到后端的空闲长连接 | 短于 5 分钟 | 网关在 `header_read_timeout`（第 6.3 节）后关闭空闲连接，LB 必须先关 |
+| 重试 | 只在连不上后端时换另一个实例，已发出的 POST 不重试 | 重试会让同一个调用被执行和计费两次 |
+| `/health/drain` | 不转发，返回 404 | 排空只从容器内部触发。它有令牌保护，但没有必要暴露到公网 |
 
-```nginx
-        location ~ ^/(admin|ui)(/|$) {
-            allow 203.0.113.0/24;
-            deny all;
-            proxy_pass http://litellm_gateway;
-            proxy_http_version 1.1;
-            proxy_set_header Host $host;
-            proxy_set_header X-Forwarded-For $remote_addr;
-            proxy_set_header X-Forwarded-Proto $scheme;
-        }
-```
+有的 LB 只有一个空闲超时，同时管读超时与后端空闲连接（例如 AWS ALB）。这时设为 240 秒：代价是超过 4 分钟没有任何数据的请求与 WebSocket 会话会被 LB 断开；设得比 5 分钟长则会偶发 502。
+
+管理面（`/admin`、`/ui`）需要限制来源时，在 LB 上按路径前缀设置来源白名单。
 
 ### 8.4 网关
 
@@ -630,17 +609,10 @@ docker stats --no-stream
 
 ### 9.2 滚动重启与配置变更
 
-改了 `litellm.toml` 之后先校验，再逐个实例重启。对每个实例依次执行（以 `gateway-1`、`172.30.0.11` 为例）：
+改了 `litellm.toml` 之后先校验，再逐个实例重启。对每个实例依次执行（以 `gateway-1`、主机端口 4001 为例）：
 
 1. 校验：`docker compose run --rm --no-deps db-init check-config /etc/litellm/litellm.toml`
-2. 把实例从入口摘除：在 `nginx/upstream.conf` 里把它那一行改成 `server 172.30.0.11:4000 down;`，然后
-
-   ```sh
-   docker compose exec nginx nginx -t -c /etc/nginx/litellm/nginx.conf
-   docker compose exec nginx nginx -s reload -c /etc/nginx/litellm/nginx.conf
-   ```
-
-   reload 是平滑的：旧 worker 处理完在途连接后退出。
+2. 在 LB 上摘除目标 `<主机>:4001`，等 LB 不再向它转发新请求。必须先摘除再排空：排空中的实例拒绝新的推理请求，但 `/health/ready` 仍返回 200，LB 不会自己停止转发。
 3. 排空：
 
    ```sh
@@ -650,7 +622,7 @@ docker stats --no-stream
    退出码 0 表示在途请求已结束。非 0 时（超时）看 `docker compose logs gateway-1`，等在途的长流结束后再继续。
 4. 重启：`docker compose up -d --no-deps --force-recreate gateway-1`
 5. 等它就绪：`docker compose exec gateway-1 /litellm-server --config /etc/litellm/litellm.toml healthcheck --ready` 退出码为 0。
-6. 恢复 `upstream.conf` 里那一行，再执行第 2 步的两条命令。
+6. 在 LB 上恢复目标 `<主机>:4001`，等它的健康检查通过。
 7. 对另一个实例重复。
 
 不要用 `docker compose up -d` 一次重建两个实例，那会让入口中断。
@@ -681,7 +653,7 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
 3. 退出码为 0：按第 9.2 节逐个实例滚动（第 4 步的命令会用新镜像重建容器）。回滚是把 `litellm-server:rollback` 重新标回原 tag 后再滚动一遍。
 4. 退出码非 0：新版本改了 schema。本项目不做在线迁移，schema 变更走"备份、重建、恢复"的维护流程（`docs/release/cutover-runbook.md` 的 "Rollback inside the Rust system" 与设计文档第 9 节），是单独的维护事件，不能滚动完成。把镜像标回 `litellm-server:rollback`，另行安排窗口。
 
-升级 PostgreSQL、Redis、nginx、Prometheus 的小版本或打基础层补丁：改对应 Dockerfile 里的版本号与 SHA-256（只打基础层补丁时删除 `digests.yaml`），执行 `./bootstrap.sh build`，然后对该服务执行 `docker compose up -d --no-deps --force-recreate <服务>`。删除 `digests.yaml` 后五个镜像都会基于新的基础层重建，包括网关，网关按第 9.2 节滚动。PostgreSQL 先换备库再换主库，主库重启期间网关未就绪，属于维护窗口操作；Redis 重启期间网关的 Redis 检查为 `degraded`；nginx 重建时入口中断数秒。PostgreSQL 的大版本升级需要 `pg_upgrade` 或导出导入，不在本文范围内。
+升级 PostgreSQL、Redis、Prometheus 的小版本或打基础层补丁：改对应 Dockerfile 里的版本号与 SHA-256（只打基础层补丁时删除 `digests.yaml`），执行 `./bootstrap.sh build`，然后对该服务执行 `docker compose up -d --no-deps --force-recreate <服务>`。删除 `digests.yaml` 后四个镜像都会基于新的基础层重建，包括网关，网关按第 9.2 节滚动。PostgreSQL 先换备库再换主库，主库重启期间网关未就绪，属于维护窗口操作；Redis 重启期间网关的 Redis 检查为 `degraded`。PostgreSQL 的大版本升级需要 `pg_upgrade` 或导出导入，不在本文范围内。
 
 ### 9.4 重建备库
 
@@ -808,7 +780,7 @@ docker compose up -d gateway-1 gateway-2
 
 | 密钥 | 步骤 |
 |---|---|
-| TLS 证书 | 替换 `secrets/tls_*.pem`（保持文件名与权限），执行 `docker compose up -d --no-deps --force-recreate nginx`。密钥文件是单文件挂载，reload 读不到替换后的文件，必须重建容器，入口会中断数秒 |
+| TLS 证书 | 在 LB 上更换，本项目不涉及 |
 | `gateway` 的数据库口令 | 生成新口令，`ALTER ROLE gateway PASSWORD '...'`，同时更新 `postgres_gateway_password` 与 `litellm_pg_url`，按第 9.2 节滚动重启网关。已建立的连接不受影响，滚动期间新旧实例都能工作 |
 | `replicator` 的口令 | `ALTER ROLE replicator PASSWORD '...'`，更新 `postgres_replication_password`，重建 `pg-standby` 容器（`docker compose up -d --no-deps --force-recreate pg-standby`，数据目录保留，不会重新引导） |
 | Redis 口令 | 更新 `redis_password`、`redis_auth.conf`、`litellm_redis_url` 三个文件，重建 `redis` 容器后立即滚动重启网关。其间网关的 Redis 检查为 `degraded`，限流按 `ratelimit.fail_open` 的设置处理 |
@@ -822,12 +794,11 @@ docker compose up -d gateway-1 gateway-2
 
 ```sh
 cd /opt/litellm/deploy/compose/production
-docker compose stop nginx
 docker compose stop gateway-1 gateway-2
 docker compose stop redis pg-standby pg-primary
 ```
 
-先停入口，再停网关（各自最多 150 秒优雅停机），最后停数据层。启动用 `docker compose up -d`，依赖顺序由 `depends_on` 保证。主机重启后 Docker 会按 `restart: unless-stopped` 拉起所有服务；备库比主库晚就绪的那段时间里网关未就绪，属正常。
+先在 LB 上摘除两个目标，再停网关（各自最多 150 秒优雅停机），最后停数据层。启动用 `docker compose up -d`，依赖顺序由 `depends_on` 保证。主机重启后 Docker 会按 `restart: unless-stopped` 拉起所有服务；备库比主库晚就绪的那段时间里网关未就绪，属正常。
 
 不要执行 `docker compose down --volumes`。数据卷绑定到 `/srv/litellm` 下的目录，该命令删除卷定义但不删目录内容，容易让人误判数据状态。
 
@@ -864,9 +835,10 @@ docker compose stop redis pg-standby pg-primary
 | `pg-primary` 启动即退出，日志里是 `unrecognized configuration parameter` | `postgresql.conf` 里有 PostgreSQL 19 不认识的参数（例如 18 的 `io_workers`） |
 | 构建镜像时 `groupadd` 报 GID 999 已存在 | 新的 `ubuntu:26.04` 基础层占用了 999。不要改成别的 uid 了事：主机上数据目录的属主（`bootstrap.sh` 的 `create_data_directories`）必须同步改成新 uid |
 | `pg-standby` 反复重启，日志里是 `password authentication failed` | `postgres_replication_password` 与主库里 `replicator` 的口令不一致（主库初始化之后改过文件）。按第 9.7 节用 `ALTER ROLE` 对齐 |
-| 客户端 502 | 两个网关都不可用，或 `upstream.conf` 里两行都是 `down` |
-| 流式响应一次性到达 | 入口前面还有一层会缓冲的代理或 CDN；nginx 这一层已关闭缓冲 |
-| 网关日志里客户端地址都是 `172.30.0.10` | `server.trusted_proxies.cidrs` 没有包含 nginx 的地址 |
+| 客户端持续收到 502 或 503 | LB 没有健康的目标：两个网关都未就绪或都被摘除，或安全组没有对 LB 放行 4001、4002 |
+| 客户端偶发 502，网关日志里没有对应请求 | LB 复用了网关已关闭的空闲连接。LB 到后端的空闲超时必须短于 `header_read_timeout`（第 8.3 节） |
+| 流式响应一次性到达 | LB 或它前面的 CDN 在缓冲响应（第 8.3 节） |
+| 网关日志里客户端地址都是 LB 的地址 | `server.trusted_proxies.cidrs` 没有包含 LB 的地址，或 LB 没有发送 `X-Forwarded-For` |
 | `/ui` 返回 503 `console_not_built` | 镜像构建时没有 `console/dist`（第 5.2 节） |
 | Redis 写命令报 `OOM command not allowed` | 达到 `maxmemory`（第 8.2 节） |
 | 改了配置文件但容器里还是旧内容 | 挂载的是单个文件。本文的配置都按目录挂载，确认没有改成文件挂载 |
@@ -875,11 +847,12 @@ docker compose stop redis pg-standby pg-primary
 
 ## 12. 上线检查清单
 
-- [ ] 第 1.1 节尚未验证的五项已在目标环境验证，PostgreSQL 19 上的 `test_suite` 结果已记录
+- [ ] 第 1.1 节尚未验证的各项已在目标环境验证，PostgreSQL 19 上的 `test_suite` 结果已记录
 - [ ] `secrets/` 已备份到密钥管理系统，KEK 的备份与数据库备份分开存放
-- [ ] 五个镜像都基于同一个 `ubuntu:26.04` 摘要构建，摘要、各软件的版本与 `schema-hash` 已记录；镜像重建（安全更新）有负责人和周期
+- [ ] 四个镜像都基于同一个 `ubuntu:26.04` 摘要构建，摘要、各软件的版本与 `schema-hash` 已记录；镜像重建（安全更新）有负责人和周期
 - [ ] `pg_stat_replication` 显示 `pg_standby | streaming | sync`，第 7 节第 8 步的停备库验证通过
 - [ ] 两个网关 `/health/ready` 为 200，启动日志无 `single_node_dev` 警告
+- [ ] 4001、4002 只对 LB 开放；网关日志里的客户端地址是真实来源，不是 LB 的地址
 - [ ] 首个 `platform_admin` 已引导，`auth.break_glass` 为 `false`
 - [ ] 备份定时器已启用，做过一次恢复演练
 - [ ] Prometheus 两个 target 为 up，告警已接到通知渠道

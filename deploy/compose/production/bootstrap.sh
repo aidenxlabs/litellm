@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the five images and starts the production stack on this host. Running it again is safe:
+# Builds the four images and starts the production stack on this host. Running it again is safe:
 # digests, secrets and data that already exist are kept. "bootstrap.sh build" only builds, and
 # "bootstrap.sh start" starts the stack with images that are already on this host.
 set -Eeuo pipefail
@@ -7,7 +7,9 @@ set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 readonly DATA_ROOT=/srv/litellm
+readonly GATEWAY_CONFIG=config/litellm.toml
 readonly PLACEHOLDER_HOST=gateway.example.com
+readonly PLACEHOLDER_LB_CIDR=203.0.113.0/24
 readonly RUST_IMAGE=docker.io/library/rust:1.98.0-bookworm
 readonly UBUNTU_IMAGE=docker.io/library/ubuntu:26.04
 readonly DIGESTS=digests.yaml
@@ -60,10 +62,6 @@ services:
     build:
       args:
         UBUNTU_DIGEST: "$ubuntu"
-  nginx:
-    build:
-      args:
-        UBUNTU_DIGEST: "$ubuntu"
   prometheus:
     build:
       args:
@@ -102,17 +100,16 @@ generate_secrets() {
       printf 'postgres://gateway:%s@pg-primary:5432/litellm\n' "$(cat postgres_gateway_password)" > litellm_pg_url
     [ -s redis_auth.conf ] || printf 'requirepass %s\n' "$(cat redis_password)" > redis_auth.conf
     [ -s litellm_redis_url ] || printf 'redis://:%s@redis:6379\n' "$(cat redis_password)" > litellm_redis_url
-    find . -maxdepth 1 -type f ! -name tls_privkey.pem -exec chmod 0444 {} +
+    find . -maxdepth 1 -type f -exec chmod 0444 {} +
   )
 }
 
 check_operator_inputs() {
-  [ -s secrets/tls_fullchain.pem ] && [ -s secrets/tls_privkey.pem ] ||
-    fail "put the certificate chain and the private key in secrets/tls_fullchain.pem and secrets/tls_privkey.pem"
-  chmod 0444 secrets/tls_fullchain.pem
-  chmod 0400 secrets/tls_privkey.pem
-  if grep --quiet "$PLACEHOLDER_HOST" config/litellm.toml nginx/nginx.conf; then
-    fail "replace $PLACEHOLDER_HOST with the real host name in config/litellm.toml and nginx/nginx.conf"
+  if grep --quiet --fixed-strings "$PLACEHOLDER_HOST" "$GATEWAY_CONFIG"; then
+    fail "replace $PLACEHOLDER_HOST with the real host name in $GATEWAY_CONFIG"
+  fi
+  if grep --quiet --fixed-strings "$PLACEHOLDER_LB_CIDR" "$GATEWAY_CONFIG"; then
+    fail "replace $PLACEHOLDER_LB_CIDR with the addresses the load balancer connects from in $GATEWAY_CONFIG"
   fi
 }
 

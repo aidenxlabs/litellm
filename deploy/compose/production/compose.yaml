@@ -62,39 +62,12 @@ x-postgres: &postgres
     - data
 
 services:
-  nginx:
-    image: litellm-nginx:1.30.8-ubuntu26.04
-    build:
-      context: ./images/nginx
-    restart: unless-stopped
-    stop_grace_period: 60s
-    command: ["nginx", "-c", "/etc/nginx/litellm/nginx.conf", "-g", "daemon off;"]
-    mem_limit: 512m
-    ulimits:
-      nofile:
-        soft: 65536
-        hard: 65536
-    sysctls:
-      net.core.somaxconn: 4096
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./nginx:/etc/nginx/litellm:ro
-    secrets:
-      - tls_fullchain.pem
-      - tls_privkey.pem
-    depends_on:
-      gateway-1:
-        condition: service_started
-      gateway-2:
-        condition: service_started
-    networks:
-      edge:
-        ipv4_address: 172.30.0.10
-
+  # The load balancer in front of this host terminates TLS and reaches each gateway on its own host
+  # port, over plain HTTP: only the load balancer may be allowed to connect to these ports.
   gateway-1:
     <<: *gateway
+    ports:
+      - "4001:4000"
     networks:
       edge:
         ipv4_address: 172.30.0.11
@@ -102,6 +75,8 @@ services:
 
   gateway-2:
     <<: *gateway
+    ports:
+      - "4002:4000"
     networks:
       edge:
         ipv4_address: 172.30.0.12
@@ -298,7 +273,3 @@ secrets:
     file: ./secrets/litellm_drain_token
   litellm_metrics_token:
     file: ./secrets/litellm_metrics_token
-  tls_fullchain.pem:
-    file: ./secrets/tls_fullchain.pem
-  tls_privkey.pem:
-    file: ./secrets/tls_privkey.pem
