@@ -72,6 +72,15 @@ pub async fn bounded<F: std::future::Future>(body: F) -> F::Output {
     }
 }
 
+/// The EICAR antivirus test string, put together at run time: a test binary that holds it in reading
+/// order is itself taken for malware by antivirus software.
+pub fn eicar_text() -> String {
+    "*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\\4[PA@%P!O5X"
+        .chars()
+        .rev()
+        .collect()
+}
+
 /// The suite's in-process stub providers (`STUB`, `STUB_EMBED`, `STUB_RUNS`, ...). Each stands in
 /// for a vendor and is called with that vendor's model names.
 pub const STUB_PROVIDERS: [&str; 9] = [

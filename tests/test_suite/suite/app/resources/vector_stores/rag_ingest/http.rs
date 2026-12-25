@@ -33,10 +33,9 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use super::{Ingesting, ingesting, locked};
-use crate::support::bounded;
+use crate::support::{bounded, eicar_text};
 
 const PATHS: [&str; 2] = ["/v1/rag/ingest", "/rag/ingest"];
-const EICAR: &str = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 struct NoAuthHeaders;
 
@@ -235,8 +234,13 @@ async fn another_teams_store_is_404_malware_is_400_and_an_oversized_document_is_
             )
             .await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}: a foreign store");
-            let (status, _) =
-                post(&app, path, Some(&key), &inline(&w.store.id, "e.txt", EICAR)).await;
+            let (status, _) = post(
+                &app,
+                path,
+                Some(&key),
+                &inline(&w.store.id, "e.txt", &eicar_text()),
+            )
+            .await;
             assert_eq!(
                 status,
                 StatusCode::BAD_REQUEST,

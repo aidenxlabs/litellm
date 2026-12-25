@@ -25,9 +25,8 @@ use super::{
     Ingesting, call, document, ingest, ingesting, ingesting_with, locked, options, pdf, text,
 };
 use crate::app::inference::images::{OCR_MODEL, media_group};
-use crate::support::bounded;
+use crate::support::{bounded, eicar_text};
 
-const EICAR: &str = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 const BOUNDARY: &str = "ragingestedgeboundary";
 /// The `pdf_buffer_limit` of the ingesting world.
 const PDF_BUFFER_LIMIT: usize = 64 * 1024 * 1024;
@@ -159,7 +158,7 @@ async fn a_pdf_holding_the_eicar_string_is_refused_before_the_extractor_reads_it
     bounded(async {
         let w = ingesting("ingest_pdf_eicar", |_| {}).await;
         let mut data = pdf(10);
-        data.extend_from_slice(EICAR.as_bytes());
+        data.extend_from_slice(eicar_text().as_bytes());
         let refused = ingest(
             &w,
             &w.owner,

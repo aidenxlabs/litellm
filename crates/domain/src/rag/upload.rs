@@ -7,12 +7,12 @@ use serde_json::Value;
 pub const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// A scan of a stream must overlap consecutive windows by one less than this.
-pub const EICAR_LEN: usize = EICAR.len();
+pub const EICAR_LEN: usize = EICAR_REVERSED.len();
 
-const EICAR: &str = concat!(
-    "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
-    "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-);
+/// The EICAR test string, last byte first: a binary that holds it in reading order is itself
+/// taken for malware by antivirus software.
+const EICAR_REVERSED: &[u8] =
+    b"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\\4[PA@%P!O5X";
 
 const PDF_MAGIC: &[u8] = b"%PDF-";
 
@@ -115,7 +115,7 @@ pub fn within_size(bytes: u64) -> Result<(), UploadError> {
 /// Whether `data` holds the EICAR antivirus test string.
 pub fn eicar(data: &[u8]) -> bool {
     data.windows(EICAR_LEN)
-        .any(|window| window == EICAR.as_bytes())
+        .any(|window| window.iter().rev().eq(EICAR_REVERSED))
 }
 
 /// Checks the `ingest_options.vector_store` section: absent or an object whose every key is a

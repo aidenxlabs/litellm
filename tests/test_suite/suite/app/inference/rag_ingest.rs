@@ -10,7 +10,7 @@ use litellm_app::inference::rag::{IngestSource, Refusal, inspected, options_of, 
 use litellm_app::uploads::{BodyError, BodyStream};
 use serde_json::{Value, json};
 
-const EICAR: &str = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+use crate::support::eicar_text;
 
 fn reason(error: AppError) -> String {
     match error {
@@ -129,7 +129,8 @@ fn a_request_has_exactly_one_source() {
 
 #[tokio::test]
 async fn eicar_test_string_is_rejected_even_when_a_chunk_boundary_splits_it() {
-    let (head, tail) = EICAR.as_bytes().split_at(30);
+    let eicar = eicar_text();
+    let (head, tail) = eicar.as_bytes().split_at(30);
     let (body, verdict) = inspected(chunks(&[b"harmless text ", head, tail, b" more"]), 1 << 20);
     let items: Vec<_> = body.collect().await;
     assert_eq!(*verdict.lock().unwrap(), Some(Refusal::Eicar));

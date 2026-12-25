@@ -46,7 +46,7 @@ use super::{NoCredentials, PROVIDER, Vs, create_req, locked, vs_world};
 use crate::app::inference::attached::events;
 use crate::app::inference::images::{OCR_MODEL, media_group};
 use crate::infra_postgres::billing::monthly;
-use crate::support::{bounded, capture_logs};
+use crate::support::{bounded, capture_logs, eicar_text};
 
 const PDF_HEAD: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
 
@@ -399,12 +399,11 @@ async fn file_url_to_a_private_range_is_refused_and_nothing_is_stored() {
 async fn eicar_and_an_upload_over_the_cap_are_refused_and_nothing_is_stored() {
     bounded(async {
         let w = ingesting("ingest_refusals", |limits| limits.max_bytes = 100).await;
-        let eicar = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
         let refused = ingest(
             &w,
             &w.owner,
             options(&w.store.id, json!({})),
-            text("a.txt", eicar),
+            text("a.txt", &eicar_text()),
         )
         .await;
         assert!(

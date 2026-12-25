@@ -4,6 +4,8 @@ use litellm_domain::rag::upload::{
 };
 use serde_json::json;
 
+use crate::support::eicar_text;
+
 #[test]
 fn sniff_tells_pdf_text_and_everything_else_apart() {
     assert_eq!(sniff(b"%PDF-1.7\n%\xe2\xe3"), Sniffed::Pdf);
@@ -59,15 +61,14 @@ fn a_file_over_the_limit_is_refused() {
 
 #[test]
 fn the_eicar_test_string_is_found_anywhere_in_the_data() {
-    let eicar_text = format!(
-        "{}{}",
-        r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-    );
+    let eicar_text = eicar_text();
     assert_eq!(eicar_text.len(), EICAR_LEN);
     assert!(eicar(eicar_text.as_bytes()));
     let buried = format!("header\n{eicar_text}\ntrailer");
     assert!(eicar(buried.as_bytes()));
-    assert!(!eicar(b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"));
+    let name = eicar_text.split('$').nth(1).unwrap().trim_end_matches('!');
+    assert!(name.starts_with("EICAR-") && name.ends_with("-FILE"));
+    assert!(!eicar(name.as_bytes()));
     assert!(!eicar(&eicar_text.as_bytes()[..EICAR_LEN - 1]));
 }
 
