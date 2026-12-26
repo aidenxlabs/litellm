@@ -255,7 +255,7 @@ deploy/compose/production/
 
 ## 5. 镜像
 
-四个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、crates.io、`apt.postgresql.org`、`download.redis.io` 与 `github.com`。
+四个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、crates.io、`nodejs.org`、`registry.npmjs.org`、`apt.postgresql.org`、`download.redis.io` 与 `github.com`。
 
 ### 5.1 基础镜像摘要
 
@@ -267,7 +267,7 @@ Dockerfile 都要求以摘要钉住基础镜像，摘要通过构建参数传入
 
 - 运行时镜像基于 `ubuntu:26.04`，在其上只安装 `ca-certificates` 与 `tzdata`，再放入 `/litellm-server` 与 `/litellm-pdf-worker`（PDF 解析子进程，第 6.3 节），以 65532 用户运行。构建阶段仍用官方 `rust:1.98.0-bookworm` 镜像：在较旧 glibc 上链接的二进制可以在 26.04 的较新 glibc 上运行。
 - 基础镜像带有 shell 与 apt，容器的防护靠 compose 里的只读根文件系统、非 root、丢弃全部 capability 与禁止提权；探针仍然只执行 `/litellm-server healthcheck`，不依赖 shell。
-- 控制台是编译时嵌入二进制的：构建前 `console/dist` 不存在时，镜像仍能构建，但 `/ui` 返回 503 `console_not_built`。需要控制台时先在仓库根执行 `cargo run --release -p xtask -- console-build`（产物在 `console/dist`），再构建镜像。
+- 控制台是编译时嵌入二进制的。构建阶段先下载官方的 Node（版本号与每个架构的 SHA-256 写在 Dockerfile 里），按 `console/package-lock.json` 构建出 `console/dist`，再编译网关。主机上不需要安装 Node，也不需要事先构建控制台；Node 只在构建阶段使用，不进入运行时镜像。升级 Node 时同时改 Dockerfile 里的版本号与 SHA-256，以及 `console/.node-version`。
 - `secrets/` 目录在构建上下文之内，已在 `deploy/docker/Dockerfile.dockerignore` 里排除，不会进入任何镜像层。
 
 ### 5.3 构建基础组件镜像
@@ -839,7 +839,7 @@ docker compose stop redis pg-standby pg-primary
 | 客户端偶发 502，网关日志里没有对应请求 | LB 复用了网关已关闭的空闲连接。LB 到后端的空闲超时必须短于 `header_read_timeout`（第 8.3 节） |
 | 流式响应一次性到达 | LB 或它前面的 CDN 在缓冲响应（第 8.3 节） |
 | 网关日志里客户端地址都是 LB 的地址 | `server.trusted_proxies.cidrs` 没有包含 LB 的地址，或 LB 没有发送 `X-Forwarded-For` |
-| `/ui` 返回 503 `console_not_built` | 镜像构建时没有 `console/dist`（第 5.2 节） |
+| `/ui` 返回 503 `console_not_built` | 镜像由旧源码构建，那时的 Dockerfile 还不构建控制台。更新源码后执行 `./bootstrap.sh build`，再按第 9.2 节逐个更新网关 |
 | Redis 写命令报 `OOM command not allowed` | 达到 `maxmemory`（第 8.2 节） |
 | 改了配置文件但容器里还是旧内容 | 挂载的是单个文件。本文的配置都按目录挂载，确认没有改成文件挂载 |
 
