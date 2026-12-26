@@ -12,7 +12,7 @@ ARG NODE_SHA256_ARM64=423a41bff8e2a2fa15e702fefe2919ef95823b2378744daccb84393025
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 ENV CARGO_INCREMENTAL=0 SQLX_OFFLINE=true
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends build-essential ca-certificates curl \
+    && apt-get install --yes --no-install-recommends build-essential ca-certificates curl rsync \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # rustup installs the toolchain that rust-toolchain.toml pins.
@@ -47,16 +47,24 @@ RUN set -eux; \
 COPY . .
 RUN npm --prefix console ci --ignore-scripts --no-audit --no-fund \
     && npm --prefix console run build
-RUN cargo build --release --locked --all-features -p litellm-server -p litellm-infra-documents \
-    --bin litellm-server --bin litellm-pdf-worker
+# Cargo takes a file as changed when it is newer than the last build, and a checkout made while a
+# build runs breaks that. rsync compares contents, so only changed files get a new time in /build.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=litellm-server-build,target=/build,sharing=locked \
+    set -eux; \
+    rsync --recursive --links --perms --checksum --delete \
+        --exclude=/target --exclude=/console/node_modules ./ /build/; \
+    cargo build --manifest-path /build/Cargo.toml --release --locked --all-features \
+        -p litellm-server -p litellm-infra-documents --bin litellm-server --bin litellm-pdf-worker; \
+    install -D --target-directory=/out /build/target/release/litellm-server /build/target/release/litellm-pdf-worker
 
 FROM docker.io/library/ubuntu:26.04@${RUNTIME_DIGEST}
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /src/target/release/litellm-server /litellm-server
-COPY --from=builder /src/target/release/litellm-pdf-worker /litellm-pdf-worker
+COPY --from=builder /out/litellm-server /litellm-server
+COPY --from=builder /out/litellm-pdf-worker /litellm-pdf-worker
 USER 65532:65532
 EXPOSE 4000
 ENTRYPOINT ["/litellm-server"]

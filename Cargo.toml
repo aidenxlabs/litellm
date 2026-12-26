@@ -220,8 +220,8 @@ dbg_macro = "deny"
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 debug = false
 incremental = false
 strip = "symbols"

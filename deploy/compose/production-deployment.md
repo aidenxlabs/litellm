@@ -263,7 +263,7 @@ Dockerfile 都要求以摘要钉住基础镜像，摘要通过构建参数传入
 
 ### 5.2 网关镜像
 
-`litellm-server:0.1.0` 由仓库根目录的源码按 `deploy/docker/Dockerfile` 构建（构建上下文是仓库根，compose 里挂在 `db-init` 服务上，两个网关实例用同一个镜像）。首次构建要完整编译整个 workspace，耗时长、占用内存大；内存不足的主机应在构建机上构建后传输镜像（见本节末尾）。
+`litellm-server:0.1.0` 由仓库根目录的源码按 `deploy/docker/Dockerfile` 构建（构建上下文是仓库根，compose 里挂在 `db-init` 服务上，两个网关实例用同一个镜像）。首次构建要完整编译整个 workspace，耗时长、占用内存大；内存不足的主机应在构建机上构建后传输镜像（见本节末尾）。之后的构建复用 BuildKit 缓存里的依赖与编译结果，只重编改动过的 crate 以及依赖它们的 crate。`docker builder prune --all` 会清掉这份缓存，下一次构建重新完整编译。
 
 - 运行时镜像基于 `ubuntu:26.04`，在其上只安装 `ca-certificates` 与 `tzdata`，再放入 `/litellm-server` 与 `/litellm-pdf-worker`（PDF 解析子进程，第 6.3 节），以 65532 用户运行。构建阶段用同一个 `ubuntu:26.04`，所以编译与运行时的 glibc 一致。
 - 构建阶段不使用官方的 Rust 镜像，而是用 `rustup` 直接安装 `rust-toolchain.toml` 钉住的版本；`rustup` 的版本号与每个架构的 SHA-256 写在 Dockerfile 里。升级 Rust 时改 `rust-toolchain.toml` 与根 `Cargo.toml` 的 `rust-version`，不需要删除 `digests.yaml`。
