@@ -87,7 +87,7 @@ LiteLLM 当前是约 **103 万行 Python**（`litellm/`，其中 `proxy/` 42 万
 | 代码 | `#![deny(warnings)]` + clippy `-D warnings`；生产代码禁止 `unwrap/expect/panic!`；禁止 `let _ = fallible()`；构建无 warning（**[用户裁定 2026-12-11：ruling 249]** 唯一例外：macOS ld64 对 `litellm-server` 的链接器提示 `__eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table`（cargo 记为 1 个 warning，lint `linker_messages`），是已知平台链接器提示，不是 rustc 警告，与代码正确性无关，Linux 发布构建不出现；其他任何 warning（含其他链接器提示）仍不允许；不改代码、不加 `-no_compact_unwind`、不改 panic 策略；见 `docs/release/ci-jobs.md`） | 用户全局规范 |
 | DB | `scripts/schema.sql` 为唯一 DDL（SSOT），不使用迁移机制；`sqlx::query!`/`query_as!` 编译期校验；禁止动态 SQL、`SELECT *`。**[用户裁定：ruling 243，实现期回写 2026-12-11]** sqlx 由 0.8.6 升到 0.9.1（仅 Postgres 驱动，特性不变：`postgres`、`runtime-tokio`、`tls-rustls-ring-native-roots`、`macros`、`uuid`、`json`、`rust_decimal`，`default-features = false`），sqlx-cli 同为 0.9.1；目的是让 `Cargo.lock` 只剩 rsa 0.10（sqlx-mysql 0.9.1 的可选依赖为 rsa ^0.10，P6 计划 Task 35 Step 2）。行为不变：生产代码无需改动；0.9 的 `SqlSafeStr` 只让测试里的动态 SQL 改为显式 `AssertSqlSafe(...)`；`PgListener::try_recv` 在 0.9 对所有 IO 错误都返回 `Ok(None)`（0.8.6 只对四类），我们的三个监听者对 `Ok(None)` 与 `Err` 一律按连接丢失处理，结果相同 | 用户全局规范 |
 | 配置 | 参数外部化（TOML）；关键参数支持热更新 | 用户全局规范 |
-| 工具链 | 仓库 `rust-toolchain` 固定为 1.98.0；edition 2024 | 仓库现状 |
+| 工具链 | 仓库 `rust-toolchain` 固定为 1.101.0；edition 2024 | 仓库现状 |
 | License | 移植来源为官方仓库非 `enterprise/` 目录（MIT） | `LICENSE` |
 
 ## 4. 总体架构

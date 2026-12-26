@@ -192,7 +192,7 @@ fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
         norm_b += y * y;
     }
     let denominator = (norm_a * norm_b).sqrt();
-    (denominator.is_finite() && denominator > 0.0 && dot.is_finite()).then(|| dot / denominator)
+    (denominator.is_finite() && denominator > 0.0 && dot.is_finite()).then_some(dot / denominator)
 }
 
 /// The best matching route and its similarity: for each route the closest utterance, a route

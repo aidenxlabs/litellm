@@ -79,8 +79,8 @@ cargo run --release -p xtask -- release-check formula --version <version> --chec
 ## 6. Server and CLI images
 
 ```
-docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --build-arg BASE_DIGEST=<digest> --build-arg RUNTIME_DIGEST=<digest> -t <registry>/litellm-server:<version> --push .
-docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile.cli --build-arg BASE_DIGEST=<digest> --build-arg RUNTIME_DIGEST=<digest> -t <registry>/litellm-cli:<version> --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --build-arg RUNTIME_DIGEST=<ubuntu:26.04 digest> -t <registry>/litellm-server:<version> --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile.cli --build-arg BASE_DIGEST=<ubuntu:26.04 digest> --build-arg RUNTIME_DIGEST=<distroless digest> -t <registry>/litellm-cli:<version> --push .
 ```
 
 Before pushing, save each image as a tar (`docker save`) and run `cargo run --release -p xtask -- zero-python --image <tar>` on it; the same tars are the `--images` input of `release-gate --profile cutover` (ruling 164). Record the pushed digests in the release notes. The registry is chosen by the maintainer (U1).

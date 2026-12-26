@@ -36,4 +36,3 @@ litellm-util.workspace = true
 [build-dependencies]
 sha2.workspace = true
 hex.workspace = true
-bytes.workspace = true

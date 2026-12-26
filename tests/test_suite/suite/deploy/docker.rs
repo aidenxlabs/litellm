@@ -354,22 +354,17 @@ fn real_image_build_and_run_is_skipped_without_docker() {
     if !require_live(test, &["docker"], false) {
         return;
     }
-    let Some(vars) = litellm_test_suite::live::require(
-        test,
-        &["LITELLM_TEST_BASE_DIGEST", "LITELLM_TEST_RUNTIME_DIGEST"],
-    )
-    .unwrap() else {
+    let Some(vars) =
+        litellm_test_suite::live::require(test, &["LITELLM_TEST_RUNTIME_DIGEST"]).unwrap()
+    else {
         return;
     };
     let tag = "litellm-server-test:deploy-docker";
-    let base = format!("BASE_DIGEST={}", vars["LITELLM_TEST_BASE_DIGEST"]);
     let runtime = format!("RUNTIME_DIGEST={}", vars["LITELLM_TEST_RUNTIME_DIGEST"]);
     let build = run_docker(&[
         "build",
         "--file",
         SERVER,
-        "--build-arg",
-        &base,
         "--build-arg",
         &runtime,
         "--tag",

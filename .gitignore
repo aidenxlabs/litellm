@@ -132,6 +132,9 @@ compatibility-matrix.json
 *.tfstate.backup
 # Plan files can also contain sensitive values (variables in plaintext).
 *.tfplan
+# Secret files generated on the deployment host.
+/deploy/compose/secrets/
+/deploy/compose/production/secrets/
 # User-specific variable inputs — example files (terraform.tfvars.example) are
 # tracked because they end in .example, which doesn't match the glob below.
 *.tfvars

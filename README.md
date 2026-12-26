@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-    <img src="https://img.shields.io/badge/rust-1.98.0-orange?logo=rust" alt="Rust 1.98.0">
+    <img src="https://img.shields.io/badge/rust-1.101.0-orange?logo=rust" alt="Rust 1.101.0">
     <img src="https://img.shields.io/badge/edition-2024-orange" alt="Rust edition 2024">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
 </p>
@@ -152,7 +152,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 
 Requirements:
 
-- The Rust toolchain pinned in `rust-toolchain.toml` (1.98.0, edition 2024). `rustup` installs it automatically.
+- The Rust toolchain pinned in `rust-toolchain.toml` (1.101.0, edition 2024). `rustup` installs it automatically.
 - PostgreSQL 16 to run the gateway. Compiling needs no database: the `sqlx` query metadata in `.sqlx/` is used offline (`SQLX_OFFLINE=true` in `.cargo/config.toml`).
 - Node.js (see `console/.node-version`), only to rebuild the console.
 

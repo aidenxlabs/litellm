@@ -1013,7 +1013,7 @@ waived_by = ""
 test = "deploy::docker::real_image_build_and_run_is_skipped_without_docker"
 group = "P11-G3"
 owner = "aidenpan"
-reason = "needs docker and the pinned base and runtime digests (LITELLM_TEST_BASE_DIGEST, LITELLM_TEST_RUNTIME_DIGEST); also proves the image's /litellm-pdf-worker enters its landlock sandbox under the default seccomp profile (ruling 154)"
+reason = "needs docker and the pinned ubuntu:26.04 digest (LITELLM_TEST_RUNTIME_DIGEST); also proves the image's /litellm-pdf-worker enters its landlock sandbox under the default seccomp profile (ruling 154)"
 waived_by = ""
 
 [[debt]]

@@ -488,18 +488,16 @@ where
                 "code_challenge_method must be S256",
             )));
         }
-        let target = self.target(&req).map_err(&fail)?;
+        let target = self.target(&req).map_err(fail)?;
         let (scopes, kind, audience) = match &target {
             AuthorizeTarget::Mcp(route) => {
-                let (scopes, kind) = self
-                    .scopes(req.scope.as_deref(), &redirect)
-                    .map_err(&fail)?;
+                let (scopes, kind) = self.scopes(req.scope.as_deref(), &redirect).map_err(fail)?;
                 let audience = audience_for(route, &self.cfg.public_base)
                     .ok_or_else(|| fail(OAuthError::server_error()))?;
                 (scopes, kind, audience)
             }
             AuthorizeTarget::ProxyApi => (
-                Self::proxy_api_scopes(req.scope.as_deref(), &redirect).map_err(&fail)?,
+                Self::proxy_api_scopes(req.scope.as_deref(), &redirect).map_err(fail)?,
                 GrantKind::ProxyApi,
                 self.cfg.public_base.clone(),
             ),
@@ -511,13 +509,13 @@ where
             .teams
             .teams(user)
             .await
-            .map_err(&fail)?
+            .map_err(fail)?
             .into_iter()
             .map(|team| team.id)
             .collect();
         let (route_kind, name) = match &target {
             AuthorizeTarget::Mcp(route) => {
-                self.require_served(route, &teams).map_err(&fail)?;
+                self.require_served(route, &teams).map_err(fail)?;
                 route_parts(route)
             }
             AuthorizeTarget::ProxyApi => (PROXY_API_ROUTE, None),
@@ -544,7 +542,7 @@ where
         let handle = SecretValue::new(random_token(self.rng.as_ref()));
         self.park(&handle, &record, self.cfg.flow_ttl)
             .await
-            .map_err(&fail)?;
+            .map_err(fail)?;
         tracing::info!(event = "oauth_authorize_started", user = %user, client = %client.wire_id);
         Ok(AuthorizeStep::Flow { handle })
     }

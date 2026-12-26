@@ -255,17 +255,18 @@ deploy/compose/production/
 
 ## 5. 镜像
 
-四个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、crates.io、`nodejs.org`、`registry.npmjs.org`、`apt.postgresql.org`、`download.redis.io` 与 `github.com`。
+四个镜像都由 `bootstrap.sh` 在主机上构建（`docker compose build`），基础层都是同一个摘要的 `ubuntu:26.04`。构建需要主机能访问 Docker Hub、Ubuntu 软件源、`static.rust-lang.org`、crates.io、`nodejs.org`、`registry.npmjs.org`、`apt.postgresql.org`、`download.redis.io` 与 `github.com`。
 
 ### 5.1 基础镜像摘要
 
-Dockerfile 都要求以摘要钉住基础镜像，摘要通过构建参数传入，不写在 Dockerfile 里。`bootstrap.sh` 第一次运行时解析 `rust:1.98.0-bookworm`（网关的构建阶段）与 `ubuntu:26.04` 的当前摘要，写入 `digests.yaml`（一个只含构建参数的 compose 覆盖文件），之后的构建都用这份文件，所以重复构建得到相同的基础层。删除 `digests.yaml` 再构建，就会换到当时最新的基础层。把 `digests.yaml` 的内容记入发布记录。
+Dockerfile 都要求以摘要钉住基础镜像，摘要通过构建参数传入，不写在 Dockerfile 里。`bootstrap.sh` 第一次运行时解析 `ubuntu:26.04` 的当前摘要（四个镜像的构建阶段与运行阶段都用它），写入 `digests.yaml`（一个只含构建参数的 compose 覆盖文件），之后的构建都用这份文件，所以重复构建得到相同的基础层。删除 `digests.yaml` 再构建，就会换到当时最新的基础层。把 `digests.yaml` 的内容记入发布记录。
 
 ### 5.2 网关镜像
 
 `litellm-server:0.1.0` 由仓库根目录的源码按 `deploy/docker/Dockerfile` 构建（构建上下文是仓库根，compose 里挂在 `db-init` 服务上，两个网关实例用同一个镜像）。首次构建要完整编译整个 workspace，耗时长、占用内存大；内存不足的主机应在构建机上构建后传输镜像（见本节末尾）。
 
-- 运行时镜像基于 `ubuntu:26.04`，在其上只安装 `ca-certificates` 与 `tzdata`，再放入 `/litellm-server` 与 `/litellm-pdf-worker`（PDF 解析子进程，第 6.3 节），以 65532 用户运行。构建阶段仍用官方 `rust:1.98.0-bookworm` 镜像：在较旧 glibc 上链接的二进制可以在 26.04 的较新 glibc 上运行。
+- 运行时镜像基于 `ubuntu:26.04`，在其上只安装 `ca-certificates` 与 `tzdata`，再放入 `/litellm-server` 与 `/litellm-pdf-worker`（PDF 解析子进程，第 6.3 节），以 65532 用户运行。构建阶段用同一个 `ubuntu:26.04`，所以编译与运行时的 glibc 一致。
+- 构建阶段不使用官方的 Rust 镜像，而是用 `rustup` 直接安装 `rust-toolchain.toml` 钉住的版本；`rustup` 的版本号与每个架构的 SHA-256 写在 Dockerfile 里。升级 Rust 时改 `rust-toolchain.toml` 与根 `Cargo.toml` 的 `rust-version`，不需要删除 `digests.yaml`。
 - 基础镜像带有 shell 与 apt，容器的防护靠 compose 里的只读根文件系统、非 root、丢弃全部 capability 与禁止提权；探针仍然只执行 `/litellm-server healthcheck`，不依赖 shell。
 - 控制台是编译时嵌入二进制的。构建阶段先下载官方的 Node（版本号与每个架构的 SHA-256 写在 Dockerfile 里），按 `console/package-lock.json` 构建出 `console/dist`，再编译网关。主机上不需要安装 Node，也不需要事先构建控制台；Node 只在构建阶段使用，不进入运行时镜像。升级 Node 时同时改 Dockerfile 里的版本号与 SHA-256，以及 `console/.node-version`。
 - `secrets/` 目录在构建上下文之内，已在 `deploy/docker/Dockerfile.dockerignore` 里排除，不会进入任何镜像层。
@@ -438,7 +439,7 @@ cd /opt/litellm/deploy/compose/production
 | 步骤 | 内容 |
 |---|---|
 | 前置检查 | root 身份；Docker Compose、buildx 与 openssl 可用 |
-| 解析摘要 | `digests.yaml` 不存在时解析两个基础镜像的摘要并写入 |
+| 解析摘要 | `digests.yaml` 不存在时解析基础镜像的摘要并写入 |
 | 构建 | `docker compose --file compose.yaml --file digests.yaml build`，四个镜像 |
 | 生成密钥 | `secrets/` 下缺少的密钥与派生文件，权限 0444 |
 | 数据目录 | 创建 `/srv/litellm` 下的目录并设置属主 |

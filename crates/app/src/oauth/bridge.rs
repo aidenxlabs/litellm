@@ -216,7 +216,7 @@ where
             )));
         }
         if let Some(resource) = req.resource.as_deref() {
-            let named = resource_route(resource, &self.cfg).map_err(&fail)?;
+            let named = resource_route(resource, &self.cfg).map_err(fail)?;
             if named != req.route {
                 return Err(fail(OAuthError::new(
                     OAuthErrorKind::InvalidTarget,
@@ -257,7 +257,7 @@ where
         let sealed = self
             .sealer
             .seal(format!("{FLOW_AAD_PREFIX}{key}").as_bytes(), &plain)
-            .map_err(&fail)?;
+            .map_err(fail)?;
         self.flows
             .put(FlowKind::OAuthFlow, &key, &sealed, self.cfg.flow_ttl)
             .await

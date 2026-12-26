@@ -1,13 +1,35 @@
-ARG BASE_DIGEST
 ARG RUNTIME_DIGEST
 
-FROM docker.io/library/rust:1.98.0-bookworm@${BASE_DIGEST} AS builder
+FROM docker.io/library/ubuntu:26.04@${RUNTIME_DIGEST} AS builder
 ARG TARGETARCH
+ARG DEBIAN_FRONTEND=noninteractive
+ARG RUSTUP_VERSION=1.29.4
+ARG RUSTUP_SHA256_AMD64=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+ARG RUSTUP_SHA256_ARM64=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
 ARG NODE_VERSION=26.10.0
 ARG NODE_SHA256_AMD64=cb5c9ce9c80d7b8821e3a258543c71b939138cf17c74d5cc44bbe85d6dbc5ad8
 ARG NODE_SHA256_ARM64=423a41bff8e2a2fa15e702fefe2919ef95823b2378744daccb8439302534b44f
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 ENV CARGO_INCREMENTAL=0 SQLX_OFFLINE=true
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends build-essential ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# rustup installs the toolchain that rust-toolchain.toml pins.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+        amd64) rustup_target=x86_64-unknown-linux-gnu; sha256="${RUSTUP_SHA256_AMD64}" ;; \
+        arm64) rustup_target=aarch64-unknown-linux-gnu; sha256="${RUSTUP_SHA256_ARM64}" ;; \
+        *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --location --output /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${rustup_target}/rustup-init"; \
+    echo "${sha256}  /tmp/rustup-init" | sha256sum --check --strict; \
+    chmod 0755 /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none; \
+    rm /tmp/rustup-init
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install --no-self-update
 # Node builds the console, which the server embeds at compile time. It stays in this stage.
 RUN set -eux; \
     case "${TARGETARCH}" in \

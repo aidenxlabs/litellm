@@ -15,13 +15,13 @@ fn release_fast_profile_matches_user_rules() {
 }
 
 #[test]
-fn toolchain_is_pinned_to_1_98_0() {
+fn toolchain_is_pinned_to_1_101_0() {
     let t: toml::Value = toml::from_str(
         &std::fs::read_to_string(litellm_test_suite::workspace_root().join("rust-toolchain.toml"))
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(t["toolchain"]["channel"].as_str(), Some("1.98.0"));
+    assert_eq!(t["toolchain"]["channel"].as_str(), Some("1.101.0"));
 }
 
 #[test]
