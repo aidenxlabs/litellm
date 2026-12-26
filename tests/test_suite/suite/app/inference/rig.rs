@@ -409,7 +409,7 @@ impl CallAdmission for Admission {
     ) -> BoxFuture<'_, Result<Settled, SettleError>> {
         let injected = self
             .retries
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(1)
             })
             .is_ok();

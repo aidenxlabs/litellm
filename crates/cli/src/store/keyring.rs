@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{CredentialStore, FileStore, SavedKey, StoreError, StoredCredentials};
 
-const SERVICE: &str = "litellm-cli";
-
 #[derive(Debug)]
 pub enum BackendError {
     /// The keyring cannot be used here: the caller falls back to the file store.
@@ -34,7 +32,9 @@ pub struct OsKeyring;
 mod os {
     use keyring::v1::{Entry, Error};
 
-    use super::{BackendError, OsKeyring, SERVICE, SecretBackend};
+    use super::{BackendError, OsKeyring, SecretBackend};
+
+    const SERVICE: &str = "litellm-cli";
 
     fn classify(error: Error) -> BackendError {
         match error {
