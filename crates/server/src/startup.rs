@@ -649,7 +649,7 @@ impl Lifecycle {
     async fn supervise(&mut self) -> std::convert::Infallible {
         loop {
             match self.background.join_next_with_id().await {
-                None => return std::future::pending().await,
+                None => std::future::pending().await,
                 Some(done) => self.background_ended(done),
             }
         }
