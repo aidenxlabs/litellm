@@ -270,7 +270,7 @@ fn the_suite_finds_the_run_settings_where_the_strict_run_writes_them() {
     assert_eq!(profile, Path::new("/w/target/release"));
     let written = profile.join(RUN_TEST_SETTINGS_FILE);
     for exe in [
-        "/w/target/release/deps/test_suite-0123456789abcdef",
+        "/w/target/release/build/litellm-test-suite/0123456789abcdef/out/test_suite-0123456789abcdef",
         "/w/target/release/bench_hot_account",
     ] {
         assert_eq!(
@@ -286,7 +286,7 @@ fn the_suite_finds_the_run_settings_where_the_strict_run_writes_them() {
     assert!(strict_run_profile_dir(&without).is_err());
 }
 
-/// Lines as `cargo llvm-cov show-env` 0.8.2 prints them (the rustflags joined by U+001F).
+/// Lines as `cargo llvm-cov show-env` 0.9.4 prints them (the rustflags joined by U+001F).
 const SHOW_ENV_SAMPLE: &str = "LLVM_PROFILE_FILE='/w/target/merge-final-%p-%11m.profraw'\n\
 __CARGO_LLVM_COV_RUSTC_WRAPPER=1\n\
 __CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS='-C\u{1f}instrument-coverage\u{1f}--cfg=coverage'\n\
@@ -389,11 +389,11 @@ fn the_strict_run_builds_every_workspace_bin_instrumented_next_to_the_suite() {
     assert!(carries_env(&merge, &env));
 }
 
-/// The `-v` line of `cargo llvm-cov report --release --json` 0.8.2: the objects sorted by path,
-/// the auxiliary binaries of the test package before `deps/test_suite-*`.
+/// The `-v` line of `cargo llvm-cov report --release --json` 0.9.4: the objects sorted by path,
+/// the auxiliary binaries of the test package before `out/test_suite-*`.
 const MERGE_LOG: &str = "warning: 3 functions have mismatched data\n     Running `/t/bin/llvm-cov \
 export -format=text -instr-profile=/w/target/litellm.profdata -object /w/target/release/bench_seed \
--object /w/target/release/deps/billing_probe-b990 -object /w/target/release/deps/test_suite-9f2e \
+-object /w/target/release/build/litellm-test-suite/b990/out/billing_probe -object /w/target/release/build/litellm-test-suite/c4f2/out/test_suite-c4f2 \
 -object /w/target/release/litellm-server -ignore-filename-regex '^/w/crates/cli($|/)|^/w/xtask($|/)'`\n";
 
 /// Ruling 238: llvm-cov keeps the first record of a function name, so the export names the test
@@ -411,11 +411,11 @@ fn the_coverage_export_names_the_test_executable_first_among_the_logged_objects(
             "-ignore-filename-regex",
             "^/w/crates/cli($|/)|^/w/xtask($|/)",
             "-object",
-            "/w/target/release/deps/test_suite-9f2e",
+            "/w/target/release/build/litellm-test-suite/c4f2/out/test_suite-c4f2",
             "-object",
             "/w/target/release/bench_seed",
             "-object",
-            "/w/target/release/deps/billing_probe-b990",
+            "/w/target/release/build/litellm-test-suite/b990/out/billing_probe",
             "-object",
             "/w/target/release/litellm-server",
         ]
@@ -429,15 +429,15 @@ fn a_merge_log_without_one_test_executable_or_without_an_export_is_an_error() {
         Err(XtaskError::Release(message)) => message,
         other => panic!("{:?}", other.map(|command| args_of(&command))),
     };
-    let without_test = MERGE_LOG.replace("deps/test_suite-9f2e", "deps/other-9f2e");
+    let without_test = MERGE_LOG.replace("out/test_suite-c4f2", "out/other-c4f2");
     assert_eq!(
         message(&without_test),
-        "the logged `llvm-cov export` names 0 test executables `deps/test_suite-*`, expected one"
+        "the logged `llvm-cov export` names 0 test executables `out/test_suite-*`, expected one"
     );
-    let two_tests = MERGE_LOG.replace("deps/billing_probe-b990", "deps/test_suite-0000");
+    let two_tests = MERGE_LOG.replace("out/billing_probe", "out/test_suite-b990");
     assert_eq!(
         message(&two_tests),
-        "the logged `llvm-cov export` names 2 test executables `deps/test_suite-*`, expected one"
+        "the logged `llvm-cov export` names 2 test executables `out/test_suite-*`, expected one"
     );
     let report_only = MERGE_LOG.replace("llvm-cov export", "llvm-cov report");
     for log in ["", "warning: no profiles\n", report_only.as_str()] {

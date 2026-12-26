@@ -927,7 +927,7 @@ pub fn strict_run_commands(root: &Path, env: &[(String, String)]) -> StrictRunCo
 }
 
 /// The marker of the suite's test executable among the objects `cargo llvm-cov` hands `llvm-cov`.
-const TEST_BINARY_MARKER: &str = "/deps/test_suite-";
+const TEST_BINARY_MARKER: &str = "/out/test_suite-";
 
 /// Merges the profiles the strict run wrote into the profile data and logs (`-v`, on stderr) the
 /// `llvm-cov export` invocation `cargo llvm-cov` runs on it, read under the same coverage
@@ -941,7 +941,7 @@ pub fn coverage_merge_command(root: &Path, env: &[(String, String)]) -> Command 
 }
 
 /// The JSON export of the merged profiles: the `llvm-cov export` invocation the merge logged, with
-/// the suite's test executable (`deps/test_suite-*`) named first among the objects (ruling 238).
+/// the suite's test executable (`out/test_suite-*`) named first among the objects (ruling 238).
 /// `cargo llvm-cov` names the objects sorted by path, and `llvm-cov` keeps only the first record
 /// of a function name, so an auxiliary binary holding an all-zero record of an inlined function
 /// would hide the test executable's counts (`tests/test_suite/fixtures/xtask/CAPTURE.md`, "The
@@ -978,7 +978,7 @@ pub fn coverage_report_command(root: &Path, merge_log: &str) -> Result<Command, 
         .partition(|object| object.contains(TEST_BINARY_MARKER));
     let [test] = tests.as_slice() else {
         return Err(XtaskError::Release(format!(
-            "the logged `llvm-cov export` names {} test executables `deps/test_suite-*`, expected one",
+            "the logged `llvm-cov export` names {} test executables `out/test_suite-*`, expected one",
             tests.len()
         )));
     };

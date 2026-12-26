@@ -44,15 +44,9 @@ impl EnvSource for FixedEnv {
     }
 }
 
-/// The built `litellm` binary next to the test binary (`cargo build --profile release-fast -p
-/// litellm-cli` builds it).
+/// The built `litellm` binary (`cargo build --profile release-fast -p litellm-cli` builds it).
 pub(crate) fn cli_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let binary = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap()
-        .join("litellm");
+    let binary = litellm_test_suite::env::workspace_bin("litellm").unwrap();
     assert!(
         binary.exists(),
         "{} is missing; run `cargo build --profile release-fast -p litellm-cli`",

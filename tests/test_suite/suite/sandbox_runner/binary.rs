@@ -23,11 +23,7 @@ use ulid::Ulid;
 use super::backends::client_for;
 
 pub(super) fn binary() -> std::path::PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent()
-        .and_then(std::path::Path::parent)
-        .map(|dir| dir.join("sandbox-runner"))
-        .unwrap_or_default()
+    litellm_test_suite::env::workspace_bin("sandbox-runner").unwrap()
 }
 
 struct Reaper(std::process::Child);

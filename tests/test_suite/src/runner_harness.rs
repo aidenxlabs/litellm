@@ -35,18 +35,15 @@ use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use serde_json::Value;
 use ulid::Ulid;
 
+use crate::env::workspace_bin;
 use crate::pg::TestDb;
 use crate::{SupportError, dist_dir};
 
 pub const GATEWAY_SAN: &str = "spiffe://litellm.test/gateway";
 pub const OTHER_SAN: &str = "spiffe://litellm.test/intruder";
-/// The scripted stand-in for the harness CLIs (`fake_harness_cli`), next to this test executable.
+/// The scripted stand-in for the harness CLIs (`fake_harness_cli`).
 pub fn fake_harness_cli() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent()
-        .and_then(Path::parent)
-        .map(|dir| dir.join("fake_harness_cli"))
-        .unwrap_or_default()
+    workspace_bin("fake_harness_cli").unwrap()
 }
 
 /// Installs the stand-in as `name` in `bin` with `script` and resets its invocation count.
@@ -57,11 +54,8 @@ pub fn install_fake_cli(bin: &Path, name: &str, script: &Value) {
 }
 
 pub fn fixture() -> String {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent()
-        .and_then(std::path::Path::parent)
-        .map(|dir| dir.join("stdio_mcp_fixture"))
-        .unwrap_or_default()
+    workspace_bin("stdio_mcp_fixture")
+        .unwrap()
         .display()
         .to_string()
 }

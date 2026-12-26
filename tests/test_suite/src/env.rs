@@ -78,14 +78,27 @@ pub fn settings_path() -> Result<PathBuf, SupportError> {
 }
 
 /// Where `xtask release` puts the run settings for the executable `exe`: its profile directory
-/// `<target>/<profile>/`, which is the parent of `deps/` for a test executable and the
-/// executable's own directory for a bin.
+/// (see [`profile_dir`]).
 pub fn run_settings_path(exe: &Path) -> Option<PathBuf> {
+    Some(profile_dir(exe)?.join(RUN_TEST_SETTINGS_FILE))
+}
+
+/// The path of the workspace bin `name` in the profile directory of the running executable, where
+/// the build of the workspace puts it whatever the target directory is. The bin may be missing.
+pub fn workspace_bin(name: &str) -> Result<PathBuf, SupportError> {
+    let exe = std::env::current_exe()?;
+    profile_dir(&exe)
+        .map(|dir| dir.join(name))
+        .ok_or_else(|| SupportError::Command(format!("unexpected test binary path {exe:?}")))
+}
+
+/// The profile directory `<target>/<profile>/` of the executable `exe`: the executable's own
+/// directory for a bin; a test executable is in `build/<package>/<hash>/out/` under it.
+fn profile_dir(exe: &Path) -> Option<&Path> {
     let dir = exe.parent()?;
-    let profile = if dir.file_name() == Some(OsStr::new("deps")) {
-        dir.parent()?
+    if dir.file_name() == Some(OsStr::new("out")) {
+        dir.ancestors().nth(4)
     } else {
-        dir
-    };
-    Some(profile.join(RUN_TEST_SETTINGS_FILE))
+        Some(dir)
+    }
 }

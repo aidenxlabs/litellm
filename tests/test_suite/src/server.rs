@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::env::workspace_bin;
 use crate::{SupportError, dist_dir, workspace_root};
 
 const BINARY_NAME: &str = "litellm-server";
@@ -44,9 +45,9 @@ const DROP_GRACE: Duration = Duration::from_secs(20);
 /// The package `litellm-server` is built from.
 const SERVER_PACKAGE: &str = "litellm-server";
 
-/// The server binary next to this test executable (`<target>/release-fast/`), provided it is
-/// not older than any source it is built from: the packages in [`server_source_dirs`],
-/// `Cargo.toml`, `Cargo.lock` and `scripts/schema.sql`.
+/// The server binary in the profile directory of this test executable, provided it is not older
+/// than any source it is built from: the packages in [`server_source_dirs`], `Cargo.toml`,
+/// `Cargo.lock` and `scripts/schema.sql`.
 pub fn binary_path() -> Result<PathBuf, SupportError> {
     prebuilt_binary(
         BINARY_NAME,
@@ -56,7 +57,7 @@ pub fn binary_path() -> Result<PathBuf, SupportError> {
     )
 }
 
-/// The binary `name` of `package` next to this test executable (`<target>/<profile>/`), built
+/// The binary `name` of `package` in the profile directory of this test executable, built
 /// before the suite runs, provided it is not older than any file under `source_dirs` or any of
 /// the workspace files `files`; otherwise [`SupportError::StaleBinary`] names the newest source.
 pub fn prebuilt_binary(
@@ -65,13 +66,7 @@ pub fn prebuilt_binary(
     source_dirs: &BTreeSet<PathBuf>,
     files: &[&str],
 ) -> Result<PathBuf, SupportError> {
-    let exe = std::env::current_exe()?;
-    // `<target>/<profile>/deps/test_suite-<hash>`
-    let profile_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| SupportError::Command(format!("unexpected test binary path {exe:?}")))?;
-    let binary = profile_dir.join(name);
+    let binary = workspace_bin(name)?;
     let built = std::fs::metadata(&binary)
         .and_then(|meta| meta.modified())
         .map_err(|e| {

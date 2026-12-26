@@ -34,14 +34,7 @@ fn limits(owner: Option<OrgId>, timeout: Duration) -> PdfLimits {
 }
 
 fn real_worker() -> PdfWorker {
-    // Next to this test executable (`<target>/release-fast/deps/test_suite-<hash>`), where the build
-    // of the workspace put it whatever the target directory is.
-    let exe = std::env::current_exe().unwrap();
-    let program = exe
-        .parent()
-        .and_then(std::path::Path::parent)
-        .unwrap()
-        .join("litellm-pdf-worker");
+    let program = litellm_test_suite::env::workspace_bin("litellm-pdf-worker").unwrap();
     assert!(
         program.exists(),
         "build the worker first: cargo build --profile release-fast -p litellm-infra-documents --bin litellm-pdf-worker"
