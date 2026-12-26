@@ -67,7 +67,7 @@ services:
   gateway-1:
     <<: *gateway
     ports:
-      - "4001:4000"
+      - "4000:4000"
     networks:
       edge:
         ipv4_address: 172.30.0.11
@@ -76,7 +76,7 @@ services:
   gateway-2:
     <<: *gateway
     ports:
-      - "4002:4000"
+      - "4001:4000"
     networks:
       edge:
         ipv4_address: 172.30.0.12
