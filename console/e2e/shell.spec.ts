@@ -157,3 +157,47 @@ test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(teams).toBeHidden();
 });
+
+test('assistant_takes_its_own_room_and_covers_nothing', async ({ page }) => {
+  const box = async (part: Locator) => {
+    const found = await part.boundingBox();
+    if (found === null) throw new Error('not on screen');
+    return { left: found.x, right: found.x + found.width, top: found.y, bottom: found.y + found.height };
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seed().admin);
+  await page.goto(consoleUrl('/teams'));
+  const open = page.getByRole('button', { name: 'Open the assistant' });
+  const title = page.getByRole('heading', { level: 1 });
+  const panel = page.getByRole('complementary', { name: 'Assistant' });
+  const main = page.getByRole('main');
+  const button = await box(open);
+  const head = await box(title);
+  expect(button.top).toBeLessThan(head.bottom);
+  expect(button.bottom).toBeGreaterThan(head.top);
+  // The words of the title end before the button starts, however long the title is.
+  await title.evaluate((element) => {
+    element.textContent = 'A title so long that it needs more than one line '.repeat(6);
+  });
+  const words = await title.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect().right;
+  });
+  expect(words).toBeLessThanOrEqual(button.left);
+  // It stays with the head of the page: scrolled down, nothing floats over the content.
+  await page.evaluate(() => window.scrollTo(0, 600));
+  expect((await box(open)).top).toBeLessThan(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+
+  await open.click();
+  const beside = await box(panel);
+  expect((await box(main)).right).toBeLessThanOrEqual(beside.left);
+  expect(beside).toEqual({ left: beside.left, right: 1440, top: 0, bottom: 900 });
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(panel).toBeHidden();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open.click();
+  expect(await box(panel)).toEqual({ left: 0, right: 390, top: 0, bottom: 844 });
+});

@@ -93,6 +93,7 @@ async fn shell() {
             "type_scale_and_buttons_follow_the_design",
             "control_outlines_reach_three_to_one",
             "narrow_navigation_opens_closes_and_returns_focus",
+            "assistant_takes_its_own_room_and_covers_nothing",
         ],
     )
     .await;

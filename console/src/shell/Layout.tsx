@@ -17,8 +17,8 @@ import { SkipLink } from './SkipLink';
 /** The frame of every signed-in page: skip link, navigation at the side, one `main` landmark. The
  * navigation comes first in the markup, so that it follows the skip link in the tab order. The
  * gateway's banner and the license notice are in `main` before the page; the style sheet shows them
- * below the page's title. The public UI config it reads once gives the brand and the feature flags. */
-export function Layout() {
+ * below the page's title. `assistant` has its place beside `main`. The public UI config it reads once gives the brand and the feature flags. */
+export function Layout({ assistant }: { assistant: ReactNode }) {
   const [config, setConfig] = useState<UiConfigState>(undefined);
 
   useEffect(() => {
@@ -54,6 +54,7 @@ export function Layout() {
             <Outlet />
           </ErrorBoundary>
         </main>
+        {assistant}
       </div>
     </>
   );

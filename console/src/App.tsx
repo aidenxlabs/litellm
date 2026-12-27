@@ -32,12 +32,7 @@ function Protected() {
   if (status === 'anonymous') {
     return <Navigate to={loginPath(`${location.pathname}${location.search}`)} replace />;
   }
-  return (
-    <>
-      <Layout />
-      <Aria />
-    </>
-  );
+  return <Layout assistant={<Aria />} />;
 }
 
 export function App() {
@@ -70,13 +65,13 @@ export function App() {
             />
           ))}
         <Route
-        path="*"
-        element={
-          <Notice level="error" role="alert">
-            {t('shell.notFound')}
-          </Notice>
-        }
-      />
+          path="*"
+          element={
+            <Notice level="error" role="alert">
+              {t('shell.notFound')}
+            </Notice>
+          }
+        />
       </Route>
     </Routes>
   );
