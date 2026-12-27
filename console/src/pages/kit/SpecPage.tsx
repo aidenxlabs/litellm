@@ -9,6 +9,7 @@ import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
 import { PanelView } from './Panels';
+import { SectionScope, SettingsPage } from './SettingForm';
 import { leadPanel, panelsOf, widenedBy } from './types';
 import type { PageSpec, SectionGroup } from './types';
 
@@ -41,6 +42,11 @@ export function Sections({
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set([shown]));
   if (!opened.has(shown)) setOpened(new Set([...opened, shown]));
 
+  // The sections with settings that were changed and not saved.
+  const [unsaved, setUnsaved] = useState<ReadonlySet<string>>(new Set());
+  const mark = (key: string, on: boolean) =>
+    setUnsaved((held) => new Set([...held].filter((other) => other !== key).concat(on ? [key] : [])));
+
   const heading = useRef<HTMLHeadingElement>(null);
   const last = useRef(shown);
   useEffect(() => {
@@ -61,7 +67,7 @@ export function Sections({
   }));
   const option = (item: SectionItem) => (
     <option key={item.key} value={item.key}>
-      {item.title}
+      {unsaved.has(item.key) ? t('kit.unsavedTitle', { title: item.title }) : item.title}
     </option>
   );
   return (
@@ -91,6 +97,7 @@ export function Sections({
                   <Link to={{ search: searchFor(item.key) }} aria-current={item.key === shown ? 'true' : undefined}>
                     {item.title}
                   </Link>
+                  {unsaved.has(item.key) ? <span className="unsaved">{t('kit.unsaved')}</span> : null}
                   {item.locked === undefined ? null : (
                     <span role="img" aria-label={t('kit.licenseLocked', { feature: item.locked })}>
                       <Icon name="lock" />
@@ -102,18 +109,20 @@ export function Sections({
           </div>
         ))}
       </nav>
-      <div>
-        {items
-          .filter((item) => opened.has(item.key))
-          .map((item) => (
-            <section key={item.key} aria-labelledby={`${pageId}-${item.key}`} hidden={item.key !== shown}>
-              <h2 ref={item.key === shown ? heading : undefined} id={`${pageId}-${item.key}`} tabIndex={-1}>
-                {item.title}
-              </h2>
-              {item.body}
-            </section>
-          ))}
-      </div>
+      <SettingsPage>
+        <div>
+          {items
+            .filter((item) => opened.has(item.key))
+            .map((item) => (
+              <section key={item.key} aria-labelledby={`${pageId}-${item.key}`} hidden={item.key !== shown}>
+                <h2 ref={item.key === shown ? heading : undefined} id={`${pageId}-${item.key}`} tabIndex={-1}>
+                  {item.title}
+                </h2>
+                <SectionScope onUnsaved={(on) => mark(item.key, on)}>{item.body}</SectionScope>
+              </section>
+            ))}
+        </div>
+      </SettingsPage>
     </div>
   );
 }

@@ -43,6 +43,12 @@ async fn settings_vitest_suite_passes_against_a_real_gateway() {
             "settings::all_three_sign_in_sections_ask_before_locking_out",
             "settings::a_reader_without_the_permission_sees_both_views_read_only",
             "settings::saving_twice_in_a_row_sends_one_request",
+            "settings::two_sections_of_one_document_save_one_after_the_other",
+            "settings::an_unsaved_change_is_replayed_after_a_neighbour_saves",
+            "settings::routing_policy_and_fallbacks_save_one_after_the_other",
+            "settings::a_conflict_keeps_the_draft_until_the_latest_version_is_asked_for",
+            "settings::a_lockout_warning_is_not_shown_as_a_conflict",
+            "settings::a_section_with_unsaved_changes_is_marked_in_the_directory",
         ],
     )
     .await;

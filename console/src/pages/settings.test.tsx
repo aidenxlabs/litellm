@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -364,6 +364,138 @@ describe('settings', () => {
     await within(scope).findByText(say('kit.saved'));
     expect(within(scope).getByRole('button', { name: say('actions.save') })).toBeEnabled();
     expect(writes).toHaveLength(1);
+  });
+
+  it('settings::two_sections_of_one_document_save_one_after_the_other', async () => {
+    const { scope: session } = await openSettings('admin-panel.session_limits');
+    const throttle = await sectionOf('admin-panel', 'login_throttle_and_password_policy');
+    await settled(throttle);
+    put(input(throttle, 'auth.login_throttle.max_failures'), '11');
+    await press(throttle, 'actions.save');
+    await within(throttle).findByText(say('kit.saved'));
+    await sectionOf('admin-panel', 'session_limits');
+    put(input(session, 'auth.session.idle_s'), '1800');
+    await press(session, 'actions.save');
+    await within(session).findByText(say('kit.saved'));
+    const { data } = await request<{ settings: unknown }>('GET', AUTH);
+    expect(data.settings).toMatchObject({ session: { idle_s: 1800 }, login_throttle: { max_failures: 11 } });
+  });
+
+  it('settings::an_unsaved_change_is_replayed_after_a_neighbour_saves', async () => {
+    const everyone = ['0.0.0.0/0', '::/0'];
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const before = await request<{ version: number }>('GET', AUTH);
+    await request('PATCH', AUTH, {
+      body: { login_ip_allowlist: everyone },
+      ifMatch: before.etag ?? `"${String(before.data.version)}"`,
+    });
+    const { scope: allowlist } = await openSettings('admin-panel.platform_ip_allowlist_with_lockout_confirmation');
+    const list = within(allowlist).getByRole('checkbox', {
+      name: `${say('kit.setList')} ${say('settings.auth.login_ip_allowlist')}`,
+    });
+    expect(list).toBeChecked();
+    await userEvent.click(list);
+
+    const session = await sectionOf('admin-panel', 'session_limits');
+    await settled(session);
+    put(input(session, 'auth.session.idle_s'), '1900');
+    await press(session, 'actions.save');
+    await within(session).findByText(say('kit.saved'));
+
+    await sectionOf('admin-panel', 'platform_ip_allowlist_with_lockout_confirmation');
+    // The neighbour's change is in, and the list is still switched off.
+    await press(allowlist, 'kit.json');
+    await waitFor(() => expect(shown(allowlist)).toMatchObject({ session: { idle_s: 1900 } }));
+    expect((shown(allowlist) as { login_ip_allowlist?: unknown }).login_ip_allowlist ?? null).toBeNull();
+    await press(allowlist, 'actions.save');
+    await within(allowlist).findByText(say('kit.saved'));
+    const { data } = await request<{ settings: unknown }>('GET', AUTH);
+    expect(data.settings).toMatchObject({ session: { idle_s: 1900 }, login_ip_allowlist: null });
+  });
+
+  it('settings::routing_policy_and_fallbacks_save_one_after_the_other', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const [id, other] = [await newGroup(), await newGroup()];
+    const { scope } = await openSettings('models-and-endpoints.per_group_routing_policy_and_fallbacks');
+    for (const loader of within(scope).getAllByRole('form', { name: say('actions.load') })) {
+      put(within(loader).getByLabelText(say('fields.id')), id);
+      fireEvent.submit(loader);
+    }
+    await waitFor(() => expect(within(scope).getAllByRole('form', { name: say('actions.save') })).toHaveLength(2));
+    const [policy, chains] = within(scope).getAllByRole('form', { name: say('actions.save') }) as [
+      HTMLElement,
+      HTMLElement,
+    ];
+    put(input(policy, 'routing_policy.retry.base_ms'), '700');
+    await press(policy, 'actions.save');
+    await within(policy).findByText(say('kit.saved'));
+    put(input(chains, 'fallbacks.general'), other);
+    await press(chains, 'actions.save');
+    await within(chains).findByText(say('kit.saved'));
+    put(input(policy, 'routing_policy.retry.base_ms'), '800');
+    await press(policy, 'actions.save');
+    await waitFor(async () => {
+      const { data } = await request<{ routing_policy: unknown }>('GET', `/admin/v1/model-groups/${id}/routing-policy`);
+      expect(data.routing_policy).toMatchObject({ retry: { base_ms: 800 }, fallbacks: { generic: [other] } });
+    });
+  });
+
+  it('settings::a_conflict_keeps_the_draft_until_the_latest_version_is_asked_for', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const idle = () => input(scope, 'auth.session.idle_s');
+    put(idle(), '1500');
+    // Someone else saves in the meantime.
+    const { data, etag } = await request<{ version: number }>('GET', AUTH);
+    await request('PATCH', AUTH, {
+      body: { session: { idle_s: 1700 } },
+      ifMatch: etag ?? `"${String(data.version)}"`,
+    });
+    await press(scope, 'actions.save');
+    expect(await within(scope).findByRole('alert')).toHaveTextContent(say('shell.conflict'));
+    expect(idle()).toHaveValue('1500');
+    await press(scope, 'kit.loadLatest');
+    await waitFor(() => expect(idle()).toHaveValue('1700'));
+    expect(within(scope).queryByRole('alert')).toBeNull();
+    put(idle(), '1600');
+    await press(scope, 'actions.save');
+    await within(scope).findByText(say('kit.saved'));
+  });
+
+  it('settings::a_lockout_warning_is_not_shown_as_a_conflict', async () => {
+    const refused = (code: string) => () =>
+      json({ error: { code, message: code, details: { client_ip: '203.0.113.9', allowlist: [] } } }, 409);
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const live = runtime.fetch;
+    watchWrites(AUTH, refused('lockout_warning'));
+    await press(scope, 'actions.save');
+    expect(await within(scope).findByRole('alert')).toHaveAttribute('data-lockout', 'true');
+    expect(within(scope).queryByRole('button', { name: say('kit.loadLatest') })).toBeNull();
+    // Any other 409 is no conflict of versions either.
+    runtime.fetch = live;
+    watchWrites(AUTH, refused('in_use'));
+    await press(scope, 'actions.save');
+    await waitFor(() => expect(within(scope).getByRole('alert')).not.toHaveAttribute('data-lockout'));
+    expect(within(scope).queryByRole('button', { name: say('kit.loadLatest') })).toBeNull();
+  });
+
+  it('settings::a_section_with_unsaved_changes_is_marked_in_the_directory', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const item = () => {
+      const directory = screen.getByRole('navigation', { name: say('kit.sections') });
+      const title = say('pages.admin-panel.session_limits');
+      return within(directory).getByRole('link', { name: title }).closest('li') as HTMLElement;
+    };
+    expect(within(item()).queryByText(say('kit.unsaved'))).toBeNull();
+    put(input(scope, 'auth.session.idle_s'), '1234');
+    await within(item()).findByText(say('kit.unsaved'));
+    // The mark stays while another section is open.
+    await sectionOf('admin-panel', 'login_throttle_and_password_policy');
+    expect(within(item()).getByText(say('kit.unsaved'))).toBeInTheDocument();
+    await sectionOf('admin-panel', 'session_limits');
+    await press(scope, 'actions.discard');
+    await waitFor(() => expect(within(item()).queryByText(say('kit.unsaved'))).toBeNull());
   });
 
   it('settings::the_declared_fields_match_every_document_of_the_gateway', async () => {

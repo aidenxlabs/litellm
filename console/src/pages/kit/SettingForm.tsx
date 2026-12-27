@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,6 +21,41 @@ import {
 import type { Parsed } from './settingDraft';
 import type { SettingField, SettingPanel } from './types';
 import { useLoad } from './useLoad';
+
+/** The settings panels open on a page, by their id: how each reads its document again. */
+type Neighbours = Map<string, () => Promise<void>>;
+
+const Page = createContext<Neighbours | undefined>(undefined);
+
+/** Keeps the settings of one page in step. Several sections share a document or a version number,
+ * so once one of them is saved the others read theirs again. */
+export function SettingsPage({ children }: { children: ReactNode }) {
+  const [neighbours] = useState<Neighbours>(() => new Map());
+  return <Page value={neighbours}>{children}</Page>;
+}
+
+const Section = createContext<(id: string, unsaved: boolean) => void>(() => undefined);
+
+/** Says whether any settings panel of a section has changes that are not saved. */
+export function SectionScope({
+  onUnsaved,
+  children,
+}: {
+  onUnsaved: (unsaved: boolean) => void;
+  children: ReactNode;
+}) {
+  const marked = useRef(new Set<string>());
+  const report = useRef(onUnsaved);
+  useEffect(() => {
+    report.current = onUnsaved;
+  });
+  const mark = useCallback((id: string, unsaved: boolean) => {
+    if (unsaved) marked.current.add(id);
+    else marked.current.delete(id);
+    report.current(marked.current.size > 0);
+  }, []);
+  return <Section value={mark}>{children}</Section>;
+}
 
 /** A document as it was read: `stored` is false for one that was never saved, whose defaults stand
  * in for it. */
@@ -120,6 +155,10 @@ function lockoutOf(error: unknown): { clientIp: string; allowlist: string[] } | 
   };
 }
 
+/** Whether a save was refused because someone else saved first. */
+const isConflict = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status === 412 || (error.status === 409 && error.code === 'version_conflict'));
+
 /** What a control needs to know of the form it is in. */
 interface Host {
   id: string;
@@ -178,8 +217,11 @@ function Editor({
     { sent: unknown; clientIp: string; allowlist: string[] } | undefined
   >(undefined);
   const [saved, setSaved] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const busy = useRef(false);
+  // The reads and writes under way: until they are done, `base` may be out of date.
+  const under = useRef(0);
+  const [busy, setBusy] = useState(false);
+  // The number of the last read: an answer that comes after a later one is dropped.
+  const reads = useRef(0);
   // The field to point at. A new object each time: the same field can be pointed at again.
   const [pointed, setPointed] = useState<{ path: string } | undefined>(undefined);
   useEffect(() => {
@@ -197,6 +239,45 @@ function Editor({
   const { beside, rest } = placeRefusals(refusals, view === 'form' ? fields : [], panel.value);
   const wrong = new Map(beside);
   if (tried) for (const at of invalid) wrong.set(at, t('kit.invalidValue'));
+
+  const mark = useContext(Section);
+  useEffect(() => {
+    mark(id, unsaved);
+    return () => mark(id, false);
+  }, [mark, id, unsaved]);
+
+  const neighbours = useContext(Page);
+  useEffect(() => {
+    neighbours?.set(id, async () => {
+      try {
+        await during(() => readAgain((held, fresh) => rebase(panel, held, held.base.doc, fresh)));
+        // The refused write was made of the document as it was.
+        setLockout(undefined);
+        setFailure((held: unknown) => (isConflict(held) ? undefined : held));
+      } catch {
+        // What is held stays: if it is out of date, saving it is answered with a conflict.
+      }
+    });
+    return () => void neighbours?.delete(id);
+  });
+
+  async function during(work: () => Promise<void>) {
+    under.current += 1;
+    setBusy(true);
+    try {
+      await work();
+    } finally {
+      under.current -= 1;
+      setBusy(under.current > 0);
+    }
+  }
+
+  async function readAgain(next: (held: Edit, fresh: Loaded) => Edit) {
+    reads.current += 1;
+    const mine = reads.current;
+    const fresh = await readSetting(panel, path);
+    if (mine === reads.current) setEdit((held) => next(held, fresh));
+  }
 
   function change(next: (held: Edit) => Edit) {
     setSaved(false);
@@ -255,18 +336,29 @@ function Editor({
     setView(next);
   }
 
-  function discard() {
-    setEdit(untouched(base));
+  /** Forgets what was said of a draft that is no longer there. */
+  function settle() {
     setMisread(undefined);
     setTried(false);
     setFailure(undefined);
     setLockout(undefined);
   }
 
+  function discard() {
+    setEdit(untouched(base));
+    settle();
+  }
+
+  async function loadLatest() {
+    try {
+      await during(() => readAgain((_held, fresh) => untouched(fresh)));
+      settle();
+    } catch (error) {
+      setFailure(error);
+    }
+  }
+
   async function write(sent: unknown, confirmed: boolean) {
-    if (busy.current) return;
-    busy.current = true;
-    setSaving(true);
     setSaved(false);
     setFailure(undefined);
     setLockout(undefined);
@@ -276,8 +368,11 @@ function Editor({
         ...(base.ifMatch === undefined ? {} : { ifMatch: base.ifMatch }),
         ...(confirmed ? { headers: { 'x-confirm-lockout': 'true' } } : {}),
       });
-      const fresh = await readSetting(panel, path);
-      setEdit((held) => rebase(panel, held, sent, fresh));
+      const others = [...(neighbours ?? [])].filter(([other]) => other !== id);
+      await Promise.all([
+        readAgain((held, fresh) => rebase(panel, held, sent, fresh)),
+        ...others.map(([, refresh]) => refresh()),
+      ]);
       setTried(false);
       setSaved(true);
     } catch (error) {
@@ -290,17 +385,18 @@ function Editor({
           if (first !== undefined) setPointed({ path: first });
         }
       }
-    } finally {
-      busy.current = false;
-      setSaving(false);
     }
+  }
+
+  function send(sent: unknown, confirmed: boolean) {
+    if (under.current === 0) void during(() => write(sent, confirmed));
   }
 
   function save(event: FormEvent) {
     event.preventDefault();
     if (view === 'form' && stopped()) return;
     if (!parsed.ok) return setMisread(t('kit.invalidJson'));
-    void write(parsed.value, false);
+    send(parsed.value, false);
   }
 
   const textId = `${id}-document`;
@@ -372,10 +468,10 @@ function Editor({
       )}
       {writable ? (
         <div className="setting-foot">
-          <button type="button" disabled={!unsaved || saving} onClick={discard}>
+          <button type="button" disabled={!unsaved || busy} onClick={discard}>
             {t('actions.discard')}
           </button>
-          <button type="submit" className={lead ? 'primary' : undefined} disabled={saving}>
+          <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
             {t('actions.save')}
           </button>
           {saved ? <p role="status">{t('kit.saved')}</p> : null}
@@ -384,6 +480,11 @@ function Editor({
       {failure === undefined || (beside.size > 0 && rest.length === 0) ? null : (
         <Failure error={failure} refusals={rest} />
       )}
+      {isConflict(failure) ? (
+        <button type="button" disabled={busy} onClick={() => void loadLatest()}>
+          {t('kit.loadLatest')}
+        </button>
+      ) : null}
       {lockout === undefined ? null : (
         <Notice level="warning" role="alert" data-lockout="true">
           <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
@@ -394,7 +495,7 @@ function Editor({
               </li>
             ))}
           </ul>
-          <button type="button" className="danger" onClick={() => void write(lockout.sent, true)}>
+          <button type="button" className="danger" onClick={() => send(lockout.sent, true)}>
             {t('actions.confirm_lockout')}
           </button>
         </Notice>

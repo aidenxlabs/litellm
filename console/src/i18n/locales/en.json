@@ -980,5 +980,8 @@
   "kit.unit.ms": "milliseconds",
   "kit.unit.bytes": "bytes",
   "kit.unit.days": "days",
-  "actions.discard": "Discard"
+  "actions.discard": "Discard",
+  "kit.loadLatest": "Load the latest version",
+  "kit.unsaved": "Unsaved",
+  "kit.unsavedTitle": "{{title}} (unsaved)"
 }

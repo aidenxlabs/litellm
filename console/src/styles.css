@@ -1098,6 +1098,11 @@ main > h1 {
   color: var(--warning);
 }
 
+.unsaved {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
 /* ---- Dialog -------------------------------------------------------------------------------- */
 
 .dialog-backdrop {
