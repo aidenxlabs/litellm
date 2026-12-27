@@ -186,6 +186,22 @@ describe('shell', () => {
     expect(placed.sort()).toEqual(pages.map((page) => page.id).sort());
   });
 
+  it('nav_groups_have_a_drawing_each_before_their_name', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+    const names = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Protection', 'Agents and tools', 'Settings'];
+    const drawingOf = (title: Element | null) => (title?.firstChild as Element | null)?.querySelector?.('path')?.getAttribute('d');
+    const drawings = names.map((name) => drawingOf(within(nav).getByRole('button', { name })));
+    expect(drawings).not.toContain(undefined);
+    expect(new Set(drawings).size).toBe(names.length);
+    // The titles of what a search finds look the same, and a page has its name only.
+    await userEvent.setup().type(within(nav).getByRole('searchbox', { name: 'Find a page' }), 'budgets');
+    expect(drawingOf(within(nav).getByText('Access'))).toBe(drawings[names.indexOf('Access')]);
+    expect(within(nav).getByRole('link', { name: 'Budgets' }).querySelector('svg')).toBeNull();
+  });
+
   it('nav_opens_the_group_of_the_current_page_and_keeps_what_the_reader_opened', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);

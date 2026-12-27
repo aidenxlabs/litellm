@@ -91,6 +91,7 @@ async fn shell() {
             "csp_violation_count_is_zero",
             "color_contrast_has_no_violations",
             "type_scale_and_buttons_follow_the_design",
+            "navigation_sets_the_pages_apart_from_their_groups",
             "control_outlines_reach_three_to_one",
             "narrow_navigation_opens_closes_and_returns_focus",
             "assistant_takes_its_own_room_and_covers_nothing",

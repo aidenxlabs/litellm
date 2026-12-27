@@ -1,5 +1,6 @@
 import registry from '../../pages.json';
 import type { Navigation } from '../api/client';
+import type { IconName } from '../components/Icon';
 
 export interface PageEntry {
   id: string;
@@ -44,10 +45,12 @@ export type NavGroupId =
   | 'agents'
   | 'settings';
 
-/** The groups of the navigation and the pages of each, in the order they are shown. */
-export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] = [
+/** The groups of the navigation, the drawing before the name of each and its pages, in the order they
+ * are shown. */
+export const navGroups: readonly { id: NavGroupId; icon: IconName; pages: readonly string[] }[] = [
   {
     id: 'workspace',
+    icon: 'chat',
     pages: [
       'chat',
       'chat-api-keys',
@@ -60,10 +63,11 @@ export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] 
       'moyai',
     ],
   },
-  { id: 'overview', pages: ['home', 'usage', 'model-insights', 'cost-optimization'] },
-  { id: 'monitoring', pages: ['logs', 'lens', 'guardrails-monitor', 'logging-and-alerts'] },
+  { id: 'overview', icon: 'bars', pages: ['home', 'usage', 'model-insights', 'cost-optimization'] },
+  { id: 'monitoring', icon: 'pulse', pages: ['logs', 'lens', 'guardrails-monitor', 'logging-and-alerts'] },
   {
     id: 'models',
+    icon: 'cube',
     pages: [
       'models-and-endpoints',
       'router-settings',
@@ -76,6 +80,7 @@ export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] 
   },
   {
     id: 'access',
+    icon: 'key',
     pages: [
       'api-keys',
       'teams',
@@ -87,9 +92,10 @@ export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] 
       'tag-management',
     ],
   },
-  { id: 'protection', pages: ['guardrails', 'policies', 'tool-policies'] },
+  { id: 'protection', icon: 'shield', pages: ['guardrails', 'policies', 'tool-policies'] },
   {
     id: 'agents',
+    icon: 'sliders',
     pages: [
       'agents',
       'mcp-servers',
@@ -101,7 +107,7 @@ export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] 
       'workflows',
     ],
   },
-  { id: 'settings', pages: ['admin-panel', 'ui-theme', 'api-reference', 'telemetry'] },
+  { id: 'settings', icon: 'gear', pages: ['admin-panel', 'ui-theme', 'api-reference', 'telemetry'] },
 ];
 
 /** The pages of the account area below the groups. */

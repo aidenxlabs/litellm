@@ -124,6 +124,44 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await expect(remove).not.toHaveCSS('background-color', 'rgb(168, 35, 28)');
 });
 
+/** The navigation reads as titles with their pages below (the approved design): what the browser shows. */
+test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
+  await signIn(page, seed().admin);
+  await page.goto(consoleUrl('/teams'));
+  const nav = mainNavigation(page);
+  const title = nav.getByRole('button', { name: 'Access' });
+  const current = nav.getByRole('link', { name: 'Teams', exact: true });
+  const other = nav.getByRole('link', { name: 'Budgets', exact: true });
+  await expect(title).toHaveCSS('font-weight', '600');
+  await expect(current).toHaveCSS('font-weight', '600');
+  await expect(current).toHaveCSS('box-shadow', 'none');
+  await expect(other).toHaveCSS('font-weight', '400');
+  const colorOf = (one: Locator) => one.evaluate((element) => getComputedStyle(element).color);
+  expect(await colorOf(current)).toBe(await colorOf(title));
+  expect(await colorOf(other)).not.toBe(await colorOf(title));
+
+  // The names of the pages begin where the name of their group does, right of its drawing.
+  const wordsOf = (one: Locator) =>
+    one.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents([...element.childNodes].find((node) => node.nodeType === Node.TEXT_NODE) ?? element);
+      const { left, top, bottom } = range.getBoundingClientRect();
+      return { left, top, bottom };
+    });
+  expect((await wordsOf(other)).left).toBeCloseTo((await wordsOf(title)).left, 0);
+  const drawing = await title.locator('svg').first().boundingBox();
+  expect((drawing?.x ?? Infinity) + (drawing?.width ?? 0)).toBeLessThan((await wordsOf(title)).left);
+
+  // Signing out stands beside who is signed in, not below.
+  const account = nav.getByRole('group', { name: 'Account' });
+  const role = await wordsOf(account.getByText('Platform admin'));
+  const out = await account.getByRole('button', { name: 'Sign out' }).boundingBox();
+  expect(out?.y ?? Infinity).toBeLessThan(role.bottom);
+  expect(out?.x ?? 0).toBeGreaterThan(role.left);
+  const change = await wordsOf(account.getByRole('link', { name: 'Change password' }));
+  expect(change.bottom - change.top).toBeLessThan(24);
+});
+
 /** The WCAG contrast of a control's outline against what is behind the control. */
 function outlineContrast(control: Locator): Promise<number> {
   return control.evaluate((element) => {

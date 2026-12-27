@@ -45,7 +45,7 @@ export function Nav({ config }: { config: UiConfigState }) {
       return (flag === undefined || flags[flag] === true) && listedInNav(me?.navigation, page.id);
     });
   const groups = navGroups
-    .map((group) => ({ id: group.id, listed: listed(group.pages) }))
+    .map(({ id, icon, pages }) => ({ id, icon, listed: listed(pages) }))
     .filter((group) => group.listed.length > 0);
 
   // Opening a page opens its group; what the reader opened or closed besides stays as it is.
@@ -126,7 +126,10 @@ export function Nav({ config }: { config: UiConfigState }) {
           {shown.map((group) => (
             <div key={group.id}>
               {searching ? (
-                <p id={`nav-group-${group.id}`}>{t(`shell.navGroup.${group.id}`)}</p>
+                <p id={`nav-group-${group.id}`}>
+                  <Icon name={group.icon} />
+                  {t(`shell.navGroup.${group.id}`)}
+                </p>
               ) : (
                 <button
                   type="button"
@@ -135,6 +138,7 @@ export function Nav({ config }: { config: UiConfigState }) {
                   aria-controls={`nav-pages-${group.id}`}
                   onClick={() => toggle(group.id)}
                 >
+                  <Icon name={group.icon} />
                   {t(`shell.navGroup.${group.id}`)}
                   <Icon name="chevron" />
                 </button>
@@ -154,17 +158,17 @@ export function Nav({ config }: { config: UiConfigState }) {
         </div>
         <div role="group" className="sidebar-account" aria-label={t('shell.account')}>
           <p>{roles.length === 0 ? t('roles.none') : roles.map((role) => t(`roles.${role}`)).join(', ')}</p>
-          {me?.user_id ? (
-            <code>
-              <Text>{me.user_id}</Text>
-            </code>
-          ) : null}
           {listed(accountPages).map((page) => (
             <div key={page.id}>{link(page)}</div>
           ))}
           <button type="button" onClick={() => void signOut()}>
             {t('shell.signOut')}
           </button>
+          {me?.user_id ? (
+            <code>
+              <Text>{me.user_id}</Text>
+            </code>
+          ) : null}
         </div>
       </div>
     </nav>
