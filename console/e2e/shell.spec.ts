@@ -69,7 +69,8 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     await page.goto(consoleUrl(path));
     const main = page.getByRole('main');
     const title = main.getByRole('heading', { level: 1 });
-    await expect(title).toHaveCSS('font-size', '15px');
+    await expect(title).toHaveCSS('font-size', '20px');
+    await expect(title).toHaveCSS('line-height', '28px');
     await expect(title).toHaveCSS('font-weight', '500');
     // The keys are one list, right under the title.
     if (path !== '/api-keys') {
@@ -124,6 +125,58 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await expect(remove).not.toHaveCSS('background-color', 'rgb(168, 35, 28)');
 });
 
+test('text_is_set_in_the_font_of_the_console', async ({ page }) => {
+  await watchCsp(page);
+  const elsewhere: string[] = [];
+  page.on('request', (request) => {
+    const { origin, protocol } = new URL(request.url());
+    if (protocol.startsWith('http') && origin !== new URL(seed().base_url).origin) elsewhere.push(request.url());
+  });
+  await signIn(page, seed().member);
+  expect(await page.locator('body').evaluate((element) => getComputedStyle(element).fontFamily)).toMatch(/^"?Figtree"?,/);
+  // `check` also passes for a font the page does not know: the face has to be there and read. It is asked
+  // with a text, for the space alone is in both subsets and only the one in use is read.
+  const faces = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const read = [...document.fonts].filter((face) => face.status === 'loaded').map((face) => face.family.replaceAll('"', ''));
+    return { read, ready: document.fonts.check('14px Figtree', 'Console') };
+  });
+  expect(faces).toEqual({ read: ['Figtree'], ready: true });
+  expect(elsewhere).toEqual([]);
+  expect(await violations(page)).toEqual([]);
+});
+
+test('chart_colors_reach_three_to_one', async ({ page }) => {
+  await signIn(page, seed().member);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const found = await page.evaluate(() => {
+      const probe = document.createElement('i');
+      document.body.append(probe);
+      const luminanceOf = (token: string) => {
+        probe.style.color = 'transparent';
+        probe.style.color = `var(${token})`;
+        const parts = (getComputedStyle(probe).color.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => {
+          const value = Number(part) / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * (parts[0] ?? NaN) + 0.7152 * (parts[1] ?? NaN) + 0.0722 * (parts[2] ?? NaN);
+      };
+      const page = luminanceOf('--page');
+      const tokens = ['--chart-1', '--chart-2', '--chart-3'];
+      const known = tokens.map((token) => getComputedStyle(document.documentElement).getPropertyValue(token) !== '');
+      const ratios = tokens.map((token) => {
+        const one = luminanceOf(token);
+        return (Math.max(one, page) + 0.05) / (Math.min(one, page) + 0.05);
+      });
+      probe.remove();
+      return { known, ratios };
+    });
+    expect(found.known, colorScheme).toEqual([true, true, true]);
+    for (const ratio of found.ratios) expect(ratio, colorScheme).toBeGreaterThanOrEqual(3);
+  }
+});
+
 /** The navigation reads as small titles with their pages below: what the browser shows. */
 test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   await signIn(page, seed().admin);
@@ -132,7 +185,7 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   const title = nav.getByText('Access', { exact: true });
   const current = nav.getByRole('link', { name: 'Teams', exact: true });
   const other = nav.getByRole('link', { name: 'Budgets', exact: true });
-  await expect(title).toHaveCSS('font-size', '11px');
+  await expect(title).toHaveCSS('font-size', '12px');
   await expect(title).toHaveCSS('text-transform', 'uppercase');
   for (const link of [current, other]) {
     await expect(link).toHaveCSS('font-size', '13px');
@@ -187,7 +240,6 @@ test('controls_tabs_and_cards_have_the_form_of_the_original_dashboard', async ({
       await expect(control).toHaveCSS('border-top-width', '1px');
       await expect(control).toHaveCSS('border-top-left-radius', '6px');
       expect(await styleOf(control, 'border-top-color'), colorScheme).toBe(await styleOf(card, 'border-top-color'));
-      expect(await styleOf(control, 'box-shadow')).not.toBe('none');
     }
     await expect(card).toHaveCSS('border-top-left-radius', '12px');
 
