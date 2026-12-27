@@ -45,7 +45,9 @@ export function TraceLink() {
     <form onSubmit={open} aria-label={t('actions.open_trace')}>
       <label htmlFor={id}>{t('fields.trace_id')}</label>
       <input id={id} type="text" required value={traceId} onChange={(event) => setTraceId(event.target.value)} />
-      <button type="submit">{t('actions.open_trace')}</button>
+      <button type="submit" className="primary">
+        {t('actions.open_trace')}
+      </button>
       {refused ? <p role="alert">{t('widgets.trace_link_refused')}</p> : null}
       {link === undefined ? null : (
         <a href={link} target="_blank" rel="noreferrer noopener">

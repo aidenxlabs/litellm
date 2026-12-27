@@ -102,7 +102,9 @@ export function EvaluationSettings({ owner }: { owner: string }) {
         {t('widgets.evaluation_settings_model')}
         <input type="text" value={value.model} onChange={(event) => change('model')(event.target.value)} />
       </label>
-      <button type="submit">{t('actions.save')}</button>
+      <button type="submit" className="primary">
+        {t('actions.save')}
+      </button>
       {saved === 'done' ? <p role="status">{t('widgets.evaluation_settings_saved')}</p> : null}
       {saved === 'refused' ? <p role="alert">{t('widgets.evaluation_settings_refused')}</p> : null}
     </form>

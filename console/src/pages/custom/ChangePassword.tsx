@@ -67,7 +67,9 @@ export function ChangePassword() {
             error={mismatch ? t('pages.change-password.mismatch') : undefined}
             required
           />
-          <button type="submit">{t('actions.change_password')}</button>
+          <button type="submit" className="primary">
+            {t('actions.change_password')}
+          </button>
           {failure === undefined ? null : <Failure error={failure} />}
           {changed ? <p role="status">{t('pages.change-password.changed')}</p> : null}
         </form>

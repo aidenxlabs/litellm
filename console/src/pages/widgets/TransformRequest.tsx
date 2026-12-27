@@ -55,7 +55,9 @@ export function TransformRequest() {
       <label htmlFor={bodyId}>{t('fields.body')}</label>
       <textarea id={bodyId} value={text} aria-invalid={invalid} onChange={(event) => setText(event.target.value)} />
       {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
-      <button type="submit">{t('actions.preview')}</button>
+      <button type="submit" className="primary">
+        {t('actions.preview')}
+      </button>
       {failure === undefined ? null : <Failure error={failure} />}
       {reply === undefined ? null : (
         <pre>

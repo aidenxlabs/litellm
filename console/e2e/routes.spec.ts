@@ -45,13 +45,17 @@ test.describe('accessibility the unit environment cannot check', () => {
   }
 
   test('color_contrast_and_focus_visibility', async ({ page }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(600_000);
     await signIn(page, seed().admin);
     const failing: string[] = [];
     for (const path of WALKED) {
       await page.goto(consoleUrl(path));
       await expect(page.getByRole('main')).toBeVisible();
-      for (const id of await contrastViolations(page)) failing.push(`${path}: ${id}`);
+      // Both looks of one load: a second walk would spend the caller's read limit of the minute.
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        for (const id of await contrastViolations(page)) failing.push(`${colorScheme} ${path}: ${id}`);
+      }
     }
     expect(failing).toEqual([]);
 

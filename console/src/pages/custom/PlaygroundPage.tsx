@@ -201,8 +201,8 @@ export function Playground() {
         <>
           {withSession((pg) => (
             <>
-              <ChatPane pg={pg} label={t('pages.playground.left')} mcpServers={attached} />
-              <ChatPane pg={pg} label={t('pages.playground.right')} mcpServers={attached} />
+              <ChatPane pg={pg} label={t('pages.playground.left')} lead mcpServers={attached} />
+              <ChatPane pg={pg} label={t('pages.playground.right')} lead={false} mcpServers={attached} />
               <EndpointRunner pg={pg} endpoints={MODES} />
               <AgentBuilder pg={pg} />
             </>
@@ -230,6 +230,7 @@ export function Playground() {
               needs: 'policies:test',
               fields: [body],
             })}
+            lead={false}
           />
           <PanelView
             panel={form('test', {
@@ -238,12 +239,14 @@ export function Playground() {
               needs: 'guardrails:write',
               fields: [body],
             })}
+            lead={false}
           />
           <McpAttach attached={attached} onChange={setAttached} />
           <PanelView
             panel={list('/admin/v1/vector-stores', {
               columns: ['id', 'name', 'state', 'org_id', 'team_id', 'bytes', 'expires_at'],
             })}
+            lead={false}
           />
           <PanelView
             panel={form('search', {
@@ -252,6 +255,7 @@ export function Playground() {
               needs: 'vector_stores:write',
               fields: [id, text('query', true), num('max_num_results')],
             })}
+            lead={false}
           />
         </>,
       )}

@@ -136,7 +136,7 @@ function SchemaField({
 /** Creates a destination of a kind the gateway lists: the form's fields are the kind's own
  * schema, so the page never names a field the gateway did not declare. Kinds and scopes the
  * license does not grant are not offered; a 422 shows the path of the field it refused. */
-export function IntegrationForm({ panel }: { panel: IntegrationFormPanel }) {
+export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; lead: boolean }) {
   const { t } = useTranslation();
   const { can, licensed } = useMe();
   const kindsId = useId();
@@ -245,7 +245,9 @@ export function IntegrationForm({ panel }: { panel: IntegrationFormPanel }) {
               onChange={(value) => setValues((held) => ({ ...held, [property]: value }))}
             />
           ))}
-      <button type="submit">{t('actions.create')}</button>
+      <button type="submit" className={lead ? 'primary' : undefined}>
+        {t('actions.create')}
+      </button>
       {fieldPath === undefined ? null : (
         <p role="alert" data-field-path={fieldPath}>
           {t('kit.refusedField', { path: fieldPath })}

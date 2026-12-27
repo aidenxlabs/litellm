@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 
 import { expect, test } from '@playwright/test';
+import type { Locator } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn, violations, watchCsp } from './support/login';
@@ -59,4 +60,63 @@ test.describe('contrast', () => {
     });
     expect(violating).toEqual([]);
   });
+});
+
+/** One type scale and one kind of button (design 5): the sizes the browser computes, not the rules. */
+test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
+  await signIn(page, seed().admin);
+  for (const path of ['/admin-panel', '/api-keys', '/budgets']) {
+    await page.goto(consoleUrl(path));
+    const main = page.getByRole('main');
+    const title = main.getByRole('heading', { level: 1 });
+    await expect(title).toHaveCSS('font-size', '20px');
+    await expect(title).toHaveCSS('font-weight', '650');
+    const section = main.getByRole('heading', { level: 2 }).first();
+    await expect(section).toHaveCSS('font-size', '18px');
+    await expect(section).toHaveCSS('font-weight', '650');
+    const button = main.getByRole('button').first();
+    await expect(button).toHaveCSS('font-size', '13px');
+    await expect(button).toHaveCSS('font-weight', '600');
+    await expect(page.locator('body')).toHaveCSS('font-size', '14px');
+    expect(await page.locator('button.primary:visible').count(), `${path} has one solid button at most`).toBeLessThanOrEqual(1);
+  }
+
+  // A destructive action is outlined in the danger colour, never solid.
+  await page.goto(consoleUrl('/teams'));
+  const remove = page.getByRole('button', { name: /^Delete / }).first();
+  await expect(remove).toBeVisible();
+  await expect(remove).toHaveCSS('border-top-color', 'rgb(168, 35, 28)');
+  await expect(remove).toHaveCSS('color', 'rgb(168, 35, 28)');
+  await expect(remove).not.toHaveCSS('background-color', 'rgb(168, 35, 28)');
+});
+
+/** The WCAG contrast of a control's outline against what is behind the control. */
+function outlineContrast(control: Locator): Promise<number> {
+  return control.evaluate((element) => {
+    const channels = (color: string): number[] => (color.match(/[\d.]+/g) ?? []).map(Number);
+    const luminance = (color: string): number => {
+      const [r = 0, g = 0, b = 0] = channels(color).map((value) => {
+        const part = value / 255;
+        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    let behind = element.parentElement;
+    while (behind !== null && (channels(getComputedStyle(behind).backgroundColor)[3] ?? 1) === 0) behind = behind.parentElement;
+    const outline = luminance(getComputedStyle(element).borderTopColor);
+    const ground = luminance(behind === null ? 'rgb(255, 255, 255)' : getComputedStyle(behind).backgroundColor);
+    return (Math.max(outline, ground) + 0.05) / (Math.min(outline, ground) + 0.05);
+  });
+}
+
+test('control_outlines_reach_three_to_one', async ({ page }) => {
+  await signIn(page, seed().admin);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto(consoleUrl('/api-keys'));
+    const main = page.getByRole('main');
+    await expect(main.getByRole('textbox').first()).toBeVisible();
+    const controls = [main.getByRole('textbox').first(), main.locator('button:not(.primary):visible').first()];
+    for (const control of controls) expect(await outlineContrast(control), colorScheme).toBeGreaterThanOrEqual(3);
+  }
 });

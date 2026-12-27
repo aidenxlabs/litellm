@@ -109,7 +109,9 @@ export function SpendExport() {
         <input id={ids.from} type="text" required value={values['from'] ?? ''} aria-invalid={fault !== undefined} onChange={(e) => set('from')(e.target.value)} />
         <label htmlFor={ids.to}>{t('fields.to')}</label>
         <input id={ids.to} type="text" required value={values['to'] ?? ''} aria-invalid={fault !== undefined} onChange={(e) => set('to')(e.target.value)} />
-        <button type="submit">{t('actions.export')}</button>
+        <button type="submit" className="primary">
+          {t('actions.export')}
+        </button>
         {fault === undefined ? null : (
           <p role="alert">
             {fault === 'long'

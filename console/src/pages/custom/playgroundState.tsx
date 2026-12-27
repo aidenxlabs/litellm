@@ -232,10 +232,13 @@ async function answerWithTools(
 export function ChatPane({
   pg,
   label,
+  lead,
   mcpServers = [],
 }: {
   pg: Playground;
   label: string;
+  /** Whether its button is the solid one of the page. */
+  lead: boolean;
   mcpServers?: readonly string[];
 }) {
   const { t } = useTranslation();
@@ -324,7 +327,7 @@ export function ChatPane({
           accept="image/*"
           onChange={(event) => setImage(event.target.files?.[0])}
         />
-        <button type="submit" disabled={busy}>
+        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
           {t('actions.send')}
         </button>
       </form>

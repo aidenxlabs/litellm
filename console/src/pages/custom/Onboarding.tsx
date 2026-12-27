@@ -96,14 +96,16 @@ export function Onboarding() {
               onChange={(event) => setPassword(event.target.value)}
               required
             />
-            <button type="submit">{t('actions.set_password')}</button>
+            <button type="submit" className="primary">
+              {t('actions.set_password')}
+            </button>
             {failure === undefined ? null : <Failure error={failure} />}
           </form>
         )}
       </section>
       <section aria-labelledby="onboarding-existing_account_accept">
         <h2 id="onboarding-existing_account_accept">{t('pages.onboarding.existing_account_accept')}</h2>
-        <PanelView panel={ACCEPT_INVITATION} />
+        <PanelView panel={ACCEPT_INVITATION} lead={token === undefined} />
       </section>
       <section aria-labelledby="onboarding-sso_link_for_enforced_org">
         <h2 id="onboarding-sso_link_for_enforced_org">{t('pages.onboarding.sso_link_for_enforced_org')}</h2>

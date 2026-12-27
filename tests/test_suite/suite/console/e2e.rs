@@ -53,6 +53,13 @@ async fn run_batch(test: &str, file: &str, expected: &[&str]) {
         "request_log.policy_refresh",
         toml::Value::String("1s".to_owned()),
     );
+    // One spec file walks every page as one caller several times in well under a minute: more than
+    // the 600 management reads a caller has per minute.
+    set(
+        &mut config,
+        "admin.rate_limit.read_per_min",
+        toml::Value::Integer(100_000),
+    );
     let server = fx.spawn(test, &config, &[]);
     server.wait_ready(STARTUP).await.unwrap();
     let seed = seed(&fx, &server).await;
@@ -83,6 +90,8 @@ async fn shell() {
             "cookie_login_sets_csrf_and_survives_reload",
             "csp_violation_count_is_zero",
             "color_contrast_has_no_violations",
+            "type_scale_and_buttons_follow_the_design",
+            "control_outlines_reach_three_to_one",
         ],
     )
     .await;

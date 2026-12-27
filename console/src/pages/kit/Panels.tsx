@@ -187,11 +187,14 @@ export function WriteForm({
   actionKey,
   submit,
   onDone,
+  lead = false,
   context = {},
 }: {
   actionKey: string;
   submit: Submit;
   onDone: () => void;
+  /** Whether its button is the solid one of the section. */
+  lead?: boolean;
   /** Path values already chosen (a list's `{id}`): the form does not ask for them again. */
   context?: Readonly<Record<string, string>>;
 }) {
@@ -233,7 +236,7 @@ export function WriteForm({
           invalid={invalid === field.name}
         />
       ))}
-      <button type="submit" disabled={busy}>
+      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
         {t(`actions.${actionKey}`)}
       </button>
       {failure === undefined ? null : <Failure error={failure} />}
@@ -282,6 +285,7 @@ function RowButton({
     <>
       <button
         type="button"
+        className={action.confirm === true ? 'danger' : undefined}
         aria-label={`${label} ${id}`}
         onClick={() => (action.confirm === true ? setAsking(true) : void run())}
       >
@@ -577,11 +581,11 @@ function RowDetailView({
   );
 }
 
-function ListView({ panel }: { panel: ListPanel }) {
+function ListView({ panel, lead }: { panel: ListPanel; lead: boolean }) {
   return (
     <>
       <LicenseNotice feature={panel.create?.widens} />
-      <ParamGate path={panel.path}>{(context) => <ListData panel={panel} context={context} />}</ParamGate>
+      <ParamGate path={panel.path}>{(context) => <ListData panel={panel} lead={lead} context={context} />}</ParamGate>
     </>
   );
 }
@@ -592,7 +596,15 @@ function nextCursor(data: unknown): string | undefined {
   return typeof held === 'string' && held !== '' ? held : undefined;
 }
 
-function ListData({ panel, context }: { panel: ListPanel; context: Readonly<Record<string, string>> }) {
+function ListData({
+  panel,
+  lead,
+  context,
+}: {
+  panel: ListPanel;
+  lead: boolean;
+  context: Readonly<Record<string, string>>;
+}) {
   const { t } = useTranslation();
   const offered = useOffered();
   const base = fillPath(panel.path, context);
@@ -704,7 +716,7 @@ function ListData({ panel, context }: { panel: ListPanel; context: Readonly<Reco
       )}
       <FilterBar names={panel.filters ?? []} onApply={setApplied} />
       {panel.create === undefined || !offered(panel.create) ? null : (
-        <WriteForm actionKey="create" submit={panel.create} onDone={reload} context={context} />
+        <WriteForm actionKey="create" submit={panel.create} onDone={reload} lead={lead} context={context} />
       )}
       {secret === undefined ? null : <SecretOnce secret={secret} onDismiss={() => setSecret(undefined)} />}
       {body}
@@ -740,16 +752,16 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
   );
 }
 
-function SettingView({ panel }: { panel: SettingPanel }) {
+function SettingView({ panel, lead }: { panel: SettingPanel; lead: boolean }) {
   return (
     <>
       <LicenseNotice feature={panel.widens} />
-      <ParamGate path={panel.path}>{(context) => <SettingData panel={panel} path={fillPath(panel.path, context)} />}</ParamGate>
+      <ParamGate path={panel.path}>{(context) => <SettingData panel={panel} lead={lead} path={fillPath(panel.path, context)} />}</ParamGate>
     </>
   );
 }
 
-function SettingData({ panel, path }: { panel: SettingPanel; path: string }) {
+function SettingData({ panel, lead, path }: { panel: SettingPanel; lead: boolean; path: string }) {
   const { t } = useTranslation();
   const offered = useOffered();
   // A document never written reads as 404: the panel shows an empty document and the first write
@@ -825,7 +837,9 @@ function SettingData({ panel, path }: { panel: SettingPanel; path: string }) {
       <label htmlFor={id}>{t('kit.document')}</label>
       <textarea id={id} value={shown} aria-invalid={invalid} onChange={(event) => setText(event.target.value)} />
       {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
-      <button type="submit">{t('actions.save')}</button>
+      <button type="submit" className={lead ? 'primary' : undefined}>
+        {t('actions.save')}
+      </button>
       {failure === undefined ? null : <Failure error={failure} />}
       {lockout === undefined ? null : (
         <div role="alert" data-lockout="true">
@@ -837,7 +851,7 @@ function SettingData({ panel, path }: { panel: SettingPanel; path: string }) {
               </li>
             ))}
           </ul>
-          <button type="button" onClick={() => void write(lockout.body, true)}>
+          <button type="button" className="danger" onClick={() => void write(lockout.body, true)}>
             {t('actions.confirm_lockout')}
           </button>
         </div>
@@ -908,17 +922,18 @@ function UploadView({ panel }: { panel: UploadPanel }) {
   );
 }
 
-export function PanelView({ panel }: { panel: Panel }) {
+/** One panel of a section. `lead` gives its button the solid look; a page has one at most. */
+export function PanelView({ panel, lead }: { panel: Panel; lead: boolean }) {
   const { t } = useTranslation();
   const offered = useOffered();
   switch (panel.kind) {
     case 'list':
-      return <ListView panel={panel} />;
+      return <ListView panel={panel} lead={lead} />;
     case 'setting':
-      return <SettingView panel={panel} />;
+      return <SettingView panel={panel} lead={lead} />;
     case 'form':
       if (offered(panel.submit)) {
-        return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={() => undefined} />;
+        return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={() => undefined} lead={lead} />;
       }
       return panel.submit.widens !== undefined && !offered({ widens: panel.submit.widens }) ? (
         <p data-gated={panel.submit.widens}>{t('kit.licenseLocked', { feature: panel.submit.widens })}</p>
@@ -926,7 +941,7 @@ export function PanelView({ panel }: { panel: Panel }) {
     case 'upload':
       return <UploadView panel={panel} />;
     case 'integration_form':
-      return <IntegrationForm panel={panel} />;
+      return <IntegrationForm panel={panel} lead={lead} />;
     case 'note':
       return <p>{t(panel.text)}</p>;
     case 'report':

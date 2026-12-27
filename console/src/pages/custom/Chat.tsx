@@ -62,7 +62,7 @@ export function Chat() {
   let pane: ReactNode;
   if (state.status === 'loading') pane = <p role="status">{t('shell.loading')}</p>;
   else if (state.status === 'error') pane = <Failure error={state.error} />;
-  else pane = <ChatPane pg={state.data} label={t('nav.chat')} mcpServers={attached} />;
+  else pane = <ChatPane pg={state.data} label={t('nav.chat')} lead mcpServers={attached} />;
   return (
     <>
       <h1>{t('nav.chat')}</h1>

@@ -173,6 +173,18 @@ export type Panel =
 
 export type PageSpec = Readonly<Record<string, Panel | readonly Panel[]>>;
 
+/** Which panel holds the one solid button of a section: the first with something to submit; -1 when
+ * none has. */
+export function leadPanel(panels: readonly Panel[]): number {
+  return panels.findIndex(
+    (panel) =>
+      panel.kind === 'form' ||
+      panel.kind === 'setting' ||
+      panel.kind === 'integration_form' ||
+      (panel.kind === 'list' && panel.create !== undefined),
+  );
+}
+
 export function panelsOf(entry: Panel | readonly Panel[] | undefined): readonly Panel[] {
   if (entry === undefined) return [];
   return 'kind' in entry ? [entry] : entry;

@@ -10,30 +10,33 @@
 :root {
   color-scheme: light dark;
 
-  --page: light-dark(#f3f4f6, #111827);
-  --surface: light-dark(#ffffff, #1f2937);
-  --inset: light-dark(#f9fafb, #18212f);
-  --line: light-dark(#e5e7eb, #374151);
-  --control-line: light-dark(#7b8494, #8b95a5);
+  --page: light-dark(#ffffff, #0f1216);
+  --side: light-dark(#f4f5f7, #0a0c0f);
+  --surface: light-dark(#ffffff, #181c22);
+  --inset: light-dark(#f4f5f7, #0a0c0f);
+  --hover: light-dark(#eceef2, #222831);
+  --line: light-dark(#dce0e6, #2b323c);
+  --control-line: light-dark(#7a8594, #727d8c);
 
-  --text: light-dark(#111827, #f3f4f6);
-  --muted: light-dark(#4b5563, #c0c7d1);
-  --link: light-dark(#1d4ed8, #93c5fd);
+  --text: light-dark(#14181d, #e9ecf0);
+  --muted: light-dark(#55606d, #a6b0bc);
+  --link: light-dark(#1d56cf, #8db6ff);
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: light-dark(#2459d3, #2f69e6);
+  --accent-hover: light-dark(#1c49b4, #2459d3);
   --on-accent: #ffffff;
-  --selected: light-dark(#dbeafe, #1e3a8a);
-  --selected-text: light-dark(#1e3a8a, #dbeafe);
-  --focus: light-dark(#1d4ed8, #93c5fd);
+  --selected: light-dark(#e3ecff, #1c2b47);
+  --selected-text: light-dark(#14181d, #e9ecf0);
+  --focus: light-dark(#1d56cf, #8db6ff);
 
-  --danger: light-dark(#b91c1c, #fca5a5);
-  --danger-surface: light-dark(#fef2f2, #3b1a1e);
-  --warning: light-dark(#92400e, #fcd34d);
-  --warning-surface: light-dark(#fffbeb, #362a12);
+  --danger: light-dark(#a8231c, #ff9f97);
+  --danger-surface: light-dark(#fdeceb, #331a1b);
+  --warning: light-dark(#7a4d00, #f0c35a);
+  --warning-surface: light-dark(#fdf1d3, #2c2410);
+  --ok: light-dark(#13693b, #6fd49a);
+  --ok-surface: light-dark(#e4f5eb, #14291e);
 
-  --shadow-card: 0 1px 2px light-dark(rgb(17 24 39 / 0.06), rgb(0 0 0 / 0.3));
-  --shadow-float: 0 10px 25px light-dark(rgb(17 24 39 / 0.15), rgb(0 0 0 / 0.5));
+  --shadow-float: 0 10px 25px light-dark(rgb(20 24 29 / 0.15), rgb(0 0 0 / 0.5));
 
   --radius: 0.5rem;
   --topbar-height: 3.5rem;
@@ -58,6 +61,11 @@
   box-sizing: border-box;
 }
 
+/* A display of its own would show an element that the markup hides. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--page);
@@ -70,11 +78,11 @@ h2,
 h3 {
   margin: 0;
   line-height: 1.25;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 h1 {
-  font-size: 1.5rem;
+  font-size: 1.25rem;
 }
 
 h2 {
@@ -113,7 +121,7 @@ img {
 code,
 pre {
   font-family: var(--mono);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
 }
 
 pre {
@@ -165,25 +173,35 @@ button {
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-weight: 500;
+  font-size: 0.8125rem;
+  font-weight: 600;
   cursor: pointer;
 }
 
 button:hover {
-  background: var(--inset);
+  background: var(--hover);
 }
 
-button[type='submit'],
-.dialog-actions button:last-child {
+/* The one action a page is for. */
+button.primary {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--on-accent);
 }
 
-button[type='submit']:hover,
-.dialog-actions button:last-child:hover {
+button.primary:hover {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
+}
+
+/* What cannot be taken back is outlined, never solid. */
+button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+button.danger:hover {
+  background: var(--danger-surface);
 }
 
 button:disabled,
@@ -232,7 +250,7 @@ label,
 legend {
   color: var(--muted);
   font-size: 0.8125rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 input,
@@ -253,7 +271,7 @@ textarea {
 textarea {
   min-height: 8rem;
   padding: 0.5rem;
-  font: 0.8125rem/1.5 var(--mono);
+  font: 0.75rem/1.5 var(--mono);
   resize: vertical;
 }
 
@@ -402,9 +420,9 @@ thead th {
   z-index: 1;
   top: 0;
   border-top: 1px solid var(--line);
-  background: var(--inset);
+  background: var(--side);
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -414,7 +432,7 @@ tbody tr:last-child td {
 }
 
 tbody tr:hover {
-  background: var(--inset);
+  background: var(--hover);
 }
 
 /* The actions of a row stay in view at the right while the columns before them scroll. */
@@ -423,18 +441,18 @@ tbody tr:hover {
   right: 0;
   max-width: none;
   border-left: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--page);
   text-align: right;
   white-space: nowrap;
 }
 
 thead .row-actions {
   z-index: 2;
-  background: var(--inset);
+  background: var(--side);
 }
 
 tbody tr:hover > .row-actions {
-  background: var(--inset);
+  background: var(--hover);
 }
 
 .row-actions > button {
@@ -490,22 +508,15 @@ main:not(.auth) > section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
-  padding: 1.5rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+}
+
+main:not(.auth) > section + section {
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
 }
 
 main:not(.auth) > section > button {
   justify-self: start;
-}
-
-main:not(.auth) form {
-  padding: 1rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--inset);
 }
 
 main div[role='group']:not(.table-scroll) {
@@ -871,10 +882,6 @@ main.auth {
 
   .content {
     padding: 1rem 1rem 6rem;
-  }
-
-  main:not(.auth) > section {
-    padding: 1rem;
   }
 
   /* Below 16px, iOS zooms the page in on every field that takes the focus. */

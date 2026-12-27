@@ -140,7 +140,7 @@ export function Login() {
             error={failed === undefined ? undefined : t(failed)}
             required
           />
-          <button type="submit">{t('login.submit')}</button>
+          <button type="submit" className="primary">{t('login.submit')}</button>
         </form>
       </section>
       {providers.length === 0 ? null : (
