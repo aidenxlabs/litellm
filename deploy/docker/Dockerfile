@@ -49,6 +49,7 @@ RUN npm --prefix console ci --ignore-scripts --no-audit --no-fund \
     && npm --prefix console run build
 # Cargo takes a file as changed when it is newer than the last build, and a checkout made while a
 # build runs breaks that. rsync compares contents, so only changed files get a new time in /build.
+# A server built without the console compiles and answers 503 on /ui, so the grep fails the build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=litellm-server-build,target=/build,sharing=locked \
     set -eux; \
@@ -56,6 +57,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --exclude=/target --exclude=/console/node_modules ./ /build/; \
     cargo build --manifest-path /build/Cargo.toml --release --locked --all-features \
         -p litellm-server -p litellm-infra-documents --bin litellm-server --bin litellm-pdf-worker; \
+    grep --quiet --text --fixed-strings '<title>LiteLLM Console</title>' /build/target/release/litellm-server; \
     install -D --target-directory=/out /build/target/release/litellm-server /build/target/release/litellm-pdf-worker
 
 FROM docker.io/library/ubuntu:26.04@${RUNTIME_DIGEST}

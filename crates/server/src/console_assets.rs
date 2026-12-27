@@ -17,7 +17,7 @@ use crate::config::ConsoleSection;
 
 /// The build output embedded at compile time.
 #[derive(RustEmbed)]
-#[folder = "$CARGO_MANIFEST_DIR/../../console/dist"]
+#[folder = "../../console/dist"]
 #[allow_missing = true]
 struct Embedded;
 
