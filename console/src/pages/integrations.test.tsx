@@ -212,6 +212,20 @@ describe('integrations', () => {
     expect(sent).toHaveLength(2);
   });
 
+  it('guardrails::a_driver_is_shown_and_opened_by_its_name', async () => {
+    await openAs('admin', 'guardrails');
+    const section = await sectionOf('guardrails', 'provider_param_schema');
+    await settled(section);
+    const { data } = await request<{ data: { name: string }[] }>('GET', '/admin/v1/guardrail-drivers');
+    const names = data.data.map(({ name }) => name);
+    expect(names.length).toBeGreaterThan(0);
+    const openers = within(section).getAllByRole('button', { name: new RegExp(`^${say('actions.details')}`) });
+    expect(openers.map((opener) => opener.textContent)).toEqual(names);
+    expect(openers.map((opener) => opener.getAttribute('aria-label'))).toEqual(
+      names.map((name) => `${say('actions.details')} ${name}`),
+    );
+  });
+
   it('alert_detectors::the_settings_of_an_organization_are_saved_for_that_organization', async () => {
     // The gateway's own settings of a detector and an organization's share its name.
     const own = { detector: 'hanging', org_id: null, settings: { every_s: 60, after_s: 300 } };

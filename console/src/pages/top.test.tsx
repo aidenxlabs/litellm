@@ -170,6 +170,23 @@ describe('top', () => {
     }
   });
 
+  it('chat_usage::a_budget_says_whose_it_is_and_what_is_used_of_it', async () => {
+    // In the order the gateway writes the fields.
+    const budget = {
+      ...{ adjustments: '0', hard_limit: '50', period: 'monthly', period_start: '2026-12-01', reserved: '0' },
+      ...{ resource_id: null, resource_kind: null, scope_id: 'team-of-the-row', scope_type: 'team', settled: '12.5' },
+      soft_limit: null,
+    };
+    await openAs('admin', 'chat-usage', {}, () => {
+      stubRows('/admin/v1/budget-balances', [budget]);
+      return Promise.resolve();
+    });
+    const section = await sectionOf('chat-usage', 'budget_remaining');
+    const row = (await within(section).findByText('team-of-the-row')).closest('tr') as HTMLElement;
+    expect(within(row).getByRole('button', { name: `${say('actions.details')} team` })).toBeVisible();
+    for (const shown of ['monthly', '50', '12.5']) expect(within(row).getByText(shown)).toBeVisible();
+  });
+
   it('pages_top::public_catalog_answers_without_a_session_only_while_the_hub_setting_is_on', async () => {
     const refusal = async (path: string): Promise<number | undefined> => {
       const error: unknown = await request('GET', path).then(

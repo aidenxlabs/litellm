@@ -49,7 +49,10 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'chat-usage': {
     my_usage: spend('/admin/v1/spend?scope_type=user&scope_id=me'),
-    budget_remaining: list('/admin/v1/budget-balances?scope=me'),
+    // An account has no name of its own: what it is of comes first, then what is used of it.
+    budget_remaining: list('/admin/v1/budget-balances?scope=me', {
+      columns: ['scope_type', 'scope_id', 'resource_id', 'period', 'hard_limit', 'soft_limit', 'settled', 'reserved'],
+    }),
   },
   'chat-integrations': {
     setup_instructions: note('pages.chat-integrations.setup_text'),

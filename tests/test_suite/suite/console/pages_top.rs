@@ -42,6 +42,7 @@ async fn top_level_pages_vitest_suite_passes_against_a_real_gateway() {
             "chat::a_tool_call_is_a_line_of_the_conversation_and_so_is_its_failure",
             "chat::a_caller_in_no_team_is_told_the_way_in_it_can_take",
             "chat::check_again_reads_the_caller_without_a_reload",
+            "chat_usage::a_budget_says_whose_it_is_and_what_is_used_of_it",
         ],
     )
     .await;

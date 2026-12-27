@@ -1641,6 +1641,8 @@ button[role='menuitem'] {
   /* Whatever is pressed is as high as a finger is wide. */
   button,
   .button,
+  .link-button,
+  [role='tab'],
   .segmented > button,
   .check,
   input:not([type='checkbox'], [type='radio']),

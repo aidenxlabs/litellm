@@ -5,7 +5,18 @@ import type { Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn, violations, watchCsp } from './support/login';
-import { batchedEntries, callerOf, callers, directoryOf, expectOutcome, signOut } from './support/pages';
+import {
+  batchedEntries,
+  callerOf,
+  callers,
+  directoryOf,
+  expectOutcome,
+  openCreate,
+  openRow,
+  registry,
+  signOut,
+  text,
+} from './support/pages';
 
 /** Every route of the registry a signed-in caller can open without an invitation, a provider
  * redirect or a feature flag: the sign-in, onboarding and callback flows, the flag pages and the
@@ -19,6 +30,7 @@ async function everySection(page: Page, look: (at: string) => Promise<void>): Pr
   if (count === 0) return look('');
   for (let at = 0; at < count; at += 1) {
     await links.nth(at).click();
+    await expect(links.nth(at)).toHaveAttribute('aria-current', 'true');
     await look((await links.nth(at).textContent()) ?? '');
   }
 }
@@ -92,6 +104,104 @@ test.describe('accessibility the unit environment cannot check', () => {
     }
     expect(unmarked).toEqual([]);
   });
+});
+
+/** What is wrong with the page that is open at the size of the window: something wider than it, a second
+ * solid button and, on a phone, a control too low for a finger or a field that makes iOS zoom in. */
+function misfits(page: Page, phone: boolean): Promise<string[]> {
+  return page.evaluate((narrow) => {
+    const found: string[] = [];
+    const all = (selector: string) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].filter(
+        (element) => element.checkVisibility({ visibilityProperty: true }) && element.getBoundingClientRect().height > 1,
+      );
+    const nameOf = (element: HTMLElement) =>
+      `${element.tagName.toLowerCase()}.${element.className} “${(element.getAttribute('aria-label') ?? element.textContent ?? '').trim().slice(0, 40)}”`;
+    for (const element of [document.documentElement, ...all('main')]) {
+      if (element.scrollWidth > element.clientWidth) {
+        found.push(`${element.tagName} holds ${element.scrollWidth}px in ${element.clientWidth}px`);
+      }
+    }
+    // Only a solid button has white words in the light look: beside an open panel, the page's own is plain.
+    const solid = all('.primary').filter((element) => getComputedStyle(element).color === 'rgb(255, 255, 255)');
+    if (solid.length > 1) found.push(`${solid.length} solid buttons: ${solid.map(nameOf).join(', ')}`);
+    if (!narrow) return found;
+    for (const element of all("button, .button, nav a, input:not([type='checkbox'], [type='radio']), select, textarea")) {
+      const height = Math.round(element.getBoundingClientRect().height * 10) / 10;
+      if (height < 44) found.push(`${nameOf(element)} is ${height}px high`);
+      const size = getComputedStyle(element).fontSize;
+      if (element.matches('input, select, textarea') && size !== '16px') found.push(`${nameOf(element)} has words of ${size}`);
+    }
+    return found;
+  }, phone);
+}
+
+test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) => {
+  test.setTimeout(600_000);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const failing: string[] = [];
+  const look = async (at: string) => {
+    await expect(page.getByText(text('shell.loading'), { exact: true }).filter({ visible: true })).toHaveCount(0);
+    // The wide window comes last: there, the directory is a list of links again.
+    for (const [width, height] of [
+      [390, 844],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      for (const wrong of await misfits(page, width === 390)) failing.push(`${width} ${at}: ${wrong}`);
+    }
+  };
+  const open = async (path: string) => {
+    await page.goto(consoleUrl(path));
+    await expect(page.getByRole('main')).toBeVisible();
+  };
+
+  // What a visitor sees, the catalog included: its page says so when the catalog is off.
+  const flows = ['login', 'onboarding', 'mcp'];
+  const visited = [...flows, 'model_hub', 'model_hub_table'];
+  for (const entry of registry.filter(({ id }) => visited.includes(id))) {
+    await open(entry.path);
+    await look(`visitor ${entry.path}`);
+  }
+
+  // Every page, to a caller who may open all of them.
+  await signIn(page, seed().admin);
+  for (const entry of registry.filter(({ id }) => !flows.includes(id))) {
+    await open(entry.path);
+    await everySection(page, (section) => look(`${entry.path} ${section}`));
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: text('shell.menu') }).click();
+  for (const wrong of await misfits(page, true)) failing.push(`the menu: ${wrong}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signOut(page);
+
+  // What only a member of a team has: the conversation, and keys with what stands beside them.
+  await signIn(page, seed().org_admin);
+  await open('/chat');
+  await expect(page.getByLabel(text('fields.message'))).toBeVisible();
+  await look('/chat of a member');
+  const csrf = (await page.context().cookies()).find((cookie) => cookie.name === 'litellm_csrf');
+  const made = await page.request.post(`${seed().base_url}/admin/v1/keys`, {
+    data: { team_id: seed().org_admin.team_id, name: 'e2e-phone', scopes: ['inference'] },
+    headers: { 'x-csrf-token': csrf?.value ?? '', 'idempotency-key': `e2e-${Date.now()}` },
+  });
+  expect(made.status()).toBe(201);
+  const key = ((await made.json()) as { key_id: string }).key_id;
+  await open('/api-keys');
+  const keys = page.getByRole('region', { name: text('nav.api-keys'), exact: true });
+  const details = await openRow(keys, key);
+  await look('a key, access');
+  await details.getByRole('tab', { name: text('tabs.spend') }).click();
+  await look('a key, spend');
+  await details.getByRole('button', { name: text('actions.close') }).click();
+  await keys.getByRole('button', { name: `${text('kit.actions')} ${key}`, exact: true }).click();
+  await look('the menu of a key');
+  await page.keyboard.press('Escape');
+  await openCreate(keys, 'create_key');
+  await look('a new key');
+
+  expect(failing).toEqual([]);
 });
 
 test('three_states_for_every_page', async ({ page }) => {

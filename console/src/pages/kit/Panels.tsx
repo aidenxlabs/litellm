@@ -729,7 +729,7 @@ function RowFormView({
         if (form.unread?.includes(field.name) !== true) return input;
         const chosen = replaced.has(field.name);
         return (
-          <fieldset key={field.name} className="unread">
+          <fieldset key={field.name}>
             <legend>{t(`fields.${field.label ?? field.name}`)}</legend>
             <p className="hint">{t('kit.notReturned')}</p>
             {[false, true].map((replace) => (

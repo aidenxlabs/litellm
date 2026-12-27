@@ -125,7 +125,10 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       create: { method: 'POST', path: GUARDRAILS, needs: 'guardrails:write', widens: 'scoped_guardrails', fields: [body] },
       rowActions: [remove(`${GUARDRAILS}/{id}`, 'guardrails:write')],
     }),
-    provider_param_schema: list('/admin/v1/guardrail-drivers'),
+    provider_param_schema: list('/admin/v1/guardrail-drivers', {
+      idField: 'name',
+      columns: ['name', 'registered', 'license_feature', 'default_api_base'],
+    }),
     test_apply: form('test', { method: 'POST', path: `${GUARDRAILS}/test`, needs: 'guardrails:write', fields: [body] }),
     cel_rule_test: form('test', {
       method: 'POST',

@@ -23,6 +23,7 @@ async fn integration_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_integrations::forms_are_generated_from_the_integration_kinds_schema_and_show_field_paths_on_422",
             "mcp_servers::saving_without_static_headers_asks_first_and_names_them",
             "tool_policies::a_tool_offers_set_or_replace_by_what_it_has",
+            "guardrails::a_driver_is_shown_and_opened_by_its_name",
             "alert_detectors::the_settings_of_an_organization_are_saved_for_that_organization",
         ],
     )

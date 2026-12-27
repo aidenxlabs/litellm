@@ -335,3 +335,14 @@ async fn three_states_for_every_page() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_layout() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    run_batch(
+        &litellm_test_suite::test_id!(),
+        "routes.spec.ts",
+        &["every_page_fits_a_phone_and_shows_one_primary_action"],
+    )
+    .await;
+}
