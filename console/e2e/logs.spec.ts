@@ -4,7 +4,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
 
-const SECTION = 'Request logs filter detail session body permission';
+const SECTION = 'Request logs';
 const MARKER = '<script>window.__e2ePwned = 1</script>';
 
 interface Row {

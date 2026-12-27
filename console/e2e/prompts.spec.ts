@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
 
-const LIST = 'Crud versions environments';
+const LIST = 'Prompts and versions';
 
 test('prompt_page_offers_create_to_a_writer_only', async ({ page }) => {
   await signIn(page, seed().admin);

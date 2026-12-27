@@ -6,7 +6,7 @@ import { signIn } from './support/login';
 test('spend_export_create_progress_and_download', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/usage'));
-  const section = page.getByRole('region', { name: 'Export with progress' });
+  const section = page.getByRole('region', { name: 'Export spend data' });
   await section.getByLabel('Organization').fill(seed().org_admin.org_id);
   await section.getByRole('button', { name: 'Export' }).click();
   const progress = section.getByRole('status', { name: 'Export progress' });

@@ -32,6 +32,14 @@ export class ApiError extends Error {
   }
 }
 
+/** The caller is in no team, so no playground key can be issued for it: nothing was sent. */
+export class NoTeamError extends Error {
+  constructor() {
+    super('the caller has no team to mint a playground key for');
+    this.name = 'NoTeamError';
+  }
+}
+
 interface Envelope {
   error?: { code?: unknown; message?: unknown; details?: unknown; field?: unknown };
 }

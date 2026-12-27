@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
 
-const CREATE = 'Create incl service account and agent key';
-const ROTATE = 'Rotate claim block unblock revoke';
+const CREATE = 'Create a key';
+const ROTATE = 'Rotate, block or revoke keys';
 
 async function secretShown(page: import('@playwright/test').Page, section: string): Promise<string> {
   const scope = page.getByRole('region', { name: section });

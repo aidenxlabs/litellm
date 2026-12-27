@@ -111,6 +111,17 @@ describe('top', () => {
     describe(id, () => definePageCases(id, 'public'));
   }
 
+  it('pages_top::a_caller_without_a_team_is_told_so_and_not_that_the_gateway_is_unreachable', async () => {
+    // The seeded platform administrator is a member of no team.
+    await signIn(wire().admin);
+    for (const id of ['chat', 'chat-models', 'playground']) {
+      renderApp(entryOf(id).path);
+      expect((await screen.findAllByText(say('shell.noTeam'))).length).toBeGreaterThan(0);
+      expect(screen.queryByText(say('shell.failed'))).toBeNull();
+      cleanup();
+    }
+  });
+
   it('pages_top::public_catalog_answers_without_a_session_only_while_the_hub_setting_is_on', async () => {
     const refusal = async (path: string): Promise<number | undefined> => {
       const error: unknown = await request('GET', path).then(

@@ -45,7 +45,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   expect(made.status()).toBe(201);
   const adjustment = (await made.json()) as Adjustment;
   await page.reload();
-  const section = page.getByRole('region', { name: 'Margin and discount' });
+  const section = page.getByRole('region', { name: 'Margins and discounts' });
   const form = section.getByRole('form', { name: 'Save' });
   await form.getByLabel('Identifier').fill(adjustment.id);
   await form.getByLabel('Margin').fill('0.20');

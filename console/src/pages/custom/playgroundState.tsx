@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig, listModels } from '../../api/client';
-import { ApiError, toApiError } from '../../api/errors';
+import { ApiError, NoTeamError, toApiError } from '../../api/errors';
 import { runtime } from '../../api/request';
 import { KeyHolder, firstTeam } from '../../aria/Aria';
 import { useMe } from '../../auth/AuthProvider';
@@ -81,7 +81,7 @@ export function usePlayground() {
   const team = me === undefined ? undefined : firstTeam(me.grants);
   const holder = useRef<KeyHolder | undefined>(undefined);
   return useLoad<Playground>(async (signal) => {
-    if (team === undefined) throw new Error('the caller has no team to mint a playground key for');
+    if (team === undefined) throw new NoTeamError();
     holder.current ??= new KeyHolder(team);
     const keys = holder.current;
     // Every step reads the signal: a page left while it loads sends no further session request.

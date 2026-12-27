@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
 
-const SECTION = 'Credentials without payload readback';
+const SECTION = 'Credentials';
 const CANARY = 'sk-e2e-credential-canary-424242';
 
 test('credential_create_shows_no_secret_afterwards', async ({ page }) => {

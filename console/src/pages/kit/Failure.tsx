@@ -1,10 +1,10 @@
 import { useTranslation } from 'react-i18next';
 
-import { ApiError } from '../../api/errors';
+import { ApiError, NoTeamError } from '../../api/errors';
 import { Text } from '../../components/Text';
 
-/** A failed call, said in the console's words: refused, changed meanwhile, rate limited, or
- * whatever the gateway's own message is. */
+/** A failed call, said in the console's words: refused, changed meanwhile, rate limited, not made
+ * for want of a team, or whatever the gateway's own message is. */
 export function Failure({ error }: { error: unknown }) {
   const { t } = useTranslation();
   if (error instanceof ApiError) {
@@ -27,5 +27,6 @@ export function Failure({ error }: { error: unknown }) {
       </p>
     );
   }
+  if (error instanceof NoTeamError) return <p role="alert">{t('shell.noTeam')}</p>;
   return <p role="alert">{t('shell.failed')}</p>;
 }
