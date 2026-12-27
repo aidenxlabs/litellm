@@ -1,3 +1,9 @@
+/** One field a refusal names, and why. */
+export interface Refusal {
+  path: string;
+  reason: string;
+}
+
 /** A failed API call, normalized from the `{"error": {"code", "message", "details"}}` envelope. */
 export class ApiError extends Error {
   readonly status: number;
@@ -29,6 +35,15 @@ export class ApiError extends Error {
     if (this.status !== 403 || this.code !== 'license_required') return undefined;
     const details = this.details as { feature_id?: unknown } | null;
     return typeof details?.feature_id === 'string' ? details.feature_id : undefined;
+  }
+
+  /** The fields the refusal names, wherever it names them: the list of its details, the one field of
+   * its details, or the field beside its message. */
+  get refusals(): readonly Refusal[] {
+    const details = this.details as { fields?: unknown; field?: unknown } | null;
+    if (Array.isArray(details?.fields)) return details.fields as Refusal[];
+    const path = typeof details?.field === 'string' ? details.field : this.field;
+    return path === undefined ? [] : [{ path, reason: this.message }];
   }
 }
 

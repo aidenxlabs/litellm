@@ -93,6 +93,43 @@ export interface FormPanel {
   submit: Submit;
 }
 
+export type SettingFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'decimal'
+  | 'bool'
+  | 'select'
+  | 'list'
+  | 'optional_list'
+  | 'group'
+  | 'json';
+
+/** One control of a settings form. */
+export interface SettingField {
+  /** Where the value is in the document; a field of a group, where it is in the group. */
+  path: string;
+  type: SettingFieldType;
+  /** The text key of the label; the explanation is at `${text}.hint`. */
+  text: string;
+  /** The document may lack the key: an emptied control deletes it. */
+  optional?: boolean;
+  /** An empty control can neither be saved nor shown as JSON. */
+  required?: boolean;
+  unit?: 's' | 'ms' | 'bytes' | 'days';
+  min?: number;
+  max?: number;
+  step?: number;
+  maxLength?: number;
+  options?: readonly string[];
+  /** `nav`: an option is a page id and reads as the page's name. */
+  optionText?: 'nav';
+  /** What a group is set to when it is switched on. */
+  initial?: unknown;
+  /** The fields of a group. */
+  fields?: readonly SettingField[];
+}
+
 /** A settings document read with GET and written whole with PUT under the `ETag` read. */
 export interface SettingPanel {
   kind: 'setting';
