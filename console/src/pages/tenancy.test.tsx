@@ -2,10 +2,11 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { ApiError } from '../api/errors';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, rowAction, say, sectionOf } from '../test/pages';
+import { definePageCases, entryOf, openAs, openRow, rowAction, say, sectionOf } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
 
@@ -232,5 +233,160 @@ describe('tenancy', () => {
       runtime.fetch = live;
       cleanup();
     }
+  });
+
+  /** Records every write the console sends from now on: its path, its body and its `If-Match`. */
+  function writes(): { path: string; body: unknown; ifMatch: string | null }[] {
+    const sent: { path: string; body: unknown; ifMatch: string | null }[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      if ((init?.method ?? 'GET') !== 'GET') {
+        sent.push({
+          path: new URL(String(input)).pathname,
+          body: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined,
+          ifMatch: new Headers(init?.headers).get('if-match'),
+        });
+      }
+      return live(input, init);
+    };
+    return sent;
+  }
+
+  interface Team {
+    id: string;
+    name: string;
+    allowed_tags: string[];
+  }
+
+  const readTeam = async (id: string) => request<Team>('GET', `/admin/v1/teams/${id}`);
+
+  /** A write to a team by someone else than the page. */
+  async function patchTeam(id: string, body: Partial<Team>): Promise<void> {
+    const { etag } = await readTeam(id);
+    await request('PATCH', `/admin/v1/teams/${id}`, { body, ...(etag === undefined ? {} : { ifMatch: etag }) });
+  }
+
+  /** The edit form in the details of a new team that has `tags`. */
+  async function editTeam(tags: readonly string[] = []) {
+    const { gateway } = await openAs('admin', 'teams');
+    const org = gateway.org_admin.org_id;
+    for (const name of tags) {
+      await request('POST', '/admin/v1/tags', { body: { org_id: org, name } }).catch((error: unknown) => {
+        // A tag an earlier case made is there already.
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+      });
+    }
+    const name = `edited-${crypto.randomUUID()}`;
+    const { id } = (await request<{ id: string }>('POST', '/admin/v1/teams', { body: { org_id: org, name } })).data;
+    if (tags.length > 0) await patchTeam(id, { allowed_tags: [...tags] });
+    cleanup();
+    await openAs('admin', 'teams');
+    const section = await sectionOf('teams', 'crud');
+    const panel = await openRow(section, id);
+    const form = await within(panel).findByRole('form', { name: say('actions.save') });
+    const field = (key: string) => within(form).getByLabelText(say(`fields.${key}`));
+    const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
+    return { id, name, section, form, field, save };
+  }
+
+  async function retype(input: HTMLElement, value: string): Promise<void> {
+    await userEvent.clear(input);
+    if (value !== '') await userEvent.type(input, value);
+  }
+
+  it('row_forms::a_patch_sends_only_what_was_changed', async () => {
+    const { id, name, section, form, field, save } = await editTeam(['rf-one']);
+    expect(field('name')).toHaveValue(name);
+    expect(field('allowed_tags')).toHaveValue('rf-one');
+    const held = (await readTeam(id)).etag;
+    const sent = writes();
+    await retype(field('name'), `${name}-2`);
+    await save();
+    await within(form).findByText(say('kit.saved'));
+    expect(sent).toEqual([{ path: `/admin/v1/teams/${id}`, body: { name: `${name}-2` }, ifMatch: held }]);
+    // The list shows it, and the next save goes out at the version this one made.
+    await within(section).findByText(`${name}-2`, { selector: 'td' });
+    await waitFor(() => expect(within(section).getByText('version', { selector: 'dt' }).nextSibling).toHaveTextContent('3'));
+    await retype(field('name'), `${name}-3`);
+    await save();
+    await within(section).findByText(`${name}-3`, { selector: 'td' });
+    expect(sent[1]).toEqual({ path: `/admin/v1/teams/${id}`, body: { name: `${name}-3` }, ifMatch: '"3"' });
+  });
+
+  it('row_forms::a_cleared_list_is_sent_empty_and_another_cleared_field_is_kept_with_a_note', async () => {
+    const { id, name, form, field, save } = await editTeam(['rf-one']);
+    const sent = writes();
+    await retype(field('allowed_tags'), '');
+    await retype(field('name'), '');
+    await save();
+    await within(form).findByText(say('kit.notCleared'));
+    expect(sent.map((write) => write.body)).toEqual([{ allowed_tags: [] }]);
+    await waitFor(() => expect(field('name')).toHaveValue(name));
+    expect(field('name')).toHaveAccessibleDescription(say('kit.notCleared'));
+    expect((await readTeam(id)).data).toMatchObject({ name, allowed_tags: [] });
+  });
+
+  it('row_forms::an_entry_with_a_comma_is_left_whole', async () => {
+    const { id, name, form, field, save } = await editTeam(['rf,comma', 'rf-one']);
+    const sent = writes();
+    expect(field('allowed_tags')).toHaveValue('rf,comma\nrf-one');
+    await retype(field('name'), `${name}-2`);
+    await save();
+    await within(form).findByText(say('kit.saved'));
+    expect(sent[0]?.body).toEqual({ name: `${name}-2` });
+    await retype(field('allowed_tags'), 'rf,comma');
+    await save();
+    await waitFor(async () => expect((await readTeam(id)).data.allowed_tags).toEqual(['rf,comma']));
+  });
+
+  it('row_forms::an_edit_opened_before_another_writer_conflicts_and_keeps_the_input', async () => {
+    const { id, name, form, field, save } = await editTeam();
+    await patchTeam(id, { name: `${name}-theirs` });
+    await retype(field('name'), `${name}-mine`);
+    await save();
+    await within(form).findByText(say('shell.conflict'));
+    expect(field('name')).toHaveValue(`${name}-mine`);
+    expect((await readTeam(id)).data.name).toBe(`${name}-theirs`);
+    await userEvent.click(within(form).getByRole('button', { name: say('kit.loadLatest') }));
+    await waitFor(() => expect(field('name')).toHaveValue(`${name}-theirs`));
+    expect(within(form).queryByText(say('shell.conflict'))).toBeNull();
+    await retype(field('name'), `${name}-mine`);
+    await save();
+    await waitFor(async () => expect((await readTeam(id)).data.name).toBe(`${name}-mine`));
+  });
+
+  it('row_forms::a_field_the_gateway_does_not_return_is_sent_only_when_replaced', async () => {
+    const { gateway } = await openAs('org_admin', 'api-keys');
+    const id = await createKey(gateway.org_admin.team_id, 'console-unread');
+    cleanup();
+    await openAs('org_admin', 'api-keys');
+    const section = await sectionOf('api-keys', 'edit_models_tags_limits_object_permissions');
+    const panel = await openRow(section, id);
+    const form = await within(panel).findByRole('form', { name: say('actions.save') });
+    const policies = within(form).getByRole('group', { name: say('fields.policies') });
+    expect(within(policies).getByText(say('kit.notReturned'))).toBeInTheDocument();
+    expect(within(policies).getByRole('radio', { name: say('kit.keepCurrent') })).toBeChecked();
+    expect(within(policies).queryByRole('textbox')).toBeNull();
+    const sent = writes();
+    const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
+    await retype(within(form).getByLabelText(say('fields.name')), 'console-unread-2');
+    await save();
+    await within(section).findByText('console-unread-2', { selector: 'td' });
+    expect(sent.map((write) => write.body)).toEqual([{ name: 'console-unread-2' }]);
+    await userEvent.click(within(policies).getByRole('radio', { name: say('kit.replace') }));
+    expect(within(policies).getByRole('textbox')).toHaveValue('');
+    await save();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toEqual({ policies: [] });
+    // Written once: the next save leaves it alone again.
+    await waitFor(() => expect(within(policies).getByRole('radio', { name: say('kit.keepCurrent') })).toBeChecked());
+  });
+
+  it('row_forms::nothing_changed_sends_nothing', async () => {
+    const { form, save } = await editTeam(['rf-one']);
+    const sent = writes();
+    await save();
+    await within(form).findByText(say('kit.nothingToSave'));
+    expect(sent).toEqual([]);
   });
 });

@@ -86,6 +86,20 @@ export interface ListPanel {
   create?: Submit;
   /** Writes that concern the list as a whole: a button each, beside the one of a new entry. */
   listForms?: readonly FormPanel[];
+  rowForms?: readonly RowForm[];
+}
+
+/** A form in the details of a row: it is filled with what was read, and saved at the version that was
+ * read. The last segment of its path is the row's id, the others are known to the list. */
+export interface RowForm {
+  /** The `actions.<key>` label of its button. */
+  action: string;
+  submit: Omit<Submit, 'etagFrom' | 'ifMatchFrom' | 'prefix' | 'secret'>;
+  /** What the `If-Match` is made of: the `ETag` of the read, or the field of the document at this
+   * path. Without it the write carries none. */
+  version?: 'etag' | (string & {});
+  /** Fields whose value the gateway does not return: kept unless the reader replaces them. */
+  unread?: readonly string[];
 }
 
 export interface FormPanel {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,7 +15,7 @@ import { ApiError, toApiError } from '../../api/errors';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { SecretOnce } from './SecretOnce';
-import { SettingForm } from './SettingForm';
+import { SettingForm, isConflict } from './SettingForm';
 import { useLoad } from './useLoad';
 import type {
   Field,
@@ -25,14 +25,15 @@ import type {
   ReportPanel,
   RowAction,
   RowDetail,
+  RowForm,
   SettingPanel,
   Submit,
   UploadPanel,
   WindowSpec,
 } from './types';
 import { defaultWindow, windowFault } from './window';
-import { FieldError, fillPath, pathParams, perform } from './write';
-import type { Values } from './write';
+import { FieldError, fillPath, pathParams, perform, prefill, rowBody, versionOf } from './write';
+import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
 
 type Row = Record<string, unknown>;
@@ -129,18 +130,30 @@ function FieldInput({
   value,
   onChange,
   invalid,
+  perLine = false,
+  note,
 }: {
   field: Field;
   value: string;
   onChange: (value: string) => void;
   invalid: boolean;
+  /** A list has one entry per line instead of commas between them. */
+  perLine?: boolean;
+  /** Said of the field, under it. */
+  note?: string | undefined;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const label = t(`fields.${field.label ?? field.name}`);
-  const common = { 'aria-invalid': invalid, required: field.required === true };
+  const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : note;
+  const common = {
+    'aria-invalid': invalid,
+    'aria-describedby': hint === undefined ? undefined : `${id}-hint`,
+    required: field.required === true,
+  };
   let input: ReactNode;
-  switch (field.type ?? 'text') {
+  const lines = field.type === 'list' && perLine;
+  switch (lines ? 'json' : (field.type ?? 'text')) {
     case 'bool':
       input = (
         <input
@@ -154,7 +167,13 @@ function FieldInput({
       break;
     case 'json':
       input = (
-        <textarea id={id} value={value} onChange={(event) => onChange(event.target.value)} {...common} />
+        <textarea
+          id={id}
+          className={lines ? 'lines' : undefined}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          {...common}
+        />
       );
       break;
     case 'password':
@@ -184,6 +203,11 @@ function FieldInput({
     <div>
       <label htmlFor={id}>{label}</label>
       {input}
+      {hint === undefined ? null : (
+        <p id={`${id}-hint`} className="hint">
+          {hint}
+        </p>
+      )}
       {invalid ? <p role="alert">{t('kit.invalidField', { field: label })}</p> : null}
     </div>
   );
@@ -531,24 +555,197 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
 
 const BODY_CHARS = 20_000;
 
-/** A row's own document, and its body for a caller who may read bodies: always text, cut at a
- * fixed length. A list without a single read shows what the row holds. */
+/** What a row form holds: what it was filled with, and what the reader made of it. */
+interface RowEdit {
+  read: Read;
+  before: Values;
+  values: Values;
+}
+
+const filled = (form: RowForm, read: Read): RowEdit => {
+  const before = prefill(form, read.doc);
+  return { read, before, values: before };
+};
+
+/** `edit` on top of a later read. When the read changed what the reader typed over, the edit stays at
+ * the version it was made at: saving it is answered with a conflict. */
+function refilled(form: RowForm, edit: RowEdit, read: Read): RowEdit {
+  const next = filled(form, read);
+  const changed = Object.entries(edit.values).filter(([name, value]) => value !== (edit.before[name] ?? ''));
+  if (changed.some(([name]) => (next.before[name] ?? '') !== (edit.before[name] ?? ''))) return edit;
+  return { ...next, values: { ...next.before, ...Object.fromEntries(changed) } };
+}
+
+/** One form in the details of a row. It keeps what is typed while the row is read again. */
+function RowFormView({
+  form,
+  read,
+  context,
+  lead,
+  onReread,
+}: {
+  form: RowForm;
+  read: Read;
+  /** Everything the path needs. */
+  context: Readonly<Record<string, unknown>>;
+  lead: boolean;
+  /** Reads the row and its list again. */
+  onReread: () => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [edit, setEdit] = useState<RowEdit>(() => filled(form, read));
+  const [replaced, setReplaced] = useState<ReadonlySet<string>>(new Set());
+  const [kept, setKept] = useState<readonly string[]>([]);
+  const [said, setSaid] = useState<string | undefined>(undefined);
+  const [failure, setFailure] = useState<unknown>(undefined);
+  const [invalid, setInvalid] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  // Whether the next read takes the place of what was typed.
+  const dropping = useRef(false);
+  useEffect(() => {
+    const drop = dropping.current;
+    dropping.current = false;
+    setEdit((held) => (drop ? filled(form, read) : refilled(form, held, read)));
+    if (drop) setFailure(undefined);
+  }, [form, read]);
+
+  function change(name: string, value: string) {
+    setSaid(undefined);
+    setKept((held) => held.filter((other) => other !== name));
+    setEdit((held) => ({ ...held, values: { ...held.values, [name]: value } }));
+  }
+
+  function choose(name: string, replace: boolean) {
+    setSaid(undefined);
+    setReplaced((held) => new Set(replace ? [...held, name] : [...held].filter((other) => other !== name)));
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setFailure(undefined);
+    setInvalid(undefined);
+    setSaid(undefined);
+    setBusy(true);
+    try {
+      const { body, kept: left } = rowBody(form, edit.before, edit.values, replaced);
+      setKept(left);
+      if (body === undefined) {
+        setSaid('kit.nothingToSave');
+        return;
+      }
+      await perform(form.submit, {}, context, { body, ifMatch: versionOf(form, edit.read) });
+      // What was sent is what the gateway holds now; what was kept is as it was.
+      const now = { ...edit.values, ...Object.fromEntries(left.map((name) => [name, edit.before[name] ?? ''])) };
+      for (const name of form.unread ?? []) delete now[name];
+      setEdit((held) => ({ ...held, before: now, values: now }));
+      setReplaced(new Set());
+      setSaid('kit.saved');
+      onReread();
+    } catch (error) {
+      if (error instanceof FieldError) setInvalid(error.field);
+      else setFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(event) => void save(event)} aria-label={t(`actions.${form.action}`)}>
+      {(form.submit.fields ?? []).map((field) => {
+        const input = (
+          <FieldInput
+            key={field.name}
+            field={field}
+            value={edit.values[field.name] ?? ''}
+            onChange={(value) => change(field.name, value)}
+            invalid={invalid === field.name}
+            perLine
+            note={kept.includes(field.name) ? t('kit.notCleared') : undefined}
+          />
+        );
+        if (form.unread?.includes(field.name) !== true) return input;
+        const chosen = replaced.has(field.name);
+        return (
+          <fieldset key={field.name} className="unread">
+            <legend>{t(`fields.${field.label ?? field.name}`)}</legend>
+            <p className="hint">{t('kit.notReturned')}</p>
+            {[false, true].map((replace) => (
+              <div key={String(replace)} className="check">
+                <input
+                  id={`${id}-${field.name}-${String(replace)}`}
+                  type="radio"
+                  name={`${id}-${field.name}`}
+                  checked={chosen === replace}
+                  onChange={() => choose(field.name, replace)}
+                />
+                <label htmlFor={`${id}-${field.name}-${String(replace)}`}>
+                  {t(replace ? 'kit.replace' : 'kit.keepCurrent')}
+                </label>
+              </div>
+            ))}
+            {chosen ? input : null}
+          </fieldset>
+        );
+      })}
+      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+        {t(`actions.${form.action}`)}
+      </button>
+      {said === undefined ? null : <p role="status">{t(said)}</p>}
+      {failure === undefined ? null : <Failure error={failure} />}
+      {isConflict(failure) ? (
+        <button
+          type="button"
+          onClick={() => {
+            dropping.current = true;
+            onReread();
+          }}
+        >
+          {t('kit.loadLatest')}
+        </button>
+      ) : null}
+    </form>
+  );
+}
+
+/** A row's own document with the forms that write it, and its body for a caller who may read bodies:
+ * always text, cut at a fixed length. A list without a single read shows what the row holds. */
 function RowDetailView({
   detail,
   row,
+  id,
   context,
+  forms,
+  round,
+  onReread,
 }: {
   detail: RowDetail | undefined;
   row: Row;
+  id: unknown;
+  /** The path values the list knows. */
   context: Readonly<Record<string, string>>;
+  forms: readonly RowForm[];
+  /** Another number reads the row again. */
+  round: number;
+  /** Reads the row and its list again. */
+  onReread: () => void;
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
   const path = detail === undefined ? '' : fillPath(detail.path, { ...context, ...row });
-  const { state } = useLoad<unknown>(
-    async (signal) => (path === '' ? undefined : (await request<unknown>('GET', path, { signal })).data),
-    path,
-  );
+  const { state, reload } = useLoad<Read | undefined>(async (signal) => {
+    if (path === '') return undefined;
+    const { data, etag } = await request<unknown>('GET', path, { signal });
+    return { doc: data, etag };
+  }, path);
+  const seen = useRef(round);
+  useEffect(() => {
+    if (seen.current === round) return;
+    seen.current = round;
+    reload();
+  }, [round, reload]);
+  const own = state.status === 'ready' ? state.data : undefined;
+  const read = useMemo(() => own ?? { doc: row, etag: undefined }, [own, row]);
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const bodyRoute = detail?.body !== undefined && can(detail.body.needs) ? detail.body.path : undefined;
@@ -563,11 +760,28 @@ function RowDetailView({
     }
   }
 
+  /** The last segment of a form's path is the row, whatever the segment is called. */
+  const contextOf = (form: RowForm) => ({
+    ...Object.fromEntries((form.submit.rowFields ?? []).map((name) => [name, row[name]])),
+    ...context,
+    [pathParams(form.submit.path).at(-1) ?? '']: id,
+  });
+
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
   if (state.status === 'error') return <Failure error={state.error} />;
   return (
     <>
-      <ReplyDocument data={state.data ?? row} />
+      {forms.map((form, at) => (
+        <RowFormView
+          key={form.action}
+          form={form}
+          read={read}
+          context={contextOf(form)}
+          lead={at === 0}
+          onReread={onReread}
+        />
+      ))}
+      <ReplyDocument data={read.doc} />
       {bodyRoute === undefined ? null : (
         <button type="button" onClick={() => void readBody(bodyRoute)}>
           {t('actions.view_body')}
@@ -630,7 +844,7 @@ function ListData({
     panel.poll === undefined ? undefined : panel.poll * 1000,
   );
   const [shown, setShown] = useState<Beside | undefined>(undefined);
-  // How often the row that is shown was written: its details are read again.
+  // How often the row that is shown was written or found out of date: its details are read again.
   const [written, setWritten] = useState(0);
   // The secrets row actions returned, and whether the form beside the list shows one.
   const [secrets, setSecrets] = useState<readonly string[]>([]);
@@ -845,7 +1059,18 @@ function ListData({
               ))}
             </div>
           )}
-          <RowDetailView key={written} detail={panel.detail} row={shown.row} context={context} />
+          <RowDetailView
+            detail={panel.detail}
+            row={shown.row}
+            id={shown.row[idField]}
+            context={context}
+            forms={(panel.rowForms ?? []).filter((form) => offered(form.submit))}
+            round={written}
+            onReread={() => {
+              setWritten((n) => n + 1);
+              reload();
+            }}
+          />
         </SidePanel>
       ) : null}
       <ConfirmDialog
@@ -880,10 +1105,12 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
   else body = <ReplyTables data={state.data} caption={path} />;
   return (
     <>
-      {panel.window === undefined || panel.window.fixed === true ? null : (
-        <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
-      )}
-      <FilterBar names={panel.filters ?? []} onApply={setApplied} />
+      <div className="toolbar">
+        {panel.window === undefined || panel.window.fixed === true ? null : (
+          <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
+        )}
+        <FilterBar names={panel.filters ?? []} onApply={setApplied} />
+      </div>
       {body}
     </>
   );

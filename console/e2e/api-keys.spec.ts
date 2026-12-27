@@ -26,7 +26,7 @@ test('api_key_create_shows_the_secret_once_and_never_after_reload', async ({ pag
   const section = await openSection(page, 'api-keys', CREATE);
   await section.getByLabel('Name').fill('e2e-secret-once');
   await section.getByLabel('Team').fill(seed().org_admin.team_id);
-  await section.getByLabel('Scopes (comma separated)').fill('inference');
+  await section.getByLabel('Scopes').fill('inference');
   await section.getByRole('button', { name: 'Create' }).click();
   const secret = await secretShown(section);
   await page.reload();

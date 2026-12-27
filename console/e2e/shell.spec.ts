@@ -217,9 +217,11 @@ test('assistant_takes_its_own_room_and_covers_nothing', async ({ page }) => {
   });
   expect(words).toBeLessThanOrEqual(button.left);
   // It stays with the head of the page: scrolled down, nothing floats over the content.
-  await page.evaluate(() => window.scrollTo(0, 600));
+  await page.setViewportSize({ width: 1440, height: 300 });
+  await page.evaluate(() => window.scrollTo(0, 200));
   expect((await box(open)).top).toBeLessThan(0);
   await page.evaluate(() => window.scrollTo(0, 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   await open.click();
   const beside = await box(panel);

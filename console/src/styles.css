@@ -245,17 +245,6 @@ form > button {
   justify-self: start;
 }
 
-form[role='search'] {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  max-width: 64rem;
-}
-
-form[role='search'] > div {
-  flex: 0 1 14rem;
-}
-
 label,
 legend {
   color: var(--muted);
@@ -285,6 +274,11 @@ textarea {
   resize: vertical;
 }
 
+/* A list, one entry per line. */
+textarea.lines {
+  min-height: 4.5rem;
+}
+
 form:has(> textarea) {
   max-width: 48rem;
 }
@@ -299,7 +293,7 @@ input[type='file'] {
   padding: 0.25rem;
 }
 
-input[type='checkbox'] {
+input:is([type='checkbox'], [type='radio']) {
   flex: none;
   display: inline-block;
   width: 1rem;
@@ -1478,7 +1472,7 @@ button[role='menuitem'] {
   button,
   .segmented > button,
   .check,
-  input:not([type='checkbox']),
+  input:not([type='checkbox'], [type='radio']),
   select {
     min-height: 2.75rem;
   }

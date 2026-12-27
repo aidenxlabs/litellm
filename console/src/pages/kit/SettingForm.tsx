@@ -156,7 +156,7 @@ function lockoutOf(error: unknown): { clientIp: string; allowlist: string[] } | 
 }
 
 /** Whether a save was refused because someone else saved first. */
-const isConflict = (error: unknown): boolean =>
+export const isConflict = (error: unknown): boolean =>
   error instanceof ApiError && (error.status === 412 || (error.status === 409 && error.code === 'version_conflict'));
 
 /** What a control needs to know of the form it is in. */

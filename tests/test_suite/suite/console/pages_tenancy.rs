@@ -24,6 +24,12 @@ async fn tenancy_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_tenancy::rotate_shows_the_new_secret_once",
             "pages_tenancy::org_admin_does_not_see_other_orgs_in_any_selector",
             "pages_tenancy::stale_version_conflict_prompts_reload_on_every_edit_form",
+            "row_forms::a_patch_sends_only_what_was_changed",
+            "row_forms::a_cleared_list_is_sent_empty_and_another_cleared_field_is_kept_with_a_note",
+            "row_forms::an_entry_with_a_comma_is_left_whole",
+            "row_forms::an_edit_opened_before_another_writer_conflicts_and_keeps_the_input",
+            "row_forms::a_field_the_gateway_does_not_return_is_sent_only_when_replaced",
+            "row_forms::nothing_changed_sends_nothing",
         ],
     )
     .await;

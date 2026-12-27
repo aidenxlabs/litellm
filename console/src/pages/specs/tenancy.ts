@@ -44,20 +44,29 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         { name: 'owner', type: 'json' },
       ],
     }),
-    edit_models_tags_limits_object_permissions: form('save', {
-      method: 'PATCH',
-      path: `${KEYS}/{id}`,
-      etagFrom: `${KEYS}/{id}`,
-      needs: 'keys:write',
-      fields: [
-        id,
-        text('name'),
-        names('allowed_models'),
-        names('allowed_tags'),
-        names('default_tags'),
-        names('policies'),
-        names('allowed_prompts'),
-        names('allowed_search_tools'),
+    edit_models_tags_limits_object_permissions: list(KEYS, {
+      detail: { path: `${KEYS}/{id}` },
+      columns: ['id', 'name', 'state', 'team_id', 'prefix', 'expires_at', 'version'],
+      rowForms: [
+        {
+          action: 'save',
+          submit: {
+            method: 'PATCH',
+            path: `${KEYS}/{id}`,
+            needs: 'keys:write',
+            fields: [
+              text('name'),
+              names('allowed_models'),
+              names('allowed_tags'),
+              names('default_tags'),
+              names('policies'),
+              names('allowed_prompts'),
+              names('allowed_search_tools'),
+            ],
+          },
+          version: 'etag',
+          unread: ['policies', 'allowed_prompts', 'allowed_search_tools'],
+        },
       ],
     }),
     rotate_claim_block_unblock_revoke: list(KEYS, {
@@ -299,22 +308,26 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           remove(`${TEAMS}/{id}`, 'teams:write'),
           row('delete_revoke_keys', 'DELETE', `${TEAMS}/{id}?cascade=revoke`, { confirm: true, needs: 'teams:write' }),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${TEAMS}/{id}`,
-        etagFrom: `${TEAMS}/{id}`,
-        needs: 'teams:write',
-        fields: [
-          id,
-          text('name'),
-          names('allowed_tags'),
-          names('default_tags'),
-          names('policies'),
-          names('allowed_prompts'),
-          names('allowed_plugins'),
-          names('allowed_search_tools'),
-          names('allowed_harnesses'),
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${TEAMS}/{id}`,
+              needs: 'teams:write',
+              fields: [
+                text('name'),
+                names('allowed_tags'),
+                names('default_tags'),
+                names('policies'),
+                names('allowed_prompts'),
+                names('allowed_plugins'),
+                names('allowed_search_tools'),
+                names('allowed_harnesses'),
+              ],
+            },
+            version: 'etag',
+          },
         ],
       }),
       form('set_limit_policy', {

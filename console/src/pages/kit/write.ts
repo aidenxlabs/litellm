@@ -1,6 +1,7 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
-import type { Field, Submit } from './types';
+import { readAt } from './settingDraft';
+import type { Field, RowForm, Submit } from './types';
 
 export type Values = Readonly<Record<string, string>>;
 
@@ -84,6 +85,64 @@ export function bodyOf(submit: Submit, values: Values): Record<string, unknown> 
   return Object.keys(body).length === 0 && submit.method !== 'POST' ? undefined : body;
 }
 
+/** What was read of a row: its document and the version it was read at. */
+export interface Read {
+  doc: unknown;
+  etag: string | undefined;
+}
+
+/** What the fields of a row form hold of `doc`: a list has one entry per line, so an entry may
+ * contain a comma. */
+export function prefill(form: RowForm, doc: unknown): Values {
+  const values: Record<string, string> = {};
+  for (const field of form.submit.fields ?? []) {
+    const value = readAt(doc, field.name);
+    if (value === undefined || value === null) continue;
+    if (field.type === 'list') values[field.name] = Array.isArray(value) ? value.map(String).join('\n') : '';
+    else if (field.type === 'json') values[field.name] = JSON.stringify(value, null, 2);
+    else values[field.name] = String(value);
+  }
+  return values;
+}
+
+const lines = (raw: string): string[] =>
+  raw
+    .split('\n')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+
+/** What a row form sends: the fields that differ from `before`, and of those the gateway does not
+ * return the ones in `replaced`. A cleared list is sent empty; another cleared field is not sent
+ * but named in `kept`, since what clears it differs from route to route. Nothing to send is no
+ * body. */
+export function rowBody(
+  form: RowForm,
+  before: Values,
+  values: Values,
+  replaced: ReadonlySet<string>,
+): { body: Record<string, unknown> | undefined; kept: readonly string[] } {
+  const body: Record<string, unknown> = {};
+  const kept: string[] = [];
+  for (const field of form.submit.fields ?? []) {
+    const raw = values[field.name] ?? '';
+    const unread = form.unread?.includes(field.name) === true;
+    if (unread ? !replaced.has(field.name) : raw === (before[field.name] ?? '')) continue;
+    if (field.type === 'list') body[field.name] = lines(raw);
+    else if (raw.trim() !== '') body[field.name] = typed(field, raw);
+    else if (field.required === true) throw new FieldError(field.name);
+    else kept.push(field.name);
+  }
+  return { body: Object.keys(body).length === 0 ? undefined : body, kept };
+}
+
+/** The `If-Match` of a row form: the version that was read, never one read again on saving. */
+export function versionOf(form: RowForm, { doc, etag }: Read): string | undefined {
+  if (form.version === undefined) return undefined;
+  if (form.version === 'etag') return etag;
+  const version = readAt(doc, form.version);
+  return typeof version === 'number' || typeof version === 'string' ? `"${String(version)}"` : undefined;
+}
+
 export interface Done {
   data: unknown;
   /** The secret the reply carried, when the write names one. */
@@ -91,18 +150,20 @@ export interface Done {
 }
 
 /** Performs one write: a fresh `Idempotency-Key` on every POST, the `If-Match` from the last read
- * when the write names one. The reply's secret is returned to the caller, never stored here. */
+ * when the write names one. A row form hands over what it `held`: its body and its version. The
+ * reply's secret is returned to the caller, never stored here. */
 export async function perform(
   submit: Submit,
   values: Values,
   context: Readonly<Record<string, unknown>> = {},
+  held?: { body: Record<string, unknown> | undefined; ifMatch: string | undefined },
 ): Promise<Done> {
   const source = { ...values, ...context };
   const path = fillPath(submit.path, source);
   const fromRow = Object.fromEntries((submit.rowFields ?? []).map((name) => [name, source[name]]));
-  const typedBody = bodyOf(submit, values);
+  const typedBody = held === undefined ? bodyOf(submit, values) : held.body;
   const body = Object.keys(fromRow).length === 0 ? typedBody : { ...(typedBody ?? {}), ...fromRow };
-  let ifMatch: string | undefined;
+  let ifMatch = held?.ifMatch;
   if (submit.etagFrom !== undefined) {
     const read = await request<unknown>('GET', fillPath(submit.etagFrom, source));
     if (read.etag !== undefined) ifMatch = read.etag;
