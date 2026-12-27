@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { request, runtime } from '../api/request';
 import { ApiError } from '../api/errors';
+import type { FullUiConfig } from './custom/uiConfig';
 import { browser, rememberPending } from './kit/oauthPending';
 import { clearBrowserCookies } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
@@ -56,6 +57,33 @@ function stubVisibleServers(names: string[]) {
     return new Response(JSON.stringify({ items }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 }
+
+/** What the sign-in page shows depends on the gateway's public config: `patch` is laid over the live
+ * answer, since the seeded gateway has its administrator and no provider. */
+function withSignInConfig(patch: Partial<Pick<FullUiConfig, 'login' | 'bootstrap'>>) {
+  const live = runtime.fetch;
+  runtime.fetch = async (input, init) => {
+    const resp = await live(input, init);
+    if (new URL(String(input)).pathname !== '/ui/v1/config') return resp;
+    const config = (await resp.json()) as FullUiConfig;
+    return new Response(JSON.stringify({ ...config, ...patch }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+}
+
+/** The sign-in page once it has read the public config: the wizard is shown while there is no
+ * administrator, so its heading says the config arrived. */
+async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
+  wire();
+  withSignInConfig({ ...patch, bootstrap: { initialized: false } });
+  const view = renderApp('/login');
+  await sectionOf('login', 'bootstrap_wizard');
+  return view;
+}
+
+const heading = (fn: string) => ({ level: 2, name: say(`pages.login.${fn}`) });
 
 async function ask(user: ReturnType<typeof userEvent.setup>, text: string) {
   await user.type(screen.getByLabelText(say('fields.message')), text);
@@ -155,10 +183,12 @@ describe('top', () => {
   });
 
   it('login::allowed', async () => {
-    wire();
-    renderApp('/login');
+    // A gateway with a provider and no administrator yet shows every section of the page.
+    await openSignIn({ login: { local: true, providers: [{ id: 'corp', name: 'Corp', kind: 'oidc' }] } });
     await screen.findByRole('heading', { level: 1, name: say('login.title') });
-    for (const fn of entryOf('login').functions) await sectionOf('login', fn);
+    // The refusals are not a section: they are said at the field (`login::login_error_codes`).
+    const sections = entryOf('login').functions.filter((fn) => fn !== 'login_error_codes');
+    for (const fn of sections) await sectionOf('login', fn);
   });
 
   it('login::local_login', async () => {
@@ -172,22 +202,39 @@ describe('top', () => {
   });
 
   it('login::sso_redirect', async () => {
-    wire();
-    renderApp('/login');
-    const section = await sectionOf('login', 'sso_redirect');
-    await waitFor(() => expect(within(section).queryAllByRole('link').length + within(section).queryAllByText(say('login.noProviders')).length).toBeGreaterThan(0));
-    for (const link of within(section).queryAllByRole('link')) {
-      expect(link.getAttribute('href')).toMatch(/^\/auth\/v1\/(oidc|saml)\/[^/]+\/login$/);
-    }
+    await openSignIn({
+      login: {
+        local: true,
+        providers: [
+          { id: 'corp', name: 'Corp', kind: 'oidc' },
+          { id: 'a/b', name: 'Partner', kind: 'saml' },
+        ],
+      },
+    });
+    const links = within(await sectionOf('login', 'sso_redirect')).getAllByRole('link');
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Corp', '/auth/v1/oidc/corp/login'],
+      ['Partner', '/auth/v1/saml/a%2Fb/login'],
+    ]);
+    cleanup();
+    // Without a provider there is nothing to choose, and the page does not mention it.
+    await openSignIn({ login: { local: true, providers: [] } });
+    expect(screen.queryByRole('heading', heading('sso_redirect'))).toBeNull();
   });
 
   it('login::bootstrap_wizard', async () => {
-    wire();
-    renderApp('/login');
+    await openSignIn({});
     const section = await sectionOf('login', 'bootstrap_wizard');
-    // The seeded gateway has its administrator: the wizard says so and offers no form.
-    await within(section).findByText(say('login.initialized'));
-    expect(within(section).queryByLabelText(say('fields.master_key'))).toBeNull();
+    expect(within(section).getByLabelText(say('fields.master_key'))).toHaveAttribute('type', 'password');
+    cleanup();
+    // The seeded gateway has its administrator: the page offers no wizard. The provider's link says
+    // that the config, which reports the administrator, was read.
+    wire();
+    withSignInConfig({ login: { local: true, providers: [{ id: 'corp', name: 'Corp', kind: 'oidc' }] } });
+    renderApp('/login');
+    await sectionOf('login', 'sso_redirect');
+    expect(screen.queryByRole('heading', heading('bootstrap_wizard'))).toBeNull();
+    expect(screen.queryByLabelText(say('fields.master_key'))).toBeNull();
   });
 
   it('login::login_error_codes', async () => {
@@ -195,6 +242,8 @@ describe('top', () => {
     renderApp('/login');
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText(say('login.email')), gateway.member.email);
+    // The words for a refusal appear with a refusal, not before.
+    expect(screen.queryByText(say('login.failed'))).toBeNull();
     await user.type(screen.getByLabelText(say('login.password')), 'not-the-password');
     await user.click(screen.getByRole('button', { name: say('login.submit') }));
     const field = await screen.findByLabelText(say('login.password'));
@@ -208,19 +257,16 @@ describe('top', () => {
   });
 
   it('login::no_license_controls', async () => {
-    wire();
-    const { container } = renderApp('/login');
-    const section = await sectionOf('login', 'sso_redirect');
     // The gateway lists only the providers its license allows: the page has no control of its own to withhold.
-    await waitFor(() => expect(within(section).queryAllByRole('link').length + within(section).queryAllByText(say('login.noProviders')).length).toBeGreaterThan(0));
+    const { container } = await openSignIn({});
     expect(container.querySelectorAll('[data-gated]')).toHaveLength(0);
     expect(entryOf('login').gated).toEqual([]);
   });
 
   it('login::axe_has_no_serious_or_critical_violations', async () => {
-    wire();
-    const { container } = renderApp('/login');
-    await sectionOf('login', 'login_error_codes');
+    const { container } = await openSignIn({
+      login: { local: true, providers: [{ id: 'corp', name: 'Corp', kind: 'oidc' }] },
+    });
     const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
     expect(result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
   });

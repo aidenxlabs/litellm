@@ -30,26 +30,30 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
 
   if (!open) return null;
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') onCancel();
-      }}
-    >
-      <h2>
-        <Text>{title}</Text>
-      </h2>
-      <p>
-        <Text>{message}</Text>
-      </p>
-      <button type="button" ref={cancelRef} onClick={onCancel}>
-        <Text>{cancelLabel}</Text>
-      </button>
-      <button type="button" onClick={onConfirm}>
-        <Text>{confirmLabel}</Text>
-      </button>
+    <div className="dialog-backdrop">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') onCancel();
+        }}
+      >
+        <h2>
+          <Text>{title}</Text>
+        </h2>
+        <p>
+          <Text>{message}</Text>
+        </p>
+        <div className="dialog-actions">
+          <button type="button" ref={cancelRef} onClick={onCancel}>
+            <Text>{cancelLabel}</Text>
+          </button>
+          <button type="button" onClick={onConfirm}>
+            <Text>{confirmLabel}</Text>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

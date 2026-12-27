@@ -45,7 +45,7 @@ export function App() {
             key={page.id}
             path={page.path}
             element={
-              <main id="main" tabIndex={-1}>
+              <main id="main" className="public" tabIndex={-1}>
                 {pageElement(page)}
               </main>
             }

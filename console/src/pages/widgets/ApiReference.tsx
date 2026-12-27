@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { TableScroll } from '../../components/DataTable';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -48,33 +49,35 @@ function Document({ name }: { name: keyof typeof DOCUMENTS }) {
       <p>
         <Text>{`${state.data.info?.title ?? ''} ${state.data.info?.version ?? ''}`.trim()}</Text>
       </p>
-      <table>
-        <caption>{t(`widgets.api_reference_${name}`)}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t('fields.method')}</th>
-            <th scope="col">{t('fields.path')}</th>
-            <th scope="col">{t('fields.summary')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {operations.map((operation) => (
-            <tr key={`${operation.method} ${operation.path}`}>
-              <td>
-                <Text>{operation.method}</Text>
-              </td>
-              <td>
-                <code>
-                  <Text>{operation.path}</Text>
-                </code>
-              </td>
-              <td>
-                <Text>{operation.summary}</Text>
-              </td>
+      <TableScroll label={t('widgets.api_reference_operations')}>
+        <table>
+          <caption>{t(`widgets.api_reference_${name}`)}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{t('fields.method')}</th>
+              <th scope="col">{t('fields.path')}</th>
+              <th scope="col">{t('fields.summary')}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {operations.map((operation) => (
+              <tr key={`${operation.method} ${operation.path}`}>
+                <td>
+                  <Text>{operation.method}</Text>
+                </td>
+                <td>
+                  <code>
+                    <Text>{operation.path}</Text>
+                  </code>
+                </td>
+                <td>
+                  <Text>{operation.summary}</Text>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableScroll>
       <button type="button" aria-expanded={raw} onClick={() => setRaw((shown) => !shown)}>
         {t(raw ? 'actions.hide_document' : 'actions.show_document')}
       </button>

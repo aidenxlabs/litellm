@@ -34,9 +34,13 @@ export const flaggedPages: ReadonlyMap<string, string> = new Map([
   ['moyai', 'moyai'],
 ]);
 
-/** The dashboard pages the caller may open: every permission a page requires is held. */
-export function visiblePages(can: (permission: string) => boolean): PageEntry[] {
-  return pages.filter((page) => page.group === 'dashboard' && page.requires.every(can));
+/** The signed-in pages of `group` the caller may open: every permission a page requires is held. The
+ * sign-in page and the pages that open without a session are not among them. */
+export function visiblePages(group: PageEntry['group'], can: (permission: string) => boolean): PageEntry[] {
+  return pages.filter(
+    (page) =>
+      page.group === group && page.id !== 'login' && !publicPageIds.has(page.id) && page.requires.every(can),
+  );
 }
 
 const allows = (list: readonly string[], id: string) => list.length === 0 || list.includes(id);

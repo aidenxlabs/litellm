@@ -16,38 +16,50 @@ interface DataTableProps<Row> {
   empty: string;
 }
 
+/** The box a table scrolls in: a long or wide one moves under a header row that stays in view and
+ * never widens the page. It takes the focus, so that the keyboard can scroll it. */
+export function TableScroll({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="table-scroll" role="group" aria-label={label} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
 export function DataTable<Row>({ caption, columns, rows, rowKey, empty }: DataTableProps<Row>) {
   return (
-    <table>
-      <caption>
-        <Text>{caption}</Text>
-      </caption>
-      <thead>
-        <tr>
-          {columns.map((column) => (
-            <th key={column.key} scope="col">
-              <Text>{column.header}</Text>
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 ? (
+    <TableScroll label={caption}>
+      <table>
+        <caption>
+          <Text>{caption}</Text>
+        </caption>
+        <thead>
           <tr>
-            <td colSpan={columns.length}>
-              <Text>{empty}</Text>
-            </td>
+            {columns.map((column) => (
+              <th key={column.key} scope="col">
+                <Text>{column.header}</Text>
+              </th>
+            ))}
           </tr>
-        ) : (
-          rows.map((row) => (
-            <tr key={rowKey(row)}>
-              {columns.map((column) => (
-                <td key={column.key}>{column.render(row)}</td>
-              ))}
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={columns.length}>
+                <Text>{empty}</Text>
+              </td>
             </tr>
-          ))
-        )}
-      </tbody>
-    </table>
+          ) : (
+            rows.map((row) => (
+              <tr key={rowKey(row)}>
+                {columns.map((column) => (
+                  <td key={column.key}>{column.render(row)}</td>
+                ))}
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </TableScroll>
   );
 }

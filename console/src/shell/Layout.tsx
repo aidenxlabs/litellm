@@ -13,8 +13,10 @@ import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
 
-/** The frame of every signed-in page: skip link, logo, navigation, the gateway's banner, one
- * `main` landmark. The public UI config it reads once gives the brand and the feature flags. */
+/** The frame of every signed-in page: skip link, navigation at the side, the bar with the logo and
+ * the way out, the gateway's banner, one `main` landmark. The navigation comes first in the markup,
+ * so that it follows the skip link in the tab order. The public UI config it reads once gives the
+ * brand and the feature flags. */
 export function Layout() {
   const { t } = useTranslation();
   const { signOut } = useAuth();
@@ -38,24 +40,28 @@ export function Layout() {
   return (
     <>
       <SkipLink />
-      <header>
-        {brand?.logo_url ? <img src={brand.logo_url} alt={t('shell.logo')} /> : null}
+      <div className="shell">
         <Nav config={config} />
-        <button type="button" onClick={() => void signOut()}>
-          {t('shell.signOut')}
-        </button>
-      </header>
-      {brand?.banner ? (
-        <p role="note">
-          <Text>{brand.banner}</Text>
-        </p>
-      ) : null}
-      <LicenseBanner />
-      <main id="main" tabIndex={-1}>
-        <ErrorBoundary>
-          <Outlet />
-        </ErrorBoundary>
-      </main>
+        <header className="topbar">
+          {brand?.logo_url ? <img src={brand.logo_url} alt={t('shell.logo')} /> : <p>{t('app.title')}</p>}
+          <button type="button" onClick={() => void signOut()}>
+            {t('shell.signOut')}
+          </button>
+        </header>
+        <div className="content">
+          {brand?.banner ? (
+            <p role="note">
+              <Text>{brand.banner}</Text>
+            </p>
+          ) : null}
+          <LicenseBanner />
+          <main id="main" tabIndex={-1}>
+            <ErrorBoundary>
+              <Outlet />
+            </ErrorBoundary>
+          </main>
+        </div>
+      </div>
     </>
   );
 }

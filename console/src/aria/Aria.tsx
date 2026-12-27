@@ -151,20 +151,20 @@ export function Aria() {
 
   if (disabled) {
     return (
-      <button type="button" onClick={() => setDisabled(false)}>
+      <button type="button" className="aria-launcher" onClick={() => setDisabled(false)}>
         {t('aria.enable')}
       </button>
     );
   }
   if (!open) {
     return (
-      <button type="button" aria-label={t('aria.open')} onClick={() => setOpen(true)}>
+      <button type="button" className="aria-launcher" aria-label={t('aria.open')} onClick={() => setOpen(true)}>
         {t('aria.title')}
       </button>
     );
   }
   return (
-    <aside aria-label={t('aria.title')}>
+    <aside className="aria-panel" aria-label={t('aria.title')}>
       <h2>{t('aria.title')}</h2>
       {allowWrites ? null : <p>{t('aria.readOnly')}</p>}
       {team === undefined ? <p role="alert">{t('aria.noTeam')}</p> : null}

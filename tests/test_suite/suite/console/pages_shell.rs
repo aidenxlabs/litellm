@@ -7,11 +7,12 @@ use super::gateway_seed::seed;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
-const CASES: [&str; 22] = [
+const CASES: [&str; 23] = [
     "nav_hides_items_without_permission_but_the_server_still_returns_403",
     "brand_logo_and_banner_from_the_ui_config_render_as_an_image_url_and_as_text",
     "brand_theme_and_favicon_apply_to_the_document_and_clear_when_unset",
     "nav_visibility_lists_only_the_named_pages_to_a_caller_without_ui_settings_write",
+    "nav_lists_the_personal_and_the_management_pages_in_two_groups",
     "page_access_closes_unlisted_pages_in_the_console_but_the_server_still_decides_each_call",
     "page_lists_come_with_the_signed_in_caller_and_never_with_the_public_ui_config",
     "unreadable_page_lists_open_no_page_and_list_nothing",

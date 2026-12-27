@@ -130,6 +130,31 @@ describe('shell', () => {
     expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual(['Change password']);
   });
 
+  it('nav_lists_the_personal_and_the_management_pages_in_two_groups', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.member);
+    renderApp('/chat/usage');
+    const nav = await screen.findByRole('navigation');
+    const linksOf = (name: string) =>
+      within(within(nav).getByRole('list', { name }))
+        .getAllByRole('link')
+        .map((link) => link.textContent);
+    await waitFor(() => expect(linksOf('Personal')).toContain('Chat'));
+    expect(linksOf('Management')).toContain('Change password');
+    // The sign-in page, the pages that open without a session and the flagged ones are not listed.
+    const listed = [...linksOf('Personal'), ...linksOf('Management')];
+    for (const name of ['Sign in', 'Onboarding', 'MCP authorization', 'Model hub table', 'Moyai', 'Telemetry']) {
+      expect(listed).not.toContain(name);
+    }
+    // Only the page that is open is marked, not the one whose path it continues.
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .filter((link) => link.getAttribute('aria-current') === 'page')
+        .map((link) => link.textContent),
+    ).toEqual(['Chat usage']);
+  });
+
   it('page_lists_come_with_the_signed_in_caller_and_never_with_the_public_ui_config', async () => {
     const gateway = connectGateway();
     const anonymous = (await request<Record<string, unknown>>('GET', '/ui/v1/config')).data;

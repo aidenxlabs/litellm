@@ -7,6 +7,7 @@ import { AuthProvider } from './auth/AuthProvider';
 import { initI18n } from './i18n';
 import { applyBrand, getFullUiConfig } from './pages/custom/uiConfig';
 import { LicenseProvider } from './shell/LicenseBanner';
+import './styles.css';
 
 async function start() {
   const config = await getFullUiConfig()

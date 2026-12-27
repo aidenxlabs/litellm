@@ -115,11 +115,13 @@ export function Login() {
 
   const providers = config?.login.providers ?? [];
   return (
-    <main id="main" tabIndex={-1}>
+    <main id="main" className="auth" tabIndex={-1}>
       {config?.brand.logo_url ? <img src={config.brand.logo_url} alt={t('shell.logo')} /> : null}
       <h1>{t('login.title')}</h1>
       <section aria-labelledby="login-local_login">
-        <h2 id="login-local_login">{t('pages.login.local_login')}</h2>
+        <h2 id="login-local_login" className="visually-hidden">
+          {t('pages.login.local_login')}
+        </h2>
         <form onSubmit={(event) => void submit(event)}>
           <FormField
             label={t('login.email')}
@@ -141,11 +143,9 @@ export function Login() {
           <button type="submit">{t('login.submit')}</button>
         </form>
       </section>
-      <section aria-labelledby="login-sso_redirect">
-        <h2 id="login-sso_redirect">{t('pages.login.sso_redirect')}</h2>
-        {providers.length === 0 ? (
-          <p>{t('login.noProviders')}</p>
-        ) : (
+      {providers.length === 0 ? null : (
+        <section aria-labelledby="login-sso_redirect">
+          <h2 id="login-sso_redirect">{t('pages.login.sso_redirect')}</h2>
           <ul>
             {providers.map((provider) => (
               <li key={provider.id}>
@@ -155,21 +155,14 @@ export function Login() {
               </li>
             ))}
           </ul>
-        )}
-      </section>
-      <section aria-labelledby="login-bootstrap_wizard">
-        <h2 id="login-bootstrap_wizard">{t('pages.login.bootstrap_wizard')}</h2>
-        {config?.bootstrap.initialized === false ? <Bootstrap /> : <p>{t('login.initialized')}</p>}
-      </section>
-      <section aria-labelledby="login-login_error_codes">
-        <h2 id="login-login_error_codes">{t('pages.login.login_error_codes')}</h2>
-        <ul>
-          <li>{t('login.failed')}</li>
-          <li>{t('login.forbidden')}</li>
-          <li>{t('login.throttled')}</li>
-          <li>{t('login.unavailable')}</li>
-        </ul>
-      </section>
+        </section>
+      )}
+      {config?.bootstrap.initialized === false ? (
+        <section aria-labelledby="login-bootstrap_wizard">
+          <h2 id="login-bootstrap_wizard">{t('pages.login.bootstrap_wizard')}</h2>
+          <Bootstrap />
+        </section>
+      ) : null}
     </main>
   );
 }

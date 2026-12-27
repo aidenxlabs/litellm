@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { request } from '../../api/request';
+import { TableScroll } from '../../components/DataTable';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -152,64 +153,68 @@ export function ProviderConnections() {
   if (state.status === 'error') return <Failure error={state.error} />;
   return (
     <>
-      <table>
-        <caption>
-          <Text>{ROUTE}</Text>
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">{t('widgets.column_credential')}</th>
-            <th scope="col">{t('widgets.column_provider')}</th>
-            <th scope="col">{t('widgets.column_connected')}</th>
-            <th scope="col">{t('widgets.column_github_login')}</th>
-            <th scope="col">{t('widgets.column_connected_at')}</th>
-            <th scope="col">{t('kit.actions')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {state.data.length === 0 ? (
+      <TableScroll label={ROUTE}>
+        <table>
+          <caption>
+            <Text>{ROUTE}</Text>
+          </caption>
+          <thead>
             <tr>
-              <td colSpan={6}>{t('table.empty')}</td>
+              <th scope="col">{t('widgets.column_credential')}</th>
+              <th scope="col">{t('widgets.column_provider')}</th>
+              <th scope="col">{t('widgets.column_connected')}</th>
+              <th scope="col">{t('widgets.column_github_login')}</th>
+              <th scope="col">{t('widgets.column_connected_at')}</th>
+              <th scope="col" className="row-actions">
+                {t('kit.actions')}
+              </th>
             </tr>
-          ) : (
-            state.data.map((row) => (
-              <tr key={row.credential_name}>
-                <td>
-                  <Text>{row.credential_name}</Text>
-                </td>
-                <td>
-                  <Text>{row.provider}</Text>
-                </td>
-                <td>{row.connected ? t('widgets.connected') : t('widgets.not_connected')}</td>
-                <td>
-                  <Text>{row.github_login ?? ''}</Text>
-                </td>
-                <td>
-                  <Text>{row.connected_at ?? ''}</Text>
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    aria-label={`${t('actions.connect')} ${row.credential_name}`}
-                    onClick={() => void start(row.credential_name)}
-                  >
-                    {t('actions.connect')}
-                  </button>
-                  {row.connected ? (
+          </thead>
+          <tbody>
+            {state.data.length === 0 ? (
+              <tr>
+                <td colSpan={6}>{t('table.empty')}</td>
+              </tr>
+            ) : (
+              state.data.map((row) => (
+                <tr key={row.credential_name}>
+                  <td>
+                    <Text>{row.credential_name}</Text>
+                  </td>
+                  <td>
+                    <Text>{row.provider}</Text>
+                  </td>
+                  <td>{row.connected ? t('widgets.connected') : t('widgets.not_connected')}</td>
+                  <td>
+                    <Text>{row.github_login ?? ''}</Text>
+                  </td>
+                  <td>
+                    <Text>{row.connected_at ?? ''}</Text>
+                  </td>
+                  <td className="row-actions">
                     <button
                       type="button"
-                      aria-label={`${t('actions.disconnect')} ${row.credential_name}`}
-                      onClick={() => void disconnect(row.credential_name)}
+                      aria-label={`${t('actions.connect')} ${row.credential_name}`}
+                      onClick={() => void start(row.credential_name)}
                     >
-                      {t('actions.disconnect')}
+                      {t('actions.connect')}
                     </button>
-                  ) : null}
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+                    {row.connected ? (
+                      <button
+                        type="button"
+                        aria-label={`${t('actions.disconnect')} ${row.credential_name}`}
+                        onClick={() => void disconnect(row.credential_name)}
+                      >
+                        {t('actions.disconnect')}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </TableScroll>
       {failure === undefined ? null : <Failure error={failure} />}
       {flow === undefined ? null : (
         <DeviceFlow

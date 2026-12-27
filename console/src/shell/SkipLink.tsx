@@ -5,6 +5,7 @@ export function SkipLink() {
   const { t } = useTranslation();
   return (
     <a
+      className="skip-link"
       href="#main"
       onClick={(event) => {
         event.preventDefault();

@@ -6,6 +6,7 @@ import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { TableScroll } from '../../components/DataTable';
 import { Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
 import { Failure } from './Failure';
@@ -429,39 +430,45 @@ function RowsTable({
 }) {
   const { t } = useTranslation();
   return (
-    <table>
-      <caption>
-        <Text>{caption}</Text>
-      </caption>
-      <thead>
-        <tr>
-          {columns.map((name) => (
-            <th key={name} scope="col">
-              <Text>{name}</Text>
-            </th>
-          ))}
-          {withActions ? <th scope="col">{t('kit.actions')}</th> : null}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 ? (
+    <TableScroll label={caption}>
+      <table>
+        <caption>
+          <Text>{caption}</Text>
+        </caption>
+        <thead>
           <tr>
-            <td colSpan={Math.max(1, columns.length + (withActions ? 1 : 0))}>{t('table.empty')}</td>
+            {columns.map((name) => (
+              <th key={name} scope="col">
+                <Text>{name}</Text>
+              </th>
+            ))}
+            {withActions ? (
+              <th scope="col" className="row-actions">
+                {t('kit.actions')}
+              </th>
+            ) : null}
           </tr>
-        ) : (
-          rows.map((row, at) => (
-            <tr key={scalar(row[idField]) || String(at)}>
-              {columns.map((name) => (
-                <td key={name}>
-                  <Text>{scalar(row[name])}</Text>
-                </td>
-              ))}
-              {withActions ? <td>{renderActions(row)}</td> : null}
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={Math.max(1, columns.length + (withActions ? 1 : 0))}>{t('table.empty')}</td>
             </tr>
-          ))
-        )}
-      </tbody>
-    </table>
+          ) : (
+            rows.map((row, at) => (
+              <tr key={scalar(row[idField]) || String(at)}>
+                {columns.map((name) => (
+                  <td key={name}>
+                    <Text>{scalar(row[name])}</Text>
+                  </td>
+                ))}
+                {withActions ? <td className="row-actions">{renderActions(row)}</td> : null}
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </TableScroll>
   );
 }
 
