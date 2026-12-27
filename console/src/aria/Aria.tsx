@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -62,6 +62,8 @@ export function Aria() {
   const holder = useRef<KeyHolder | undefined>(undefined);
   const dataPlane = useRef<string>('');
   const nextId = useRef(0);
+  const modelId = useId();
+  const inputId = useId();
   const team = me === undefined ? undefined : firstTeam(me.grants);
   const allowWrites = licensed(FEATURE);
 
@@ -174,16 +176,16 @@ export function Aria() {
         </Notice>
       ) : null}
       {models.length === 0 && team !== undefined ? null : (
-        <label>
-          {t('aria.model')}
-          <select value={model} onChange={(event) => setModel(event.target.value)}>
+        <div>
+          <label htmlFor={modelId}>{t('aria.model')}</label>
+          <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
             {models.map((id) => (
               <option key={id} value={id}>
                 {id}
               </option>
             ))}
           </select>
-        </label>
+        </div>
       )}
       <ol aria-live="polite">
         {lines.map((line) => (
@@ -210,10 +212,10 @@ export function Aria() {
         </section>
       )}
       <form onSubmit={ask}>
-        <label>
-          {t('aria.input')}
-          <input value={input} onChange={(event) => setInput(event.target.value)} />
-        </label>
+        <div>
+          <label htmlFor={inputId}>{t('aria.input')}</label>
+          <input id={inputId} value={input} onChange={(event) => setInput(event.target.value)} />
+        </div>
         <button type="submit" disabled={busy || model === '' || change !== undefined}>
           {busy ? t('aria.thinking') : t('aria.send')}
         </button>

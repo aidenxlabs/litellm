@@ -151,6 +151,15 @@ describe('settings', () => {
     expect(within(scope).getByRole('button', { name: say('actions.discard') })).toBeDisabled();
   });
 
+  it('settings::a_number_says_its_unit_and_range', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const field = input(scope, 'auth.session.idle_s');
+    const bounds = field.parentElement?.querySelector('.hint');
+    expect(bounds).toHaveTextContent(say('kit.unit.s'));
+    // Whoever does not see it beside the field hears it with the explanation.
+    expect(field).toHaveAccessibleDescription(`${say('settings.auth.session.idle_s.hint')} ${bounds?.textContent ?? ''}`);
+  });
+
   it('settings::keys_the_form_does_not_know_survive_a_save', async () => {
     const { scope } = await openSettings('admin-panel.session_limits');
     const writes = watchWrites(AUTH, () => json({ version: 2 }));

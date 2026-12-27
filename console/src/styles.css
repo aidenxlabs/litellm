@@ -69,6 +69,9 @@
   --chart-2: light-dark(#d9591a, #e76624);
   --chart-3: light-dark(#008f6c, #00a888);
 
+  /* What a field and the label in its border stand on. */
+  --ground: var(--page);
+
   --scrim: light-dark(rgb(20 24 29 / 0.45), rgb(0 0 0 / 0.5));
   --shadow-float: 0 8px 24px light-dark(rgb(20 24 29 / 0.18), rgb(0 0 0 / 0.45));
 
@@ -202,11 +205,11 @@ main:focus {
 button,
 .button {
   min-height: 2.25rem;
-  padding: 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.375rem;
-  background: var(--surface);
-  color: var(--text);
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: none;
+  color: var(--link);
   font: inherit;
   font-size: 0.875rem;
   font-weight: 500;
@@ -236,6 +239,15 @@ button:hover,
   stroke-linejoin: round;
 }
 
+.icon.filled {
+  fill: currentColor;
+}
+
+/* An action among others of a bar: its words alone. */
+:is(button, .button).text {
+  border-color: transparent;
+}
+
 /* The one action a page is for. */
 :is(button, .button).primary {
   border-color: var(--accent);
@@ -248,7 +260,7 @@ button:hover,
   background: var(--accent-hover);
 }
 
-/* What cannot be taken back is outlined, never solid. */
+/* What cannot be taken back is outlined; it is solid where the question is whether to do it. */
 button.danger {
   border-color: var(--danger);
   color: var(--danger);
@@ -256,6 +268,15 @@ button.danger {
 
 button.danger:hover {
   background: var(--danger-surface);
+}
+
+[role='dialog'] button.danger {
+  background: var(--danger);
+  color: var(--page);
+}
+
+[role='dialog'] button.danger:hover {
+  background: color-mix(in srgb, var(--danger) 88%, var(--text));
 }
 
 button:disabled,
@@ -307,28 +328,79 @@ select,
 textarea {
   display: block;
   width: 100%;
-  min-height: 2.25rem;
+  min-height: 2.75rem;
   margin-top: 0.25rem;
-  padding: 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.375rem;
-  background: var(--surface);
+  padding: 0.25rem 0.875rem;
+  border: 1px solid var(--field);
+  border-radius: 0.5rem;
+  background: var(--ground);
   color: var(--text);
-  font: 0.875rem/1.5 var(--sans);
+  font: 0.875rem/1.25rem var(--sans);
+}
+
+:is(input, select, textarea):focus-visible {
+  outline-offset: -2px;
+}
+
+:is(input, select, textarea):disabled {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+/* The label of a field stands in its upper border. It is a label before its control in the markup and
+ * always there: only its place is drawn. Its lower half lies over the field. */
+label:has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea)) {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: fit-content;
+  max-width: calc(100% - 1.25rem);
+  margin: 0 0 -0.5rem 0.625rem;
+  padding: 0 0.25rem;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+label + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+  margin-top: 0;
+}
+
+label:has(+ :is(input, select, textarea):focus-visible) {
+  color: var(--link);
+}
+
+label:has(+ :is(input, select, textarea)[aria-invalid='true']) {
+  color: var(--danger);
+}
+
+/* What has a ground of its own gives it to its fields. */
+.auth,
+.sections section,
+.composer,
+.aria-panel,
+.side-panel > [role='group'],
+[role='dialog'] {
+  --ground: var(--surface);
 }
 
 /* The browser's own arrow comes with the browser's own frame. */
 select {
   appearance: none;
   padding-right: 2.25rem;
-  background: var(--surface)
+  background: var(--ground)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808a97' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")
-    no-repeat right 0.625rem center / 1rem;
+    no-repeat right 0.75rem center / 1rem;
 }
 
 textarea {
   min-height: 8rem;
-  padding: 0.5rem 0.75rem;
+  padding: 0.75rem 0.875rem;
   font: 0.75rem/1.5 var(--mono);
   resize: vertical;
 }
@@ -342,10 +414,14 @@ form:has(> textarea) {
   max-width: 48rem;
 }
 
-/* A label and its control that are items of the form's own grid stay as close as a field's. */
-form > label + :is(input, select, textarea),
-div[role='group'] > label + select {
-  margin-top: -0.75rem;
+/* A label and its control that are items of a grid: the control goes up past the gap, as far as the
+ * middle of its label. */
+:is(form, div[role='group']) > label:has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea)) {
+  margin-bottom: -1rem;
+}
+
+:is(form, div[role='group']) > label + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+  margin-top: -0.5rem;
 }
 
 input[type='file'] {
@@ -363,6 +439,36 @@ input:is([type='checkbox'], [type='radio']) {
   accent-color: var(--accent);
 }
 
+/* A yes or no: the knob is at the right, on the colour of a solid button, when it is on. */
+input[type='checkbox'].switch {
+  appearance: none;
+  width: 2.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 2px solid var(--icon);
+  border-radius: 0.625rem;
+  background: radial-gradient(circle, var(--icon) 0 5px, transparent 5.6px) -9px 50% / 34px 16px no-repeat;
+  cursor: pointer;
+}
+
+input[type='checkbox'].switch:checked {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--on-accent) 0 6px, transparent 6.6px) 7px 50% / 34px 16px no-repeat
+    var(--accent);
+}
+
+input[type='checkbox'].switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* The colours of a drawing are not forced: there the browser draws the box it knows. */
+@media (forced-colors: active) {
+  input[type='checkbox'].switch {
+    appearance: auto;
+  }
+}
+
 /* A check box stands before its words, whichever comes first in the markup. */
 div:has(> label + input[type='checkbox']) {
   display: flex;
@@ -378,8 +484,8 @@ label:has(> input[type='checkbox']) {
   gap: 0.5rem;
 }
 
-[aria-invalid='true'] {
-  border-color: var(--danger);
+:is(input, select, textarea)[aria-invalid='true'] {
+  border: 2px solid var(--danger);
 }
 
 fieldset {
@@ -392,8 +498,36 @@ fieldset {
   border-radius: var(--radius);
 }
 
+/* Two views of one thing, side by side in one frame. */
+.segments {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+}
+
+.segments > button {
+  min-height: 2.125rem;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+}
+
+.segments > button + button {
+  border-left: 1px solid var(--line-strong);
+}
+
+.segments > button[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--link);
+}
+
+/* The frame cuts a ring outside of it. */
+.segments > button:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Choices side by side on one ground, the chosen one set off from it. */
-.segmented,
 .sections:not(.grouped) > .directory ul {
   display: inline-flex;
   gap: 0.125rem;
@@ -402,7 +536,6 @@ fieldset {
   background: var(--head);
 }
 
-.segmented > button,
 .sections:not(.grouped) > .directory a {
   min-height: 1.875rem;
   padding: 0 0.75rem;
@@ -415,11 +548,10 @@ fieldset {
   font-weight: 500;
 }
 
-:is(.segmented > button, .sections:not(.grouped) > .directory a):hover {
+.sections:not(.grouped) > .directory a:hover {
   color: var(--text);
 }
 
-.segmented > button[aria-pressed='true'],
 .sections:not(.grouped) > .directory a[aria-current='true'] {
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
@@ -442,7 +574,7 @@ form.setting {
   gap: 0.5rem 1rem;
 }
 
-.setting-head > .segmented {
+.setting-head > .segments {
   margin-left: auto;
 }
 
@@ -780,7 +912,7 @@ main:not(.auth) section > button {
   justify-self: start;
 }
 
-main div[role='group']:not(.table-scroll, .segmented, .chat, .transcript, .side-panel > *) {
+main div[role='group']:not(.table-scroll, .segments, .chat, .transcript, .side-panel > *) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -888,6 +1020,12 @@ main ol[aria-label]:not(.transcript > ol) > li {
   width: auto;
   margin-top: 0;
   max-width: 100%;
+}
+
+/* In a line of controls a label stands before its own. */
+.composer-tools > label:has(+ select) {
+  margin: 0;
+  padding: 0;
 }
 
 .composer-tools > [type='submit'] {
@@ -1556,9 +1694,9 @@ tr[data-open='true'] > td {
 
 /* A page has one solid button at most: with a panel open, it is the panel's. */
 main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
-  border-color: var(--line);
-  background: var(--surface);
-  color: var(--text);
+  border-color: var(--line-strong);
+  background: none;
+  color: var(--link);
 }
 
 /* ---- Beside a list: the panel of a row or of a new entry, and the menu of a row ------------ */
@@ -1566,11 +1704,12 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
 .icon-button {
   display: inline-grid;
   place-items: center;
-  width: 2.25rem;
+  width: 2.5rem;
+  min-height: 2.5rem;
   padding: 0;
   border-color: transparent;
-  background: none;
-  box-shadow: none;
+  border-radius: 50%;
+  color: var(--icon);
 }
 
 /* Below the bar of the page's title, and as long as the page: the panel in it stays in view. */
@@ -1660,6 +1799,10 @@ button[role='menuitem'] {
   box-shadow: none;
   font-weight: 400;
   text-align: left;
+}
+
+[role='menuitem']:not(.danger) {
+  color: var(--text);
 }
 
 [role='menuitem']:is(:hover, :focus-visible) {
@@ -1822,6 +1965,7 @@ button[role='menuitem'] {
 
   .icon-button {
     width: 2.75rem;
+    min-height: 2.75rem;
   }
 
   .directory > div {
@@ -1833,7 +1977,7 @@ button[role='menuitem'] {
   .button,
   .link-button,
   [role='tab'],
-  .segmented > button,
+  .segments > button,
   .check,
   input:not([type='checkbox'], [type='radio']),
   select {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Notice } from '../kit/Failure';
@@ -73,6 +73,7 @@ export function writeSettings(owner: string, value: EvaluationSettingsValue): bo
  * model, kept in this browser only, under `owner`. */
 export function EvaluationSettings({ owner }: { owner: string }) {
   const { t } = useTranslation();
+  const ids = { prompt: useId(), schema: useId(), model: useId() };
   const [value, setValue] = useState<EvaluationSettingsValue>(() => readSettings(owner));
   const [saved, setSaved] = useState<'done' | 'refused' | undefined>(undefined);
   const change = (name: keyof EvaluationSettingsValue) => (next: string) => {
@@ -89,21 +90,21 @@ export function EvaluationSettings({ owner }: { owner: string }) {
       }}
     >
       <p>{t('widgets.evaluation_settings_hint')}</p>
-      <label>
-        {t('widgets.evaluation_settings_prompt')}
-        <textarea rows={6} value={value.prompt} onChange={(event) => change('prompt')(event.target.value)} />
-      </label>
+      <div>
+        <label htmlFor={ids.prompt}>{t('widgets.evaluation_settings_prompt')}</label>
+        <textarea id={ids.prompt} rows={6} value={value.prompt} onChange={(event) => change('prompt')(event.target.value)} />
+      </div>
       <button type="button" onClick={resetPrompt}>
         {t('widgets.evaluation_settings_reset_prompt')}
       </button>
-      <label>
-        {t('widgets.evaluation_settings_schema')}
-        <textarea rows={6} value={value.schema} onChange={(event) => change('schema')(event.target.value)} />
-      </label>
-      <label>
-        {t('widgets.evaluation_settings_model')}
-        <input type="text" value={value.model} onChange={(event) => change('model')(event.target.value)} />
-      </label>
+      <div>
+        <label htmlFor={ids.schema}>{t('widgets.evaluation_settings_schema')}</label>
+        <textarea id={ids.schema} rows={6} value={value.schema} onChange={(event) => change('schema')(event.target.value)} />
+      </div>
+      <div>
+        <label htmlFor={ids.model}>{t('widgets.evaluation_settings_model')}</label>
+        <input id={ids.model} type="text" value={value.model} onChange={(event) => change('model')(event.target.value)} />
+      </div>
       <button type="submit" className="primary">
         {t('actions.save')}
       </button>

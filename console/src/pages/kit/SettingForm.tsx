@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import { ApiError, request } from '../../api/request';
@@ -405,7 +406,7 @@ function Editor({
     <form onSubmit={save} aria-label={t('actions.save')} className="setting" noValidate>
       <div className="setting-head">
         {base.stored ? null : <p>{t('kit.notSavedYet')}</p>}
-        <div role="group" aria-label={t('kit.view')} className="segmented">
+        <div role="group" aria-label={t('kit.view')} className="segments">
           {(['form', 'json'] as const).map((name) => (
             <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)}>
               {t(`kit.${name}`)}
@@ -585,9 +586,8 @@ function Fields({ fields, host, above = '' }: { fields: readonly SettingField[];
   });
 }
 
-/** What the gateway takes in a number field, said after it. */
-function Bounds({ field: { unit, min, max } }: { field: SettingField }) {
-  const { t } = useTranslation();
+/** What the gateway takes in a number field: its unit and its range, where it has them. */
+function boundsOf({ unit, min, max }: SettingField, t: TFunction): string | undefined {
   const range =
     min !== undefined && max !== undefined
       ? t('kit.range.between', { min, max })
@@ -597,7 +597,7 @@ function Bounds({ field: { unit, min, max } }: { field: SettingField }) {
           ? undefined
           : t('kit.range.to', { max });
   const said = [unit === undefined ? undefined : t(`kit.unit.${unit}`), range].filter((part) => part !== undefined);
-  return said.length === 0 ? null : <span className="hint">{said.join(', ')}</span>;
+  return said.length === 0 ? undefined : said.join(', ');
 }
 
 function Control({ field, path, host }: { field: SettingField; path: string; host: Host }) {
@@ -626,21 +626,28 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
         />
       );
     case 'number':
-    case 'decimal':
+    case 'decimal': {
+      const bounds = boundsOf(field, t);
       // A text box: a number box drops what is no number, and the reader would not see why.
       return (
         <div className="measured">
           <input
             {...common}
+            aria-describedby={`${common['aria-describedby']}${bounds === undefined ? '' : ` ${id}-bounds`}`}
             type="text"
             inputMode="decimal"
             required={field.required}
             value={shown}
             onChange={(event) => type(event.target.value)}
           />
-          <Bounds field={field} />
+          {bounds === undefined ? null : (
+            <span id={`${id}-bounds`} className="hint">
+              {bounds}
+            </span>
+          )}
         </div>
       );
+    }
     case 'textarea':
       return (
         <textarea
@@ -664,6 +671,7 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
       return (
         <input
           {...common}
+          className="switch"
           type="checkbox"
           checked={value === true}
           onChange={(event) => host.set(path, event.target.checked)}
@@ -720,6 +728,7 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
         <>
           <input
             {...common}
+            className="switch"
             type="checkbox"
             checked={isOn(value)}
             onChange={(event) => (event.target.checked ? host.set(path, field.initial) : host.clear(path))}

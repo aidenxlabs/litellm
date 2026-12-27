@@ -223,8 +223,75 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   expect(change.bottom - change.top).toBeLessThan(24);
 });
 
-/** The form of the original dashboard: one faint line around controls and cards, sections as tabs. */
-test('controls_tabs_and_cards_have_the_form_of_the_original_dashboard', async ({ page }) => {
+/** The sizes of the controls (design 5.3): what the browser lays out, in both looks. */
+test('controls_have_the_sizes_of_the_design', async ({ page }) => {
+  await signIn(page, seed().admin);
+  const colorOf = (token: string) =>
+    page.evaluate((name) => {
+      const probe = document.createElement('i');
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    }, token);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto(consoleUrl('/usage'));
+    const main = page.getByRole('main');
+    const field = main.getByLabel('From').first();
+    await expect(field).toBeVisible();
+    const button = main.getByRole('button', { name: 'Load' }).first();
+    expect((await button.boundingBox())?.height).toBe(36);
+    await expect(button).toHaveCSS('border-top-left-radius', '12px');
+    await expect(button).toHaveCSS('border-top-color', await colorOf('--line-strong'));
+    await expect(button).toHaveCSS('color', await colorOf('--link'));
+
+    // The label stands in the upper border of its field, never inside it: it is no placeholder.
+    const box = await field.boundingBox();
+    expect(box?.height).toBe(44);
+    await expect(field).toHaveCSS('border-top-left-radius', '8px');
+    await expect(field).toHaveCSS('border-top-color', await colorOf('--field'));
+    const label = await main.locator('label', { hasText: 'From' }).first().boundingBox();
+    expect(label?.y ?? Infinity).toBeLessThan(box?.y ?? 0);
+    expect((label?.y ?? 0) + (label?.height ?? 0)).toBeGreaterThan(box?.y ?? Infinity);
+    expect((label?.y ?? 0) + (label?.height ?? 0)).toBeLessThan((box?.y ?? 0) + 14);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  // A yes or no of the settings is a switch, still a check box to whoever does not see it.
+  await page.goto(consoleUrl('/admin-panel?section=body_mode_retention_redaction'));
+  const kept = page.getByLabel('Keep the address of the caller');
+  await expect(kept).toHaveAttribute('type', 'checkbox');
+  const drawn = await kept.boundingBox();
+  expect([drawn?.width, drawn?.height]).toEqual([36, 20]);
+
+  // Both views of a document are named side by side; the one on show is pressed.
+  const views = page.getByRole('group', { name: 'View', exact: true }).getByRole('button');
+  await expect(views).toHaveCount(2);
+  await expect(views.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(views.first()).toHaveCSS('color', await colorOf('--link'));
+
+  // What is wrong is framed twice as thick, not only in another colour.
+  await page.getByLabel('Largest body to keep').fill('no number');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  const wrong = page.getByLabel('Largest body to keep');
+  await expect(wrong).toHaveAttribute('aria-invalid', 'true');
+  await expect(wrong).toHaveCSS('border-top-width', '2px');
+  await expect(wrong).toHaveCSS('border-top-color', await colorOf('--danger'));
+
+  await page.goto(consoleUrl('/teams'));
+  await page.getByRole('button', { name: /^Details / }).first().click();
+  const close = await page.locator('.side-panel-head > .icon-button').boundingBox();
+  expect([close?.width, close?.height]).toEqual([40, 40]);
+  // Where the question is whether to do it, the button that does it is solid.
+  await page.locator('.side-panel').getByText('Delete', { exact: true }).click();
+  const yes = page.getByRole('dialog').getByRole('button').last();
+  await expect(yes).toHaveCSS('background-color', await colorOf('--danger'));
+});
+
+/** One faint line around tables and cards, sections as tabs, what saves always in view. */
+test('controls_tabs_and_cards_have_the_form_of_the_design', async ({ page }) => {
   await signIn(page, seed().admin);
   const styleOf = (one: Locator, name: string) => one.evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), name);
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -232,16 +299,8 @@ test('controls_tabs_and_cards_have_the_form_of_the_original_dashboard', async ({
     await page.goto(consoleUrl('/usage'));
     const main = page.getByRole('main');
     const card = main.getByRole('region').first();
-    const field = main.getByRole('textbox').first();
-    const button = main.getByRole('button', { name: 'Load' }).first();
-    await expect(field).toBeVisible();
-    for (const control of [field, button]) {
-      expect((await control.boundingBox())?.height).toBe(36);
-      await expect(control).toHaveCSS('border-top-width', '1px');
-      await expect(control).toHaveCSS('border-top-left-radius', '6px');
-      expect(await styleOf(control, 'border-top-color'), colorScheme).toBe(await styleOf(card, 'border-top-color'));
-    }
     await expect(card).toHaveCSS('border-top-left-radius', '12px');
+    await expect(card).toHaveCSS('box-shadow', 'none');
 
     // The sections are side by side above the card; the open one is raised from the track.
     const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('link');

@@ -52,15 +52,28 @@ const PATHS = {
   contrast: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 8h7M12 12h9M12 16h7',
   code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14',
   pulse: 'M3 12h4l3-8 4 16 3-8h4',
+  plus: 'M12 5v14M5 12h14',
+  refresh: 'M19 12a7 7 0 1 1-2.2-5.1M19 3.5V8h-4.5',
+  trash: 'M5 7h14M9.5 7V4h5v3M7 7l1 13h8l1-13',
+  block: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.7 5.7l12.6 12.6',
+  download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14',
+  filter: 'M4 6h16M7 12h10M10 18h4',
+  columns: 'M4 5h16v14H4zM9.3 5v14M14.7 5v14',
+  pencil: 'M4 20l1-4L16 5l3 3L8 19zM13.5 7.5l3 3',
+  arrowLeft: 'M19 12H5M11 6l-6 6 6 6',
+  calendar: 'M4 6h16v14H4zM4 10h16M8.5 3.5V8M15.5 3.5V8',
+  copy: 'M9 9h11v11H9zM6 15H4V4h11v2',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5.2l3.4 2',
+  starFilled: 'M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 16.8l-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z',
 } as const;
 
 export type IconName = keyof typeof PATHS;
 
-/** A line drawing in the colour of the text around it. It has no name of its own: the control or the
+/** A line drawing in the colour of the text around it; the filled star is filled with it. It has no name of its own: the control or the
  * notice it stands in says in words what it means. */
 export function Icon({ name }: { name: IconName }) {
   return (
-    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <svg className={name === 'starFilled' ? 'icon filled' : 'icon'} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d={PATHS[name]} />
     </svg>
   );
