@@ -342,7 +342,10 @@ async fn phone_layout() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "routes.spec.ts",
-        &["every_page_fits_a_phone_and_shows_one_primary_action"],
+        &[
+            "every_page_fits_a_phone_and_shows_one_primary_action",
+            "a_panel_that_covers_the_page_keeps_the_focus",
+        ],
     )
     .await;
 }

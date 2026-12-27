@@ -618,6 +618,7 @@ function RowFormView({
   read,
   context,
   lead,
+  rereading,
   onReread,
 }: {
   form: RowForm;
@@ -625,6 +626,8 @@ function RowFormView({
   /** Everything the path needs. */
   context: Readonly<Record<string, unknown>>;
   lead: boolean;
+  /** `read` is out of date: a save would go out at a version that is gone. */
+  rereading: boolean;
   /** Reads the row and its list again. */
   onReread: () => void;
 }) {
@@ -686,7 +689,9 @@ function RowFormView({
       // What was sent is what the gateway holds now; what was kept is as it was.
       const now = { ...edit.values, ...Object.fromEntries(left.map((name) => [name, edit.before[name] ?? ''])) };
       for (const name of [...(form.unread ?? []), ...fields.filter(isSecret).map((field) => field.name)]) delete now[name];
-      setEdit((held) => ({ ...held, before: now, values: now }));
+      // What was typed since it was sent is an edit on top of that.
+      const since = (held: Values) => Object.entries(held).filter(([name, value]) => value !== (edit.values[name] ?? ''));
+      setEdit((held) => ({ ...held, before: now, values: { ...now, ...Object.fromEntries(since(held.values)) } }));
       setReplaced(new Set());
       setSaid('kit.saved');
       onReread();
@@ -715,6 +720,7 @@ function RowFormView({
         <p className="hint">{t('kit.savesEveryField')}</p>
       ) : null}
       {fields.map((field) => {
+        if (form.fixed?.includes(field.name) === true) return null;
         const input = (
           <FieldInput
             key={field.name}
@@ -750,7 +756,7 @@ function RowFormView({
           </fieldset>
         );
       })}
-      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading}>
         {t(`actions.${form.action}`)}
       </button>
       {said === undefined ? null : <p role="status">{t(said)}</p>}
@@ -758,6 +764,7 @@ function RowFormView({
       {isConflict(failure) ? (
         <button
           type="button"
+          disabled={rereading}
           onClick={() => {
             dropping.current = true;
             onReread();
@@ -789,6 +796,7 @@ function RowDetailView({
   filters,
   forms,
   round,
+  rereading,
   onReread,
 }: {
   detail: RowDetail | undefined;
@@ -801,25 +809,28 @@ function RowDetailView({
   forms: readonly RowForm[];
   /** Another number reads the row again. */
   round: number;
+  /** The list, and `row` with it, is being read again. */
+  rereading: boolean;
   /** Reads the row and its list again. */
   onReread: () => void;
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
   const path = detail === undefined ? '' : fillPath(detail.path, { ...context, ...row });
-  const { state, reload } = useLoad<Read | undefined>(async (signal) => {
+  const own = useLoad<Read | undefined>(async (signal) => {
     if (path === '') return undefined;
     const { data, etag } = await request<unknown>('GET', path, { signal });
     return { doc: data, etag };
   }, path);
+  const { state, reload } = own;
   const seen = useRef(round);
   useEffect(() => {
     if (seen.current === round) return;
     seen.current = round;
     reload();
   }, [round, reload]);
-  const own = state.status === 'ready' ? state.data : undefined;
-  const read = useMemo(() => own ?? { doc: row, etag: undefined }, [own, row]);
+  const single = state.status === 'ready' ? state.data : undefined;
+  const read = useMemo(() => single ?? { doc: row, etag: undefined }, [single, row]);
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const bodyRoute = detail?.body !== undefined && can(detail.body.needs) ? detail.body.path : undefined;
@@ -852,6 +863,7 @@ function RowDetailView({
       read={read}
       context={contextOf(form)}
       lead={form === mine[0]}
+      rereading={rereading || own.rereading}
       onReread={onReread}
     />
   );
@@ -997,7 +1009,7 @@ function ListData({
   );
   const path = withQuery(base, { ...span, ...applied });
   // What was read stays with the filters it was read with: they say which organization a row is of.
-  const { state, reload } = useLoad(
+  const { state, reload, rereading } = useLoad(
     async (signal) => ({ reply: (await request<unknown>('GET', path, { signal })).data, filters: applied }),
     path,
     panel.poll === undefined ? undefined : panel.poll * 1000,
@@ -1178,6 +1190,7 @@ function ListData({
       filters={of.filters}
       forms={rowForms.filter((form) => offered(form.submit))}
       round={written}
+      rereading={rereading}
       onReread={() => {
         setWritten((n) => n + 1);
         reload();

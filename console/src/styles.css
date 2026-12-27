@@ -1615,7 +1615,17 @@ button[role='menuitem'] {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* No room beside the page: the panel is the page until it is closed. */
+  /* No room beside the page: the panel is the page until it is closed. What it covers is out of reach
+     of the keyboard and of a screen reader; what asks on top of it is not. */
+  body:has(section:not([hidden]) .side-panel) {
+    visibility: hidden;
+  }
+
+  .side-panel,
+  .dialog-backdrop {
+    visibility: visible;
+  }
+
   .side-panel {
     position: fixed;
     inset: 0;

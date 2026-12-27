@@ -61,7 +61,7 @@ export function Failure({
           {refusals.length === 0 ? null : (
             <ul>
               {refusals.map(({ path, reason }) => (
-                <li key={path}>
+                <li key={`${path} ${reason}`}>
                   <code>
                     <Text>{path}</Text>
                   </code>

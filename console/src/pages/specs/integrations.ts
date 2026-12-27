@@ -244,6 +244,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
               fields: STORED_SERVER_FIELDS,
             },
             version: 'version',
+            fixed: ['name', 'owner_org', 'transport', 'stdio_spec_id', 'openapi_spec_id'],
             confirmClear: { field: 'static_headers', held: 'static_header_names' },
           },
         ],

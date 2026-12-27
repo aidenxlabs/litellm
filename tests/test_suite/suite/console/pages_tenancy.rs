@@ -29,6 +29,8 @@ async fn tenancy_pages_vitest_suite_passes_against_a_real_gateway() {
             "row_forms::an_entry_with_a_comma_is_left_whole",
             "row_forms::an_edit_opened_before_another_writer_conflicts_and_keeps_the_input",
             "row_forms::a_field_the_gateway_does_not_return_is_sent_only_when_replaced",
+            "row_forms::no_form_of_the_row_saves_until_the_row_is_read_again",
+            "row_forms::what_is_typed_while_a_save_is_under_way_is_kept",
             "row_forms::nothing_changed_sends_nothing",
             "api-keys::row_actions_follow_the_state_of_the_key",
             "api-keys::the_team_column_names_the_team_or_shows_its_id",

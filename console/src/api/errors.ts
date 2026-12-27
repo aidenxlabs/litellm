@@ -37,11 +37,17 @@ export class ApiError extends Error {
     return typeof details?.feature_id === 'string' ? details.feature_id : undefined;
   }
 
-  /** The fields the refusal names, wherever it names them: the list of its details, the one field of
-   * its details, or the field beside its message. */
+  /** The fields the refusal names, wherever it names them: the list of its details, with a reason each
+   * or by name only, the one field of its details, or the field beside its message. */
   get refusals(): readonly Refusal[] {
     const details = this.details as { fields?: unknown; field?: unknown } | null;
-    if (Array.isArray(details?.fields)) return details.fields as Refusal[];
+    if (Array.isArray(details?.fields)) {
+      return details.fields.flatMap((named: unknown): Refusal[] => {
+        if (typeof named === 'string') return [{ path: named, reason: this.message }];
+        const { path, reason } = (named ?? {}) as Partial<Record<keyof Refusal, unknown>>;
+        return typeof path === 'string' && typeof reason === 'string' ? [{ path, reason }] : [];
+      });
+    }
     const path = typeof details?.field === 'string' ? details.field : this.field;
     return path === undefined ? [] : [{ path, reason: this.message }];
   }

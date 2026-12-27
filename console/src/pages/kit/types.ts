@@ -131,6 +131,9 @@ export interface RowForm {
   version?: 'etag' | (string & {});
   /** Fields whose value the gateway does not return: kept unless the reader replaces them. */
   unread?: readonly string[];
+  /** Fields the body has to have and the gateway never changes, whatever they say: sent as they were
+   * read and not offered. */
+  fixed?: readonly string[];
   when?: When;
   /** Where in the document the value of a field is, when it is not under the field's own name. */
   from?: Readonly<Record<string, string>>;

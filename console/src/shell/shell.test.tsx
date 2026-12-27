@@ -680,6 +680,22 @@ describe('shell', () => {
     }
   });
 
+  it('refusals_name_their_fields_in_whatever_form_the_gateway_lists_them', () => {
+    const missing = new ApiError(422, 'missing_required_fields', 'fields are missing', { fields: ['url', 'alias'] });
+    render(<Failure error={missing} />);
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['url', 'alias']);
+    cleanup();
+    const twice = [
+      { path: 'rpm', reason: 'too low' },
+      { path: 'rpm', reason: 'not a multiple of ten' },
+    ];
+    render(<Failure error={new ApiError(422, 'invalid', 'x', { fields: [...twice, { path: 3 }, null] })} />);
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'rpm too low',
+      'rpm not a multiple of ten',
+    ]);
+  });
+
   it('legacy_bookmarks_redirect', async () => {
     expect(legacyPageRedirect(new URLSearchParams('page=models&x=1'))).toBe('/models-and-endpoints?x=1');
     expect(legacyPageRedirect(new URLSearchParams('page=nope'))).toBeUndefined();

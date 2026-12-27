@@ -204,6 +204,37 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   expect(failing).toEqual([]);
 });
 
+test('a_panel_that_covers_the_page_keeps_the_focus', async ({ page }) => {
+  await signIn(page, seed().admin);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(consoleUrl('/teams'));
+  const opener = page.getByRole('main').getByRole('button', { name: new RegExp(`^${text('actions.details')} `) }).first();
+  await opener.click();
+  const panel = page.locator('.side-panel');
+  await expect(panel).toBeVisible();
+  // Out of the panel there is the browser's own window, not what the panel covers.
+  const covered: string[] = [];
+  for (const key of ['Shift+Tab', 'Shift+Tab', ...Array<string>(30).fill('Tab')]) {
+    await page.keyboard.press(key);
+    const at = await page.evaluate(() => {
+      const element = document.activeElement;
+      return element === null || element === document.body || element.closest('.side-panel') !== null
+        ? undefined
+        : `${element.tagName.toLowerCase()} ${(element.textContent ?? '').trim().slice(0, 40)}`;
+    });
+    if (at !== undefined) covered.push(`${key}: ${at}`);
+  }
+  expect(covered).toEqual([]);
+  // What asks about a row of the panel stands on top of it.
+  await panel.getByText(text('actions.delete'), { exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: text('dialog.cancel') }).click();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
 test('three_states_for_every_page', async ({ page }) => {
   test.setTimeout(900_000);
   for (const who of callers()) {

@@ -178,6 +178,31 @@ describe('integrations', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('mcp_servers::what_the_gateway_never_changes_is_sent_and_not_offered', async () => {
+    const name = `fixed_${crypto.randomUUID().replaceAll('-', '_')}`;
+    const made = { name, transport: 'http', url: 'https://mcp.example.com/mcp', auth: { kind: 'none' }, default_cost_per_query: '0' };
+    let id = '';
+    await openAs('admin', 'mcp-servers', undefined, async () => {
+      const path = '/admin/v1/mcp-servers';
+      id = (await request<{ id: string }>('POST', path, { body: made, idempotencyKey: crypto.randomUUID() })).data.id;
+      // The gateway takes another name and keeps the one there is.
+      const { data } = await request<{ version: number }>('GET', `${path}/${id}`);
+      const other = { ...made, name: `${name}_2`, transport: 'sse' };
+      await request('PUT', `${path}/${id}`, { body: other, ifMatch: `"${String(data.version)}"` });
+      expect((await request('GET', `${path}/${id}`)).data).toMatchObject({ name, transport: 'http' });
+    });
+    const panel = await openRow(await sectionOf('mcp-servers', 'server_crud_import_discover_openapi'), id);
+    const form = await within(panel).findByRole('form', { name: say('actions.save') });
+    for (const field of ['name', 'owner_org', 'transport', 'stdio_spec_id', 'openapi_spec_id']) {
+      expect(within(form).queryByLabelText(say(`fields.${field}`)), field).toBeNull();
+    }
+    const sent = watchWrites();
+    await userEvent.type(within(form).getByLabelText(say('fields.alias')), 'fxd');
+    await userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
+    await within(form).findByText(say('kit.saved'));
+    expect(sent.map((write) => write.body)).toEqual([expect.objectContaining({ name, transport: 'http', alias: 'fxd' })]);
+  });
+
   it('tool_policies::a_tool_offers_set_or_replace_by_what_it_has', async () => {
     const tool = { name: 'row', kind: 'mcp', server_id: null, owner_org: null };
     await openAs('admin', 'tool-policies', undefined, () => {

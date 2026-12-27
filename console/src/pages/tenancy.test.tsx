@@ -527,6 +527,60 @@ describe('tenancy', () => {
     await waitFor(() => expect(within(policies).getByRole('radio', { name: say('kit.keepCurrent') })).toBeChecked());
   });
 
+  /** Holds back what the gateway answers to `method` at `path` until it is let go. */
+  function holdBack(method: string, path: string): () => void {
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await live(input, init);
+      if ((init?.method ?? 'GET') === method && new URL(String(input)).pathname === path) await held;
+      return reply;
+    };
+    return letGo;
+  }
+
+  it('row_forms::no_form_of_the_row_saves_until_the_row_is_read_again', async () => {
+    const { id, name, section, form, field, save } = await editTeam();
+    const sent = watchWrites();
+    const letGo = holdBack('GET', `/admin/v1/teams/${id}`);
+    await retype(field('name'), `${name}-2`);
+    await save();
+    await within(form).findByText(say('kit.saved'));
+    // The next save would go out at the version the first one replaced, whichever form it is of.
+    const other = within(section).getByRole('button', { name: say('actions.replace_limit_policy') });
+    const own = within(form).getByRole('button', { name: say('actions.save') });
+    expect(own).toBeDisabled();
+    expect(other).toBeDisabled();
+    await retype(field('name'), `${name}-3`);
+    letGo();
+    await waitFor(() => expect(own).toBeEnabled());
+    expect(other).toBeEnabled();
+    expect(field('name')).toHaveValue(`${name}-3`);
+    await save();
+    await waitFor(async () => expect((await readTeam(id)).data.name).toBe(`${name}-3`));
+    expect(sent.map((write) => write.ifMatch)).toEqual(['"1"', '"2"']);
+    expect(within(form).queryByText(say('shell.conflict'))).toBeNull();
+  });
+
+  it('row_forms::what_is_typed_while_a_save_is_under_way_is_kept', async () => {
+    const { id, name, form, field, save } = await editTeam(['rf-one', 'rf-two']);
+    const sent = watchWrites();
+    const letGo = holdBack('PATCH', `/admin/v1/teams/${id}`);
+    await retype(field('name'), `${name}-2`);
+    await save();
+    await retype(field('allowed_tags'), 'rf-two');
+    letGo();
+    await waitFor(() => expect(within(form).getByRole('button', { name: say('actions.save') })).toBeEnabled());
+    expect(field('allowed_tags')).toHaveValue('rf-two');
+    expect(field('name')).toHaveValue(`${name}-2`);
+    await save();
+    await waitFor(async () => expect((await readTeam(id)).data.allowed_tags).toEqual(['rf-two']));
+    expect(sent.map((write) => write.body)).toEqual([{ name: `${name}-2` }, { allowed_tags: ['rf-two'] }]);
+  });
+
   it('row_forms::nothing_changed_sends_nothing', async () => {
     const { form, save } = await editTeam(['rf-one']);
     const sent = watchWrites();
