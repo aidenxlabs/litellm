@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
+import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds } from '../routes';
+import { settingPanels } from '../test/pages';
 
 const messages = en as Record<string, string>;
 
@@ -39,6 +41,28 @@ describe('page registry', () => {
     expect(functions).toHaveLength(16);
     expect(adminPanelGroups.flatMap((group) => group.keys).sort()).toEqual([...functions].sort());
     for (const group of adminPanelGroups) expect(messages[group.title], group.title).toBeDefined();
+  });
+
+  it('every setting panel declares fields, their labels and their hints', () => {
+    const panels = settingPanels();
+    expect(panels).toHaveLength(21);
+    for (const { section, panel } of panels) {
+      expect(panel.fields.length, section).toBeGreaterThan(0);
+      for (const { field } of flatten(panel.fields)) {
+        for (const key of [field.text, `${field.text}.hint`]) expect(messages[key], `${section}: ${key}`).toBeDefined();
+        const named = field.type === 'select' || field.optionText !== undefined;
+        if (named) expect(field.options?.length, `${section}: ${field.path}`).toBeGreaterThan(0);
+        if (field.optionText === 'nav') for (const id of field.options ?? []) expect(messages[`nav.${id}`], id).toBeDefined();
+      }
+      for (const key of [...panel.others, ...(panel.jsonOnly ?? []).map((held) => held.text)]) {
+        expect(messages[key], `${section}: ${key}`).toBeDefined();
+      }
+    }
+  });
+
+  it('every section that can write the sign-in allowlist asks before it locks the caller out', () => {
+    const auth = settingPanels().filter(({ panel }) => panel.path === '/admin/v1/platform-settings/auth');
+    expect(auth.map(({ panel }) => panel.confirmLockout)).toEqual([true, true, true]);
   });
 
   it('a page that opens without a session requires no permission and names no license feature', () => {

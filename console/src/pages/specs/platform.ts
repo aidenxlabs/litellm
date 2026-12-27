@@ -1,6 +1,7 @@
 import type { PageSpec } from '../kit/types';
 import { body, form, id, list, num, remove, report, row, setting, text, upload } from './helpers';
 import { spend } from './usage';
+import { settingFields } from './settingFields';
 
 const AGENTS = '/admin/v1/agents';
 const SEARCH = '/admin/v1/search-tools';
@@ -119,7 +120,11 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'model-hub-table': {
     visibility_toggles_for_groups_agents_servers: [
-      setting('/admin/v1/hub-settings', { value: 'value', needs: 'settings:write' }),
+      setting('/admin/v1/hub-settings', {
+        value: 'value',
+        needs: 'settings:write',
+        ...settingFields('hub', 'model-hub-table.visibility_toggles_for_groups_agents_servers'),
+      }),
       list('/admin/v1/model-groups', { columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'version'] }),
       form('set_visibility', {
         method: 'PUT',
@@ -129,7 +134,11 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [id, text('visibility', true)],
       }),
     ],
-    useful_links_and_intro: setting('/admin/v1/hub-settings', { value: 'value', needs: 'settings:write' }),
+    useful_links_and_intro: setting('/admin/v1/hub-settings', {
+      value: 'value',
+      needs: 'settings:write',
+      ...settingFields('hub', 'model-hub-table.useful_links_and_intro'),
+    }),
     claude_code_plugin_toggle: list(PLUGINS, {
       columns: ['id', 'name', 'enabled', 'version'],
       rowActions: [
@@ -140,7 +149,12 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'ui-theme': {
     theme_color_logo_favicon: [
-      setting('/admin/v1/ui-settings', { value: 'value', needs: 'ui_settings:write', widens: 'ui_customization' }),
+      setting('/admin/v1/ui-settings', {
+        value: 'value',
+        needs: 'ui_settings:write',
+        widens: 'ui_customization',
+        ...settingFields('ui', 'ui-theme.theme_color_logo_favicon'),
+      }),
       upload('/admin/v1/ui-settings/logo', { needs: 'ui_settings:write', widens: 'ui_customization' }),
       upload('/admin/v1/ui-settings/favicon', { needs: 'ui_settings:write', widens: 'ui_customization' }),
     ],

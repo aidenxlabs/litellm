@@ -1,5 +1,6 @@
 import type { Panel, PageSpec } from '../kit/types';
 import { form, id, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { settingFields } from './settingFields';
 
 const GROUPS = '/admin/v1/model-groups';
 const DEPLOYMENTS = '/admin/v1/deployments';
@@ -153,8 +154,18 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     catalog_source_and_reload: [catalogList(false), refreshCatalog],
     per_group_routing_policy_and_fallbacks: [
-      setting(`${GROUPS}/{id}/routing-policy`, { value: 'routing_policy', version: 'version', needs: 'routing:write' }),
-      setting(`${GROUPS}/{id}/fallbacks`, { version: 'version', omit: ['version'], needs: 'routing:write' }),
+      setting(`${GROUPS}/{id}/routing-policy`, {
+        value: 'routing_policy',
+        version: 'version',
+        needs: 'routing:write',
+        ...settingFields('routing_policy', 'models-and-endpoints.per_group_routing_policy_and_fallbacks'),
+      }),
+      setting(`${GROUPS}/{id}/fallbacks`, {
+        version: 'version',
+        omit: ['version'],
+        needs: 'routing:write',
+        ...settingFields('fallbacks', 'models-and-endpoints.per_group_routing_policy_and_fallbacks'),
+      }),
     ],
     smart_router_config_test_validate: [
       list(ROUTER_PROFILES, {
@@ -273,7 +284,12 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     }),
   },
   'router-settings': {
-    global_defaults: setting('/admin/v1/routing-defaults', { value: 'value', version: 'version', needs: 'routing:write' }),
+    global_defaults: setting('/admin/v1/routing-defaults', {
+      value: 'value',
+      version: 'version',
+      needs: 'routing:write',
+      ...settingFields('routing_defaults', 'router-settings.global_defaults'),
+    }),
     fields_schema: list('/admin/v1/meta/routing-fields'),
   },
   'cost-tracking': {
@@ -335,6 +351,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       value: 'cache_policy',
       version: 'version',
       needs: 'routing:write',
+      ...settingFields('cache_policy', 'caching.per_group_ttl_and_switch'),
     }),
     hit_rate: report('/admin/v1/analytics/cache', { window: { days: 7, maxDays: 366, inclusive: true } }),
     flush_namespace: form('flush', {

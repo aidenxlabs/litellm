@@ -34,7 +34,7 @@ export const list = (path: string, rest: Omit<ListPanel, 'kind' | 'path'> = {}):
 
 export const form = (action: string, submit: Submit): FormPanel => ({ kind: 'form', action, submit });
 
-export const setting = (path: string, rest: Omit<SettingPanel, 'kind' | 'path'> = {}): SettingPanel => ({
+export const setting = (path: string, rest: Omit<SettingPanel, 'kind' | 'path'>): SettingPanel => ({
   kind: 'setting',
   path,
   ...rest,

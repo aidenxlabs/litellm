@@ -1,5 +1,6 @@
 import type { PageSpec, SectionGroup } from '../kit/types';
 import { body, form, list, remove, row, setting, text, widget } from './helpers';
+import { settingFields } from './settingFields';
 
 const IDP = '/admin/v1/identity-providers';
 const AUTH = '/admin/v1/platform-settings/auth';
@@ -70,9 +71,24 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       confirmLockout: true,
       needs: 'auth_settings:write',
       widens: 'scoped_ip_allowlist',
+      ...settingFields('auth', 'admin-panel.platform_ip_allowlist_with_lockout_confirmation'),
     }),
-    login_throttle_and_password_policy: setting(AUTH, { method: 'PATCH', value: 'settings', version: 'version', needs: 'auth_settings:write' }),
-    session_limits: setting(AUTH, { method: 'PATCH', value: 'settings', version: 'version', needs: 'auth_settings:write' }),
+    login_throttle_and_password_policy: setting(AUTH, {
+      method: 'PATCH',
+      value: 'settings',
+      version: 'version',
+      confirmLockout: true,
+      needs: 'auth_settings:write',
+      ...settingFields('auth', 'admin-panel.login_throttle_and_password_policy'),
+    }),
+    session_limits: setting(AUTH, {
+      method: 'PATCH',
+      value: 'settings',
+      version: 'version',
+      confirmLockout: true,
+      needs: 'auth_settings:write',
+      ...settingFields('auth', 'admin-panel.session_limits'),
+    }),
     scim_tokens_shown_once: list(`${IDP}/{idp_id}/scim-tokens`, {
       create: {
         method: 'POST',
@@ -106,16 +122,40 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [text('idp_id', true)],
       }),
     ],
-    nav_visibility_and_page_access: setting('/admin/v1/ui-settings', { value: 'value',
+    nav_visibility_and_page_access: setting('/admin/v1/ui-settings', {
+      value: 'value',
       needs: 'ui_settings:write',
       widens: 'ui_customization',
+      ...settingFields('ui', 'admin-panel.nav_visibility_and_page_access'),
     }),
-    user_banner: setting('/admin/v1/ui-settings', { value: 'value', needs: 'ui_settings:write', widens: 'ui_customization' }),
-    default_language: setting('/admin/v1/ui-settings', { value: 'value', needs: 'ui_settings:write', widens: 'ui_customization' }),
-    body_mode_retention_redaction: setting('/admin/v1/settings/request-logging', { value: 'value', needs: 'settings:write' }),
+    user_banner: setting('/admin/v1/ui-settings', {
+      value: 'value',
+      needs: 'ui_settings:write',
+      widens: 'ui_customization',
+      ...settingFields('ui', 'admin-panel.user_banner'),
+    }),
+    default_language: setting('/admin/v1/ui-settings', {
+      value: 'value',
+      needs: 'ui_settings:write',
+      widens: 'ui_customization',
+      ...settingFields('ui', 'admin-panel.default_language'),
+    }),
+    body_mode_retention_redaction: setting('/admin/v1/settings/request-logging', {
+      value: 'value',
+      needs: 'settings:write',
+      ...settingFields('request_logging', 'admin-panel.body_mode_retention_redaction'),
+    }),
     org_and_team_overrides_only_tighten: [
-      setting('/admin/v1/orgs/{org_id}/logging-policy', { value: 'policy', needs: 'settings:write' }),
-      setting('/admin/v1/teams/{team_id}/logging-policy', { value: 'policy', needs: 'settings:write' }),
+      setting('/admin/v1/orgs/{org_id}/logging-policy', {
+        value: 'policy',
+        needs: 'settings:write',
+        ...settingFields('logging_policy', 'admin-panel.org_and_team_overrides_only_tighten'),
+      }),
+      setting('/admin/v1/teams/{team_id}/logging-policy', {
+        value: 'policy',
+        needs: 'settings:write',
+        ...settingFields('logging_policy', 'admin-panel.org_and_team_overrides_only_tighten'),
+      }),
     ],
     read_only_status_and_test: [
       list('/admin/v1/system/secret-backends', { idField: 'name', columns: ['name', 'configured', 'reachable', 'latency_ms'] }),
@@ -138,6 +178,10 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       }),
       widget('ui_plugins'),
     ],
-    settings_read_write: setting('/admin/v1/settings/websearch-interception', { value: 'value', needs: 'settings:write' }),
+    settings_read_write: setting('/admin/v1/settings/websearch-interception', {
+      value: 'value',
+      needs: 'settings:write',
+      ...settingFields('websearch', 'admin-panel.settings_read_write'),
+    }),
   },
 };

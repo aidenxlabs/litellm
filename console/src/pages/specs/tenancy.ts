@@ -1,6 +1,7 @@
 import type { PageSpec } from '../kit/types';
 import { body, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
 import { DAYS, spend } from './usage';
+import { settingFields } from './settingFields';
 
 const KEYS = '/admin/v1/keys';
 const ACCESS_GROUPS = '/admin/v1/access-groups';
@@ -369,8 +370,16 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       fields: [id, num('member_key_max_duration_seconds')],
     }),
     // A team's callbacks are its logging policy: the destinations and body mode of its own logs.
-    team_callbacks: setting(`${TEAMS}/{team_id}/logging-policy`, { value: 'policy', needs: 'settings:write' }),
-    default_team_settings: setting(`${DEFAULTS}/team`, { value: 'value', needs: 'settings:write' }),
+    team_callbacks: setting(`${TEAMS}/{team_id}/logging-policy`, {
+      value: 'policy',
+      needs: 'settings:write',
+      ...settingFields('logging_policy', 'teams.team_callbacks'),
+    }),
+    default_team_settings: setting(`${DEFAULTS}/team`, {
+      value: 'value',
+      needs: 'settings:write',
+      ...settingFields('team_defaults', 'teams.default_team_settings'),
+    }),
     joinable_teams: list('/admin/v1/teams?joinable=true', {
       columns: ['id', 'name', 'org_id'],
       rowActions: [row('join', 'POST', '/admin/v1/teams/{id}/join')],
@@ -425,7 +434,11 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         row('delete', 'DELETE', '/admin/v1/invitations/{id}', { confirm: true, needs: 'invitations:write' }),
       ],
     }),
-    default_user_settings: setting(`${DEFAULTS}/user`, { value: 'value', needs: 'settings:write' }),
+    default_user_settings: setting(`${DEFAULTS}/user`, {
+      value: 'value',
+      needs: 'settings:write',
+      ...settingFields('user_defaults', 'internal-users.default_user_settings'),
+    }),
     user_detail: list(`${USERS}/{user_id}`),
     // The user cap of the license, read from the entitlements: a create refused for it says so.
     max_users_limit_message: list('/admin/v1/license/entitlements'),

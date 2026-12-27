@@ -1,6 +1,7 @@
 import type { PageSpec } from '../kit/types';
 import type { Field } from '../kit/types';
 import { body, form, id, integrationForm, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { settingFields } from './settingFields';
 
 const INTEGRATIONS = '/admin/v1/integrations';
 const GUARDRAILS = '/admin/v1/guardrails';
@@ -274,6 +275,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       value: 'settings',
       version: 'version',
       needs: 'mcp_settings:write',
+      ...settingFields('semantic_filter', 'mcp-servers.semantic_filter_and_tool_search_settings'),
     }),
     // The tools a saved server lists, and the test of a server before it is saved. Calling a
     // tool is a data plane request with a key (`/mcp-rest/tools/call`), not a management route.

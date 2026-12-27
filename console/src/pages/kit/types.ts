@@ -148,6 +148,18 @@ export interface SettingPanel {
   confirmLockout?: boolean;
   needs?: string;
   widens?: string;
+  /** What the form of this section shows of the document. */
+  fields: readonly SettingField[];
+  /** Every path some section of the document has a control or a note for. */
+  covered: readonly string[];
+  /** The text keys of the titles of the other sections that edit the same document. */
+  others: readonly string[];
+  /** The whole document the gateway acts on while none was ever saved. */
+  initial?: unknown;
+  /** The document may be null: nothing is set at this level. */
+  nullable?: boolean;
+  /** Paths that only the JSON view edits, with the text key of the reason. */
+  jsonOnly?: readonly { path: string; text: string }[];
 }
 
 /** A fixed explanation, an `i18n` key. */

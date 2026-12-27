@@ -10,7 +10,7 @@ import en from '../i18n/locales/en.json';
 import registry from '../../pages.json';
 import { specs } from '../pages/registry';
 import { panelsOf, widenedBy } from '../pages/kit/types';
-import type { PageSpec, Panel } from '../pages/kit/types';
+import type { PageSpec, Panel, SettingPanel } from '../pages/kit/types';
 import { defaultWindow } from '../pages/kit/window';
 import { pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
@@ -118,6 +118,15 @@ export function holds(me: Me): (permission: string) => boolean {
 }
 
 /** The section the heading of function `fn` of page `id` labels. */
+/** Every settings panel of the console, with the `<page id>.<function>` it is in. */
+export function settingPanels(): { section: string; panel: SettingPanel }[] {
+  return Object.entries(specs).flatMap(([id, spec]) =>
+    Object.keys(spec).flatMap((fn) =>
+      panelsOf(spec[fn]).flatMap((panel) => (panel.kind === 'setting' ? [{ section: `${id}.${fn}`, panel }] : [])),
+    ),
+  );
+}
+
 /** The section of function `fn`, opened through the directory of its page when it has one. */
 export async function sectionOf(id: string, fn: string): Promise<HTMLElement> {
   const name = say(`pages.${id}.${fn}`);
