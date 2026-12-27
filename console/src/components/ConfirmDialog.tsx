@@ -28,17 +28,23 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
     };
   }, [open]);
 
+  // Heard before anything below the dialog hears it, wherever the focus is: Escape closes the
+  // dialog and nothing else.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onCancel();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [open, onCancel]);
+
   if (!open) return null;
   return (
     <div className="dialog-backdrop">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') onCancel();
-        }}
-      >
+      <div role="dialog" aria-modal="true" aria-label={title}>
         <h2>
           <Text>{title}</Text>
         </h2>

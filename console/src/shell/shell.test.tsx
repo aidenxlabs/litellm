@@ -12,6 +12,8 @@ import { dataPlaneRequest, request, runtime } from '../api/request';
 import { safeReturnTo } from '../auth/session';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataTable } from '../components/DataTable';
+import { RowMenu } from '../components/RowMenu';
+import { SidePanel } from '../components/SidePanel';
 import { Text } from '../components/Text';
 import { initI18n } from '../i18n';
 import { applyBrand } from '../pages/custom/uiConfig';
@@ -519,6 +521,136 @@ describe('shell', () => {
     expect(await screen.findByRole('button', { name: 'No' })).toHaveFocus();
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  /** A row with a menu, whose Remove asks first, and a panel beside it. */
+  function Row({ hold = false, picked }: { hold?: boolean; picked?: (key: string) => void }) {
+    const [opener, setOpener] = useState<HTMLElement | null>(null);
+    const [asking, setAsking] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={(event) => setOpener(event.currentTarget)}>
+          Details
+        </button>
+        {opener === null ? null : (
+          <SidePanel title="Row 7" opener={opener} hold={hold} onClose={() => setOpener(null)}>
+            <RowMenu
+              label="Actions 7"
+              items={[
+                { key: 'rotate', label: 'Rotate', name: 'Rotate 7', onSelect: () => picked?.('rotate') },
+                { key: 'block', label: 'Block', name: 'Block 7', onSelect: () => picked?.('block') },
+                { key: 'remove', label: 'Remove', name: 'Remove 7', danger: true, onSelect: () => setAsking(true) },
+              ]}
+            />
+            <ConfirmDialog
+              open={asking}
+              title="Sure"
+              message="Really"
+              confirmLabel="Yes"
+              cancelLabel="No"
+              onConfirm={() => setAsking(false)}
+              onCancel={() => setAsking(false)}
+            />
+          </SidePanel>
+        )}
+      </>
+    );
+  }
+
+  it('side_panel_takes_the_focus_and_gives_it_back', async () => {
+    const user = userEvent.setup();
+    render(<Row />);
+    const opener = screen.getByRole('button', { name: 'Details' });
+    for (const close of [
+      () => user.keyboard('{Escape}'),
+      () => user.click(within(screen.getByRole('group', { name: 'Row 7' })).getByRole('button', { name: 'Close' })),
+    ]) {
+      await user.click(opener);
+      const panel = screen.getByRole('group', { name: 'Row 7' });
+      expect(within(panel).getByRole('heading', { level: 2, name: 'Row 7' })).toHaveFocus();
+      // Not modal: what is beside it can still be used.
+      expect(panel).not.toHaveAttribute('aria-modal');
+      await close();
+      expect(screen.queryByRole('group', { name: 'Row 7' })).toBeNull();
+      expect(opener).toHaveFocus();
+    }
+  });
+
+  it('row_menu_moves_with_the_arrow_keys_and_closes_with_escape', async () => {
+    const user = userEvent.setup();
+    const picked: string[] = [];
+    render(<Row picked={(key) => picked.push(key)} />);
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const button = screen.getByRole('button', { name: 'Actions 7' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    button.focus();
+    await user.keyboard('{Enter}');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    const item = (name: string) => screen.getByRole('menuitem', { name });
+    expect(item('Rotate 7')).toHaveFocus();
+    for (const [key, name] of [
+      ['{ArrowDown}', 'Block 7'],
+      ['{End}', 'Remove 7'],
+      ['{ArrowDown}', 'Rotate 7'],
+      ['{ArrowUp}', 'Remove 7'],
+      ['{Home}', 'Rotate 7'],
+    ] as const) {
+      await user.keyboard(key);
+      expect(item(name)).toHaveFocus();
+    }
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(button).toHaveFocus();
+    await user.keyboard('{Enter}{ArrowDown}{Enter}');
+    expect(picked).toEqual(['block']);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(button).toHaveFocus();
+    // A click anywhere else closes it, and nothing is picked.
+    await user.click(button);
+    await user.click(screen.getByRole('heading', { name: 'Row 7' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(picked).toEqual(['block']);
+    // Without anything to offer there is no menu.
+    cleanup();
+    render(<RowMenu label="Actions 8" items={[]} />);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('escape_closes_only_the_topmost_of_a_dialog_a_menu_and_the_panel', async () => {
+    const user = userEvent.setup();
+    render(<Row />);
+    const panel = () => screen.queryByRole('group', { name: 'Row 7' });
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    await user.click(screen.getByRole('button', { name: 'Actions 7' }));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(panel()).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Actions 7' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove 7' }));
+    // The words of the dialog take no focus: Escape is still meant for the dialog.
+    await user.click(screen.getByText('Really'));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(panel()).not.toBeNull();
+    await user.keyboard('{Escape}');
+    expect(panel()).toBeNull();
+  });
+
+  it('side_panel_that_holds_a_secret_ignores_escape_and_says_why', async () => {
+    const user = userEvent.setup();
+    const view = render(<Row hold />);
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const panel = screen.getByRole('group', { name: 'Row 7' });
+    expect(within(panel).queryByRole('alert')).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(within(panel).getByRole('alert')).toHaveTextContent('Copy the secret first');
+    await user.click(within(panel).getByRole('button', { name: 'Close' }));
+    expect(panel).toBeInTheDocument();
+    view.rerender(<Row />);
+    expect(within(panel).queryByRole('alert')).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(panel).not.toBeInTheDocument();
   });
 
   it('missing_i18n_key_fails_the_test', async () => {

@@ -716,7 +716,7 @@ main:not(.auth) section > button {
   justify-self: start;
 }
 
-main div[role='group']:not(.table-scroll, .segmented) {
+main div[role='group']:not(.table-scroll, .segmented, .side-panel > *) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -838,6 +838,7 @@ main.auth {
 }
 
 .shell > main {
+  position: relative;
   align-content: start;
   padding: 1.5rem 2rem 3rem;
 }
@@ -1193,6 +1194,97 @@ main > h1 {
   border-radius: var(--radius);
 }
 
+/* ---- Beside a list: the panel of a row or of a new entry, and the menu of a row ------------ */
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+}
+
+/* Below the line of the page's title, and as long as the page: the panel in it stays in view. */
+.side-panel {
+  position: absolute;
+  top: 4.5rem;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  width: min(100%, 30rem);
+}
+
+.side-panel > [role='group'] {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+  max-height: min(100%, 100vh - 4.5rem);
+  min-height: min(100%, 100vh - 4.5rem);
+  overflow-y: auto;
+  padding: 1rem 1.5rem 1.5rem;
+  border: 1px solid var(--line);
+  border-right: 0;
+  border-radius: var(--radius) 0 0 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.side-panel-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.side-panel-head > .icon-button {
+  flex: none;
+}
+
+/* Where there is room, the page makes way for the panel. */
+@media (min-width: 90rem) {
+  .shell > main:has(section:not([hidden]) .side-panel) {
+    padding-right: 32rem;
+  }
+
+  .side-panel > [role='group'] {
+    box-shadow: none;
+  }
+}
+
+/* The menu stands on the window: `RowMenu` places it at its button. */
+[role='menu'] {
+  position: fixed;
+  z-index: 45;
+  display: grid;
+  min-width: 10rem;
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+[role='menuitem'] {
+  border-color: transparent;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+
+[role='menuitem']:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
+/* A cell that keeps its place is a layer of its own: the one with the open menu goes on top. */
+.row-actions:has([role='menu']) {
+  z-index: 1;
+}
+
 /* ---- Narrow windows: the navigation is a bar above the page ---------------------------------- */
 
 @media (max-width: 60rem) {
@@ -1292,6 +1384,25 @@ main > h1 {
 
   .setting-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* No room beside the page: the panel is the page until it is closed. */
+  .side-panel {
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    width: auto;
+  }
+
+  .side-panel > [role='group'] {
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .icon-button {
+    width: 2.75rem;
   }
 
   .directory > div {

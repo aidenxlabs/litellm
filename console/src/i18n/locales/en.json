@@ -983,5 +983,6 @@
   "actions.discard": "Discard",
   "kit.loadLatest": "Load the latest version",
   "kit.unsaved": "Unsaved",
-  "kit.unsavedTitle": "{{title}} (unsaved)"
+  "kit.unsavedTitle": "{{title}} (unsaved)",
+  "kit.secretHeld": "Copy the secret first, then choose “I have copied it”. It is not shown again."
 }
