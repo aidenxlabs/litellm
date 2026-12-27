@@ -16,8 +16,8 @@ use crate::server::{Fixture, STARTUP, set};
 
 /// Builds the console once per test process: a build empties `console/dist` before it writes
 /// it again, and the gateways of the batches running beside it serve that directory from disk,
-/// so a build per batch made their pages miss `index.html` for a moment.
-fn build_console() {
+/// so another build made their pages miss `index.html` for a moment.
+pub(super) fn build_console() {
     static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
     let built = BUILT.get_or_init(|| {
         let build = std::process::Command::new("npm")

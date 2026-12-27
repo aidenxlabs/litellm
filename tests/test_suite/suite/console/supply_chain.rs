@@ -10,6 +10,7 @@ use xtask::console::{
     check_source,
 };
 
+use super::e2e::build_console;
 use super::fixture_json;
 
 fn rules(findings: &[xtask::console::Finding]) -> BTreeSet<Rule> {
@@ -260,16 +261,7 @@ fn build_output_has_no_inline_script_and_no_absolute_external_url() {
     if !ensure_installed(&litellm_test_suite::test_id!()).unwrap() {
         return;
     }
-    let output = std::process::Command::new("npm")
-        .args(["run", "build"])
-        .current_dir(console_dir())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    build_console();
     let dist = console_dir().join("dist");
     let index = std::fs::read_to_string(dist.join("index.html")).unwrap();
     for (at, _) in index.match_indices("<script") {
