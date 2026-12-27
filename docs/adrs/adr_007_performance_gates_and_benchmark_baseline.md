@@ -171,7 +171,7 @@ Costs:
 - The concrete numbers hold only for the same-AZ topology; a production deployment with the synchronous standby in another AZ has a larger `C`, the formulas still apply after calibration, and G3 may fail there, which is again the §15 review
 - Statement caps constrain how P2 writes the transactions, and changing a cap needs design review
 - The probe and harness are extra tooling in `xtask` and k6 scripts, kept outside the production crates
-- The gates are measured on the `release-fast` profile; the shipped `release` profile uses the same optimization settings (thin LTO, 16 codegen units), so the measurements apply to it
+- The gates are measured on the `release-fast` profile (thin LTO); the shipped `release` profile has no LTO across crates, because linking the gateway with it takes more than 11 GB of memory. The shipped binary may therefore be slower than the measured one, and by how much has not been measured
 
 Discrepancies found in the design, to be resolved by the P0-R integration task:
 
