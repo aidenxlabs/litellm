@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { getUiConfig } from '../../api/client';
 import { request } from '../../api/request';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
 
 /** What stands where the caller's own key goes. The console never fetches or shows a key here. */
@@ -49,8 +49,16 @@ export function ClientConfig() {
       <button type="button" onClick={() => void copy()}>
         {t('actions.copy')}
       </button>
-      {copied === 'done' ? <p role="status">{t('widgets.client_config_copied')}</p> : null}
-      {copied === 'refused' ? <p role="alert">{t('widgets.client_config_copy_refused')}</p> : null}
+      {copied === 'done' ? (
+        <Notice level="ok" role="status">
+          {t('widgets.client_config_copied')}
+        </Notice>
+      ) : null}
+      {copied === 'refused' ? (
+        <Notice level="error" role="alert">
+          {t('widgets.client_config_copy_refused')}
+        </Notice>
+      ) : null}
     </div>
   );
 }

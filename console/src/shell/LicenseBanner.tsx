@@ -4,13 +4,14 @@ import { useTranslation } from 'react-i18next';
 
 import { runtime } from '../api/request';
 import { Text } from '../components/Text';
+import { Notice } from '../pages/kit/Failure';
 
-interface Notice {
+interface LicenseRefusal {
   feature: string | undefined;
   dismiss: () => void;
 }
 
-const LicenseNotice = createContext<Notice>({ feature: undefined, dismiss: () => undefined });
+const LicenseNotice = createContext<LicenseRefusal>({ feature: undefined, dismiss: () => undefined });
 
 /** Remembers the licensed feature the last refused call named (403 `license_required`). */
 export function LicenseProvider({ children }: { children: ReactNode }) {
@@ -26,7 +27,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   return <LicenseNotice.Provider value={value}>{children}</LicenseNotice.Provider>;
 }
 
-export function useLicenseNotice(): Notice {
+export function useLicenseNotice(): LicenseRefusal {
   return useContext(LicenseNotice);
 }
 
@@ -37,13 +38,13 @@ export function LicenseBanner() {
   const { feature, dismiss } = useLicenseNotice();
   if (feature === undefined) return null;
   return (
-    <div role="status" className="banner">
+    <Notice level="warning" role="status">
       <p>
         <Text>{t('license.banner', { feature })}</Text>
       </p>
       <button type="button" onClick={dismiss}>
         {t('license.dismiss')}
       </button>
-    </div>
+    </Notice>
   );
 }

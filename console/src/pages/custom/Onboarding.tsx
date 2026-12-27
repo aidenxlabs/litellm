@@ -8,7 +8,7 @@ import { useAuth } from '../../auth/AuthProvider';
 import { FormField } from '../../components/FormField';
 import { Text } from '../../components/Text';
 import { landingPath } from '../../routes';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import { PanelView } from '../kit/Panels';
 import type { Panel } from '../kit/types';
 import { form } from '../specs/helpers';
@@ -81,7 +81,11 @@ export function Onboarding() {
         <h2 id="onboarding-get_token_and_set_password">
           {t('pages.onboarding.get_token_and_set_password')}
         </h2>
-        {link === null ? <p role="alert">{t('pages.onboarding.no_link')}</p> : null}
+        {link === null ? (
+        <Notice level="error" role="alert">
+          {t('pages.onboarding.no_link')}
+        </Notice>
+      ) : null}
         {loadFailure === undefined ? null : <Failure error={loadFailure} />}
         {link !== null && token === undefined && loadFailure === undefined ? (
           <p role="status">{t('shell.loading')}</p>

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Notice } from '../kit/Failure';
+
 /** Where the settings are kept: this browser only, never sent to the gateway, one entry per signed-in
  * user (user ruling 4, 2026-12-04: per-user browser storage; the reference keeps them in the modal's
  * state only). Two people sharing a browser never read each other's settings. */
@@ -105,8 +107,16 @@ export function EvaluationSettings({ owner }: { owner: string }) {
       <button type="submit" className="primary">
         {t('actions.save')}
       </button>
-      {saved === 'done' ? <p role="status">{t('widgets.evaluation_settings_saved')}</p> : null}
-      {saved === 'refused' ? <p role="alert">{t('widgets.evaluation_settings_refused')}</p> : null}
+      {saved === 'done' ? (
+        <Notice level="ok" role="status">
+          {t('widgets.evaluation_settings_saved')}
+        </Notice>
+      ) : null}
+      {saved === 'refused' ? (
+        <Notice level="error" role="alert">
+          {t('widgets.evaluation_settings_refused')}
+        </Notice>
+      ) : null}
     </form>
   );
 }

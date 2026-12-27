@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { request } from '../../api/request';
 import { Text } from '../../components/Text';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
 
 interface Observability {
@@ -48,7 +48,11 @@ export function TraceLink() {
       <button type="submit" className="primary">
         {t('actions.open_trace')}
       </button>
-      {refused ? <p role="alert">{t('widgets.trace_link_refused')}</p> : null}
+      {refused ? (
+        <Notice level="error" role="alert">
+          {t('widgets.trace_link_refused')}
+        </Notice>
+      ) : null}
       {link === undefined ? null : (
         <a href={link} target="_blank" rel="noreferrer noopener">
           <Text>{link}</Text>

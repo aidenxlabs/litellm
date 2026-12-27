@@ -345,38 +345,75 @@ fieldset {
   color: var(--muted);
 }
 
-[role='alert'],
-div[role='status'],
-[data-gated],
-[data-notice] {
+/* What is wrong with one field is said under it, without a box. */
+[role='alert'] {
+  color: var(--danger);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  --tone: var(--muted);
+  position: relative;
   display: grid;
   gap: 0.5rem;
   justify-items: start;
   max-width: 48rem;
-  padding: 0.5rem 1rem;
-  border-left: 0.25rem solid var(--danger);
+  padding: 0.5rem 1rem 0.5rem 2.25rem;
+  border-left: 0.25rem solid var(--tone);
   border-radius: 0.25rem;
-  background: var(--danger-surface);
-  color: var(--danger);
+  background: var(--hover);
+  color: var(--text);
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
 
-div[role='status'],
-[data-gated],
-[data-notice] {
-  border-left-color: var(--warning);
+.notice > .icon {
+  position: absolute;
+  top: 0.5625rem;
+  left: 0.625rem;
+  color: var(--tone);
+}
+
+.notice[data-level='warning'] {
+  --tone: var(--warning);
+  background: var(--warning-surface);
+}
+
+.notice[data-level='error'] {
+  --tone: var(--danger);
+  background: var(--danger-surface);
+}
+
+.notice[data-level='ok'] {
+  --tone: var(--ok);
+  background: var(--ok-surface);
+}
+
+.status {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 1rem;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status[data-tone='ok'] {
+  background: var(--ok-surface);
+  color: var(--ok);
+}
+
+.status[data-tone='warning'] {
   background: var(--warning-surface);
   color: var(--warning);
 }
 
-/* What is wrong with one field is said under it, without a box of its own. */
-label ~ input ~ [role='alert'] {
-  display: block;
-  margin-top: 0.25rem;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: 0.8125rem;
+.status[data-tone='danger'] {
+  background: var(--danger-surface);
+  color: var(--danger);
 }
 
 output code {
@@ -660,8 +697,18 @@ main > h1 {
   order: -2;
 }
 
-main > .banner {
+.banners {
+  display: grid;
+  gap: 0.5rem;
   order: -1;
+}
+
+.banners:empty {
+  display: none;
+}
+
+.banners > .notice {
+  max-width: none;
 }
 
 .banner {

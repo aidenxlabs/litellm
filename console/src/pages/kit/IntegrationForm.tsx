@@ -6,7 +6,7 @@ import { ApiError } from '../../api/errors';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
-import { Failure } from './Failure';
+import { Failure, Notice } from './Failure';
 import type { IntegrationFormPanel } from './types';
 import { useLoad } from './useLoad';
 
@@ -226,7 +226,9 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
         </div>
       )}
       {licensed(SCOPED_FEATURE) ? null : (
-        <p data-gated={SCOPED_FEATURE}>{t('kit.licenseLocked', { feature: SCOPED_FEATURE })}</p>
+        <Notice level="warning" data-gated={SCOPED_FEATURE}>
+          {t('kit.licenseLocked', { feature: SCOPED_FEATURE })}
+        </Notice>
       )}
       <div>
         <label htmlFor={credentialId}>{t('fields.credential_id')}</label>
@@ -249,12 +251,16 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
         {t('actions.create')}
       </button>
       {fieldPath === undefined ? null : (
-        <p role="alert" data-field-path={fieldPath}>
+        <Notice level="error" role="alert" data-field-path={fieldPath}>
           {t('kit.refusedField', { path: fieldPath })}
-        </p>
+        </Notice>
       )}
       {failure === undefined || fieldPath !== undefined ? null : <Failure error={failure} />}
-      {created ? <p role="status">{t('kit.created')}</p> : null}
+      {created ? (
+        <Notice level="ok" role="status">
+          {t('kit.created')}
+        </Notice>
+      ) : null}
     </form>
   );
 }

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { issuePlaygroundKey } from '../api/client';
 import type { Me, Navigation } from '../api/client';
-import { ApiError } from '../api/errors';
+import { ApiError, NoTeamError } from '../api/errors';
 import { ifMatchOf } from '../api/etag';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { safeReturnTo } from '../auth/session';
@@ -16,6 +16,7 @@ import { Text } from '../components/Text';
 import { initI18n } from '../i18n';
 import { applyBrand } from '../pages/custom/uiConfig';
 import type { FullUiConfig } from '../pages/custom/uiConfig';
+import { Failure } from '../pages/kit/Failure';
 import { accountPages, navGroups, pages, unlistedPages } from '../routes';
 import { legacyPageRedirect } from '../routes/legacy';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
@@ -523,6 +524,28 @@ describe('shell', () => {
   it('missing_i18n_key_fails_the_test', async () => {
     const i18n = await initI18n('en', true);
     expect(() => i18n.t('no.such.key')).toThrow('missing i18n key');
+  });
+
+  it('refusals_show_at_the_level_of_what_went_wrong', () => {
+    const license = new ApiError(403, 'license_required', 'x', { feature_id: 'sso' });
+    const cases: [unknown, string][] = [
+      [new ApiError(403, 'forbidden', 'x'), 'neutral'],
+      [new NoTeamError(), 'neutral'],
+      [license, 'warning'],
+      [new ApiError(409, 'conflict', 'x'), 'warning'],
+      [new ApiError(412, 'version_mismatch', 'x'), 'warning'],
+      [new ApiError(429, 'rate_limited', 'x', null, 3), 'warning'],
+      [new ApiError(500, 'internal', 'x'), 'error'],
+      [new ApiError(422, 'invalid', 'x'), 'error'],
+      [new Error('x'), 'error'],
+    ];
+    for (const [error, level] of cases) {
+      render(<Failure error={error} />);
+      const said = screen.getByRole('alert');
+      expect(said, String(error)).toHaveAttribute('data-level', level);
+      expect(said.textContent, String(error)).not.toBe('');
+      cleanup();
+    }
   });
 
   it('legacy_bookmarks_redirect', async () => {

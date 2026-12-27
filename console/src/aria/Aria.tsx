@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { getUiConfig, issuePlaygroundKey, listModels } from '../api/client';
 import { Text } from '../components/Text';
 import { useMe } from '../auth/AuthProvider';
+import { Notice } from '../pages/kit/Failure';
 import { AgentSession } from './agent';
 import type { PendingChange } from './agent';
 import { resultText } from './toolResults';
@@ -167,7 +168,11 @@ export function Aria() {
     <aside className="aria-panel" aria-label={t('aria.title')}>
       <h2>{t('aria.title')}</h2>
       {allowWrites ? null : <p>{t('aria.readOnly')}</p>}
-      {team === undefined ? <p role="alert">{t('aria.noTeam')}</p> : null}
+      {team === undefined ? (
+        <Notice level="neutral" role="alert">
+          {t('aria.noTeam')}
+        </Notice>
+      ) : null}
       {models.length === 0 && team !== undefined ? null : (
         <label>
           {t('aria.model')}

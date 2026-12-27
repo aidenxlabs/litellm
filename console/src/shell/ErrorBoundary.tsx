@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { withTranslation } from 'react-i18next';
 import type { WithTranslation } from 'react-i18next';
 
+import { Notice } from '../pages/kit/Failure';
+
 interface State {
   failed: boolean;
 }
@@ -18,12 +20,12 @@ class Boundary extends Component<WithTranslation & { children: ReactNode }, Stat
     const { t, children } = this.props;
     if (!this.state.failed) return children;
     return (
-      <div role="alert">
+      <Notice level="error" role="alert">
         <p>{t('shell.crashed')}</p>
         <button type="button" onClick={() => window.location.reload()}>
           {t('shell.reload')}
         </button>
-      </div>
+      </Notice>
     );
   }
 }

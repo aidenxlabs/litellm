@@ -13,7 +13,7 @@ import { Text } from '../components/Text';
 import { getFullUiConfig } from '../pages/custom/uiConfig';
 import type { FullUiConfig } from '../pages/custom/uiConfig';
 import { ssoPath } from '../pages/custom/Onboarding';
-import { Failure } from '../pages/kit/Failure';
+import { Failure, Notice } from '../pages/kit/Failure';
 import { landingPath } from '../routes';
 
 /** The words for a refused sign-in: a wrong password and an unknown account read the same, so
@@ -50,7 +50,13 @@ function Bootstrap() {
     }
   }
 
-  if (created) return <p role="status">{t('login.bootstrapDone')}</p>;
+  if (created) {
+    return (
+      <Notice level="ok" role="status">
+        {t('login.bootstrapDone')}
+      </Notice>
+    );
+  }
   return (
     <form onSubmit={(event) => void submit(event)} aria-label={t('login.bootstrapTitle')}>
       <FormField

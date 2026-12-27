@@ -6,7 +6,7 @@ import { firstTeam } from '../../aria/Aria';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
 import type { Playground as Session } from './playgroundState';
 
@@ -150,7 +150,9 @@ export function AgentBuilder({ pg }: { pg: Session }) {
       </form>
       {saved === undefined ? null : (
         <form onSubmit={(event) => void chat(event)} aria-label={t('actions.send')}>
-          <p role="status">{t('pages.playground.agent_saved', { model: `${AGENT_PREFIX}${saved.name}` })}</p>
+          <Notice level="ok" role="status">
+            {t('pages.playground.agent_saved', { model: `${AGENT_PREFIX}${saved.name}` })}
+          </Notice>
           <label htmlFor={messageId}>{t('fields.message')}</label>
           <input id={messageId} value={message} onChange={(event) => setMessage(event.target.value)} />
           <button type="submit" disabled={message === ''}>

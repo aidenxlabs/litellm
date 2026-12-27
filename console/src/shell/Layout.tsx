@@ -7,6 +7,7 @@ import { useMe } from '../auth/AuthProvider';
 import { Text } from '../components/Text';
 import { getFullUiConfig } from '../pages/custom/uiConfig';
 import type { UiConfigState } from '../pages/custom/uiConfig';
+import { Notice } from '../pages/kit/Failure';
 import { pageOpens } from '../routes';
 import { ErrorBoundary } from './ErrorBoundary';
 import { LicenseBanner } from './LicenseBanner';
@@ -41,12 +42,14 @@ export function Layout() {
       <div className="shell">
         <Nav config={config} />
         <main id="main" tabIndex={-1}>
-          {banner ? (
-            <p role="note" className="banner">
-              <Text>{banner}</Text>
-            </p>
-          ) : null}
-          <LicenseBanner />
+          <div className="banners">
+            {banner ? (
+              <p role="note" className="banner">
+                <Text>{banner}</Text>
+              </p>
+            ) : null}
+            <LicenseBanner />
+          </div>
           <ErrorBoundary>
             <Outlet />
           </ErrorBoundary>
@@ -65,6 +68,10 @@ export function PageGate({ id, children }: { id: string; children: ReactNode }) 
   const { me } = useMe();
   if (pageOpens(me?.navigation, id)) return children;
   if (me === undefined) return <p role="status">{t('shell.loading')}</p>;
-  if (me.navigation === undefined || me.navigation === null) return <p role="alert">{t('shell.failed')}</p>;
-  return <p role="alert">{t('shell.pageClosed')}</p>;
+  const unread = me.navigation === undefined || me.navigation === null;
+  return (
+    <Notice level={unread ? 'error' : 'neutral'} role="alert">
+      {t(unread ? 'shell.failed' : 'shell.pageClosed')}
+    </Notice>
+  );
 }

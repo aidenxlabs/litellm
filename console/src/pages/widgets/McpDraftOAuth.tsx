@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useHref } from 'react-router-dom';
 
 import { request } from '../../api/request';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import { DEFAULT_RETURN, browser, rememberPending, stateOf } from '../kit/oauthPending';
 
 /** Starts the upstream authorization of a server draft: the gateway answers with the authorization
@@ -68,7 +68,11 @@ export function McpDraftOAuth() {
       <label htmlFor={scopesId}>{t('fields.scopes')}</label>
       <input id={scopesId} type="text" value={scopes} onChange={(event) => setScopes(event.target.value)} />
       <button type="submit">{t('actions.authorize')}</button>
-      {refused === undefined ? null : <p role="alert">{t(`widgets.mcp_draft_oauth_${refused}`)}</p>}
+      {refused === undefined ? null : (
+        <Notice level="error" role="alert">
+          {t(`widgets.mcp_draft_oauth_${refused}`)}
+        </Notice>
+      )}
       {failure === undefined ? null : <Failure error={failure} />}
     </form>
   );

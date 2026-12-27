@@ -7,7 +7,7 @@ use super::gateway_seed::seed;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
-const CASES: [&str; 28] = [
+const CASES: [&str; 29] = [
     "nav_hides_items_without_permission_but_the_server_still_returns_403",
     "brand_logo_and_banner_from_the_ui_config_render_as_an_image_url_and_as_text",
     "brand_theme_and_favicon_apply_to_the_document_and_clear_when_unset",
@@ -36,6 +36,7 @@ const CASES: [&str; 28] = [
     "nav_search_lists_matching_pages_of_the_caller_only",
     "account_area_shows_the_role_and_user_id_and_signs_out",
     "the_gateway_banner_and_the_license_notice_are_inside_main",
+    "refusals_show_at_the_level_of_what_went_wrong",
 ];
 
 #[tokio::test(flavor = "multi_thread")]

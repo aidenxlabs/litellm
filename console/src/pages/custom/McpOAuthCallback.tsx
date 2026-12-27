@@ -6,6 +6,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { runtime } from '../../api/request';
 import { safeReturnTo } from '../../auth/session';
 import { Text } from '../../components/Text';
+import { Notice } from '../kit/Failure';
 import { DEFAULT_RETURN, browser, takePending } from '../kit/oauthPending';
 import type { Pending } from '../kit/oauthPending';
 
@@ -94,8 +95,13 @@ export function McpOAuthCallback() {
   let relay: ReactNode;
   if (outcome.kind === 'checking') relay = <p role="status">{t('shell.loading')}</p>;
   else if (outcome.kind === 'forwarded') relay = <p role="status">{t('pages.mcp.forwarded')}</p>;
-  else if (outcome.kind === 'refused') relay = <p role="alert">{t(`pages.mcp.refused_${outcome.reason}`)}</p>;
-  else relay = <p>{t('pages.mcp.nothing_forwarded')}</p>;
+  else if (outcome.kind === 'refused') {
+    relay = (
+      <Notice level="error" role="alert">
+        {t(`pages.mcp.refused_${outcome.reason}`)}
+      </Notice>
+    );
+  } else relay = <p>{t('pages.mcp.nothing_forwarded')}</p>;
   return (
     <>
       <h1>{t('nav.mcp')}</h1>
@@ -103,7 +109,7 @@ export function McpOAuthCallback() {
       {section(
         'provider_error_shown',
         outcome.kind === 'provider_error' ? (
-          <div role="alert">
+          <Notice level="error" role="alert">
             <p>{t('pages.mcp.provider_error')}</p>
             <p>
               <Text>{outcome.error}</Text>
@@ -113,7 +119,7 @@ export function McpOAuthCallback() {
                 <Text>{outcome.description}</Text>
               </p>
             )}
-          </div>
+          </Notice>
         ) : (
           <p>{t('pages.mcp.no_provider_error')}</p>
         ),

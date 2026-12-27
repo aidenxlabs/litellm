@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { request } from '../../api/request';
 import { FormField } from '../../components/FormField';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 
 /** `POST /admin/v1/me/password`: the signed-in caller changes their own password. The new
  * password is typed twice here; the gateway checks the current one and the password policy. */
@@ -71,7 +71,11 @@ export function ChangePassword() {
             {t('actions.change_password')}
           </button>
           {failure === undefined ? null : <Failure error={failure} />}
-          {changed ? <p role="status">{t('pages.change-password.changed')}</p> : null}
+          {changed ? (
+          <Notice level="ok" role="status">
+            {t('pages.change-password.changed')}
+          </Notice>
+        ) : null}
         </form>
       </section>
     </>

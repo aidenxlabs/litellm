@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-rou
 import { useAuth, useMe } from './auth/AuthProvider';
 import { loginPath } from './auth/session';
 import { Aria } from './aria/Aria';
+import { Notice } from './pages/kit/Failure';
 import { Layout, PageGate } from './shell/Layout';
 import { Login } from './shell/Login';
 import { pageElement } from './pages/registry';
@@ -21,7 +22,13 @@ function Protected() {
   const { status } = useAuth();
   const location = useLocation();
   if (status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (status === 'error') return <p role="alert">{t('shell.failed')}</p>;
+  if (status === 'error') {
+    return (
+      <Notice level="error" role="alert">
+        {t('shell.failed')}
+      </Notice>
+    );
+  }
   if (status === 'anonymous') {
     return <Navigate to={loginPath(`${location.pathname}${location.search}`)} replace />;
   }
@@ -62,7 +69,14 @@ export function App() {
               element={<PageGate id={page.id}>{pageElement(page)}</PageGate>}
             />
           ))}
-        <Route path="*" element={<p role="alert">{t('shell.notFound')}</p>} />
+        <Route
+        path="*"
+        element={
+          <Notice level="error" role="alert">
+            {t('shell.notFound')}
+          </Notice>
+        }
+      />
       </Route>
     </Routes>
   );

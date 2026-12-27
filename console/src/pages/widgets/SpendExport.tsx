@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { request, runtime } from '../../api/request';
 import { toApiError } from '../../api/errors';
 import { Text } from '../../components/Text';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
 import type { WindowSpec } from '../kit/types';
 import { defaultWindow, windowFault } from '../kit/window';
 import type { WindowFault } from '../kit/window';
@@ -124,7 +124,7 @@ export function SpendExport() {
       </form>
       {failure === undefined ? null : <Failure error={failure} />}
       {view === undefined ? null : (
-        <div role="status" aria-label={t('widgets.export_progress')}>
+        <Notice level="neutral" role="status" aria-label={t('widgets.export_progress')}>
           <dl>
             <dt>{t('fields.id')}</dt>
             <dd>
@@ -156,7 +156,7 @@ export function SpendExport() {
               {t('actions.download')}
             </button>
           ) : null}
-        </div>
+        </Notice>
       )}
     </>
   );

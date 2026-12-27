@@ -1,32 +1,56 @@
+import type { HTMLAttributes, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ApiError, NoTeamError } from '../../api/errors';
+import { Icon } from '../../components/Icon';
+import type { IconName } from '../../components/Icon';
 import { Text } from '../../components/Text';
+
+type NoticeLevel = 'neutral' | 'warning' | 'error' | 'ok';
+
+const ICONS: Record<NoticeLevel, IconName> = { neutral: 'info', warning: 'warning', error: 'error', ok: 'ok' };
+
+/** Something the reader has to know, in a box coloured by its level. */
+export function Notice({
+  level,
+  children,
+  ...held
+}: { level: NoticeLevel; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className="notice" data-level={level} {...held}>
+      <Icon name={ICONS[level]} />
+      {children}
+    </div>
+  );
+}
+
+/** How bad a failed call is: `neutral` when the caller may not do it at all, `warning` when something
+ * can be done about it (a license, a newer version, a wait), `error` for the rest. */
+export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
+  if (error instanceof NoTeamError) return 'neutral';
+  if (!(error instanceof ApiError)) return 'error';
+  if (error.status === 403) return error.licenseFeature === undefined ? 'neutral' : 'warning';
+  return error.status === 409 || error.status === 412 || error.status === 429 ? 'warning' : 'error';
+}
 
 /** A failed call, said in the console's words: refused, changed meanwhile, rate limited, not made
  * for want of a team, or whatever the gateway's own message is. */
 export function Failure({ error }: { error: unknown }) {
   const { t } = useTranslation();
+  let said: ReactNode;
   if (error instanceof ApiError) {
-    if (error.status === 403 && error.licenseFeature === undefined) {
-      return <p role="alert">{t('shell.forbidden')}</p>;
-    }
-    if (error.status === 409 || error.status === 412) return <p role="alert">{t('shell.conflict')}</p>;
-    if (error.status === 429) {
-      return (
-        <p role="alert">
-          {error.retryAfterSeconds === undefined
-            ? t('shell.rateLimitedNow')
-            : t('shell.rateLimited', { seconds: error.retryAfterSeconds })}
-        </p>
-      );
-    }
-    return (
-      <p role="alert">
-        <Text>{`${error.code}: ${error.message}`}</Text>
-      </p>
-    );
-  }
-  if (error instanceof NoTeamError) return <p role="alert">{t('shell.noTeam')}</p>;
-  return <p role="alert">{t('shell.failed')}</p>;
+    if (error.status === 403 && error.licenseFeature === undefined) said = t('shell.forbidden');
+    else if (error.status === 409 || error.status === 412) said = t('shell.conflict');
+    else if (error.status === 429) {
+      said =
+        error.retryAfterSeconds === undefined
+          ? t('shell.rateLimitedNow')
+          : t('shell.rateLimited', { seconds: error.retryAfterSeconds });
+    } else said = <Text>{`${error.code}: ${error.message}`}</Text>;
+  } else said = error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
+  return (
+    <Notice level={failureLevel(error)} role="alert">
+      {said}
+    </Notice>
+  );
 }

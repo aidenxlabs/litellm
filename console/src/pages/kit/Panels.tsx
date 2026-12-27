@@ -9,7 +9,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { TableScroll } from '../../components/DataTable';
 import { Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
-import { Failure } from './Failure';
+import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { SecretOnce } from './SecretOnce';
 import { useLoad } from './useLoad';
@@ -47,7 +47,9 @@ function LicenseNotice({ feature }: { feature: string | undefined }) {
   const { t } = useTranslation();
   const { licensed } = useMe();
   return feature === undefined || licensed(feature) ? null : (
-    <p data-gated={feature}>{t('kit.licenseLocked', { feature })}</p>
+    <Notice level="warning" data-gated={feature}>
+      {t('kit.licenseLocked', { feature })}
+    </Notice>
   );
 }
 
@@ -417,6 +419,30 @@ function FilterBar({ names, onApply }: { names: readonly string[]; onApply: (val
   );
 }
 
+/** The states the gateway names whose meaning the console colours, by tone. */
+const TONES = {
+  ok: ['active', 'approved', 'verified', 'succeeded', 'completed', 'ready', 'healthy', 'connected'],
+  warning: ['pending', 'pending_claim', 'rotating', 'queued', 'running', 'degraded'],
+  danger: ['blocked', 'failed', 'rejected', 'error', 'unhealthy'],
+} as const;
+
+function statusTone(value: string): 'ok' | 'warning' | 'danger' | 'neutral' {
+  for (const tone of ['ok', 'warning', 'danger'] as const) {
+    if ((TONES[tone] as readonly string[]).includes(value)) return tone;
+  }
+  return 'neutral';
+}
+
+/** One value of a row; a state is a badge. */
+function Cell({ name, value }: { name: string; value: string }) {
+  if ((name !== 'state' && name !== 'status') || value === '') return <Text>{value}</Text>;
+  return (
+    <span className="status" data-tone={statusTone(value)}>
+      <Text>{value}</Text>
+    </span>
+  );
+}
+
 function RowsTable({
   caption,
   rows,
@@ -463,7 +489,7 @@ function RowsTable({
               <tr key={scalar(row[idField]) || String(at)}>
                 {columns.map((name) => (
                   <td key={name}>
-                    <Text>{scalar(row[name])}</Text>
+                    <Cell name={name} value={scalar(row[name])} />
                   </td>
                 ))}
                 {withActions ? <td className="row-actions">{renderActions(row)}</td> : null}
@@ -657,7 +683,11 @@ function ListData({
       const flagged = panel.flag !== undefined && rows.some((row) => Boolean(row[panel.flag?.field ?? '']));
       body = (
         <>
-          {panel.flag !== undefined && flagged ? <p data-notice={panel.flag.field}>{t(panel.flag.text)}</p> : null}
+          {panel.flag !== undefined && flagged ? (
+            <Notice level="warning" data-notice={panel.flag.field}>
+              {t(panel.flag.text)}
+            </Notice>
+          ) : null}
           <RowsTable
             caption={path}
             rows={rows}
@@ -842,7 +872,7 @@ function SettingData({ panel, lead, path }: { panel: SettingPanel; lead: boolean
       </button>
       {failure === undefined ? null : <Failure error={failure} />}
       {lockout === undefined ? null : (
-        <div role="alert" data-lockout="true">
+        <Notice level="warning" role="alert" data-lockout="true">
           <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
           <ul>
             {lockout.allowlist.map((entry) => (
@@ -854,7 +884,7 @@ function SettingData({ panel, lead, path }: { panel: SettingPanel; lead: boolean
           <button type="button" className="danger" onClick={() => void write(lockout.body, true)}>
             {t('actions.confirm_lockout')}
           </button>
-        </div>
+        </Notice>
       )}
     </form>
   );
@@ -879,9 +909,7 @@ function UploadView({ panel }: { panel: UploadPanel }) {
   const [failure, setFailure] = useState<unknown>(undefined);
   const [stored, setStored] = useState(false);
   if (!offered(panel)) {
-    return panel.widens === undefined || offered({ widens: panel.widens }) ? null : (
-      <p data-gated={panel.widens}>{t('kit.licenseLocked', { feature: panel.widens })}</p>
-    );
+    return <LicenseNotice feature={panel.widens} />;
   }
 
   async function send(file: File) {
@@ -916,7 +944,11 @@ function UploadView({ panel }: { panel: UploadPanel }) {
           if (file !== undefined) void send(file);
         }}
       />
-      {stored ? <p role="status">{t('kit.uploaded')}</p> : null}
+      {stored ? (
+        <Notice level="ok" role="status">
+          {t('kit.uploaded')}
+        </Notice>
+      ) : null}
       {failure === undefined ? null : <Failure error={failure} />}
     </div>
   );
@@ -935,9 +967,7 @@ export function PanelView({ panel, lead }: { panel: Panel; lead: boolean }) {
       if (offered(panel.submit)) {
         return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={() => undefined} lead={lead} />;
       }
-      return panel.submit.widens !== undefined && !offered({ widens: panel.submit.widens }) ? (
-        <p data-gated={panel.submit.widens}>{t('kit.licenseLocked', { feature: panel.submit.widens })}</p>
-      ) : null;
+      return <LicenseNotice feature={panel.submit.widens} />;
     case 'upload':
       return <UploadView panel={panel} />;
     case 'integration_form':

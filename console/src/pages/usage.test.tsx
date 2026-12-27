@@ -281,6 +281,29 @@ describe('usage', () => {
     expect(plain.querySelector('[data-notice]')).toBeNull();
   });
 
+  it('pages_usage::state_columns_colour_the_values_they_know', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const states = { active: 'ok', rotating: 'warning', blocked: 'danger', on_probation: 'neutral' };
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/admin/v1/keys') return live(input, init);
+      const items = Object.keys(states).map((state) => ({ id: `key_${state}`, name: state.toUpperCase(), state }));
+      return new Response(JSON.stringify({ items }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    renderApp(entryOf('logs').path);
+    const section = await sectionOf('logs', 'deleted_keys');
+    for (const [state, tone] of Object.entries(states)) {
+      expect(await within(section).findByText(state)).toHaveAttribute('data-tone', tone);
+      // The same word in another column is a word like any other.
+      expect(within(section).getByText(state.toUpperCase()).closest('[data-tone]')).toBeNull();
+    }
+  });
+
   it('pages_usage::request_logs_follow_the_cursor', async () => {
     const gateway = wire();
     await signIn(gateway.admin);
