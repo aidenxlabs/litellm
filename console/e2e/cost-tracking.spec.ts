@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
+import { openSection } from './support/pages';
 
 interface Adjustment {
   id: string;
@@ -17,7 +18,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   await page.goto(consoleUrl('/cost-tracking'));
 
   // A price override: created, then edited through its own form.
-  const overrides = page.getByRole('region', { name: 'Price overrides' });
+  const overrides = await openSection(page, 'cost-tracking', 'price_overrides');
   await overrides.getByLabel('Model name').first().fill('e2e-priced-model');
   await overrides
     .getByLabel('Price fields (JSON)')
@@ -45,7 +46,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   expect(made.status()).toBe(201);
   const adjustment = (await made.json()) as Adjustment;
   await page.reload();
-  const section = page.getByRole('region', { name: 'Margins and discounts' });
+  const section = await openSection(page, 'cost-tracking', 'margin_and_discount');
   const form = section.getByRole('form', { name: 'Save' });
   await form.getByLabel('Identifier').fill(adjustment.id);
   await form.getByLabel('Margin').fill('0.20');

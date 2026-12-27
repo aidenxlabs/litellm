@@ -13,6 +13,8 @@ async fn admin_panel_vitest_suite_passes_against_a_real_gateway() {
         &[
             "pages_admin_panel::secret_values_never_render_in_any_tab",
             "pages_admin_panel::scim_token_plaintext_is_shown_once_and_not_after_reload",
+            "pages_admin_panel::sections_open_by_address_keep_drafts_and_read_once",
+            "pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory",
         ],
     )
     .await;

@@ -9,8 +9,8 @@ import { ModelList } from './custom/ModelList';
 import { Onboarding } from './custom/Onboarding';
 import { Playground } from './custom/PlaygroundPage';
 import { SpecPage } from './kit/SpecPage';
-import type { PageSpec } from './kit/types';
-import { adminPanelSpecs } from './specs/adminPanel';
+import type { PageSpec, SectionGroup } from './kit/types';
+import { adminPanelGroups, adminPanelSpecs } from './specs/adminPanel';
 import { integrationSpecs } from './specs/integrations';
 import { modelSpecs } from './specs/models';
 import { platformSpecs } from './specs/platform';
@@ -29,6 +29,9 @@ export const specs: Readonly<Record<string, PageSpec>> = {
   ...usageSpecs,
 };
 
+/** The headings of the directory of a page with many sections, by page id. */
+const groups: Readonly<Record<string, readonly SectionGroup[]>> = { 'admin-panel': adminPanelGroups };
+
 const components: Readonly<Record<string, () => ReactElement>> = {
   onboarding: () => <Onboarding />,
   chat: () => <Chat />,
@@ -46,7 +49,7 @@ export function pageElement(entry: PageEntry): ReactElement | undefined {
   const component = components[entry.id];
   if (component !== undefined) return component();
   const spec = specs[entry.id];
-  return spec === undefined ? undefined : <SpecPage entry={entry} spec={spec} />;
+  return spec === undefined ? undefined : <SpecPage entry={entry} spec={spec} groups={groups[entry.id]} />;
 }
 
 /** The ids of the pages this module builds, for the tests that walk them. */

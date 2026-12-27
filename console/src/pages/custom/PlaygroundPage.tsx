@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { PanelView } from '../kit/Panels';
+import { Sections } from '../kit/SpecPage';
 import { form, body, id, list, num, text } from '../specs/helpers';
 import { AgentBuilder } from './AgentBuilder';
 import { McpAttach } from './Chat';
@@ -182,46 +183,35 @@ export function Playground() {
   const { t } = useTranslation();
   const { state } = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
-  const section = (name: string, content: ReactNode) => (
-    <section aria-labelledby={`playground-${name}`}>
-      <h2 id={`playground-${name}`}>{t(`pages.playground.${name}`)}</h2>
-      {content}
-    </section>
-  );
   const withSession = (render: (pg: Session) => ReactNode): ReactNode => {
     if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
     if (state.status === 'error') return <Failure error={state.error} />;
     return render(state.data);
   };
-  return (
-    <>
-      <h1>{t('nav.playground')}</h1>
-      {section(
-        'chat_compare_agent_builder_compliance_systemone',
+  const items: { key: string; body: ReactNode }[] = [
+    {
+      key: 'chat_compare_agent_builder_compliance_systemone',
+      body: withSession((pg) => (
         <>
-          {withSession((pg) => (
-            <>
-              <ChatPane pg={pg} label={t('pages.playground.left')} lead mcpServers={attached} />
-              <ChatPane pg={pg} label={t('pages.playground.right')} lead={false} mcpServers={attached} />
-              <EndpointRunner pg={pg} endpoints={MODES} />
-              <AgentBuilder pg={pg} />
-            </>
-          ))}
-        </>,
-      )}
-      {section(
-        'endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime',
+          <ChatPane pg={pg} label={t('pages.playground.left')} lead mcpServers={attached} />
+          <ChatPane pg={pg} label={t('pages.playground.right')} lead={false} mcpServers={attached} />
+          <EndpointRunner pg={pg} endpoints={MODES} />
+          <AgentBuilder pg={pg} />
+        </>
+      )),
+    },
+    {
+      key: 'endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime',
+      body: withSession((pg) => (
         <>
-          {withSession((pg) => (
-            <>
-              <EndpointRunner pg={pg} endpoints={ENDPOINTS} />
-              <RealtimeRunner pg={pg} />
-            </>
-          ))}
-        </>,
-      )}
-      {section(
-        'attach_mcp_vector_guardrail_policy',
+          <EndpointRunner pg={pg} endpoints={ENDPOINTS} />
+          <RealtimeRunner pg={pg} />
+        </>
+      )),
+    },
+    {
+      key: 'attach_mcp_vector_guardrail_policy',
+      body: (
         <>
           <PanelView
             panel={form('test', {
@@ -257,8 +247,17 @@ export function Playground() {
             })}
             lead={false}
           />
-        </>,
-      )}
+        </>
+      ),
+    },
+  ];
+  return (
+    <>
+      <h1>{t('nav.playground')}</h1>
+      <Sections
+        pageId="playground"
+        items={items.map((item) => ({ ...item, title: t(`pages.playground.${item.key}`) }))}
+      />
     </>
   );
 }

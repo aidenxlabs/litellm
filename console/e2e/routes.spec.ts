@@ -5,12 +5,23 @@ import type { Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn, violations, watchCsp } from './support/login';
-import { batchedEntries, callerOf, callers, expectOutcome, signOut } from './support/pages';
+import { batchedEntries, callerOf, callers, directoryOf, expectOutcome, signOut } from './support/pages';
 
 /** Every route of the registry a signed-in caller can open without an invitation, a provider
  * redirect or a feature flag: the sign-in, onboarding and callback flows, the flag pages and the
  * pages with a component of their own are covered by their own cases. */
 const WALKED = [...new Set([...batchedEntries.map((entry) => entry.path), '/chat', '/chat/models', '/change-password'])];
+
+/** Runs `look` on the page that is open, once for each section its directory opens. */
+async function everySection(page: Page, look: (at: string) => Promise<void>): Promise<void> {
+  const links = directoryOf(page).getByRole('link');
+  const count = await links.count();
+  if (count === 0) return look('');
+  for (let at = 0; at < count; at += 1) {
+    await links.nth(at).click();
+    await look((await links.nth(at).textContent()) ?? '');
+  }
+}
 
 test('csp_has_zero_violations_on_every_route', async ({ page }) => {
   test.setTimeout(300_000);
@@ -20,6 +31,7 @@ test('csp_has_zero_violations_on_every_route', async ({ page }) => {
   for (const path of WALKED) {
     await page.goto(consoleUrl(path));
     await expect(page.getByRole('main')).toBeVisible();
+    await everySection(page, async () => undefined);
     // The report is per document: read it before the next navigation replaces it.
     for (const violation of await violations(page)) found.push(`${path}: ${violation}`);
   }
@@ -35,8 +47,8 @@ test.describe('accessibility the unit environment cannot check', () => {
     run: (context: unknown, options: unknown) => Promise<{ violations: { id: string }[] }>;
   }
 
+  /** Of the page an `axe` was added to. */
   async function contrastViolations(page: Page): Promise<string[]> {
-    await page.addScriptTag({ path: createRequire(import.meta.url).resolve('axe-core') });
     return page.evaluate(async () => {
       const axe = (window as unknown as { axe: Axe }).axe;
       const found = await axe.run(document, { runOnly: ['color-contrast'] });
@@ -51,11 +63,14 @@ test.describe('accessibility the unit environment cannot check', () => {
     for (const path of WALKED) {
       await page.goto(consoleUrl(path));
       await expect(page.getByRole('main')).toBeVisible();
+      await page.addScriptTag({ path: createRequire(import.meta.url).resolve('axe-core') });
       // Both looks of one load: a second walk would spend the caller's read limit of the minute.
-      for (const colorScheme of ['light', 'dark'] as const) {
-        await page.emulateMedia({ colorScheme });
-        for (const id of await contrastViolations(page)) failing.push(`${colorScheme} ${path}: ${id}`);
-      }
+      await everySection(page, async (section) => {
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme });
+          for (const id of await contrastViolations(page)) failing.push(`${colorScheme} ${path} ${section}: ${id}`);
+        }
+      });
     }
     expect(failing).toEqual([]);
 

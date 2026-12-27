@@ -1,4 +1,5 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { expect, it } from 'vitest';
 
@@ -8,13 +9,14 @@ import type { Me } from '../api/client';
 import en from '../i18n/locales/en.json';
 import registry from '../../pages.json';
 import { specs } from '../pages/registry';
-import { panelsOf } from '../pages/kit/types';
+import { panelsOf, widenedBy } from '../pages/kit/types';
 import type { PageSpec, Panel } from '../pages/kit/types';
 import { defaultWindow } from '../pages/kit/window';
 import { pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
 import type { Seed } from './gateway';
 import { renderApp, signIn } from './harness';
+import { placeOf } from './places';
 import type { PageEntry } from '../routes';
 
 const messages = en as Record<string, string>;
@@ -116,8 +118,14 @@ export function holds(me: Me): (permission: string) => boolean {
 }
 
 /** The section the heading of function `fn` of page `id` labels. */
+/** The section of function `fn`, opened through the directory of its page when it has one. */
 export async function sectionOf(id: string, fn: string): Promise<HTMLElement> {
-  const heading = await screen.findByRole('heading', { level: 2, name: say(`pages.${id}.${fn}`) });
+  const name = say(`pages.${id}.${fn}`);
+  if (placeOf(entryOf(id), fn).kind === 'section') {
+    const directory = await screen.findByRole('navigation', { name: say('kit.sections') });
+    await userEvent.click(within(directory).getByRole('link', { name }));
+  }
+  const heading = await screen.findByRole('heading', { level: 2, name });
   const section = heading.closest('section');
   if (section === null) throw new Error(`${id}.${fn} has no section`);
   return section;
@@ -222,11 +230,7 @@ export function wideningsOf(spec: PageSpec): Widening[] {
   const found: Widening[] = [];
   for (const [fn, entry] of Object.entries(spec)) {
     for (const panel of panelsOf(entry)) {
-      let feature: string | undefined;
-      if (panel.kind === 'list') feature = panel.create?.widens;
-      else if (panel.kind === 'form') feature = panel.submit.widens;
-      else if (panel.kind === 'setting' || panel.kind === 'upload') feature = panel.widens;
-      else if (panel.kind === 'integration_form') feature = 'scoped_callbacks';
+      const feature = widenedBy(panel);
       if (feature !== undefined) found.push({ fn, panel, feature });
     }
   }
@@ -397,10 +401,15 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
   it(`${id}::axe_has_no_serious_or_critical_violations`, async () => {
     const { view } = await openAs(reader, id);
     await screen.findByRole('heading', { level: 1, name: label });
-    for (const fn of entry.functions) await settled(await sectionOf(id, fn));
-    const result = await axe.run(view.container, { rules: { 'color-contrast': { enabled: false } } });
-    const blocking = result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-    expect(blocking.map((v) => v.id)).toEqual([]);
+    const together = entry.functions.every((fn) => placeOf(entry, fn).kind === 'page');
+    for (const fn of entry.functions) {
+      await settled(await sectionOf(id, fn));
+      // Functions shown at once are checked at once, after the last of them.
+      if (together && fn !== entry.functions.at(-1)) continue;
+      const result = await axe.run(view.container, { rules: { 'color-contrast': { enabled: false } } });
+      const blocking = result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+      expect(blocking.map((v) => v.id), fn).toEqual([]);
+    }
   });
 }
 

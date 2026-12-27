@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
 import { panelsOf } from './kit/types';
+import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds } from '../routes';
 
 const messages = en as Record<string, string>;
@@ -31,6 +32,13 @@ describe('page registry', () => {
         if (entry !== undefined) expect(panelsOf(entry).length, `${page.id}.${fn}`).toBeGreaterThan(0);
       }
     }
+  });
+
+  it('the admin panel groups hold each of its functions exactly once', () => {
+    const functions = pages.find((page) => page.id === 'admin-panel')?.functions ?? [];
+    expect(functions).toHaveLength(16);
+    expect(adminPanelGroups.flatMap((group) => group.keys).sort()).toEqual([...functions].sort());
+    for (const group of adminPanelGroups) expect(messages[group.title], group.title).toBeDefined();
   });
 
   it('a page that opens without a session requires no permission and names no license feature', () => {

@@ -7,6 +7,7 @@ import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
+import { SCOPED_FEATURE } from './types';
 import type { IntegrationFormPanel } from './types';
 import { useLoad } from './useLoad';
 
@@ -29,7 +30,6 @@ interface Kind {
 }
 
 const SCOPES = ['global', 'org', 'team', 'key'] as const;
-const SCOPED_FEATURE = 'scoped_callbacks';
 
 /** The config object the schema's fields make: each value typed as the schema says. A value the
  * schema types and the text does not fit is left for the gateway to refuse, with the field path. */

@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
+import { placeOf } from '../../src/test/places';
 import { consoleUrl, seed } from './gateway';
 import type { Credentials } from './gateway';
 import { mainNavigation, signIn } from './login';
@@ -119,6 +120,20 @@ export async function signOut(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 }
 
+/** The directory of a page that shows one section at a time. */
+export const directoryOf = (page: Page) => page.getByRole('navigation', { name: text('kit.sections'), exact: true });
+
+/** The section of function `fn` on the page that is open, opened through its directory when the page
+ * has one. */
+export async function openSection(page: Page, id: string, fn: string): Promise<Locator> {
+  const [entry] = entriesOf([id]);
+  const name = text(`pages.${id}.${fn}`);
+  if (entry !== undefined && placeOf(entry, fn).kind === 'section') {
+    await directoryOf(page).getByRole('link', { name, exact: true }).click();
+  }
+  return page.getByRole('region', { name, exact: true });
+}
+
 /** The signed-in principals of the seeded gateway that have somewhere to land: the platform
  * administrator, the administrator of an organization and a plain member. */
 export function callers(): { name: string; credentials: Credentials }[] {
@@ -141,11 +156,7 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
   if (permitted) {
     await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible();
     for (const name of entry.functions) {
-      const heading = page.getByRole('heading', {
-        level: 2,
-        name: text(`pages.${entry.id}.${name}`),
-        exact: true,
-      });
+      const heading = (await openSection(page, entry.id, name)).getByRole('heading', { level: 2 });
       await expect(heading.first(), `${entry.id}: ${name}`).toBeVisible();
     }
   } else {

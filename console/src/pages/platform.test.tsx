@@ -281,7 +281,8 @@ describe('platform', () => {
     // The checked server narrows the tools of both conversations.
     model.tools = [{ name: 'docs-search', description: 'search the docs', inputSchema: { type: 'object' } }];
     model.replies.push({ content: 'answered with tools offered' });
-    const left = await screen.findByRole('group', { name: say('pages.playground.left') });
+    const chats = await sectionOf('playground', 'chat_compare_agent_builder_compliance_systemone');
+    const left = await within(chats).findByRole('group', { name: say('pages.playground.left') });
     await waitFor(() => expect(within(left).getByLabelText(say('fields.model'))).toHaveValue('model-a'));
     await user.type(within(left).getByLabelText(say('fields.message')), 'look it up');
     await user.click(within(left).getByRole('button', { name: say('actions.send') }));

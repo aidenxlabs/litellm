@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runtime } from '../api/request';
@@ -31,7 +32,8 @@ describe('admin-panel', () => {
     for (const fn of entryOf('admin-panel').functions) await settled(await sectionOf('admin-panel', fn));
     // The tabs read real data (IdP list, e-mail domains, settings documents), and none of it, nor
     // any secret the gateway holds, is on the page.
-    expect(screen.queryAllByRole('table').length + screen.queryAllByRole('alert').length).toBeGreaterThan(0);
+    const read = (role: string) => screen.queryAllByRole(role, { hidden: true }).length;
+    expect(read('table') + read('alert')).toBeGreaterThan(0);
     const text = document.body.textContent ?? '';
     for (const value of [...planted, ...replies.secrets()]) expect(text).not.toContain(value);
   });
@@ -75,6 +77,75 @@ describe('admin-panel', () => {
     await user.click(within(again).getByRole('button', { name: say('actions.load') }));
     await within(again).findByText('scim-9f1c');
     expect(document.body.textContent).not.toContain(token);
+  });
+
+  it('pages_admin_panel::sections_open_by_address_keep_drafts_and_read_once', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const reads: string[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      reads.push(new URL(String(input)).pathname);
+      return live(input, init);
+    };
+    const readsOf = (path: string) => reads.filter((read) => read === path).length;
+    const heading = (fn: string) =>
+      screen.findByRole('heading', { level: 2, name: say(`pages.admin-panel.${fn}`) });
+    const Back = () => {
+      const navigate = useNavigate();
+      return <button onClick={() => void navigate(-1)}>go back</button>;
+    };
+    renderApp('/admin-panel?section=session_limits&kept=1', <Back />);
+    await settled((await heading('session_limits')).closest('section') as HTMLElement);
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+    const directory = screen.getByRole('navigation', { name: say('kit.sections') });
+    expect(within(directory).getByRole('link', { current: true })).toHaveTextContent(
+      say('pages.admin-panel.session_limits'),
+    );
+    expect(readsOf('/admin/v1/platform-settings/auth')).toBe(1);
+    // A section nobody opened has read nothing.
+    expect(readsOf('/admin/v1/ui-settings')).toBe(0);
+    expect(readsOf('/admin/v1/identity-providers')).toBe(0);
+
+    const mapping = await sectionOf('admin-panel', 'group_to_role_mapping');
+    expect(await heading('group_to_role_mapping')).toHaveFocus();
+    expect(screen.getByTestId('location')).toHaveTextContent('kept=1');
+    expect(screen.getByTestId('location')).toHaveTextContent('section=group_to_role_mapping');
+    const user = userEvent.setup();
+    await user.type(within(mapping).getByLabelText(say('fields.idp_id')), 'half-typed');
+    await settled(await sectionOf('admin-panel', 'user_banner'));
+    expect(readsOf('/admin/v1/ui-settings')).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'go back' }));
+    await heading('group_to_role_mapping');
+    expect(within(mapping).getByLabelText(say('fields.idp_id'))).toHaveValue('half-typed');
+    await user.click(screen.getByRole('button', { name: 'go back' }));
+    await heading('session_limits');
+    // What was opened before is still there: nothing was read a second time.
+    expect(readsOf('/admin/v1/platform-settings/auth')).toBe(1);
+    expect(readsOf('/admin/v1/ui-settings')).toBe(1);
+
+    cleanup();
+    renderApp('/admin-panel?section=nope');
+    await heading('idp_crud_and_test');
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+  });
+
+  it('pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory', async () => {
+    const item = async (fn: string) => {
+      const directory = await screen.findByRole('navigation', { name: say('kit.sections') });
+      return within(directory).getByRole('link', { name: say(`pages.admin-panel.${fn}`) }).closest('li') as HTMLElement;
+    };
+    const locked = say('kit.licenseLocked').replace('{{feature}}', 'scoped_ip_allowlist');
+    await openAs('admin', 'admin-panel', {});
+    expect(
+      within(await item('platform_ip_allowlist_with_lockout_confirmation')).getByRole('img', { name: locked }),
+    ).toBeInTheDocument();
+    expect(within(await item('session_limits')).queryByRole('img')).toBeNull();
+    cleanup();
+    await openAs('admin', 'admin-panel', everyFeature());
+    expect(
+      within(await item('platform_ip_allowlist_with_lockout_confirmation')).queryByRole('img'),
+    ).toBeNull();
   });
 
   it('pages_admin_panel::a_write_that_would_lock_the_caller_out_is_sent_again_only_after_confirmation', async () => {

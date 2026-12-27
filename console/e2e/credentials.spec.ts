@@ -2,14 +2,15 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
+import { openSection } from './support/pages';
 
-const SECTION = 'Credentials';
+const SECTION = 'credentials_without_payload_readback';
 const CANARY = 'sk-e2e-credential-canary-424242';
 
 test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/models-and-endpoints'));
-  const section = page.getByRole('region', { name: SECTION });
+  const section = await openSection(page, 'models-and-endpoints', SECTION);
   await section.getByLabel('Name').first().fill('e2e-credential');
   await section.getByLabel('Kind').first().fill('api_key');
   const payload = section.getByLabel('Payload (JSON, never shown again)').first();
@@ -22,7 +23,7 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   await expect(payload).toHaveValue('');
   expect(await page.content()).not.toContain(CANARY);
   await page.reload();
-  const reloaded = page.getByRole('region', { name: SECTION });
+  const reloaded = await openSection(page, 'models-and-endpoints', SECTION);
   await expect(reloaded.getByRole('cell', { name: 'e2e-credential', exact: true })).toBeVisible();
   expect(await page.content()).not.toContain(CANARY);
   // The gateway does not return it either.

@@ -2,11 +2,12 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
+import { openSection } from './support/pages';
 
 test('spend_export_create_progress_and_download', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/usage'));
-  const section = page.getByRole('region', { name: 'Export spend data' });
+  const section = await openSection(page, 'usage', 'export_with_progress');
   await section.getByLabel('Organization').fill(seed().org_admin.org_id);
   await section.getByRole('button', { name: 'Export' }).click();
   const progress = section.getByRole('status', { name: 'Export progress' });

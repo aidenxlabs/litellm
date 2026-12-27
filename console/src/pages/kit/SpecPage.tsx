@@ -1,28 +1,162 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { useMe } from '../../auth/AuthProvider';
+import { Icon } from '../../components/Icon';
 import { RequirePermission } from '../../shell/RequirePermission';
+import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
 import { PanelView } from './Panels';
-import { leadPanel, panelsOf } from './types';
-import type { PageSpec } from './types';
+import { leadPanel, panelsOf, widenedBy } from './types';
+import type { PageSpec, SectionGroup } from './types';
+
+export interface SectionItem {
+  key: string;
+  title: string;
+  /** The licensed feature the section lacks, if any. */
+  locked?: string | undefined;
+  body: ReactNode;
+}
+
+/** The sections of a page, one at a time, with a directory of them. The address names the one shown
+ * (`?section=`); without one, or with one the page does not have, it is the first. A section is
+ * rendered when it is first opened and only hidden after that: it keeps what was typed and reads
+ * its data once. */
+export function Sections({
+  pageId,
+  items,
+  groups,
+}: {
+  pageId: string;
+  items: readonly SectionItem[];
+  groups?: readonly SectionGroup[] | undefined;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const asked = params.get('section');
+  const shown = (items.find((item) => item.key === asked) ?? items[0])?.key ?? '';
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set([shown]));
+  if (!opened.has(shown)) setOpened(new Set([...opened, shown]));
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const last = useRef(shown);
+  useEffect(() => {
+    if (last.current === shown) return;
+    last.current = shown;
+    heading.current?.focus();
+  }, [shown]);
+
+  function searchFor(key: string): string {
+    const next = new URLSearchParams(params);
+    next.set('section', key);
+    return `?${next.toString()}`;
+  }
+
+  const listed = (groups ?? [{ title: undefined, keys: items.map((item) => item.key) }]).map((group) => ({
+    title: group.title,
+    items: group.keys.flatMap((key) => items.filter((item) => item.key === key)),
+  }));
+  const option = (item: SectionItem) => (
+    <option key={item.key} value={item.key}>
+      {item.title}
+    </option>
+  );
+  return (
+    <div className="sections">
+      <nav className="directory" aria-label={t('kit.sections')}>
+        <select
+          aria-label={t('kit.sections')}
+          value={shown}
+          onChange={(event) => void navigate({ search: searchFor(event.target.value) })}
+        >
+          {listed.map((group) =>
+            group.title === undefined ? (
+              group.items.map(option)
+            ) : (
+              <optgroup key={group.title} label={t(group.title)}>
+                {group.items.map(option)}
+              </optgroup>
+            ),
+          )}
+        </select>
+        {listed.map((group) => (
+          <div key={group.title ?? ''}>
+            {group.title === undefined ? null : <p>{t(group.title)}</p>}
+            <ul>
+              {group.items.map((item) => (
+                <li key={item.key}>
+                  <Link to={{ search: searchFor(item.key) }} aria-current={item.key === shown ? 'true' : undefined}>
+                    {item.title}
+                  </Link>
+                  {item.locked === undefined ? null : (
+                    <span role="img" aria-label={t('kit.licenseLocked', { feature: item.locked })}>
+                      <Icon name="lock" />
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </nav>
+      <div>
+        {items
+          .filter((item) => opened.has(item.key))
+          .map((item) => (
+            <section key={item.key} aria-labelledby={`${pageId}-${item.key}`} hidden={item.key !== shown}>
+              <h2 ref={item.key === shown ? heading : undefined} id={`${pageId}-${item.key}`} tabIndex={-1}>
+                {item.title}
+              </h2>
+              {item.body}
+            </section>
+          ))}
+      </div>
+    </div>
+  );
+}
 
 /** A page made of its declared functions: a heading and the panels of each, in the order
- * `pages.json` lists them. The permission gate wraps the whole page; every panel shows its own
+ * `pages.json` lists them. A page with several shows one at a time; the public catalog, read by a
+ * visitor as one page, shows all. The permission gate wraps the whole page; every panel shows its own
  * loading, empty and failure states. */
-export function SpecPage({ entry, spec }: { entry: PageEntry; spec: PageSpec }) {
+export function SpecPage({
+  entry,
+  spec,
+  groups,
+}: {
+  entry: PageEntry;
+  spec: PageSpec;
+  groups?: readonly SectionGroup[] | undefined;
+}) {
   const { t } = useTranslation();
-  const led = entry.functions.find((name) => leadPanel(panelsOf(spec[name])) >= 0);
+  const { licensed } = useMe();
+  const items = entry.functions.map((name): SectionItem => {
+    const panels = panelsOf(spec[name]);
+    return {
+      key: name,
+      title: t(`pages.${entry.id}.${name}`),
+      locked: panels.map(widenedBy).find((feature) => feature !== undefined && !licensed(feature)),
+      body: panels.map((panel, at) => (
+        <PanelView key={`${name}-${at}`} panel={panel} lead={at === leadPanel(panels)} />
+      )),
+    };
+  });
   const content = (
     <>
       <h1>{t(`nav.${entry.id}`)}</h1>
-      {entry.functions.map((name) => (
-        <section key={name} aria-labelledby={`${entry.id}-${name}`}>
-          <h2 id={`${entry.id}-${name}`}>{t(`pages.${entry.id}.${name}`)}</h2>
-          {panelsOf(spec[name]).map((panel, at, panels) => (
-            <PanelView key={`${name}-${at}`} panel={panel} lead={name === led && at === leadPanel(panels)} />
-          ))}
-        </section>
-      ))}
+      {items.length > 1 && !publicPageIds.has(entry.id) ? (
+        <Sections key={entry.id} pageId={entry.id} items={items} groups={groups} />
+      ) : (
+        items.map((item) => (
+          <section key={item.key} aria-labelledby={`${entry.id}-${item.key}`}>
+            <h2 id={`${entry.id}-${item.key}`}>{item.title}</h2>
+            {item.body}
+          </section>
+        ))
+      )}
     </>
   );
   return entry.requires.reduceRight(

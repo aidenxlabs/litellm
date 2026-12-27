@@ -1,11 +1,42 @@
-import type { PageSpec } from '../kit/types';
+import type { PageSpec, SectionGroup } from '../kit/types';
 import { body, form, list, remove, row, setting, text, widget } from './helpers';
 
 const IDP = '/admin/v1/identity-providers';
 const AUTH = '/admin/v1/platform-settings/auth';
 const UI_PLUGINS = '/admin/v1/ui-plugins';
 
-/** The admin panel's tabs, one section per function. */
+/** The headings of the admin panel's directory, each with its sections. */
+export const adminPanelGroups: readonly SectionGroup[] = [
+  {
+    title: 'pages.admin-panel.group.sign_in',
+    keys: [
+      'idp_crud_and_test',
+      'group_to_role_mapping',
+      'org_email_domains',
+      'scim_tokens_shown_once',
+      'scim_guard_approve_reset',
+    ],
+  },
+  {
+    title: 'pages.admin-panel.group.security',
+    keys: [
+      'platform_ip_allowlist_with_lockout_confirmation',
+      'login_throttle_and_password_policy',
+      'session_limits',
+    ],
+  },
+  {
+    title: 'pages.admin-panel.group.logging',
+    keys: ['body_mode_retention_redaction', 'org_and_team_overrides_only_tighten'],
+  },
+  {
+    title: 'pages.admin-panel.group.console',
+    keys: ['nav_visibility_and_page_access', 'user_banner', 'default_language', 'plugin_list_and_enable'],
+  },
+  { title: 'pages.admin-panel.group.connections', keys: ['read_only_status_and_test', 'settings_read_write'] },
+];
+
+/** The admin panel's sections, one per function. */
 export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
   'admin-panel': {
     idp_crud_and_test: list(IDP, {

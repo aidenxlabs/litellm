@@ -65,7 +65,7 @@ test.describe('contrast', () => {
 /** One type scale and one kind of button (design 5): the sizes the browser computes, not the rules. */
 test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await signIn(page, seed().admin);
-  for (const path of ['/admin-panel', '/api-keys', '/budgets']) {
+  for (const path of ['/admin-panel?section=session_limits', '/api-keys', '/budgets']) {
     await page.goto(consoleUrl(path));
     const main = page.getByRole('main');
     const title = main.getByRole('heading', { level: 1 });
