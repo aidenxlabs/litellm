@@ -150,7 +150,12 @@ describe('integrations', () => {
     expect(form).toHaveTextContent('x-team');
     expect(form).toHaveTextContent('x-env');
     const sent = watchWrites();
-    const save = () => user.click(within(form).getByRole('button', { name: say('actions.save') }));
+    const save = async () => {
+      const button = within(form).getByRole('button', { name: say('actions.save') });
+      // What was saved is read again first, and until then the form does not send.
+      await waitFor(() => expect(button).toBeEnabled());
+      await user.click(button);
+    };
     await user.type(within(form).getByLabelText(say('fields.alias')), 'hdr');
     await save();
     const dialog = await screen.findByRole('dialog');
