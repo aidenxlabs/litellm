@@ -22,9 +22,13 @@ export function violations(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as { __csp?: string[] }).__csp ?? []);
 }
 
-/** Signs in through the real login form and waits for the signed-in shell. */
+/** Signs in through the real login form and waits for the signed-in shell. The console asks who the
+ * caller is when it starts; that answer, a 401, has to be in before the form is sent: one that comes
+ * after the sign-in signs the caller out again. */
 export async function signIn(page: Page, who: Credentials): Promise<void> {
+  const asked = page.waitForResponse((reply) => reply.url().endsWith('/admin/v1/me'));
   await page.goto(consoleUrl('/login'));
+  await asked;
   await page.getByLabel('Email').fill(who.email);
   await page.getByLabel('Password').fill(who.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
