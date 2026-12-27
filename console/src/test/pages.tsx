@@ -10,9 +10,9 @@ import en from '../i18n/locales/en.json';
 import registry from '../../pages.json';
 import { specs } from '../pages/registry';
 import { panelsOf, widenedBy } from '../pages/kit/types';
-import type { PageSpec, Panel, SettingPanel } from '../pages/kit/types';
+import type { ListPanel, PageSpec, Panel, SettingPanel } from '../pages/kit/types';
 import { defaultWindow } from '../pages/kit/window';
-import { pathParams } from '../pages/kit/write';
+import { fillPath, pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
 import type { Seed } from './gateway';
 import { renderApp, signIn } from './harness';
@@ -102,13 +102,20 @@ export function wire(features?: Record<string, boolean>): Seed {
   return gateway;
 }
 
-export async function openAs(who: Who, id: string, features?: Record<string, boolean>) {
+/** Shows page `id` to `who`. `prepare` runs signed in, before the page is there. */
+export async function openAs(
+  who: Who,
+  id: string,
+  features?: Record<string, boolean>,
+  prepare?: (gateway: Seed) => Promise<void>,
+) {
   const gateway = wire(features);
   let me = NOBODY;
   if (who !== 'anonymous') {
     await signIn(gateway[who]);
     me = (await request<Me>('GET', '/admin/v1/me')).data;
   }
+  await prepare?.(gateway);
   const view = renderApp(entryOf(id).path);
   return { gateway, me, view };
 }
@@ -175,6 +182,153 @@ export async function rowAction(scope: HTMLElement, key: string, id: string): Pr
   return within(scope).findByRole('menuitem', { name: `${say(`actions.${key}`)} ${id}` });
 }
 
+export async function closePanel(panel: HTMLElement): Promise<void> {
+  await userEvent.click(within(panel).getByRole('button', { name: say('actions.close') }));
+  await waitFor(() => expect(panel).not.toBeInTheDocument());
+}
+
+/** Records every write the console sends from now on: its path, its body and its `If-Match`. */
+export function watchWrites(): { path: string; body: unknown; ifMatch: string | null }[] {
+  const sent: { path: string; body: unknown; ifMatch: string | null }[] = [];
+  const live = runtime.fetch;
+  runtime.fetch = (input, init) => {
+    if ((init?.method ?? 'GET') !== 'GET') {
+      sent.push({
+        path: new URL(String(input)).pathname,
+        body: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined,
+        ifMatch: new Headers(init?.headers).get('if-match'),
+      });
+    }
+    return live(input, init);
+  };
+  return sent;
+}
+
+type Row = Readonly<Record<string, unknown>>;
+
+/** Answers the list at `path` with `rows`, and the read of one of them with that row under its
+ * version: for rows no management route makes, or none the gateway under test may make. */
+export function stubRows(path: string, rows: readonly Row[], idField = 'id'): void {
+  const live = runtime.fetch;
+  runtime.fetch = async (input, init) => {
+    const at = new URL(String(input)).pathname;
+    const one = rows.find((row) => at === `${path}/${encodeURIComponent(String(row[idField]))}`);
+    if ((init?.method ?? 'GET') !== 'GET' || (at !== path && one === undefined)) return live(input, init);
+    const headers = new Headers({ 'content-type': 'application/json' });
+    if (one !== undefined) headers.set('etag', `"${String(one['version'] ?? 1)}"`);
+    return new Response(JSON.stringify(one ?? { items: rows, next_cursor: null }), { status: 200, headers });
+  };
+}
+
+const made = async (path: string, body: Row, method = 'POST'): Promise<string> =>
+  (
+    await request<{ id: string }>(method, path, {
+      body,
+      ...(method === 'POST' ? { idempotencyKey: crypto.randomUUID() } : {}),
+    })
+  ).data.id;
+
+/** Puts a row into the list at a path, for every list whose rows have forms. */
+const ROWS: Readonly<Record<string, (name: string, gateway: Seed) => unknown>> = {
+  '/admin/v1/access-groups': (name) => made('/admin/v1/access-groups', { name }),
+  '/admin/v1/alert-detectors': () =>
+    made('/admin/v1/alert-detectors/hanging', { settings: { every_s: 60, after_s: 300 } }, 'PATCH'),
+  '/admin/v1/cost-adjustments': () =>
+    made('/admin/v1/cost-adjustments', { provider: 'openai', margin: '0.1', effective_from: new Date().toISOString() }),
+  '/admin/v1/credentials': (name) =>
+    made('/admin/v1/credentials', { name, kind: 'api_key', payload: { api_key: 'sk-of-a-row' } }),
+  '/admin/v1/deployments': async (name) =>
+    made('/admin/v1/deployments', {
+      group_id: await made('/admin/v1/model-groups', { name }),
+      provider: 'openai',
+      endpoint: { kind: 'url', base_url: 'https://api.example.com' },
+      upstream_model: name,
+    }),
+  // A key's owner is a member of its team, which the administrator is not.
+  '/admin/v1/keys': (name, { member }) =>
+    made('/admin/v1/keys', { team_id: member.team_id, name, scopes: ['inference'], owner: { user_id: member.user_id } }),
+  '/admin/v1/limit-policy-templates': (name) => made('/admin/v1/limit-policy-templates', { name, policy: {} }),
+  '/admin/v1/mcp-servers': (name) =>
+    made('/admin/v1/mcp-servers', {
+      name,
+      transport: 'http',
+      url: 'https://mcp.example.com/mcp',
+      auth: { kind: 'none' },
+      default_cost_per_query: '0',
+    }),
+  '/admin/v1/mcp-toolsets': (name) => made('/admin/v1/mcp-toolsets', { name, tools: {} }),
+  '/admin/v1/me/mcp-servers': (name) =>
+    stubRows('/admin/v1/me/mcp-servers', [{ server_id: name, name, transport: 'http', auth: 'byok', credential: null, missing_variables: [] }], 'server_id'),
+  '/admin/v1/memories': (id, { org_admin }) =>
+    stubRows('/admin/v1/memories', [{ id, org_id: org_admin.org_id, key: 'k', value: 'v', metadata: null, user_id: null, team_id: null, version: 1 }]),
+  '/admin/v1/model-groups': (name) => made('/admin/v1/model-groups', { name }),
+  '/admin/v1/passthrough-endpoints': (name) =>
+    made('/admin/v1/passthrough-endpoints', { path: `/${name}`, target: 'https://example.com/x', cost_per_request: '0' }),
+  '/admin/v1/policies': (name) => made('/admin/v1/policies', { name }),
+  '/admin/v1/price-overrides': (key) =>
+    made('/admin/v1/price-overrides', { key, price: { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 } }),
+  // Projects are a licensed feature.
+  '/admin/v1/projects': (id, { org_admin }) =>
+    stubRows('/admin/v1/projects', [{ id, org_id: org_admin.org_id, team_id: 'team', name: 'row', allowed_models: [], version: 1 }]),
+  '/admin/v1/router-profiles': (id) =>
+    stubRows('/admin/v1/router-profiles', [{ id, name: 'row', kind: 'adaptive', config: {}, default_target: null, tags: [], org_id: null, version: 1 }]),
+  '/admin/v1/skills': (id) =>
+    stubRows('/admin/v1/skills', [{ id, name: 'row', visibility: 'private', owner_org_id: null, version: 1 }]),
+  '/admin/v1/subscription-accounts': (name) =>
+    made('/admin/v1/subscription-accounts', {
+      name,
+      provider: 'chatgpt',
+      account_id: name,
+      monthly_fee: '1',
+      billing_period_start: '2026-01-01',
+    }),
+  '/admin/v1/tags': (name, { org_admin }) => made('/admin/v1/tags', { org_id: org_admin.org_id, name }),
+  '/admin/v1/teams': (name, { org_admin }) => made('/admin/v1/teams', { org_id: org_admin.org_id, name }),
+  '/admin/v1/tools': (id) =>
+    stubRows('/admin/v1/tools', [{ id, name: 'row', kind: 'mcp', server_id: null, owner_org: null, policy: null }]),
+  // The gateway is seeded with users.
+  '/admin/v1/users': () => undefined,
+};
+
+/** Every list of `panels` whose rows have forms has a row. */
+async function haveRows(panels: readonly Panel[], gateway: Seed): Promise<void> {
+  for (const panel of panels) {
+    if (panel.kind !== 'list' || panel.rowForms === undefined || pathParams(panel.path).length > 0) continue;
+    const put = ROWS[panel.path];
+    if (put === undefined) throw new Error(`no row for ${panel.path}`);
+    // A name every kind of row takes: an MCP server's has no dashes.
+    await put(`row_${crypto.randomUUID().replaceAll('-', '_')}`, gateway);
+  }
+}
+
+/** The forms in the details of the first row of a list are the ones the caller may use on it. */
+async function expectRowForms(
+  scope: HTMLElement,
+  panel: ListPanel,
+  can: (permission: string) => boolean,
+  licensed: (feature: string) => boolean,
+): Promise<void> {
+  const [first] = visibleRows((await request<unknown>('GET', panel.path)).data) ?? [];
+  if (first === undefined) throw new Error(`${panel.path} has no row`);
+  const row = first as Row;
+  const beside = await openRow(scope, String(row[panel.idField ?? 'id']));
+  await settled(beside);
+  for (const { action, submit, when, version } of panel.rowForms ?? []) {
+    // A form saved under the `ETag` of the read is of a resource whose read has one.
+    if (version === 'etag') {
+      const read = await request<unknown>('GET', fillPath(panel.detail?.path ?? '', row));
+      expect(read.etag, `${action}: ETag`).toBeDefined();
+    }
+    // Nothing was filtered: a form of an organization's own entries is not for this row.
+    const applies =
+      when?.filter?.present !== true &&
+      (when?.row === undefined || (row[when.row.field] !== null && row[when.row.field] !== undefined) === when.row.present);
+    const shown = within(beside).queryAllByRole('form', { name: say(`actions.${action}`) }).length > 0;
+    expect(shown, action).toBe(applies && offered(submit, can, licensed));
+  }
+  await closePanel(beside);
+}
+
 /** What one panel shows a caller who holds `can` and has the licensed features `licensed`. */
 export async function expectPanel(
   scope: HTMLElement,
@@ -206,6 +360,7 @@ export async function expectPanel(
       for (const { action, submit } of panel.listForms ?? []) {
         expect(button(action).length > 0, action).toBe(offered(submit, can, licensed));
       }
+      if (panel.rowForms !== undefined) await expectRowForms(scope, panel, can, licensed);
       return;
     }
     case 'form': {
@@ -423,10 +578,11 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
 
   for (const fn of entry.functions) {
     it(`${id}::${fn}`, async () => {
-      const { me } = await openAs(reader, id, Object.fromEntries(gated.map((feature) => [feature, true])));
-      const scope = await sectionOf(id, fn);
       const panels = panelsOf(spec[fn]);
       expect(panels.length).toBeGreaterThan(0);
+      const features = Object.fromEntries(gated.map((feature) => [feature, true]));
+      const { me } = await openAs(reader, id, features, (gateway) => haveRows(panels, gateway));
+      const scope = await sectionOf(id, fn);
       for (const panel of panels) {
         await expectPanel(scope, panel, holds(me), (feature) => gated.includes(feature));
       }

@@ -40,9 +40,19 @@ export interface Submit {
   widens?: string;
 }
 
+/** Which rows a form or an action is for. */
+export interface When {
+  /** Whether the row holds a value in `field`. */
+  row?: { field: string; present: boolean };
+  /** Whether the list was read with a value in the filter `name`: what is typed there and not applied
+   * does not count. */
+  filter?: { name: string; present: boolean };
+}
+
 export interface RowAction extends Omit<Submit, 'fields'> {
   key: string;
   confirm?: boolean;
+  when?: When;
 }
 
 /** The span of days or instants a read covers. The form offers `from` and `to`, prefilled with the
@@ -77,6 +87,8 @@ export interface ListPanel {
   items?: string;
   /** The row field that names a row. */
   idField?: string;
+  /** The row field that tells two rows of one name apart: the organization a setting is of. */
+  scopeField?: string;
   columns?: readonly string[];
   /** Query parameters the reader may set (`q`, `state`): sent only when filled in. */
   filters?: readonly string[];
@@ -90,7 +102,8 @@ export interface ListPanel {
 }
 
 /** A form in the details of a row: it is filled with what was read, and saved at the version that was
- * read. The last segment of its path is the row's id, the others are known to the list. */
+ * read. The last segment of its path is the row's id; the others are known to the list, by its own
+ * path or by the filters it was read with. */
 export interface RowForm {
   /** The `actions.<key>` label of its button. */
   action: string;
@@ -100,6 +113,14 @@ export interface RowForm {
   version?: 'etag' | (string & {});
   /** Fields whose value the gateway does not return: kept unless the reader replaces them. */
   unread?: readonly string[];
+  when?: When;
+  /** Where in the document the value of a field is, when it is not under the field's own name. */
+  from?: Readonly<Record<string, string>>;
+  /** The text key of what a reader has to know before saving. */
+  notice?: string;
+  /** The write drops what `field` held when it is left blank, and the document has only the names of
+   * that, at `held`: they are shown, and saving without the field asks first. */
+  confirmClear?: { field: string; held: string };
 }
 
 export interface FormPanel {

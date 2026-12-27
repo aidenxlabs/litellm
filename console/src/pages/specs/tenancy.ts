@@ -112,13 +112,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('name', true), text('owner_org_id'), text('description')],
         },
         rowActions: [remove(`${ACCESS_GROUPS}/{id}`, 'access_groups:write')],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${ACCESS_GROUPS}/{id}`,
-        etagFrom: `${ACCESS_GROUPS}/{id}`,
-        needs: 'access_groups:write',
-        fields: [id, text('name'), text('description')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${ACCESS_GROUPS}/{id}`,
+              needs: 'access_groups:write',
+              fields: [text('name'), text('description')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     // An access group holds model groups, and a grant gives a model group to an organization,
@@ -160,13 +165,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('name', true), text('owner_org_id'), json('policy', true)],
         },
         rowActions: [remove(`${TEMPLATES}/{id}`, 'limits:write')],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${TEMPLATES}/{id}`,
-        etagFrom: `${TEMPLATES}/{id}`,
-        needs: 'limits:write',
-        fields: [id, text('name'), json('policy')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${TEMPLATES}/{id}`,
+              needs: 'limits:write',
+              fields: [text('name'), json('policy')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     // A template edit reaches every referrer; the report names them (teams, keys, end users) as far
@@ -190,13 +200,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('user_id', true), text('role', true)],
         },
         rowActions: [remove(`${ORGS}/{org_id}/members/{id}`, 'memberships:write')],
-      }),
-      form('set_role', {
-        method: 'PATCH',
-        path: `${ORGS}/{org_id}/members/{membership_id}`,
-        ifMatchFrom: 'version',
-        needs: 'memberships:write',
-        fields: [text('org_id', true), text('membership_id', true), num('version', true), text('role', true)],
+        rowForms: [
+          {
+            action: 'set_role',
+            submit: {
+              method: 'PATCH',
+              path: `${ORGS}/{org_id}/members/{membership_id}`,
+              needs: 'memberships:write',
+              fields: [text('role', true)],
+            },
+            version: 'version',
+          },
+        ],
       }),
     ],
     models_limits_object_permissions: [
@@ -233,30 +248,38 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('team_id', true), text('name', true)],
         },
         rowActions: [remove(`${PROJECTS}/{id}`, 'projects:write')],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${PROJECTS}/{id}`,
-        etagFrom: `${PROJECTS}/{id}`,
-        needs: 'projects:write',
-        fields: [
-          id,
-          text('name'),
-          names('allowed_models'),
-          text('priority_class'),
-          names('policies'),
-          names('allowed_prompts'),
-          names('allowed_plugins'),
-          names('allowed_search_tools'),
-          names('allowed_harnesses'),
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${PROJECTS}/{id}`,
+              needs: 'projects:write',
+              fields: [
+                text('name'),
+                names('allowed_models'),
+                text('priority_class'),
+                names('policies'),
+                names('allowed_prompts'),
+                names('allowed_plugins'),
+                names('allowed_search_tools'),
+                names('allowed_harnesses'),
+              ],
+            },
+            version: 'etag',
+          },
+          {
+            action: 'replace_limit_policy',
+            submit: {
+              method: 'PUT',
+              path: `${PROJECTS}/{id}/limit-policy`,
+              needs: 'limits:write',
+              fields: [json('policy', true)],
+            },
+            version: 'etag',
+            notice: 'kit.limitPolicyReplaced',
+          },
         ],
-      }),
-      form('set_limit_policy', {
-        method: 'PUT',
-        path: `${PROJECTS}/{id}/limit-policy`,
-        etagFrom: `${PROJECTS}/{id}`,
-        needs: 'limits:write',
-        fields: [id, json('policy', true)],
       }),
     ],
     project_keys: list(`${KEYS}?project_id={project_id}`, {
@@ -278,13 +301,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('org_id', true), text('name', true), json('policy')],
         },
         rowActions: [remove(`${TAGS}/{id}`, 'tags:write')],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${TAGS}/{id}`,
-        etagFrom: `${TAGS}/{id}`,
-        needs: 'tags:write',
-        fields: [id, text('name', true)],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${TAGS}/{id}`,
+              needs: 'tags:write',
+              fields: [text('name', true)],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     // The usage rollups by tag: requests, tokens and spend per UTC day and tag.
@@ -328,14 +356,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
             },
             version: 'etag',
           },
+          {
+            action: 'replace_limit_policy',
+            submit: {
+              method: 'PUT',
+              path: `${TEAMS}/{id}/limit-policy`,
+              needs: 'limits:write',
+              fields: [json('policy', true)],
+            },
+            version: 'etag',
+            notice: 'kit.limitPolicyReplaced',
+          },
         ],
-      }),
-      form('set_limit_policy', {
-        method: 'PUT',
-        path: `${TEAMS}/{id}/limit-policy`,
-        etagFrom: `${TEAMS}/{id}`,
-        needs: 'limits:write',
-        fields: [id, json('policy', true)],
       }),
     ],
     members_incl_bulk: [
@@ -356,13 +388,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           }),
         ],
         rowActions: [remove(`${TEAMS}/{team_id}/members/{id}`, 'memberships:write')],
-      }),
-      form('set_role', {
-        method: 'PATCH',
-        path: `${TEAMS}/{team_id}/members/{membership_id}`,
-        ifMatchFrom: 'version',
-        needs: 'memberships:write',
-        fields: [text('team_id', true), text('membership_id', true), num('version', true), text('role', true)],
+        rowForms: [
+          {
+            action: 'set_role',
+            submit: {
+              method: 'PATCH',
+              path: `${TEAMS}/{team_id}/members/{membership_id}`,
+              needs: 'memberships:write',
+              fields: [text('role', true)],
+            },
+            version: 'version',
+          },
+        ],
       }),
     ],
     member_permissions_read_only: list(`${TEAMS}/{team_id}/member-permissions`),
@@ -431,13 +468,18 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           row('unblock', 'POST', `${USERS}/{id}/unblock`, { needs: 'users:write' }),
           remove(`${USERS}/{id}`, 'users:write'),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${USERS}/{id}`,
-        etagFrom: `${USERS}/{id}`,
-        needs: 'users:write',
-        fields: [id, text('email'), text('display_name'), text('platform_role')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${USERS}/{id}`,
+              needs: 'users:write',
+              fields: [text('email'), text('display_name'), text('platform_role')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     bulk_create_and_update: [

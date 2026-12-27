@@ -1,11 +1,24 @@
-import { cleanup, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { request } from '../api/request';
+import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, plantSecrets, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import {
+  definePageCases,
+  entryOf,
+  openAs,
+  openRow,
+  plantSecrets,
+  say,
+  sectionOf,
+  settled,
+  stubRows,
+  watchReplies,
+  watchWrites,
+  wire,
+} from '../test/pages';
 
 beforeEach(async () => {
   await strictI18n();
@@ -99,5 +112,133 @@ describe('integrations', () => {
       expect(within(section).getByRole('button', { name: say('actions.test') })).toBeInTheDocument();
       expect(within(section).getByLabelText(say('fields.draft'))).toBeInTheDocument();
     }
+  });
+
+  it('mcp_servers::saving_without_static_headers_asks_first_and_names_them', async () => {
+    const name = `headers_${crypto.randomUUID().replaceAll('-', '_')}`;
+    await openAs('admin', 'mcp-servers', undefined, async () => {
+      await request('POST', '/admin/v1/mcp-servers', {
+        body: {
+          name,
+          transport: 'http',
+          url: 'https://mcp.example.com/mcp',
+          auth: { kind: 'none' },
+          static_headers: { 'x-team': 'a', 'x-env': 'b' },
+          default_cost_per_query: '0',
+        },
+        idempotencyKey: crypto.randomUUID(),
+      });
+    });
+    interface Server {
+      id: string;
+      name: string;
+      alias: string | null;
+      static_header_names: string[];
+      version: number;
+    }
+    const read = async () => {
+      const { data } = await request<{ items: Server[] }>('GET', '/admin/v1/mcp-servers');
+      const server = data.items.find((entry) => entry.name === name);
+      if (server === undefined) throw new Error(`${name} is not listed`);
+      return server;
+    };
+    const { id, version } = await read();
+    const user = userEvent.setup();
+    const panel = await openRow(await sectionOf('mcp-servers', 'server_crud_import_discover_openapi'), id);
+    const form = await within(panel).findByRole('form', { name: say('actions.save') });
+    // The names are there before anything is pressed; the values are nowhere.
+    expect(form).toHaveTextContent('x-team');
+    expect(form).toHaveTextContent('x-env');
+    const sent = watchWrites();
+    const save = () => user.click(within(form).getByRole('button', { name: say('actions.save') }));
+    await user.type(within(form).getByLabelText(say('fields.alias')), 'hdr');
+    await save();
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('x-team');
+    expect(dialog).toHaveTextContent('x-env');
+    expect(sent).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: say('dialog.cancel') }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent).toEqual([]);
+    expect(within(form).getByLabelText(say('fields.alias'))).toHaveValue('hdr');
+
+    await save();
+    await user.click(await screen.findByRole('button', { name: say('dialog.confirm') }));
+    await within(form).findByText(say('kit.saved'));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ path: `/admin/v1/mcp-servers/${id}`, ifMatch: `"${String(version)}"` });
+    expect(sent[0]?.body).toMatchObject({ name, alias: 'hdr', auth: { kind: 'none' } });
+    expect(sent[0]?.body).not.toHaveProperty('static_headers');
+    expect(await read()).toMatchObject({ alias: 'hdr', static_header_names: [] });
+
+    // With headers to send, or none to lose, there is nothing to ask.
+    fireEvent.change(within(form).getByLabelText(say('fields.static_headers')), { target: { value: '{"x-new": "1"}' } });
+    await save();
+    await waitFor(async () => expect((await read()).static_header_names).toEqual(['x-new']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('tool_policies::a_tool_offers_set_or_replace_by_what_it_has', async () => {
+    const tool = { name: 'row', kind: 'mcp', server_id: null, owner_org: null };
+    await openAs('admin', 'tool-policies', undefined, () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) =>
+        init?.method === 'PUT' ? Promise.resolve(new Response(null, { status: 204 })) : live(input, init);
+      stubRows('/admin/v1/tools', [
+        { ...tool, id: 'tool-bare', policy: null },
+        { ...tool, id: 'tool-held', policy: { policy: 'blocked', version: 7 } },
+      ]);
+      return Promise.resolve();
+    });
+    const section = await sectionOf('tool-policies', 'registry_and_default_policy');
+    const sent = watchWrites();
+    const user = userEvent.setup();
+    for (const { id, has, lacks, holds, ifMatch } of [
+      { id: 'tool-bare', has: 'set_policy', lacks: 'replace_policy', holds: '', ifMatch: null },
+      { id: 'tool-held', has: 'replace_policy', lacks: 'set_policy', holds: 'blocked', ifMatch: '"7"' },
+    ]) {
+      const panel = await openRow(section, id);
+      const form = await within(panel).findByRole('form', { name: say(`actions.${has}`) });
+      expect(within(panel).queryByRole('form', { name: say(`actions.${lacks}`) })).toBeNull();
+      const policy = within(form).getByLabelText(say('fields.policy'));
+      expect(policy).toHaveValue(holds);
+      await user.clear(policy);
+      await user.type(policy, 'trusted');
+      await user.click(within(form).getByRole('button', { name: say(`actions.${has}`) }));
+      await waitFor(() =>
+        expect(sent.at(-1)).toEqual({ path: `/admin/v1/tools/${id}/policy`, body: { policy: 'trusted' }, ifMatch }),
+      );
+    }
+    expect(sent).toHaveLength(2);
+  });
+
+  it('alert_detectors::the_settings_of_an_organization_are_saved_for_that_organization', async () => {
+    // The gateway's own settings of a detector and an organization's share its name.
+    const own = { detector: 'hanging', org_id: null, settings: { every_s: 60, after_s: 300 } };
+    const theirs = { detector: 'hanging', org_id: 'org-of-the-row', settings: { every_s: 60, after_s: 900 } };
+    await openAs('admin', 'logging-and-alerts', everyFeature(), () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) =>
+        init?.method === 'PATCH' ? Promise.resolve(new Response('{}', { status: 200 })) : live(input, init);
+      stubRows('/admin/v1/alert-detectors', [own, theirs], 'detector');
+      return Promise.resolve();
+    });
+    const section = await sectionOf('logging-and-alerts', 'alert_settings_thresholds_dedup_silence');
+    const sent = watchWrites();
+    for (const row of [theirs, own]) {
+      const panel = await openRow(section, row.org_id === null ? 'hanging' : 'org-of-the-row');
+      const settings = await within(panel).findByLabelText(say('fields.settings'));
+      expect(JSON.parse((settings as HTMLTextAreaElement).value)).toEqual(row.settings);
+      fireEvent.change(settings, { target: { value: '{"every_s": 30, "after_s": 600}' } });
+      await userEvent.click(within(panel).getByRole('button', { name: say('actions.save') }));
+      await waitFor(() =>
+        expect(sent.at(-1)).toEqual({
+          path: '/admin/v1/alert-detectors/hanging',
+          body: { org_id: row.org_id, settings: { every_s: 30, after_s: 600 } },
+          ifMatch: null,
+        }),
+      );
+    }
+    expect(sent).toHaveLength(2);
   });
 });

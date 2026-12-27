@@ -1,11 +1,11 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { request } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { definePageCases, openAs, openCreate, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -128,6 +128,66 @@ describe('models', () => {
       idempotencyKey: crypto.randomUUID(),
     }).catch((error: unknown) => error);
     expect((refused as { status?: number }).status).toBe(403);
+  });
+
+  it('price_overrides::an_edit_under_an_organization_filter_changes_that_organization_only', async () => {
+    const key = `priced-${crypto.randomUUID()}`;
+    const common = { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 };
+    const { gateway } = await openAs('admin', 'cost-tracking', undefined, async ({ org_admin: { org_id } }) => {
+      const make = (path: string, body: object) =>
+        request<{ id: string }>('POST', path, { body, idempotencyKey: crypto.randomUUID() });
+      // An organization prices only a model it has a deployment of its own of.
+      const group = await make('/admin/v1/model-groups', { name: key, owner_org_id: org_id });
+      await make('/admin/v1/deployments', {
+        group_id: group.data.id,
+        provider: 'openai',
+        endpoint: { kind: 'url', base_url: 'https://api.example.com' },
+        upstream_model: key,
+      });
+      await make('/admin/v1/price-overrides', { key, price: common });
+      await make('/admin/v1/price-overrides', { key, price: { output_cost_per_token: 0.000005 }, org_id });
+    });
+    const org = gateway.org_admin.org_id;
+    const priceAt = async (query: string) =>
+      (await request<{ items: { key: string; price: unknown }[] }>('GET', `/admin/v1/price-overrides${query}`)).data.items.find(
+        (entry) => entry.key === key,
+      )?.price;
+    const user = userEvent.setup();
+    const section = await sectionOf('cost-tracking', 'price_overrides');
+    const search = await within(section).findByRole('search');
+    const offered = (panel: HTMLElement) =>
+      ['edit', 'edit_org'].filter((name) => within(panel).queryByRole('form', { name: say(`actions.${name}`) }) !== null);
+    const actionsOf = (panel: HTMLElement) =>
+      ['remove', 'remove_org'].filter(
+        (name) => within(panel).queryByRole('button', { name: `${say(`actions.${name}`)} ${key}` }) !== null,
+      );
+    const priceIn = (form: HTMLElement) => within(form).getByLabelText(say('fields.price'));
+
+    // An organization that is typed but not applied does not change what the rows are.
+    await user.type(within(search).getByLabelText(say('fields.org_id')), org);
+    const panel = await openRow(section, key);
+    expect(offered(panel)).toEqual(['edit']);
+    expect(actionsOf(panel)).toEqual(['remove']);
+    const own = within(panel).getByRole('form', { name: say('actions.edit') });
+    fireEvent.change(priceIn(own), { target: { value: '{"output_cost_per_token": 0.5}' } });
+
+    // Applied, the open row is the organization's: its price, and nothing of what was typed before.
+    await user.click(within(search).getByRole('button', { name: say('actions.filter') }));
+    const form = await within(section).findByRole('form', { name: say('actions.edit_org') });
+    const beside = form.closest<HTMLElement>('[role="group"]') ?? form;
+    expect(offered(beside)).toEqual(['edit_org']);
+    expect(actionsOf(beside)).toEqual(['remove_org']);
+    expect(JSON.parse((priceIn(form) as HTMLTextAreaElement).value)).toEqual({ output_cost_per_token: 0.000005 });
+    fireEvent.change(priceIn(form), { target: { value: '{"output_cost_per_token": 0.000009}' } });
+    await user.click(within(form).getByRole('button', { name: say('actions.edit_org') }));
+    await within(form).findByText(say('kit.saved'));
+    expect(await priceAt(`?org_id=${org}`)).toEqual({ output_cost_per_token: 0.000009 });
+    expect(await priceAt('')).toEqual(common);
+
+    await user.click(within(beside).getByRole('button', { name: `${say('actions.remove_org')} ${key}` }));
+    await user.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+    await waitFor(async () => expect(await priceAt(`?org_id=${org}`)).toBeUndefined());
+    expect(await priceAt('')).toEqual(common);
   });
 
   it('pages_models::router_test_routing_posts_to_the_live_route_and_is_not_marked_unavailable', () => {

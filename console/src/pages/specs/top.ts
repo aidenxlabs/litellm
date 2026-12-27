@@ -78,18 +78,6 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
       columns: ['server_id', 'name', 'transport', 'credential', 'missing_variables'],
     }),
     per_server_oauth_or_byok: [
-      form('store_key', {
-        method: 'PUT',
-        path: `${ME_SERVERS}/{server_id}/credential`,
-        needs: 'mcp:manage_own_credential',
-        fields: [text('server_id', true), { name: 'key', label: 'mcp_key', type: 'password', required: true }],
-      }),
-      form('store_variables', {
-        method: 'PUT',
-        path: `${ME_SERVERS}/{server_id}/variables`,
-        needs: 'mcp:manage_own_credential',
-        fields: [text('server_id', true), secretJson('values', true)],
-      }),
       list(ME_SERVERS, {
         idField: 'server_id',
         columns: ['server_id', 'name', 'credential'],
@@ -106,6 +94,26 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
             confirm: true,
             needs: 'mcp:manage_own_credential',
           }),
+        ],
+        rowForms: [
+          {
+            action: 'store_key',
+            submit: {
+              method: 'PUT',
+              path: `${ME_SERVERS}/{server_id}/credential`,
+              needs: 'mcp:manage_own_credential',
+              fields: [{ name: 'key', label: 'mcp_key', type: 'password', required: true }],
+            },
+          },
+          {
+            action: 'store_variables',
+            submit: {
+              method: 'PUT',
+              path: `${ME_SERVERS}/{server_id}/variables`,
+              needs: 'mcp:manage_own_credential',
+              fields: [secretJson('values', true)],
+            },
+          },
         ],
       }),
     ],

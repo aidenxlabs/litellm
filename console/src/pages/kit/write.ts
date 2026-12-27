@@ -1,7 +1,7 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
 import { readAt } from './settingDraft';
-import type { Field, RowForm, Submit } from './types';
+import type { Field, RowForm, Submit, When } from './types';
 
 export type Values = Readonly<Record<string, string>>;
 
@@ -57,6 +57,16 @@ function typed(field: Field, raw: string): unknown {
   }
 }
 
+/** Sets the value of `field` in `body`. A field named `body` holds the whole JSON object of the
+ * request, for resources whose shape the gateway owns (provider kinds, policies). */
+function put(body: Record<string, unknown>, field: Field, value: unknown): void {
+  if (field.name === 'body' && field.type === 'json' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    Object.assign(body, value);
+  } else {
+    body[field.name] = value;
+  }
+}
+
 /** The body a form makes: its typed, non-empty fields over the fixed body. Path fields stay out. */
 export function bodyOf(submit: Submit, values: Values): Record<string, unknown> | undefined {
   const inPath = new Set(pathParams(submit.path));
@@ -69,14 +79,7 @@ export function bodyOf(submit: Submit, values: Values): Record<string, unknown> 
       if (field.required === true) throw new FieldError(field.name);
       continue;
     }
-    const value = typed(field, raw);
-    // A field named `body` holds the whole JSON object of the request, for resources whose shape
-    // the gateway owns (provider kinds, policies).
-    if (field.name === 'body' && field.type === 'json' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      Object.assign(body, value);
-    } else {
-      body[field.name] = value;
-    }
+    put(body, field, typed(field, raw));
   }
   if (submit.prefix !== undefined) {
     const held = body[submit.prefix.field];
@@ -91,13 +94,24 @@ export interface Read {
   etag: string | undefined;
 }
 
+/** Whether a form or an action is for the row `doc` of a list that was read with `filters`. */
+export function applies(when: When | undefined, doc: unknown, filters: Values): boolean {
+  if (when?.row !== undefined) {
+    const held = readAt(doc, when.row.field);
+    if ((held !== undefined && held !== null) !== when.row.present) return false;
+  }
+  return when?.filter === undefined || ((filters[when.filter.name] ?? '').trim() !== '') === when.filter.present;
+}
+
+export const isSecret = (field: Field): boolean => field.type === 'password' || field.type === 'secret_json';
+
 /** What the fields of a row form hold of `doc`: a list has one entry per line, so an entry may
- * contain a comma. */
+ * contain a comma. A secret is never filled in. */
 export function prefill(form: RowForm, doc: unknown): Values {
   const values: Record<string, string> = {};
   for (const field of form.submit.fields ?? []) {
-    const value = readAt(doc, field.name);
-    if (value === undefined || value === null) continue;
+    const value = readAt(doc, form.from?.[field.name] ?? field.name);
+    if (value === undefined || value === null || isSecret(field)) continue;
     if (field.type === 'list') values[field.name] = Array.isArray(value) ? value.map(String).join('\n') : '';
     else if (field.type === 'json') values[field.name] = JSON.stringify(value, null, 2);
     else values[field.name] = String(value);
@@ -111,26 +125,28 @@ const lines = (raw: string): string[] =>
     .map((entry) => entry.trim())
     .filter((entry) => entry !== '');
 
-/** What a row form sends: the fields that differ from `before`, and of those the gateway does not
- * return the ones in `replaced`. A cleared list is sent empty; another cleared field is not sent
- * but named in `kept`, since what clears it differs from route to route. Nothing to send is no
- * body. */
+/** What a row form sends. A PUT replaces what is there, so it carries every field that is not blank. A
+ * PATCH carries the fields that differ from `before`, and of those the gateway does not return the
+ * ones in `replaced`; a cleared field that is no list is not sent but named in `kept`, since what
+ * clears it differs from route to route. A cleared list is sent empty. Nothing to send is no body. */
 export function rowBody(
   form: RowForm,
   before: Values,
   values: Values,
   replaced: ReadonlySet<string>,
 ): { body: Record<string, unknown> | undefined; kept: readonly string[] } {
+  const whole = form.submit.method === 'PUT';
   const body: Record<string, unknown> = {};
   const kept: string[] = [];
   for (const field of form.submit.fields ?? []) {
     const raw = values[field.name] ?? '';
+    const blank = raw.trim() === '';
+    if (blank && field.required === true) throw new FieldError(field.name);
     const unread = form.unread?.includes(field.name) === true;
-    if (unread ? !replaced.has(field.name) : raw === (before[field.name] ?? '')) continue;
+    if (!whole && (unread ? !replaced.has(field.name) : raw === (before[field.name] ?? ''))) continue;
     if (field.type === 'list') body[field.name] = lines(raw);
-    else if (raw.trim() !== '') body[field.name] = typed(field, raw);
-    else if (field.required === true) throw new FieldError(field.name);
-    else kept.push(field.name);
+    else if (!blank) put(body, field, typed(field, raw));
+    else if (!whole) kept.push(field.name);
   }
   return { body: Object.keys(body).length === 0 ? undefined : body, kept };
 }

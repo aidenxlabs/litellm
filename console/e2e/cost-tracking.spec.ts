@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openCreate, openSection } from './support/pages';
+import { openCreate, openRow, openSection } from './support/pages';
 
 interface Adjustment {
   id: string;
@@ -17,7 +17,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   const headers = { 'x-csrf-token': csrf };
   await page.goto(consoleUrl('/cost-tracking'));
 
-  // A price override: created, then edited through its own form.
+  // A price override: created, then edited in its row.
   const overrides = await openSection(page, 'cost-tracking', 'price_overrides');
   const created = await openCreate(overrides);
   await created.getByLabel('Model name').fill('e2e-priced-model');
@@ -26,8 +26,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
     .fill('{"input_cost_per_token": 0.000001, "output_cost_per_token": 0.000002}');
   await created.getByRole('button', { name: 'Create' }).click();
   await expect(overrides.getByRole('cell').getByText('e2e-priced-model', { exact: true })).toBeVisible();
-  const edit = overrides.getByRole('form', { name: 'Edit', exact: true });
-  await edit.getByLabel('Model name').fill('e2e-priced-model');
+  const edit = (await openRow(overrides, 'e2e-priced-model')).getByRole('form', { name: 'Edit', exact: true });
   await edit.getByLabel('Price fields (JSON)').fill('{"output_cost_per_token": 0.000003}');
   await edit.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect
@@ -47,8 +46,7 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   const adjustment = (await made.json()) as Adjustment;
   await page.reload();
   const section = await openSection(page, 'cost-tracking', 'margin_and_discount');
-  const form = section.getByRole('form', { name: 'Save changes' });
-  await form.getByLabel('Identifier').fill(adjustment.id);
+  const form = (await openRow(section, adjustment.id)).getByRole('form', { name: 'Save changes' });
   await form.getByLabel('Margin').fill('0.20');
   const patch = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith(adjustment.id));
   await form.getByRole('button', { name: 'Save changes' }).click();

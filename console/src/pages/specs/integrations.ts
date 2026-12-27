@@ -31,6 +31,11 @@ const SERVER_FIELDS: readonly Field[] = [
   text('default_cost_per_query', true),
 ];
 
+/** The fields of a server that is stored: its `auth` holds no secret, so it is shown. */
+const STORED_SERVER_FIELDS: readonly Field[] = SERVER_FIELDS.map((field) =>
+  field.name === 'auth' ? json('auth', true) : field,
+);
+
 /** Integration, guardrail, policy, prompt, MCP and vector store pages. Request bodies whose shape
  * the gateway owns (provider kinds, policy documents) are one JSON field: the page never names a
  * field the gateway did not declare. */
@@ -57,12 +62,29 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       rowActions: [remove('/admin/v1/alert-routes/{id}', 'alerts:write')],
     }),
     alert_settings_thresholds_dedup_silence: [
-      list('/admin/v1/alert-detectors', { idField: 'detector' }),
-      form('save', {
-        method: 'PATCH',
-        path: '/admin/v1/alert-detectors/{name}',
-        needs: 'alerts:write',
-        fields: [text('name', true), { name: 'settings', type: 'json', required: true }, text('org_id')],
+      // The list holds the settings that were stored: the first one of a detector is made here.
+      list('/admin/v1/alert-detectors', {
+        idField: 'detector',
+        scopeField: 'org_id',
+        create: {
+          method: 'PATCH',
+          path: '/admin/v1/alert-detectors/{name}',
+          needs: 'alerts:write',
+          fields: [text('name', true), json('settings', true), text('org_id')],
+        },
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: '/admin/v1/alert-detectors/{name}',
+              needs: 'alerts:write',
+              fields: [json('settings', true)],
+              // The settings of the organization of the row, or the gateway's own.
+              rowFields: ['org_id'],
+            },
+          },
+        ],
       }),
       list('/admin/v1/alert-silences', {
         create: { method: 'POST', path: '/admin/v1/alert-silences', needs: 'alerts:write', fields: [body] },
@@ -141,8 +163,18 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${POLICIES}/{id}` },
         create: { method: 'POST', path: POLICIES, needs: 'policies:write', fields: [body] },
         rowActions: [remove(`${POLICIES}/{id}`, 'policies:write')],
+        rowForms: [
+          {
+            action: 'set_status',
+            submit: {
+              method: 'PUT',
+              path: `${POLICIES}/{id}/status`,
+              needs: 'policies:write',
+              fields: [body],
+            },
+          },
+        ],
       }),
-      form('set_status', { method: 'PUT', path: `${POLICIES}/{id}/status`, needs: 'policies:write', fields: [id, body] }),
       list(`${POLICIES}/{policy_id}/versions`),
     ],
     attachments_and_impact_estimate: [
@@ -198,13 +230,20 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
         filters: ['org_id'],
         create: { method: 'POST', path: MCP, needs: 'mcp_servers:write', fields: SERVER_FIELDS },
         rowActions: [remove(`${MCP}/{id}`, 'mcp_servers:write')],
-      }),
-      form('save', {
-        method: 'PUT',
-        path: `${MCP}/{id}`,
-        etagFrom: `${MCP}/{id}`,
-        needs: 'mcp_servers:write',
-        fields: [id, ...SERVER_FIELDS],
+        // The read of a server has no `ETag`, and neither has that of a toolset: the version is a field.
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PUT',
+              path: `${MCP}/{id}`,
+              needs: 'mcp_servers:write',
+              fields: STORED_SERVER_FIELDS,
+            },
+            version: 'version',
+            confirmClear: { field: 'static_headers', held: 'static_header_names' },
+          },
+        ],
       }),
       form('import', { method: 'POST', path: `${MCP}:import`, needs: 'mcp_servers:write', fields: [secretJson('servers', true)] }),
       list(OPENAPI_SPECS, {
@@ -253,13 +292,18 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('name', true), text('owner_org'), json('tools')],
         },
         rowActions: [remove(`${TOOLSETS}/{id}`, 'mcp_toolsets:write')],
-      }),
-      form('replace_toolset', {
-        method: 'PUT',
-        path: `${TOOLSETS}/{id}`,
-        etagFrom: `${TOOLSETS}/{id}`,
-        needs: 'mcp_toolsets:write',
-        fields: [id, json('tools', true)],
+        rowForms: [
+          {
+            action: 'replace_toolset',
+            submit: {
+              method: 'PUT',
+              path: `${TOOLSETS}/{id}`,
+              needs: 'mcp_toolsets:write',
+              fields: [json('tools', true)],
+            },
+            version: 'version',
+          },
+        ],
       }),
     ],
     sessions_list_terminate: list('/admin/v1/mcp-sessions?org_id={org_id}', {

@@ -10,7 +10,19 @@ import { browser, rememberPending } from './kit/oauthPending';
 import { clearBrowserCookies } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { renderApp, signIn, strictI18n } from '../test/harness';
-import { dataCalls, definePageCases, entryOf, openAs, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import {
+  dataCalls,
+  definePageCases,
+  entryOf,
+  openAs,
+  openRow,
+  say,
+  sectionOf,
+  settled,
+  stubRows,
+  watchReplies,
+  wire,
+} from '../test/pages';
 
 let model: FakeModel;
 const leave = browser.go;
@@ -43,19 +55,18 @@ async function openChat(who: 'member' | 'org_admin' = 'member') {
 /** The seeded gateway has no MCP server, so the list of the servers the caller may see is answered
  * in the route's own shape; every other call is the live one. */
 function stubVisibleServers(names: string[]) {
-  const live = runtime.fetch;
-  runtime.fetch = async (input, init) => {
-    if (new URL(String(input)).pathname !== '/admin/v1/me/mcp-servers') return live(input, init);
-    const items = names.map((name) => ({
+  stubRows(
+    '/admin/v1/me/mcp-servers',
+    names.map((name) => ({
       server_id: `id-${name}`,
       name,
       transport: 'http',
       auth: 'none',
       credential: null,
       missing_variables: [],
-    }));
-    return new Response(JSON.stringify({ items }), { status: 200, headers: { 'content-type': 'application/json' } });
-  };
+    })),
+    'server_id',
+  );
 }
 
 /** What the sign-in page shows depends on the gateway's public config: `patch` is laid over the live
@@ -456,17 +467,20 @@ describe('top', () => {
   });
 
   it('pages_top::mcp_keys_and_variables_are_typed_into_masked_fields_and_never_shown', async () => {
-    await openAs('member', 'connect');
+    await openAs('member', 'connect', undefined, () => {
+      stubVisibleServers(['no-such-server']);
+      return Promise.resolve();
+    });
     const section = await sectionOf('connect', 'per_server_oauth_or_byok');
+    const panel = await openRow(section, 'id-no-such-server');
     const typed = 'mcp-key-never-shown-0123456789';
-    const input = await within(section).findByLabelText(say('fields.mcp_key'));
+    const input = await within(panel).findByLabelText(say('fields.mcp_key'));
     expect(input).toHaveAttribute('type', 'password');
-    expect(within(section).getByLabelText(say('fields.values'))).toHaveAttribute('type', 'password');
+    expect(within(panel).getByLabelText(say('fields.values'))).toHaveAttribute('type', 'password');
     const user = userEvent.setup();
-    await user.type(within(section).getAllByLabelText(say('fields.server_id'))[0] as HTMLElement, 'no-such-server');
     await user.type(input, typed);
-    await user.click(within(section).getByRole('button', { name: say('actions.store_key') }));
-    await within(section).findByRole('alert');
+    await user.click(within(panel).getByRole('button', { name: say('actions.store_key') }));
+    await within(panel).findByRole('alert');
     expect(document.body.textContent).not.toContain(typed);
   });
 

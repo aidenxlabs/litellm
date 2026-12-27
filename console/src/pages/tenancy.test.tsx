@@ -6,9 +6,11 @@ import { ApiError } from '../api/errors';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, openRow, rowAction, say, sectionOf } from '../test/pages';
+import { definePageCases, entryOf, openAs, openRow, rowAction, say, sectionOf, watchWrites } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
+import type { FormPanel, ListPanel, RowForm, Submit } from './kit/types';
+import { pathParams } from './kit/write';
 
 beforeEach(async () => {
   await strictI18n();
@@ -194,63 +196,62 @@ describe('tenancy', () => {
       .filter(([page]) => (PAGES as readonly string[]).includes(page))
       .flatMap(([page, spec]) =>
         Object.entries(spec).flatMap(([fn, entry]) =>
-          panelsOf(entry).flatMap((panel) =>
-            panel.kind === 'form' && (panel.submit.etagFrom !== undefined || panel.submit.ifMatchFrom !== undefined)
-              ? [{ page, fn, panel }]
-              : [],
-          ),
+          panelsOf(entry).flatMap((panel): { page: string; fn: string; form: FormPanel | RowForm; list?: ListPanel }[] => {
+            if (panel.kind === 'form') {
+              const { etagFrom, ifMatchFrom } = panel.submit;
+              return etagFrom === undefined && ifMatchFrom === undefined ? [] : [{ page, fn, form: panel }];
+            }
+            if (panel.kind !== 'list') return [];
+            return (panel.rowForms ?? [])
+              .filter(({ version }) => version !== undefined)
+              .map((form) => ({ page, fn, form, list: panel }));
+          }),
         ),
       );
-    expect(edits.length).toBeGreaterThan(0);
-    const conflict = () =>
-      new Response(JSON.stringify({ error: { code: 'version_conflict', message: 'stale', details: null } }), {
-        status: 409,
-        headers: { 'content-type': 'application/json' },
-      });
-    for (const edit of edits) {
+    expect(edits.filter(({ list }) => list === undefined).length).toBeGreaterThan(0);
+    expect(edits.filter(({ list }) => list !== undefined).length).toBeGreaterThan(0);
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', etag: '"1"' } });
+    const like = (path: string) => new RegExp(`^${path.replace(/\{\w+\}/g, '[^/]+')}$`);
+    for (const { page, fn, form: edit, list } of edits) {
       // A form a license widens is only there when the license holds its feature.
-      await openAs('admin', edit.page, Object.fromEntries(entryOf(edit.page).gated.map((feature) => [feature, true])));
-      const live = runtime.fetch;
-      const etagPath = (edit.panel.submit.etagFrom ?? '').replace(/\{\w+\}/g, '[^/]+');
-      runtime.fetch = async (input, init) => {
-        const path = new URL(String(input)).pathname;
-        if (init?.method === 'PATCH' || init?.method === 'PUT') return conflict();
-        if (etagPath !== '' && (init?.method ?? 'GET') === 'GET' && new RegExp(`^${etagPath}$`).test(path)) {
-          return new Response('{}', { status: 200, headers: { 'content-type': 'application/json', etag: '"1"' } });
-        }
-        return live(input, init);
-      };
-      const section = await sectionOf(edit.page, edit.fn);
-      const form = within(section).getByRole('form', { name: say(`actions.${edit.panel.action}`) });
+      await openAs('admin', page, Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true])), () => {
+        const live = runtime.fetch;
+        const submit: Submit = edit.submit;
+        const one = list === undefined ? submit.etagFrom : list.detail?.path;
+        const row = { [list?.idField ?? 'id']: 'stale-row', version: 1 };
+        runtime.fetch = async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          const read = (init?.method ?? 'GET') === 'GET';
+          if (init?.method === 'PATCH' || init?.method === 'PUT') {
+            return json({ error: { code: 'version_conflict', message: 'stale', details: null } }, 409);
+          }
+          if (read && list !== undefined && like(list.path).test(path)) return json({ items: [row], next_cursor: null });
+          if (read && one !== undefined && like(one).test(path)) return json(list === undefined ? {} : row);
+          return live(input, init);
+        };
+        return Promise.resolve();
+      });
       const user = userEvent.setup();
-      for (const field of edit.panel.submit.fields ?? []) {
-        if (field.required !== true) continue;
+      const section = await sectionOf(page, fn);
+      if (list !== undefined) {
+        for (const name of pathParams(list.path)) await loadFor(section, name, 'x');
+      }
+      const scope = list === undefined ? section : await openRow(section, 'stale-row');
+      const form = await within(scope).findByRole('form', { name: say(`actions.${edit.action}`) });
+      const fields = edit.submit.fields ?? [];
+      const required = fields.filter((field) => field.required === true);
+      // A row's form sends what was changed, so one without a required field is given a change.
+      const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
+      for (const field of typedIn) {
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : 'x';
         await user.type(within(form).getByLabelText(say(`fields.${field.label ?? field.name}`)), value);
       }
-      await user.click(within(form).getByRole('button', { name: say(`actions.${edit.panel.action}`) }));
-      await within(section).findByText(say('shell.conflict'));
-      runtime.fetch = live;
+      await user.click(within(form).getByRole('button', { name: say(`actions.${edit.action}`) }));
+      await within(form).findByText(say('shell.conflict'));
       cleanup();
     }
   });
-
-  /** Records every write the console sends from now on: its path, its body and its `If-Match`. */
-  function writes(): { path: string; body: unknown; ifMatch: string | null }[] {
-    const sent: { path: string; body: unknown; ifMatch: string | null }[] = [];
-    const live = runtime.fetch;
-    runtime.fetch = (input, init) => {
-      if ((init?.method ?? 'GET') !== 'GET') {
-        sent.push({
-          path: new URL(String(input)).pathname,
-          body: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined,
-          ifMatch: new Headers(init?.headers).get('if-match'),
-        });
-      }
-      return live(input, init);
-    };
-    return sent;
-  }
 
   interface Team {
     id: string;
@@ -299,7 +300,7 @@ describe('tenancy', () => {
     expect(field('name')).toHaveValue(name);
     expect(field('allowed_tags')).toHaveValue('rf-one');
     const held = (await readTeam(id)).etag;
-    const sent = writes();
+    const sent = watchWrites();
     await retype(field('name'), `${name}-2`);
     await save();
     await within(form).findByText(say('kit.saved'));
@@ -315,7 +316,7 @@ describe('tenancy', () => {
 
   it('row_forms::a_cleared_list_is_sent_empty_and_another_cleared_field_is_kept_with_a_note', async () => {
     const { id, name, form, field, save } = await editTeam(['rf-one']);
-    const sent = writes();
+    const sent = watchWrites();
     await retype(field('allowed_tags'), '');
     await retype(field('name'), '');
     await save();
@@ -328,7 +329,7 @@ describe('tenancy', () => {
 
   it('row_forms::an_entry_with_a_comma_is_left_whole', async () => {
     const { id, name, form, field, save } = await editTeam(['rf,comma', 'rf-one']);
-    const sent = writes();
+    const sent = watchWrites();
     expect(field('allowed_tags')).toHaveValue('rf,comma\nrf-one');
     await retype(field('name'), `${name}-2`);
     await save();
@@ -367,7 +368,7 @@ describe('tenancy', () => {
     expect(within(policies).getByText(say('kit.notReturned'))).toBeInTheDocument();
     expect(within(policies).getByRole('radio', { name: say('kit.keepCurrent') })).toBeChecked();
     expect(within(policies).queryByRole('textbox')).toBeNull();
-    const sent = writes();
+    const sent = watchWrites();
     const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
     await retype(within(form).getByLabelText(say('fields.name')), 'console-unread-2');
     await save();
@@ -384,7 +385,7 @@ describe('tenancy', () => {
 
   it('row_forms::nothing_changed_sends_nothing', async () => {
     const { form, save } = await editTeam(['rf-one']);
-    const sent = writes();
+    const sent = watchWrites();
     await save();
     await within(form).findByText(say('kit.nothingToSave'));
     expect(sent).toEqual([]);

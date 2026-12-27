@@ -142,13 +142,24 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
             needs: 'subscription_accounts:write',
           }),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${SUBSCRIPTION_ACCOUNTS}/{id}`,
-        etagFrom: `${SUBSCRIPTION_ACCOUNTS}/{id}`,
-        needs: 'subscription_accounts:write',
-        fields: [id, text('name'), text('label'), text('monthly_fee'), text('currency'), text('billing_period_start')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${SUBSCRIPTION_ACCOUNTS}/{id}`,
+              needs: 'subscription_accounts:write',
+              fields: [
+                text('name'),
+                text('label'),
+                text('monthly_fee'),
+                text('currency'),
+                text('billing_period_start'),
+              ],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     export_with_progress: widget('spend_export', 'spend:read'),
@@ -249,26 +260,33 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: '/admin/v1/tools/{id}' },
         filters: ['name'],
         columns: ['id', 'name', 'kind', 'server_id', 'owner_org', 'policy'],
-      }),
-      report('/admin/v1/tools/policy-options'),
-      // The first policy of a tool is set without a version; a policy is replaced at the version read.
-      form('set_policy', {
-        method: 'PUT',
-        path: '/admin/v1/tools/{id}/policy',
-        needs: 'tools:write',
-        fields: [{ name: 'id', required: true }, { name: 'policy', required: true }],
-      }),
-      form('replace_policy', {
-        method: 'PUT',
-        path: '/admin/v1/tools/{id}/policy',
-        ifMatchFrom: 'version',
-        needs: 'tools:write',
-        fields: [
-          { name: 'id', required: true },
-          { name: 'version', type: 'number', required: true },
-          { name: 'policy', required: true },
+        // The first policy of a tool is set without a version; a policy is replaced at the version read.
+        rowForms: [
+          {
+            action: 'set_policy',
+            submit: {
+              method: 'PUT',
+              path: '/admin/v1/tools/{id}/policy',
+              needs: 'tools:write',
+              fields: [{ name: 'policy', required: true }],
+            },
+            when: { row: { field: 'policy', present: false } },
+          },
+          {
+            action: 'replace_policy',
+            submit: {
+              method: 'PUT',
+              path: '/admin/v1/tools/{id}/policy',
+              needs: 'tools:write',
+              fields: [{ name: 'policy', required: true }],
+            },
+            version: 'policy.version',
+            from: { policy: 'policy.policy' },
+            when: { row: { field: 'policy', present: true } },
+          },
         ],
       }),
+      report('/admin/v1/tools/policy-options'),
     ],
     per_key_team_overrides: list('/admin/v1/tools/{tool_id}/overrides', {
       columns: ['id', 'target', 'policy', 'version'],

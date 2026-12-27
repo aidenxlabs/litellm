@@ -684,6 +684,7 @@
   "actions.replace_toolset": "Replace toolset",
   "actions.resend": "Resend",
   "actions.set_limit_policy": "Set limit policy",
+  "actions.replace_limit_policy": "Replace limit policy",
   "actions.set_policy": "Set policy",
   "actions.set_role": "Set role",
   "actions.set_visibility": "Set visibility",
@@ -996,5 +997,10 @@
   "kit.replace": "Replace",
   "kit.notReturned": "The gateway does not return the current value.",
   "kit.notCleared": "Kept as it was: an empty field does not clear it.",
-  "kit.nothingToSave": "Nothing to save"
+  "kit.nothingToSave": "Nothing to save",
+  "kit.savesEveryField": "Every field is saved. One that is left blank is removed, or goes back to its default.",
+  "kit.heldNames": "The gateway has {{names}} and does not return the values. Left blank, they are removed.",
+  "kit.confirmClear": "Saving removes: {{names}}. The gateway does not return their values, so they cannot be restored from here.",
+  "kit.limitPolicyReplaced": "The gateway does not return the limit policy that is set now. Saving replaces all of it.",
+  "kit.priceMerged": "Only the fields in this JSON are changed. To remove a field, set it to null."
 }

@@ -1,4 +1,4 @@
-import type { Panel, PageSpec } from '../kit/types';
+import type { Panel, PageSpec, When } from '../kit/types';
 import { form, id, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 
@@ -11,6 +11,11 @@ const ROUTER_PROFILES = '/admin/v1/router-profiles';
 const ADJUSTMENTS = '/admin/v1/cost-adjustments';
 const OVERRIDES = '/admin/v1/price-overrides';
 const KEYS = '/admin/v1/keys';
+
+// A price in the list says nothing of whose it is: the organization the list was read for does. Under
+// one, the rows are its own; without one, they are the gateway's.
+const OF_THE_GATEWAY: When = { filter: { name: 'org_id', present: false } };
+const OF_AN_ORGANIZATION: When = { filter: { name: 'org_id', present: true } };
 
 /** Contracts below mirror the route handlers of feature/p10-models (model groups, deployments,
  * credentials, routing, pricing, catalog, passthrough), feature/p10-ops (health, cache) and
@@ -52,13 +57,18 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('name', true), text('owner_org_id'), names('aliases'), text('kind'), text('visibility')],
         },
         rowActions: [remove(`${GROUPS}/{id}`, 'models:write')],
-      }),
-      form('set_aliases', {
-        method: 'PUT',
-        path: `${GROUPS}/{id}/aliases`,
-        etagFrom: `${GROUPS}/{id}`,
-        needs: 'models:write',
-        fields: [id, { name: 'aliases', type: 'list', required: true }],
+        rowForms: [
+          {
+            action: 'set_aliases',
+            submit: {
+              method: 'PUT',
+              path: `${GROUPS}/{id}/aliases`,
+              needs: 'models:write',
+              fields: [names('aliases')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
       list(DEPLOYMENTS, {
         detail: { path: `${DEPLOYMENTS}/{id}` },
@@ -86,13 +96,27 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           row('disable', 'POST', `${DEPLOYMENTS}/{id}/disable`, { etagFrom: `${DEPLOYMENTS}/{id}`, needs: 'models:write' }),
           row('delete', 'DELETE', `${DEPLOYMENTS}/{id}`, { confirm: true, etagFrom: `${DEPLOYMENTS}/{id}`, needs: 'models:write' }),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${DEPLOYMENTS}/{id}`,
-        etagFrom: `${DEPLOYMENTS}/{id}`,
-        needs: 'models:write',
-        fields: [id, text('provider'), text('upstream_model'), text('credential_id'), num('weight'), text('region'), names('tags'), num('rpm'), num('tpm')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${DEPLOYMENTS}/{id}`,
+              needs: 'models:write',
+              fields: [
+                text('provider'),
+                text('upstream_model'),
+                text('credential_id'),
+                num('weight'),
+                text('region'),
+                names('tags'),
+                num('rpm'),
+                num('tpm'),
+              ],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     credentials_without_payload_readback: [
@@ -113,20 +137,28 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           ],
         },
         rowActions: [remove(`${CREDENTIALS}/{id}`, 'credentials:write')],
-      }),
-      form('rename', {
-        method: 'PATCH',
-        path: `${CREDENTIALS}/{id}`,
-        etagFrom: `${CREDENTIALS}/{id}`,
-        needs: 'credentials:write',
-        fields: [id, text('name', true)],
-      }),
-      form('replace_payload', {
-        method: 'PATCH',
-        path: `${CREDENTIALS}/{id}`,
-        etagFrom: `${CREDENTIALS}/{id}`,
-        needs: 'credentials:write',
-        fields: [id, secretJson('payload', true)],
+        rowForms: [
+          {
+            action: 'rename',
+            submit: {
+              method: 'PATCH',
+              path: `${CREDENTIALS}/{id}`,
+              needs: 'credentials:write',
+              fields: [text('name', true)],
+            },
+            version: 'etag',
+          },
+          {
+            action: 'replace_payload',
+            submit: {
+              method: 'PATCH',
+              path: `${CREDENTIALS}/{id}`,
+              needs: 'credentials:write',
+              fields: [secretJson('payload', true)],
+            },
+            version: 'etag',
+          },
+        ],
       }),
       list(`${CREDENTIALS}/{id}/usage`, { idField: 'deployment_id' }),
     ],
@@ -188,13 +220,18 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             needs: 'router_profiles:write',
           }),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${ROUTER_PROFILES}/{id}`,
-        etagFrom: `${ROUTER_PROFILES}/{id}`,
-        needs: 'router_profiles:write',
-        fields: [id, text('name'), json('config'), text('default_target'), names('tags')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${ROUTER_PROFILES}/{id}`,
+              needs: 'router_profiles:write',
+              fields: [text('name'), json('config'), text('default_target'), names('tags')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
       form('validate', {
         method: 'POST',
@@ -241,13 +278,27 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         rowActions: [
           row('delete', 'DELETE', `${PASSTHROUGH}/{id}`, { confirm: true, etagFrom: `${PASSTHROUGH}/{id}`, needs: 'passthrough:write' }),
         ],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${PASSTHROUGH}/{id}`,
-        etagFrom: `${PASSTHROUGH}/{id}`,
-        needs: 'passthrough:write',
-        fields: [id, text('path'), text('target'), text('credential_id'), text('auth'), text('cost_per_request'), text('max_cost_per_request'), names('methods'), names('allowed_headers')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${PASSTHROUGH}/{id}`,
+              needs: 'passthrough:write',
+              fields: [
+                text('path'),
+                text('target'),
+                text('credential_id'),
+                text('auth'),
+                text('cost_per_request'),
+                text('max_cost_per_request'),
+                names('methods'),
+                names('allowed_headers'),
+              ],
+            },
+            version: 'etag',
+          },
+        ],
       }),
       form('allow_routes', {
         method: 'PATCH',
@@ -276,13 +327,18 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       list('/admin/v1/access-groups', {
         detail: { path: '/admin/v1/access-groups/{id}' },
         columns: ['id', 'name', 'description', 'owner_org_id', 'version'],
-      }),
-      form('set_members', {
-        method: 'PUT',
-        path: '/admin/v1/access-groups/{id}/members',
-        etagFrom: '/admin/v1/access-groups/{id}',
-        needs: 'access_groups:write',
-        fields: [id, names('model_group_ids'), names('mcp_server_ids')],
+        rowForms: [
+          {
+            action: 'set_members',
+            submit: {
+              method: 'PUT',
+              path: '/admin/v1/access-groups/{id}/members',
+              needs: 'access_groups:write',
+              fields: [names('model_group_ids'), names('mcp_server_ids')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     k8s_pods_poll_every_10s: list(`${DEPLOYMENTS}/{id}/k8s-pods`, { poll: 10 }),
@@ -313,13 +369,18 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           fields: [text('provider'), text('model_group_id'), text('margin'), text('discount'), text('effective_from', true), text('effective_to')],
         },
         rowActions: [remove(`${ADJUSTMENTS}/{id}`, 'pricing:write')],
-      }),
-      form('save', {
-        method: 'PATCH',
-        path: `${ADJUSTMENTS}/{id}`,
-        etagFrom: `${ADJUSTMENTS}/{id}`,
-        needs: 'pricing:write',
-        fields: [id, text('margin'), text('discount'), text('effective_from'), text('effective_to')],
+        rowForms: [
+          {
+            action: 'save',
+            submit: {
+              method: 'PATCH',
+              path: `${ADJUSTMENTS}/{id}`,
+              needs: 'pricing:write',
+              fields: [text('margin'), text('discount'), text('effective_from'), text('effective_to')],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     cost_estimator: form('estimate_cost', {
@@ -338,20 +399,38 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'pricing:write',
           fields: [text('key', true), json('price', true), text('org_id')],
         },
-      }),
-      form('edit', { method: 'PATCH', path: `${OVERRIDES}/{key}`, needs: 'pricing:write', fields: [text('key', true), json('price', true)] }),
-      form('edit_org', {
-        method: 'PATCH',
-        path: `${OVERRIDES}/{key}?org_id={org_id}`,
-        needs: 'pricing:write',
-        fields: [text('key', true), text('org_id', true), json('price', true)],
-      }),
-      form('remove', { method: 'DELETE', path: `${OVERRIDES}/{key}`, needs: 'pricing:write', fields: [text('key', true)] }),
-      form('remove_org', {
-        method: 'DELETE',
-        path: `${OVERRIDES}/{key}?org_id={org_id}`,
-        needs: 'pricing:write',
-        fields: [text('key', true), text('org_id', true)],
+        rowActions: [
+          row('remove', 'DELETE', `${OVERRIDES}/{key}`, { confirm: true, when: OF_THE_GATEWAY, needs: 'pricing:write' }),
+          row('remove_org', 'DELETE', `${OVERRIDES}/{key}?org_id={org_id}`, {
+            confirm: true,
+            when: OF_AN_ORGANIZATION,
+            needs: 'pricing:write',
+          }),
+        ],
+        rowForms: [
+          {
+            action: 'edit',
+            submit: {
+              method: 'PATCH',
+              path: `${OVERRIDES}/{key}`,
+              needs: 'pricing:write',
+              fields: [json('price', true)],
+            },
+            when: OF_THE_GATEWAY,
+            notice: 'kit.priceMerged',
+          },
+          {
+            action: 'edit_org',
+            submit: {
+              method: 'PATCH',
+              path: `${OVERRIDES}/{key}?org_id={org_id}`,
+              needs: 'pricing:write',
+              fields: [json('price', true)],
+            },
+            when: OF_AN_ORGANIZATION,
+            notice: 'kit.priceMerged',
+          },
+        ],
       }),
     ],
     catalog_versions_activate_rollback: [catalogList(true), refreshCatalog],

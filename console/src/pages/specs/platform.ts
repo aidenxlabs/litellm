@@ -59,13 +59,13 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         columns: ['id', 'org_id', 'key', 'user_id', 'team_id', 'version'],
         filters: ['org_id', 'user_id', 'team_id'],
         rowActions: [remove(`${MEMORIES}/{id}`, 'memories:write')],
-      }),
-      form('save', {
-        method: 'PUT',
-        path: `${MEMORIES}/{id}`,
-        ifMatchFrom: 'version',
-        needs: 'memories:write',
-        fields: [id, num('version', true), body],
+        rowForms: [
+          {
+            action: 'save',
+            submit: { method: 'PUT', path: `${MEMORIES}/{id}`, needs: 'memories:write', fields: [body] },
+            version: 'version',
+          },
+        ],
       }),
     ],
   },
@@ -85,12 +85,17 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${SKILLS}/{id}` },
         columns: ['id', 'owner_org_id', 'name', 'visibility', 'version'],
         rowActions: [remove(`${SKILLS}/{id}`, 'skills:write')],
-      }),
-      form('set_visibility', {
-        method: 'PUT',
-        path: `${SKILLS}/{id}/visibility`,
-        needs: 'skills:write',
-        fields: [id, text('visibility', true)],
+        rowForms: [
+          {
+            action: 'set_visibility',
+            submit: {
+              method: 'PUT',
+              path: `${SKILLS}/{id}/visibility`,
+              needs: 'skills:write',
+              fields: [text('visibility', true)],
+            },
+          },
+        ],
       }),
     ],
   },
@@ -136,13 +141,18 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       list('/admin/v1/model-groups', {
         detail: { path: '/admin/v1/model-groups/{id}' },
         columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'version'],
-      }),
-      form('set_visibility', {
-        method: 'PUT',
-        path: '/admin/v1/model-groups/{id}/visibility',
-        etagFrom: '/admin/v1/model-groups/{id}',
-        needs: 'models:write',
-        fields: [id, text('visibility', true)],
+        rowForms: [
+          {
+            action: 'set_visibility',
+            submit: {
+              method: 'PUT',
+              path: '/admin/v1/model-groups/{id}/visibility',
+              needs: 'models:write',
+              fields: [text('visibility', true)],
+            },
+            version: 'etag',
+          },
+        ],
       }),
     ],
     useful_links_and_intro: setting('/admin/v1/hub-settings', {

@@ -16,6 +16,7 @@ import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { SecretOnce } from './SecretOnce';
 import { SettingForm, isConflict } from './SettingForm';
+import { readAt } from './settingDraft';
 import { useLoad } from './useLoad';
 import type {
   Field,
@@ -32,7 +33,7 @@ import type {
   WindowSpec,
 } from './types';
 import { defaultWindow, windowFault } from './window';
-import { FieldError, fillPath, pathParams, perform, prefill, rowBody, versionOf } from './write';
+import { FieldError, applies, fillPath, isSecret, pathParams, perform, prefill, rowBody, versionOf } from './write';
 import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
 
@@ -423,14 +424,21 @@ function Cell({ name, value }: { name: string; value: string }) {
   );
 }
 
-/** What tells a row from the others; a row without an id is told by all it holds. */
-const idOf = (row: Row, idField: string): string => scalar(row[idField]) || JSON.stringify(row);
+/** What a row is called: what it has in the fields that name it. */
+const labelOf = (row: Row, idFields: readonly string[]): string =>
+  idFields
+    .map((name) => scalar(row[name]))
+    .filter((part) => part !== '')
+    .join(' ');
+
+/** What tells a row from the others; a row without a name is told by all it holds. */
+const idOf = (row: Row, idFields: readonly string[]): string => labelOf(row, idFields) || JSON.stringify(row);
 
 function RowsTable({
   caption,
   rows,
   columns,
-  idField,
+  idFields,
   empty,
   open,
   onOpen,
@@ -439,7 +447,7 @@ function RowsTable({
   caption: string;
   rows: readonly Row[];
   columns: readonly string[];
-  idField: string;
+  idFields: readonly string[];
   /** Said in the place of the rows when there are none. */
   empty?: ReactNode;
   /** The row whose details are open. */
@@ -452,7 +460,7 @@ function RowsTable({
   const cell = (row: Row, at: number, name: string): ReactNode => {
     const value = scalar(row[name]);
     if (onOpen === undefined || name !== columns[0]) return <Cell name={name} value={value} />;
-    const named = [t('actions.details'), name === idField ? '' : value, scalar(row[idField])];
+    const named = [t('actions.details'), name === idFields[0] ? '' : value, labelOf(row, idFields)];
     return (
       <button
         type="button"
@@ -493,13 +501,13 @@ function RowsTable({
             </tr>
           ) : (
             rows.map((row, at) => (
-              <tr key={scalar(row[idField]) || String(at)} data-open={open === idOf(row, idField) ? 'true' : undefined}>
+              <tr key={labelOf(row, idFields) || String(at)} data-open={open === idOf(row, idFields) ? 'true' : undefined}>
                 {columns.map((name) => (
                   <td key={name}>{cell(row, at, name)}</td>
                 ))}
                 {menuOf === undefined ? null : (
                   <td className="row-actions">
-                    <RowMenu label={`${t('kit.actions')} ${scalar(row[idField])}`} items={menuOf(row)} />
+                    <RowMenu label={`${t('kit.actions')} ${labelOf(row, idFields)}`} items={menuOf(row)} />
                   </td>
                 )}
               </tr>
@@ -510,6 +518,8 @@ function RowsTable({
     </TableScroll>
   );
 }
+
+const BY_ID = ['id'] as const;
 
 /** The series of a reply value: rows, or the `items` of an object that holds them. */
 function seriesOf(value: unknown): Row[] | undefined {
@@ -527,7 +537,7 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
         caption={caption}
         rows={whole}
         columns={columnsOf(whole, undefined)}
-        idField="id"
+        idFields={BY_ID}
       />
     );
   }
@@ -546,7 +556,7 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
           caption={name}
           rows={rows}
           columns={columnsOf(rows, undefined)}
-          idField="id"
+          idFields={BY_ID}
         />
       ))}
     </>
@@ -601,6 +611,8 @@ function RowFormView({
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  // Whether the reader is asked about what saving without a field removes.
+  const [asking, setAsking] = useState(false);
   // Whether the next read takes the place of what was typed.
   const dropping = useRef(false);
   useEffect(() => {
@@ -621,14 +633,24 @@ function RowFormView({
     setReplaced((held) => new Set(replace ? [...held, name] : [...held].filter((other) => other !== name)));
   }
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
+  const fields = form.submit.fields ?? [];
+  const clears = form.confirmClear;
+  const names = clears === undefined ? undefined : readAt(edit.read.doc, clears.held);
+  const losing = Array.isArray(names) ? names.map(String).join(', ') : '';
+
+  /** Saves what is typed; what that would remove is asked about first, unless it was `confirmed`. */
+  async function save(confirmed: boolean) {
+    setAsking(false);
     setFailure(undefined);
     setInvalid(undefined);
     setSaid(undefined);
     setBusy(true);
     try {
       const { body, kept: left } = rowBody(form, edit.before, edit.values, replaced);
+      if (clears !== undefined && losing !== '' && !confirmed && (edit.values[clears.field] ?? '').trim() === '') {
+        setAsking(true);
+        return;
+      }
       setKept(left);
       if (body === undefined) {
         setSaid('kit.nothingToSave');
@@ -637,7 +659,7 @@ function RowFormView({
       await perform(form.submit, {}, context, { body, ifMatch: versionOf(form, edit.read) });
       // What was sent is what the gateway holds now; what was kept is as it was.
       const now = { ...edit.values, ...Object.fromEntries(left.map((name) => [name, edit.before[name] ?? ''])) };
-      for (const name of form.unread ?? []) delete now[name];
+      for (const name of [...(form.unread ?? []), ...fields.filter(isSecret).map((field) => field.name)]) delete now[name];
       setEdit((held) => ({ ...held, before: now, values: now }));
       setReplaced(new Set());
       setSaid('kit.saved');
@@ -650,9 +672,23 @@ function RowFormView({
     }
   }
 
+  const noteOf = (field: Field): string | undefined => {
+    if (kept.includes(field.name)) return t('kit.notCleared');
+    return field.name === clears?.field && losing !== '' ? t('kit.heldNames', { names: losing }) : undefined;
+  };
   return (
-    <form onSubmit={(event) => void save(event)} aria-label={t(`actions.${form.action}`)}>
-      {(form.submit.fields ?? []).map((field) => {
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(false);
+      }}
+      aria-label={t(`actions.${form.action}`)}
+    >
+      {form.notice === undefined ? null : <p className="hint">{t(form.notice)}</p>}
+      {form.submit.method === 'PUT' && fields.some((field) => field.required !== true) ? (
+        <p className="hint">{t('kit.savesEveryField')}</p>
+      ) : null}
+      {fields.map((field) => {
         const input = (
           <FieldInput
             key={field.name}
@@ -661,7 +697,7 @@ function RowFormView({
             onChange={(value) => change(field.name, value)}
             invalid={invalid === field.name}
             perLine
-            note={kept.includes(field.name) ? t('kit.notCleared') : undefined}
+            note={noteOf(field)}
           />
         );
         if (form.unread?.includes(field.name) !== true) return input;
@@ -704,6 +740,15 @@ function RowFormView({
           {t('kit.loadLatest')}
         </button>
       ) : null}
+      <ConfirmDialog
+        open={asking}
+        title={t(`actions.${form.action}`)}
+        message={t('kit.confirmClear', { names: losing })}
+        confirmLabel={t('dialog.confirm')}
+        cancelLabel={t('dialog.cancel')}
+        onConfirm={() => void save(true)}
+        onCancel={() => setAsking(false)}
+      />
     </form>
   );
 }
@@ -715,6 +760,7 @@ function RowDetailView({
   row,
   id,
   context,
+  filters,
   forms,
   round,
   onReread,
@@ -724,6 +770,8 @@ function RowDetailView({
   id: unknown;
   /** The path values the list knows. */
   context: Readonly<Record<string, string>>;
+  /** The filters the row was read with. */
+  filters: Values;
   forms: readonly RowForm[];
   /** Another number reads the row again. */
   round: number;
@@ -762,26 +810,32 @@ function RowDetailView({
 
   /** The last segment of a form's path is the row, whatever the segment is called. */
   const contextOf = (form: RowForm) => ({
+    ...filters,
     ...Object.fromEntries((form.submit.rowFields ?? []).map((name) => [name, row[name]])),
     ...context,
-    [pathParams(form.submit.path).at(-1) ?? '']: id,
+    [pathParams(form.submit.path.split('?')[0] ?? '').at(-1) ?? '']: id,
   });
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
   if (state.status === 'error') return <Failure error={state.error} />;
+  const mine = forms.filter((form) => applies(form.when, read.doc, filters));
+  const viewOf = (form: RowForm) => (
+    <RowFormView
+      key={form.action}
+      form={form}
+      read={read}
+      context={contextOf(form)}
+      lead={form === mine[0]}
+      onReread={onReread}
+    />
+  );
+  // A form that takes the whole body as JSON is not filled in: what the row holds stands above it.
+  const isWhole = (form: RowForm) => form.submit.fields?.some((field) => field.name === 'body') === true;
   return (
     <>
-      {forms.map((form, at) => (
-        <RowFormView
-          key={form.action}
-          form={form}
-          read={read}
-          context={contextOf(form)}
-          lead={at === 0}
-          onReread={onReread}
-        />
-      ))}
+      {mine.filter((form) => !isWhole(form)).map(viewOf)}
       <ReplyDocument data={read.doc} />
+      {mine.filter(isWhole).map(viewOf)}
       {bodyRoute === undefined ? null : (
         <button type="button" onClick={() => void readBody(bodyRoute)}>
           {t('actions.view_body')}
@@ -815,7 +869,7 @@ function nextCursor(data: unknown): string | undefined {
 /** What stands beside a list: the form of a new entry or another of its forms, or one row. */
 type Beside = { opener: HTMLElement } & (
   | { kind: 'form'; form: Omit<FormPanel, 'kind'> }
-  | { kind: 'row'; id: string; at: number; row: Row }
+  | { kind: 'row'; id: string; at: number; row: Row; filters: Values }
 );
 
 function ListData({
@@ -838,8 +892,9 @@ function ListData({
     panel.window === undefined ? {} : defaultWindow(panel.window),
   );
   const path = withQuery(base, { ...span, ...applied });
+  // What was read stays with the filters it was read with: they say which organization a row is of.
   const { state, reload } = useLoad(
-    async (signal) => (await request<unknown>('GET', path, { signal })).data,
+    async (signal) => ({ reply: (await request<unknown>('GET', path, { signal })).data, filters: applied }),
     path,
     panel.poll === undefined ? undefined : panel.poll * 1000,
   );
@@ -849,27 +904,30 @@ function ListData({
   // The secrets row actions returned, and whether the form beside the list shows one.
   const [secrets, setSecrets] = useState<readonly string[]>([]);
   const [formHolds, setFormHolds] = useState(false);
-  const [asking, setAsking] = useState<{ action: RowAction; row: Row } | undefined>(undefined);
+  const [asking, setAsking] = useState<{ action: RowAction; row: Row; filters: Values } | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   // The pages after the first, read by following the cursor; a fresh read drops them.
   const [extra, setExtra] = useState<{ rows: Row[]; next: string | undefined } | undefined>(undefined);
   const [moreFailure, setMoreFailure] = useState<unknown>(undefined);
   const idField = panel.idField ?? 'id';
+  const { scopeField } = panel;
+  const idFields = useMemo(() => (scopeField === undefined ? [idField] : [idField, scopeField]), [idField, scopeField]);
   useEffect(() => {
     setExtra(undefined);
     setMoreFailure(undefined);
     if (state.status !== 'ready') return;
-    const rows = rowsOf(state.data, panel.items) ?? [];
-    const whole = nextCursor(state.data) === undefined;
+    const { reply, filters } = state.data;
+    const rows = rowsOf(reply, panel.items) ?? [];
+    const whole = nextCursor(reply) === undefined;
     // The panel follows its row; once the list is there without it, the row is gone.
     setShown((held) => {
       if (held?.kind !== 'row') return held;
-      const is = (row: Row | undefined) => row !== undefined && idOf(row, idField) === held.id;
+      const is = (row: Row | undefined) => row !== undefined && idOf(row, idFields) === held.id;
       const row = is(rows[held.at]) ? rows[held.at] : rows.find(is);
-      if (row !== undefined) return { ...held, row };
+      if (row !== undefined) return { ...held, row, filters };
       return whole ? undefined : held;
     });
-  }, [state, panel.items, idField]);
+  }, [state, panel.items, idFields]);
 
   async function loadMore(cursor: string) {
     setMoreFailure(undefined);
@@ -881,13 +939,13 @@ function ListData({
     }
   }
 
-  async function run(action: RowAction, row: Row) {
+  async function run(action: RowAction, row: Row, filters: Values) {
     setAsking(undefined);
     setFailure(undefined);
     try {
-      const { secret } = await perform(action, {}, { ...context, ...row });
+      const { secret } = await perform(action, {}, { ...filters, ...context, ...row });
       if (secret !== undefined) setSecrets((held) => [...held, secret]);
-      const its = (held: Beside | undefined) => held?.kind === 'row' && held.id === idOf(row, idField);
+      const its = (held: Beside | undefined) => held?.kind === 'row' && held.id === idOf(row, idFields);
       if (action.method === 'DELETE') setShown((held) => (its(held) ? undefined : held));
       else if (its(shown)) setWritten((n) => n + 1);
       reload();
@@ -897,17 +955,23 @@ function ListData({
   }
 
   const actions = (panel.rowActions ?? []).filter(offered);
-  const itemsOf = (row: Row): (MenuItem & { name: string })[] =>
-    actions.map((action) => {
-      const label = t(`actions.${action.key}`);
-      return {
-        key: action.key,
-        label,
-        name: `${label} ${scalar(row[idField])}`,
-        danger: action.confirm === true,
-        onSelect: () => (action.confirm === true ? setAsking({ action, row }) : void run(action, row)),
-      };
-    });
+  const itemsOf = (row: Row, filters: Values): (MenuItem & { name: string })[] =>
+    actions
+      .filter((action) => applies(action.when, row, filters))
+      .map((action) => {
+        const label = t(`actions.${action.key}`);
+        return {
+          key: action.key,
+          label,
+          name: `${label} ${labelOf(row, idFields)}`,
+          danger: action.confirm === true,
+          onSelect: () =>
+            action.confirm === true ? setAsking({ action, row, filters }) : void run(action, row, filters),
+        };
+      });
+  // The filters a row's forms depend on: under others the same id is another row.
+  const scopeOf = (filters: Values): string =>
+    (panel.rowForms ?? []).map(({ when }) => (when?.filter === undefined ? '' : (filters[when.filter.name] ?? ''))).join(' ');
   const forms = [
     ...(panel.create === undefined ? [] : [{ action: 'create', submit: panel.create }]),
     ...(panel.listForms ?? []),
@@ -938,12 +1002,13 @@ function ListData({
   } else if (state.status === 'error') {
     body = <Failure error={state.error} />;
   } else {
-    const first = rowsOf(state.data, panel.items);
+    const { reply, filters } = state.data;
+    const first = rowsOf(reply, panel.items);
     if (first === undefined) {
-      body = <ReplyDocument data={state.data} />;
+      body = <ReplyDocument data={reply} />;
     } else {
       const rows = [...first, ...(extra?.rows ?? [])];
-      const next = extra === undefined ? nextCursor(state.data) : extra.next;
+      const next = extra === undefined ? nextCursor(reply) : extra.next;
       const flagged = panel.flag !== undefined && rows.some((row) => Boolean(row[panel.flag?.field ?? '']));
       body = (
         <>
@@ -956,13 +1021,13 @@ function ListData({
             caption={path}
             rows={rows}
             columns={columnsOf(rows, panel.columns)}
-            idField={idField}
+            idFields={idFields}
             empty={empty}
             open={shown?.kind === 'row' ? shown.id : undefined}
             onOpen={(row, at, opener) =>
-              beside(() => setShown({ kind: 'row', id: idOf(row, idField), at, row, opener }))
+              beside(() => setShown({ kind: 'row', id: idOf(row, idFields), at, row, filters, opener }))
             }
-            menuOf={actions.length === 0 ? undefined : itemsOf}
+            menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
           />
           {rows.length === 0 ? null : (
             <div className="table-foot">
@@ -1038,7 +1103,7 @@ function ListData({
       {shown?.kind === 'row' ? (
         <SidePanel
           key={shown.id}
-          title={t('kit.detailOf', { name: scalar(shown.row['name']) || scalar(shown.row[idField]) })}
+          title={t('kit.detailOf', { name: scalar(shown.row['name']) || labelOf(shown.row, idFields) })}
           opener={shown.opener}
           hold={secrets.length > 0}
           onClose={close}
@@ -1046,7 +1111,7 @@ function ListData({
           {outcome}
           {actions.length === 0 ? null : (
             <div className="panel-actions">
-              {itemsOf(shown.row).map((item) => (
+              {itemsOf(shown.row, shown.filters).map((item) => (
                 <button
                   key={item.key}
                   type="button"
@@ -1060,10 +1125,12 @@ function ListData({
             </div>
           )}
           <RowDetailView
+            key={scopeOf(shown.filters)}
             detail={panel.detail}
             row={shown.row}
             id={shown.row[idField]}
             context={context}
+            filters={shown.filters}
             forms={(panel.rowForms ?? []).filter((form) => offered(form.submit))}
             round={written}
             onReread={() => {
@@ -1076,10 +1143,10 @@ function ListData({
       <ConfirmDialog
         open={asking !== undefined}
         title={asking === undefined ? '' : t(`actions.${asking.action.key}`)}
-        message={asking === undefined ? '' : t('kit.confirmRow', { id: scalar(asking.row[idField]) })}
+        message={asking === undefined ? '' : t('kit.confirmRow', { id: labelOf(asking.row, idFields) })}
         confirmLabel={t('dialog.confirm')}
         cancelLabel={t('dialog.cancel')}
-        onConfirm={() => asking !== undefined && void run(asking.action, asking.row)}
+        onConfirm={() => asking !== undefined && void run(asking.action, asking.row, asking.filters)}
         onCancel={() => setAsking(undefined)}
       />
     </>
