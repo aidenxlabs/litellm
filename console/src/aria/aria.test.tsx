@@ -306,6 +306,17 @@ describe('aria', () => {
     expect(screen.getByRole('button', { name: 'Turn the assistant on' })).toBeInTheDocument();
   });
 
+  it('a_caller_in_no_team_is_told_so_in_a_neutral_notice', async () => {
+    gateway = connectGateway();
+    wire(true);
+    // The seeded platform administrator is a member of no team.
+    await signIn(gateway.admin);
+    renderApp('/change-password');
+    await userEvent.click(await screen.findByRole('button', { name: 'Open the assistant' }));
+    const said = await screen.findByText('You are not a member of any team, so the assistant cannot start.');
+    expect(said.closest('[role="alert"]')).toHaveAttribute('data-level', 'neutral');
+  });
+
   it('axe_has_no_serious_or_critical_violations', async () => {
     await start('member', true);
     const panel = screen.getByRole('complementary', { name: 'Assistant' });

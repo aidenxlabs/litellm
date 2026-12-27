@@ -40,6 +40,8 @@ async fn top_level_pages_vitest_suite_passes_against_a_real_gateway() {
             "chat::the_server_button_counts_what_is_attached",
             "chat::a_chosen_image_shows_its_name_and_can_be_removed",
             "chat::a_tool_call_is_a_line_of_the_conversation_and_so_is_its_failure",
+            "chat::a_caller_in_no_team_is_told_the_way_in_it_can_take",
+            "chat::check_again_reads_the_caller_without_a_reload",
         ],
     )
     .await;

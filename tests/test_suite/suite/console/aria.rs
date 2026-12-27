@@ -9,7 +9,7 @@ use super::gateway_seed::seed;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
-const CASES: [&str; 11] = [
+const CASES: [&str; 12] = [
     "read_only_questions_work_for_every_console_role",
     "mutation_requires_a_confirm_card_and_cancel_executes_nothing",
     "confirm_executes_exactly_one_admin_call_with_session_and_csrf",
@@ -20,6 +20,7 @@ const CASES: [&str; 11] = [
     "tool_results_and_model_text_render_as_text_not_markup",
     "default_model_comes_from_visible_models_and_can_be_switched",
     "shortcut_opens_and_local_disable_is_per_user",
+    "a_caller_in_no_team_is_told_so_in_a_neutral_notice",
     "axe_has_no_serious_or_critical_violations",
 ];
 

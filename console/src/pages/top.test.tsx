@@ -4,6 +4,7 @@ import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { request, runtime } from '../api/request';
+import type { Me } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { FullUiConfig } from './custom/uiConfig';
 import { browser, rememberPending } from './kit/oauthPending';
@@ -95,6 +96,27 @@ async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
 }
 
 const heading = (fn: string) => ({ level: 2, name: say(`pages.login.${fn}`) });
+
+/** The caller as the gateway describes them, but holding `permissions` and, until `inTeam`, no team.
+ * `gate` holds the reply back. */
+function stubCaller(permissions: string[]) {
+  const held = { reads: 0, inTeam: false, gate: Promise.resolve() };
+  const live = runtime.fetch;
+  runtime.fetch = async (input, init) => {
+    const resp = await live(input, init);
+    if (new URL(String(input)).pathname !== '/admin/v1/me' || !resp.ok) return resp;
+    held.reads += 1;
+    await held.gate;
+    if (held.inTeam) return resp;
+    const me = (await resp.json()) as Me;
+    const grants = me.grants.filter((grant) => grant.scope.type !== 'team');
+    return new Response(JSON.stringify({ ...me, permissions, grants }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  return held;
+}
 
 /** The form at the foot of the conversation. */
 const composer = () => screen.getByRole('form', { name: say('actions.send') });
@@ -703,6 +725,75 @@ describe('top', () => {
       expect(call.cookie).toBeUndefined();
       expect(call.authorization).toMatch(/^Bearer /);
     }
+  });
+
+  it('chat::a_caller_in_no_team_is_told_the_way_in_it_can_take', async () => {
+    const ways: { permissions: string[]; steps: number; link?: [string, string] }[] = [
+      {
+        permissions: ['teams:read', 'memberships:write'],
+        steps: 3,
+        link: [say('pages.chat.open_teams'), '/teams?section=members_incl_bulk'],
+      },
+      {
+        permissions: ['teams:read'],
+        steps: 0,
+        link: [say('pages.chat.see_joinable'), '/teams?section=joinable_teams'],
+      },
+      // It may not open the page of teams, so nothing leads there.
+      { permissions: ['memberships:write'], steps: 0 },
+      { permissions: [], steps: 0 },
+    ];
+    expect(entryOf('teams').functions).toEqual(expect.arrayContaining(['members_incl_bulk', 'joinable_teams']));
+    for (const { permissions, steps, link } of ways) {
+      const gateway = wire();
+      stubCaller(permissions);
+      await signIn(gateway.member);
+      renderApp('/chat');
+      const notice = (await screen.findByText(say('shell.noTeam'))).closest<HTMLElement>('[role="alert"]');
+      if (notice === null) throw new Error('the reason is not in a notice');
+      expect(notice).toHaveAttribute('data-level', 'neutral');
+      expect(within(notice).queryAllByRole('listitem')).toHaveLength(steps);
+      const links = within(notice).queryAllByRole('link');
+      expect(links.map((to) => [to.textContent, to.getAttribute('href')])).toEqual(link === undefined ? [] : [link]);
+      if (link === undefined) expect(within(notice).getByText(say('pages.chat.ask_to_join'))).toBeInTheDocument();
+      // Whoever adds the caller needs the identifier.
+      expect(notice).toHaveTextContent(gateway.member.user_id);
+      expect(within(notice).getByRole('button', { name: say('pages.chat.check_again') })).toBeEnabled();
+      expect(screen.queryByRole('form', { name: say('actions.send') })).toBeNull();
+      expect(screen.queryByText(say('pages.chat.key_note'))).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('chat::check_again_reads_the_caller_without_a_reload', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    const caller = stubCaller([]);
+    await signIn(gateway.member);
+    renderApp('/chat');
+    const user = userEvent.setup();
+    const again = await screen.findByRole('button', { name: say('pages.chat.check_again') });
+    const title = screen.getByRole('heading', { level: 1, name: say('nav.chat') });
+    // Still in no team: the page says that it looked.
+    await user.click(again);
+    await screen.findByText(say('pages.chat.still_no_team'));
+    // One read at a time.
+    const before = caller.reads;
+    let open = () => {};
+    caller.gate = new Promise((done) => {
+      open = done;
+    });
+    caller.inTeam = true;
+    await user.click(again);
+    expect(again).toBeDisabled();
+    await user.click(again);
+    open();
+    await waitFor(() => expect(screen.getByLabelText(say('fields.model'))).toHaveValue('model-a'));
+    expect(caller.reads).toBe(before + 1);
+    expect(composer()).toBeInTheDocument();
+    expect(screen.queryByText(say('shell.noTeam'))).toBeNull();
+    // The page is the one that was open, not a new one.
+    expect(screen.getByRole('heading', { level: 1, name: say('nav.chat') })).toBe(title);
   });
 
   it('chat::denied', async () => {
