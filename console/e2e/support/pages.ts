@@ -128,6 +128,8 @@ export const directoryOf = (page: Page) => page.getByRole('navigation', { name: 
 export async function openSection(page: Page, id: string, fn: string): Promise<Locator> {
   const [entry] = entriesOf([id]);
   const place = entry === undefined ? undefined : placeOf(entry, fn);
+  if (place?.kind === 'control') return page.getByRole(place.role, { name: text(place.name), exact: true });
+  if (place?.kind === 'note') return page.getByText(text(place.text), { exact: true });
   if (place !== undefined && place.kind !== 'page' && place.kind !== 'section') {
     return page.getByRole('region', { name: text(`nav.${id}`), exact: true });
   }

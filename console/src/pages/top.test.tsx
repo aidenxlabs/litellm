@@ -96,6 +96,19 @@ async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
 
 const heading = (fn: string) => ({ level: 2, name: say(`pages.login.${fn}`) });
 
+/** The form at the foot of the conversation. */
+const composer = () => screen.getByRole('form', { name: say('actions.send') });
+const attachButton = () => within(composer()).getByRole('button', { name: say('fields.attachment') });
+const serversButton = (chosen = 0) => {
+  const name = chosen === 0 ? say('pages.chat.mcp_attach') : say('pages.chat.mcp_chosen').replace('{{n}}', String(chosen));
+  return within(composer()).getByRole('button', { name });
+};
+const turnsShown = () =>
+  within(screen.getByRole('list', { name: say('pages.chat.transcript') }))
+    .getAllByRole('listitem')
+    .map((turn) => turn.textContent);
+const PNG = () => new File([new Uint8Array([137, 80, 78, 71])], 'pixel.png', { type: 'image/png' });
+
 async function ask(user: ReturnType<typeof userEvent.setup>, text: string) {
   await user.type(screen.getByLabelText(say('fields.message')), text);
   await user.click(screen.getByRole('button', { name: say('actions.send') }));
@@ -523,13 +536,13 @@ describe('top', () => {
   });
 
   it('chat::mcp_attach_says_when_no_server_is_visible', async () => {
-    await openChat();
-    const section = await sectionOf('chat', 'mcp_attach');
-    await within(section).findByText(say('pages.chat.mcp_none'));
-    expect(within(section).queryByRole('checkbox')).toBeNull();
+    const { user } = await openChat();
+    await user.click(serversButton());
+    await within(composer()).findByText(say('pages.chat.mcp_none'));
+    expect(within(composer()).queryByRole('checkbox')).toBeNull();
   });
 
-  // The declared case of the section: the tools of the checked servers are offered and their
+  // The declared case of the function: the tools of the checked servers are offered and their
   // results go back to the model.
   it('chat::mcp_attach', async () => {
     const { user } = await openChat();
@@ -542,10 +555,10 @@ describe('top', () => {
     cleanup();
     renderApp('/chat');
     await waitFor(() => expect(screen.getByLabelText(say('fields.model'))).toHaveValue('model-a'));
-    const section = await sectionOf('chat', 'mcp_attach');
-    const boxes = await within(section).findAllByRole('checkbox');
+    await user.click(serversButton());
+    const boxes = await within(composer()).findAllByRole('checkbox');
     expect(boxes.map((box) => (box as HTMLInputElement).checked)).toEqual([false, false]);
-    await user.click(within(section).getByLabelText('docs'));
+    await user.click(within(composer()).getByLabelText('docs'));
     await ask(user, 'look it up');
     await screen.findByText(/found rust docs/);
     const listed = model.seen.filter((entry) => entry.url.startsWith('/mcp-rest/tools/list'));
@@ -580,12 +593,83 @@ describe('top', () => {
 
   it('chat::attachments', async () => {
     const { user } = await openChat();
-    const png = new File([new Uint8Array([137, 80, 78, 71])], 'pixel.png', { type: 'image/png' });
-    await user.upload(screen.getByLabelText(say('fields.attachment')), png);
+    await user.upload(within(composer()).getByLabelText(say('fields.attachment')), PNG());
     await ask(user, 'what is this');
     await waitFor(() => expect(model.completions()).toHaveLength(1));
     const content = model.completions()[0]?.body?.messages?.[0]?.content as { type: string }[];
     expect(content.map((part) => part.type)).toEqual(['text', 'image_url']);
+  });
+
+  it('chat::the_composer_holds_the_model_servers_attachment_and_send', async () => {
+    await openChat();
+    const main = within(screen.getByRole('main'));
+    expect(main.queryByRole('navigation', { name: say('kit.sections') })).toBeNull();
+    expect(main.queryAllByRole('heading', { level: 2 })).toEqual([]);
+    expect(composer()).toContainElement(main.getByRole('combobox', { name: say('fields.model') }));
+    expect(composer()).toContainElement(main.getByRole('textbox', { name: say('fields.message') }));
+    expect(composer()).toContainElement(serversButton());
+    expect(composer()).toContainElement(attachButton());
+    expect(composer()).toContainElement(main.getByRole('button', { name: say('actions.send') }));
+    // The word about the key is a line under it.
+    const note = main.getByText(say('pages.chat.key_note'));
+    expect(composer().compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('chat::the_server_button_counts_what_is_attached', async () => {
+    const { user } = await openChat();
+    stubVisibleServers(['docs', 'billing']);
+    expect(serversButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await user.click(serversButton());
+    await user.click(await within(composer()).findByLabelText('docs'));
+    await user.click(within(composer()).getByLabelText('billing'));
+    expect(serversButton(2)).toHaveTextContent('2');
+    expect(serversButton(2)).toHaveAttribute('aria-expanded', 'true');
+    // Put away and opened again, the list says the same.
+    await user.click(serversButton(2));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await user.click(serversButton(2));
+    expect(await within(composer()).findByLabelText('docs')).toBeChecked();
+    await user.click(within(composer()).getByLabelText('docs'));
+    expect(serversButton(1)).toBeInTheDocument();
+  });
+
+  it('chat::a_chosen_image_shows_its_name_and_can_be_removed', async () => {
+    const { user } = await openChat();
+    const choose = () => user.upload(within(composer()).getByLabelText(say('fields.attachment')), PNG());
+    await choose();
+    expect(within(composer()).getByText('pixel.png')).toBeInTheDocument();
+    await user.click(within(composer()).getByRole('button', { name: `${say('actions.remove')} pixel.png` }));
+    expect(screen.queryByText('pixel.png')).toBeNull();
+    expect(attachButton()).toHaveFocus();
+    // The same file can be chosen again.
+    await choose();
+    await user.click(within(composer()).getByRole('button', { name: `${say('actions.remove')} pixel.png` }));
+    await ask(user, 'only words');
+    await waitFor(() => expect(model.completions()).toHaveLength(1));
+    expect(model.completions()[0]?.body?.messages?.[0]?.content).toBe('only words');
+  });
+
+  it('chat::a_tool_call_is_a_line_of_the_conversation_and_so_is_its_failure', async () => {
+    const { user } = await openChat();
+    stubVisibleServers(['docs']);
+    const call = (id: string, args: string) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'docs-search', arguments: args },
+    });
+    model.tools = [{ name: 'docs-search', description: 'search the docs', inputSchema: { type: 'object' } }];
+    model.replies.push({ tool_calls: [call('call-1', '{"q":"rust"}'), call('call-2', '{"q":')] }, { content: 'found it' });
+    await user.click(serversButton());
+    await user.click(await within(composer()).findByLabelText('docs'));
+    await ask(user, 'look it up');
+    await screen.findByText('found it');
+    expect(turnsShown()).toEqual([
+      `${say('pages.chat.user')} look it up`,
+      `${say('pages.chat.tool')} docs-search: result of docs-search`,
+      `${say('pages.chat.tool')} docs-search: the tool arguments are not valid JSON`,
+      `${say('pages.chat.assistant')} found it`,
+    ]);
   });
 
   it('chat::playground_key_in_memory_only', async () => {

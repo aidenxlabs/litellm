@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig, listModels } from '../../api/client';
@@ -7,6 +7,7 @@ import { ApiError, NoTeamError, toApiError } from '../../api/errors';
 import { runtime } from '../../api/request';
 import { KeyHolder, firstTeam } from '../../aria/Aria';
 import { useMe } from '../../auth/AuthProvider';
+import { Icon } from '../../components/Icon';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -227,24 +228,29 @@ async function answerWithTools(
   throw new Error('the model kept asking for tools');
 }
 
-/** One conversation: a model, the turns so far, an optional image, a streamed answer. With MCP
- * servers attached, the answer is not streamed: it comes after the tool calls. */
+/** One conversation: the turns so far and, under them, the form with the model, an optional image and
+ * the message; the answer is streamed. With MCP servers attached it is not: it comes after the tool
+ * calls. */
 export function ChatPane({
   pg,
   label,
   lead,
   mcpServers = [],
+  tools: controls,
 }: {
   pg: Playground;
   label: string;
   /** Whether its button is the solid one of the page. */
   lead: boolean;
   mcpServers?: readonly string[];
+  /** Controls of the page itself, beside the model. */
+  tools?: ReactNode;
 }) {
   const { t } = useTranslation();
   const modelId = useId();
   const inputId = useId();
-  const fileId = useId();
+  const file = useRef<HTMLInputElement>(null);
+  const attach = useRef<HTMLButtonElement>(null);
   const [model, setModel] = useState(pg.models[0] ?? '');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
@@ -301,37 +307,67 @@ export function ChatPane({
   }
 
   return (
-    <div role="group" aria-label={label}>
-      <label htmlFor={modelId}>{t('fields.model')}</label>
-      <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
-        {pg.models.map((id) => (
-          <option key={id} value={id}>
-            {id}
-          </option>
-        ))}
-      </select>
-      <ol aria-label={t('pages.chat.transcript')}>
-        {turns.map((turn) => (
-          <li key={turn.id}>
-            <strong>{t(`pages.chat.${turn.role}`)}</strong> <Text>{turn.text}</Text>
-          </li>
-        ))}
-      </ol>
-      <form onSubmit={(event) => void send(event)} aria-label={t('actions.send')}>
+    <div role="group" aria-label={label} className="chat">
+      <div className="transcript" role="group" aria-label={t('pages.chat.transcript')} tabIndex={0}>
+        <ol aria-label={t('pages.chat.transcript')}>
+          {turns.map((turn) => (
+            <li key={turn.id} className={turn.role}>
+              <strong>{t(`pages.chat.${turn.role}`)} </strong>
+              <Text>{turn.text}</Text>
+            </li>
+          ))}
+        </ol>
+      </div>
+      {failure === undefined ? null : <Failure error={failure} />}
+      <form className="composer" onSubmit={(event) => void send(event)} aria-label={t('actions.send')}>
         <label htmlFor={inputId}>{t('fields.message')}</label>
         <textarea id={inputId} value={input} onChange={(event) => setInput(event.target.value)} />
-        <label htmlFor={fileId}>{t('fields.attachment')}</label>
-        <input
-          id={fileId}
-          type="file"
-          accept="image/*"
-          onChange={(event) => setImage(event.target.files?.[0])}
-        />
-        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
-          {t('actions.send')}
-        </button>
+        {image === undefined ? null : (
+          <p className="chosen">
+            <Text>{image.name}</Text>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={`${t('actions.remove')} ${image.name}`}
+              onClick={() => {
+                setImage(undefined);
+                attach.current?.focus();
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          </p>
+        )}
+        <div className="composer-tools">
+          <label htmlFor={modelId}>{t('fields.model')}</label>
+          <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
+            {pg.models.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </select>
+          {controls}
+          <button ref={attach} type="button" onClick={() => file.current?.click()}>
+            {t('fields.attachment')}
+          </button>
+          <input
+            ref={file}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label={t('fields.attachment')}
+            onChange={(event) => {
+              setImage(event.target.files?.[0]);
+              // Emptied, so that choosing the same file again is a change.
+              event.target.value = '';
+            }}
+          />
+          <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+            {t('actions.send')}
+          </button>
+        </div>
       </form>
-      {failure === undefined ? null : <Failure error={failure} />}
     </div>
   );
 }

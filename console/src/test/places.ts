@@ -10,14 +10,19 @@ export type Place =
   /** Behind a button above that list. */
   | { kind: 'button'; action: string }
   /** Beside that list, with one of its rows: its actions, or a tab of its details. */
-  | { kind: 'row'; part: 'actions' | 'access' | 'spend' };
+  | { kind: 'row'; part: 'actions' | 'access' | 'spend' }
+  /** A control of the page, by its role and the key of its name. */
+  | { kind: 'control'; role: 'button' | 'combobox' | 'list'; name: string }
+  /** A line the page says, by its key. */
+  | { kind: 'note'; text: string };
 
-/** The pages that show every one of their functions at once: the sign-in flows, the chat, and the
- * public catalog, which a visitor reads as one page. */
-const WHOLE: readonly string[] = ['login', 'onboarding', 'mcp', 'chat', 'model_hub', 'model_hub_table'];
+/** The pages that show every one of their functions at once: the sign-in flows and the public
+ * catalog, which a visitor reads as one page. */
+const WHOLE: readonly string[] = ['login', 'onboarding', 'mcp', 'model_hub', 'model_hub_table'];
 
-/** The pages that are one list, and where each of their functions is. */
-const LISTS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
+/** The pages that have no sections, being one list or one conversation, and where each of their
+ * functions is. */
+const PLACES: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   'api-keys': {
     list_filter_search: { kind: 'list' },
     create_incl_service_account_and_agent_key: { kind: 'button', action: 'create_key' },
@@ -32,13 +37,20 @@ const LISTS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
     create: { kind: 'button', action: 'create_key' },
     revoke: { kind: 'row', part: 'actions' },
   },
+  chat: {
+    model_select: { kind: 'control', role: 'combobox', name: 'fields.model' },
+    multi_turn_stream: { kind: 'control', role: 'list', name: 'pages.chat.transcript' },
+    mcp_attach: { kind: 'control', role: 'button', name: 'pages.chat.mcp_attach' },
+    attachments: { kind: 'control', role: 'button', name: 'fields.attachment' },
+    playground_key_in_memory_only: { kind: 'note', text: 'pages.chat.key_note' },
+  },
 };
 
 export function placeOf(page: { id: string; functions: readonly string[] }, fn: string): Place {
   if (!page.functions.includes(fn)) throw new Error(`${page.id} has no function ${fn}`);
-  const list = LISTS[page.id];
-  if (list !== undefined) {
-    const place = list[fn];
+  const places = PLACES[page.id];
+  if (places !== undefined) {
+    const place = places[fn];
     if (place === undefined) throw new Error(`${page.id}: nobody said where ${fn} is`);
     return place;
   }

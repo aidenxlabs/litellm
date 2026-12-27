@@ -135,9 +135,11 @@ export function settingPanels(): { section: string; panel: SettingPanel }[] {
 }
 
 /** The section of function `fn`, opened through the directory of its page when it has one. On a page
- * that is one list, the section is that list. */
+ * that is one list, the section is that list; on one that has no sections, what stands for `fn`. */
 export async function sectionOf(id: string, fn: string): Promise<HTMLElement> {
   const place = placeOf(entryOf(id), fn);
+  if (place.kind === 'control') return screen.findByRole(place.role, { name: say(place.name) });
+  if (place.kind === 'note') return screen.findByText(say(place.text));
   if (place.kind !== 'page' && place.kind !== 'section') {
     return screen.findByRole('region', { name: say(`nav.${id}`) });
   }

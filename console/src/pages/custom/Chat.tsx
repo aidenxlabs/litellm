@@ -47,30 +47,57 @@ export function McpAttach({ attached, onChange }: { attached: readonly string[];
   );
 }
 
+/** The button of the composer that says how many MCP servers are attached and opens their list. */
+function ServerButton({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
+  const { t } = useTranslation();
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        {attached.length === 0 ? t('pages.chat.mcp_attach') : t('pages.chat.mcp_chosen', { n: attached.length })}
+      </button>
+      {open ? (
+        <div id={listId} className="composer-servers">
+          <McpAttach attached={attached} onChange={onChange} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /** Chat with a model the caller may call, through the data plane, with a short-lived key held
  * in memory only. */
 export function Chat() {
   const { t } = useTranslation();
   const { state } = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
-  const section = (name: string, body: ReactNode) => (
-    <section aria-labelledby={`chat-${name}`}>
-      <h2 id={`chat-${name}`}>{t(`pages.chat.${name}`)}</h2>
-      {body}
-    </section>
-  );
   let pane: ReactNode;
   if (state.status === 'loading') pane = <p role="status">{t('shell.loading')}</p>;
   else if (state.status === 'error') pane = <Failure error={state.error} />;
-  else pane = <ChatPane pg={state.data} label={t('nav.chat')} lead mcpServers={attached} />;
+  else {
+    pane = (
+      <>
+        <ChatPane
+          pg={state.data}
+          label={t('nav.chat')}
+          lead
+          mcpServers={attached}
+          tools={<ServerButton attached={attached} onChange={setAttached} />}
+        />
+        <p className="hint">{t('pages.chat.key_note')}</p>
+      </>
+    );
+  }
   return (
     <>
       <h1>{t('nav.chat')}</h1>
-      {section('model_select', <p>{t('pages.chat.model_select_hint')}</p>)}
-      {section('multi_turn_stream', pane)}
-      {section('mcp_attach', <McpAttach attached={attached} onChange={setAttached} />)}
-      {section('attachments', <p>{t('pages.chat.attachments_hint')}</p>)}
-      {section('playground_key_in_memory_only', <p>{t('pages.chat.key_note')}</p>)}
+      {pane}
     </>
   );
 }

@@ -700,7 +700,7 @@ main:not(.auth) section > button {
   justify-self: start;
 }
 
-main div[role='group']:not(.table-scroll, .segmented, .side-panel > *) {
+main div[role='group']:not(.table-scroll, .segmented, .chat, .transcript, .side-panel > *) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -710,20 +710,149 @@ main div[role='group'] > button {
   justify-self: start;
 }
 
-/* The turns of a conversation. */
-main ol {
+/* The events of a realtime session. */
+main ol[aria-label]:not(.transcript > ol) {
   display: grid;
   gap: 0.5rem;
   padding: 0;
   list-style: none;
 }
 
-main ol > li {
+main ol[aria-label]:not(.transcript > ol) > li {
   padding: 0.5rem 1rem;
   border-radius: var(--radius);
   background: var(--inset);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* ---- A conversation: its turns, and the form under them -------------------------------------- */
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Laid out from the bottom: the newest turn stays in view unless the reader scrolls up. */
+.transcript {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
+.transcript > ol {
+  display: grid;
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript li {
+  max-width: 48rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcript strong {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.transcript .user {
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius);
+  background: var(--inset);
+}
+
+.transcript .tool {
+  padding-left: 1rem;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.transcript .tool > strong {
+  display: inline;
+}
+
+.composer {
+  max-width: none;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.composer > textarea {
+  min-height: 4.5rem;
+  font-family: var(--sans);
+}
+
+@media (min-width: 60.01rem) {
+  .composer > textarea {
+    font-size: 0.875rem;
+  }
+}
+
+.composer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.composer-tools > select {
+  width: auto;
+  margin-top: 0;
+  max-width: 100%;
+}
+
+.composer-tools > [type='submit'] {
+  margin-left: auto;
+}
+
+/* The list opens over the row of controls it belongs to. */
+.composer-servers {
+  order: -1;
+  flex-basis: 100%;
+}
+
+.chosen {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* On the page of its own a conversation takes the window: the turns scroll, the form stays. */
+.shell:has(> main > .chat) {
+  grid-template-rows: minmax(0, 1fr);
+  height: 100dvh;
+}
+
+.shell > main:has(> .chat) {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-bottom: 1rem;
+  overflow-y: auto;
+}
+
+main > .chat {
+  flex: 1 0 24rem;
+  min-height: 0;
+}
+
+main > .chat > .transcript {
+  flex: 1 1 0;
+  max-height: none;
+}
+
+main > .chat + .hint {
+  max-width: none;
 }
 
 /* Pages that open without a session have no frame around them. */
@@ -1386,6 +1515,10 @@ button[role='menuitem'] {
 
   .shell > main {
     padding: 1rem 1rem 3rem;
+  }
+
+  .shell:has(> main > .chat) {
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .shell > main > h1,

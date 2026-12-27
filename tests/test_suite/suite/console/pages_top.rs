@@ -36,6 +36,10 @@ async fn top_level_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_top::draft_authorization_keeps_the_gateway_state_that_the_callback_then_checks",
             "pages_top::catalog_cards_read_the_model_agent_mcp_and_skill_hubs_and_no_management_route",
             "pages_top::dashboard_root_sends_an_anonymous_caller_to_sign_in_and_a_signed_in_caller_to_its_landing_page",
+            "chat::the_composer_holds_the_model_servers_attachment_and_send",
+            "chat::the_server_button_counts_what_is_attached",
+            "chat::a_chosen_image_shows_its_name_and_can_be_removed",
+            "chat::a_tool_call_is_a_line_of_the_conversation_and_so_is_its_failure",
         ],
     )
     .await;
