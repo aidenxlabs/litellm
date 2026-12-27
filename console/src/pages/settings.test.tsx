@@ -1,11 +1,13 @@
-import { cleanup } from '@testing-library/react';
+import { cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { ApiError, request } from '../api/request';
+import { ApiError, request, runtime } from '../api/request';
 import type { Reply } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { settingPanels } from '../test/pages';
+import { entryOf, openAs, say, sectionOf, settingPanels, settled } from '../test/pages';
+import type { Who } from '../test/pages';
 import { flatten, readAt, undeclared, writeAt } from './kit/settingDraft';
 import type { SettingField, SettingPanel } from './kit/types';
 import { fillPath } from './kit/write';
@@ -39,7 +41,331 @@ async function newGroup(): Promise<string> {
   return data.id;
 }
 
+const AUTH = '/admin/v1/platform-settings/auth';
+const LOGGING = '/admin/v1/settings/request-logging';
+
+/** Section `<page id>.<function>` with every document of it read, as a caller whose license has all
+ * the page may ask for. */
+async function openSettings(section: string, who: Who = 'admin', features?: Record<string, boolean>) {
+  const [page = '', fn = ''] = section.split('.');
+  const gated = Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true]));
+  const { gateway } = await openAs(who, page, features ?? gated);
+  const scope = await sectionOf(page, fn);
+  await settled(scope);
+  return { gateway, scope };
+}
+
+const press = async (scope: HTMLElement, key: string) =>
+  userEvent.click(within(scope).getByRole('button', { name: say(key) }));
+const box = (scope: HTMLElement) => within(scope).getByLabelText<HTMLTextAreaElement>(say('kit.document'));
+const input = (scope: HTMLElement, field: string) =>
+  within(scope).getByLabelText<HTMLInputElement>(say(`settings.${field}`));
+const put = (control: HTMLElement, value: string) => fireEvent.change(control, { target: { value } });
+const shown = (scope: HTMLElement): unknown => JSON.parse(box(scope).value);
+
+interface Write {
+  method: string;
+  body: unknown;
+  headers: Headers;
+}
+
+/** Records every write to `path`. `answer` stands in for the gateway; without it the write is made. */
+function watchWrites(path: string, answer?: (write: Write) => Response | Promise<Response>): Write[] {
+  const writes: Write[] = [];
+  const live = runtime.fetch;
+  runtime.fetch = async (url, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'GET' || new URL(String(url)).pathname !== path) return live(url, init);
+    const write = { method, body: JSON.parse(String(init?.body)) as unknown, headers: new Headers(init?.headers) };
+    writes.push(write);
+    return answer === undefined ? live(url, init) : answer(write);
+  };
+  return writes;
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+/** Answers the reads of `path` as the gateway does for a document that was never saved. */
+function neverSaved(path: string): void {
+  const live = runtime.fetch;
+  runtime.fetch = async (url, init) =>
+    (init?.method ?? 'GET') === 'GET' && new URL(String(url)).pathname === path
+      ? json({ error: { code: 'not_found', message: 'not found' } }, 404)
+      : live(url, init);
+}
+
 describe('settings', () => {
+  it('settings::every_panel_switches_between_form_and_json_and_back', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const params = { org_id: gateway.org_admin.org_id, team_id: gateway.org_admin.team_id, id: await newGroup() };
+    const sections = new Map<string, SettingPanel[]>();
+    for (const { section, panel } of settingPanels()) sections.set(section, [...(sections.get(section) ?? []), panel]);
+    for (const [section, panels] of sections) {
+      const { scope } = await openSettings(section);
+      for (const [name, value] of Object.entries(params)) {
+        const asked = panels.some((panel) => panel.path.includes(`{${name}}`));
+        for (const loader of asked ? within(scope).getAllByRole('form', { name: say('actions.load') }) : []) {
+          const field = within(loader).queryByLabelText(say(`fields.${name}`));
+          if (field === null) continue;
+          put(field, value);
+          fireEvent.submit(loader);
+        }
+      }
+      await waitFor(() => expect(within(scope).queryByRole('form', { name: say('actions.load') })).toBeNull());
+      await settled(scope);
+      const forms = within(scope).getAllByRole('form', { name: say('actions.save') });
+      expect(forms, section).toHaveLength(panels.length);
+      for (const [at, panel] of panels.entries()) {
+        const form = forms[at] as HTMLElement;
+        const pressed = (key: string) => within(form).getByRole('button', { name: say(key), pressed: true });
+        pressed('kit.form');
+        expect(within(form).queryByLabelText(say('kit.document'))).toBeNull();
+        await press(form, 'kit.json');
+        pressed('kit.json');
+        const read = await request<Record<string, unknown>>('GET', fillPath(panel.path, params)).catch(() => undefined);
+        expect(shown(form), section).toEqual(read === undefined ? panel.initial : documentOf(panel, read).doc);
+        await press(form, 'kit.form');
+        expect(within(form).queryByLabelText(say('kit.document'))).toBeNull();
+        const first = panel.nullable === true ? 'kit.setPolicy' : (panel.fields[0]?.text ?? '');
+        expect(within(form).getAllByText(say(first)).length, section).toBeGreaterThan(0);
+      }
+      cleanup();
+    }
+  });
+
+  it('settings::a_change_in_one_view_shows_in_the_other', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    put(input(scope, 'auth.session.idle_s'), '1234');
+    await press(scope, 'kit.json');
+    expect(shown(scope)).toMatchObject({ session: { idle_s: 1234 } });
+    put(box(scope), box(scope).value.replace('1234', '2345'));
+    await press(scope, 'kit.form');
+    expect(input(scope, 'auth.session.idle_s')).toHaveValue('2345');
+    // The JSON view says which other sections its document holds.
+    await press(scope, 'kit.json');
+    expect(scope).toHaveTextContent(say('pages.admin-panel.login_throttle_and_password_policy'));
+    await press(scope, 'actions.discard');
+    expect(shown(scope)).not.toMatchObject({ session: { idle_s: 2345 } });
+    expect(within(scope).getByRole('button', { name: say('actions.discard') })).toBeDisabled();
+  });
+
+  it('settings::keys_the_form_does_not_know_survive_a_save', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const writes = watchWrites(AUTH, () => json({ version: 2 }));
+    await press(scope, 'kit.json');
+    put(box(scope), JSON.stringify({ ...(shown(scope) as object), x_future: 1 }));
+    await press(scope, 'kit.form');
+    expect(within(scope).getByText('x_future')).toBeInTheDocument();
+    expect(within(scope).getByText('admin_only_routes')).toBeInTheDocument();
+    put(input(scope, 'auth.session.idle_s'), '1234');
+    await press(scope, 'actions.save');
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]?.body).toEqual({ x_future: 1, session: { idle_s: 1234 } });
+    // The way to a setting without a control is one press away.
+    await press(scope, 'kit.editJson');
+    expect(box(scope)).toBeInTheDocument();
+  });
+
+  it('settings::invalid_json_and_a_wrong_type_stay_in_json_with_the_text_kept', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    await press(scope, 'kit.json');
+    put(box(scope), '{');
+    await press(scope, 'kit.form');
+    expect(within(scope).getByRole('alert')).toHaveTextContent(say('kit.invalidJson'));
+    expect(box(scope)).toHaveValue('{');
+    const wrong = '{"session":{"idle_s":"5"}}';
+    put(box(scope), wrong);
+    expect(within(scope).queryByRole('alert')).toBeNull();
+    await press(scope, 'kit.form');
+    expect(within(scope).getByRole('alert')).toHaveTextContent('session.idle_s');
+    expect(box(scope)).toHaveValue(wrong);
+  });
+
+  it('settings::an_invalid_field_keeps_the_form_open', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const writes = watchWrites(AUTH);
+    const idle = input(scope, 'auth.session.idle_s');
+    await userEvent.clear(idle);
+    await userEvent.type(idle, '1x');
+    await press(scope, 'kit.json');
+    expect(within(scope).queryByLabelText(say('kit.document'))).toBeNull();
+    expect(idle).toHaveValue('1x');
+    expect(idle).toHaveAttribute('aria-invalid', 'true');
+    expect(idle).toHaveFocus();
+    await press(scope, 'actions.save');
+    expect(writes).toEqual([]);
+    cleanup();
+
+    // A group without defaults of its own has to be filled in before it can be saved.
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const id = await newGroup();
+    const { scope: cache } = await openSettings('caching.per_group_ttl_and_switch');
+    put(within(cache).getByLabelText(say('fields.id')), id);
+    await press(cache, 'actions.load');
+    await settled(cache);
+    await userEvent.click(input(cache, 'cache_policy.semantic'));
+    await press(cache, 'kit.json');
+    const threshold = input(cache, 'cache_policy.semantic.threshold_milli');
+    expect(threshold).toHaveAttribute('aria-invalid', 'true');
+    // A decimal can be typed one character at a time.
+    await userEvent.type(threshold, '0.05');
+    expect(threshold).toHaveValue('0.05');
+  });
+
+  it('settings::deleting_a_key_of_the_auth_document_takes_effect', async () => {
+    const { scope } = await openSettings('admin-panel.platform_ip_allowlist_with_lockout_confirmation');
+    const everyone = ['0.0.0.0/0', '::/0'];
+    await press(scope, 'kit.json');
+    put(box(scope), JSON.stringify({ ...(shown(scope) as object), login_ip_allowlist: everyone }));
+    await press(scope, 'actions.save');
+    await within(scope).findByText(say('kit.saved'));
+    expect(shown(scope)).toMatchObject({ login_ip_allowlist: everyone });
+    const { login_ip_allowlist: _, ...rest } = shown(scope) as Record<string, unknown>;
+    put(box(scope), JSON.stringify(rest));
+    await press(scope, 'actions.save');
+    await waitFor(() => expect(shown(scope)).toMatchObject({ login_ip_allowlist: null }));
+  });
+
+  it('settings::a_first_save_sends_the_whole_document', async () => {
+    const { scope } = await openSettings('admin-panel.settings_read_write');
+    // Never saved: this gateway says so, and the form starts from the defaults.
+    expect(scope).toHaveTextContent(say('kit.notSavedYet'));
+    await userEvent.click(input(scope, 'websearch.enabled_providers'));
+    await press(scope, 'actions.save');
+    await within(scope).findByText(say('kit.saved'));
+    expect(scope).not.toHaveTextContent(say('kit.notSavedYet'));
+    const { data } = await request<{ value: unknown }>('GET', '/admin/v1/settings/websearch-interception');
+    expect(data.value).toMatchObject({ enabled: false, enabled_providers: [] });
+    cleanup();
+
+    const path = '/admin/v1/ui-settings';
+    const [page = '', fn = ''] = 'admin-panel.user_banner'.split('.');
+    await openAs('admin', page, { ui_customization: true });
+    neverSaved(path);
+    const writes = watchWrites(path, () => json({ version: 1 }));
+    const banner = await sectionOf(page, fn);
+    await settled(banner);
+    put(input(banner, 'ui.banner'), 'Maintenance on Sunday');
+    await press(banner, 'actions.save');
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      method: 'PUT',
+      body: { theme: null, nav_visibility: [], page_access: [], banner: 'Maintenance on Sunday', default_language: 'en' },
+    });
+    expect(writes[0]?.headers.has('if-match')).toBe(false);
+  });
+
+  it('settings::a_refusal_names_the_field_beside_it', async () => {
+    const { scope } = await openSettings('admin-panel.body_mode_retention_redaction');
+    const field = () => input(scope, 'request_logging.max_body_bytes');
+    put(field(), '9999999');
+    await press(scope, 'actions.save');
+    const alert = await within(scope).findByRole('alert');
+    await waitFor(() => expect(field()).toHaveFocus());
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(field()).toHaveAccessibleDescription(expect.stringContaining(alert.textContent ?? '') as string);
+    await press(scope, 'kit.json');
+    expect(within(scope).getByRole('alert')).toHaveTextContent('max_body_bytes');
+    expect(within(scope).getByRole('alert')).toHaveTextContent(alert.textContent ?? '');
+  });
+
+  it('settings::a_refusal_in_one_sentence_shows_once_below', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    put(input(scope, 'auth.session.idle_s'), '1');
+    await press(scope, 'actions.save');
+    const alerts = async () => (await within(scope).findAllByRole('alert')).map((alert) => alert.textContent);
+    const said = await alerts();
+    expect(said).toHaveLength(1);
+    await press(scope, 'kit.json');
+    expect(await alerts()).toEqual(said);
+  });
+
+  it('settings::a_logging_policy_switched_off_is_stored_as_null', async () => {
+    const { gateway, scope } = await openSettings('teams.team_callbacks');
+    const path = `/admin/v1/teams/${gateway.org_admin.team_id}/logging-policy`;
+    put(within(scope).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
+    await press(scope, 'actions.load');
+    await settled(scope);
+    const stored = async () => (await request<{ policy: unknown }>('GET', path)).data.policy;
+    const policy = () => within(scope).getByRole('checkbox', { name: say('kit.setPolicy') });
+    expect(await stored()).toBeNull();
+    expect(policy()).not.toBeChecked();
+    expect(within(scope).queryByLabelText(say('settings.logging_policy.content'))).toBeNull();
+    await userEvent.click(policy());
+    expect(input(scope, 'logging_policy.content')).toHaveValue('none');
+    await press(scope, 'actions.save');
+    await within(scope).findByText(say('kit.saved'));
+    const initial = settingPanels().find(({ section }) => section === 'teams.team_callbacks')?.panel.initial;
+    expect(await stored()).toEqual(initial);
+    await userEvent.click(policy());
+    await press(scope, 'actions.save');
+    await waitFor(async () => expect(await stored()).toBeNull());
+    await press(scope, 'kit.json');
+    expect(box(scope)).toHaveValue('null');
+  });
+
+  it('settings::all_three_sign_in_sections_ask_before_locking_out', async () => {
+    const elsewhere = ['198.51.100.0/24'];
+    for (const { section } of settingPanels().filter(({ panel }) => panel.path === AUTH)) {
+      const { scope } = await openSettings(section);
+      const writes = watchWrites(AUTH, (write) =>
+        write.headers.get('x-confirm-lockout') === 'true'
+          ? json({ version: 2 })
+          : json(
+              {
+                error: {
+                  code: 'lockout_warning',
+                  message: 'lock out',
+                  details: { client_ip: '203.0.113.9', allowlist: elsewhere },
+                },
+              },
+              409,
+            ),
+      );
+      await press(scope, 'kit.json');
+      put(box(scope), JSON.stringify({ ...(shown(scope) as object), ip_allowlist: elsewhere }));
+      await press(scope, 'actions.save');
+      const warning = await within(scope).findByRole('alert');
+      expect(warning).toHaveAttribute('data-lockout', 'true');
+      expect(warning).toHaveTextContent('203.0.113.9');
+      await press(scope, 'actions.confirm_lockout');
+      await waitFor(() => expect(writes).toHaveLength(2));
+      expect(writes.map(({ headers }) => headers.get('x-confirm-lockout'))).toEqual([null, 'true']);
+      expect(writes.map(({ body }) => body)).toEqual([{ ip_allowlist: elsewhere }, { ip_allowlist: elsewhere }]);
+      cleanup();
+    }
+  });
+
+  it('settings::a_reader_without_the_permission_sees_both_views_read_only', async () => {
+    const { scope } = await openSettings('admin-panel.user_banner', 'admin', {});
+    // Without the license the caller may read the document and not write it.
+    expect(scope.querySelector('[data-gated="ui_customization"]')).not.toBeNull();
+    expect(input(scope, 'ui.banner')).toBeDisabled();
+    await press(scope, 'kit.json');
+    expect(box(scope)).toHaveAttribute('readonly');
+    for (const key of ['actions.save', 'actions.discard']) {
+      expect(within(scope).queryByRole('button', { name: say(key) }), key).toBeNull();
+    }
+  });
+
+  it('settings::saving_twice_in_a_row_sends_one_request', async () => {
+    const { scope } = await openSettings('admin-panel.body_mode_retention_redaction');
+    let release: (resp: Response) => void = () => undefined;
+    const writes = watchWrites(LOGGING, () => new Promise<Response>((resolve) => (release = resolve)));
+    const form = within(scope).getByRole('form', { name: say('actions.save') });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(scope).getByRole('button', { name: say('actions.save') })).toBeDisabled());
+    fireEvent.submit(form);
+    release(json({ version: 1 }));
+    await within(scope).findByText(say('kit.saved'));
+    expect(within(scope).getByRole('button', { name: say('actions.save') })).toBeEnabled();
+    expect(writes).toHaveLength(1);
+  });
+
   it('settings::the_declared_fields_match_every_document_of_the_gateway', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);

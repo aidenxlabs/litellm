@@ -81,6 +81,36 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     expect(await page.locator('button.primary:visible').count(), `${path} has one solid button at most`).toBeLessThanOrEqual(1);
   }
 
+  // The JSON of a settings document has the width of the page, whatever else is said below it.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(consoleUrl('/admin-panel?section=body_mode_retention_redaction'));
+  await page.getByLabel('Largest body to keep').fill('9999999');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+  await page.getByRole('button', { name: 'JSON', exact: true }).click();
+  const text = page.getByLabel('Document (JSON)');
+  expect((await text.boundingBox())?.width ?? 0).toBeGreaterThan(700);
+
+  // In a narrow window whatever is pressed is at least 44px high.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Form', exact: true }).click();
+  const small = await page
+    .getByRole('main')
+    .locator('button, select, input:not([type="checkbox"]), textarea, .check')
+    .evaluateAll((all) =>
+      all.filter((one) => one.checkVisibility() && one.getBoundingClientRect().height < 44).map((one) => one.outerHTML),
+    );
+  expect(small).toEqual([]);
+  // A box alone is too small: its whole row answers.
+  const kept = page.getByLabel('Keep the address of the caller');
+  const before = await kept.isChecked();
+  const said = page.getByText('Records the IP address with each request.');
+  await said.scrollIntoViewIfNeeded();
+  const words = await said.boundingBox();
+  await page.mouse.click((words?.x ?? 0) + 4, (words?.y ?? 0) + 4);
+  await expect(kept).toBeChecked({ checked: !before });
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // A destructive action is outlined in the danger colour, never solid.
   await page.goto(consoleUrl('/teams'));
   const remove = page.getByRole('button', { name: /^Delete / }).first();

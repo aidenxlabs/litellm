@@ -119,7 +119,6 @@ export interface SettingField {
   unit?: 's' | 'ms' | 'bytes' | 'days';
   min?: number;
   max?: number;
-  step?: number;
   maxLength?: number;
   options?: readonly string[];
   /** `nav`: an option is a page id and reads as the page's name. */

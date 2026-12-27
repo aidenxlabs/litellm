@@ -47,11 +47,11 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
   const adjustment = (await made.json()) as Adjustment;
   await page.reload();
   const section = await openSection(page, 'cost-tracking', 'margin_and_discount');
-  const form = section.getByRole('form', { name: 'Save' });
+  const form = section.getByRole('form', { name: 'Save changes' });
   await form.getByLabel('Identifier').fill(adjustment.id);
   await form.getByLabel('Margin').fill('0.20');
   const patch = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith(adjustment.id));
-  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('button', { name: 'Save changes' }).click();
   expect((await patch).headers()['if-match']).toBe(`"${adjustment.version}"`);
   await expect
     .poll(async () => {

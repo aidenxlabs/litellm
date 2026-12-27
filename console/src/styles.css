@@ -231,13 +231,13 @@ form {
 }
 
 /* From four fields on, a form lays them out in columns; anything that is not a field keeps a row. */
-form:has(> div:nth-of-type(4)) {
+form:not(.setting):has(> div:nth-of-type(4)) {
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
   align-items: start;
   max-width: 64rem;
 }
 
-form:has(> div:nth-of-type(4)) > :not(div:has(> label)) {
+form:not(.setting):has(> div:nth-of-type(4)) > :not(div:has(> label)) {
   grid-column: 1 / -1;
 }
 
@@ -337,6 +337,155 @@ fieldset {
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+
+/* ---- Settings: one document as a form or as JSON ------------------------------------------- */
+
+form.setting {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  max-width: 64rem;
+}
+
+.setting-head,
+.setting-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.setting-head > .segmented {
+  margin-left: auto;
+}
+
+.segmented {
+  display: inline-flex;
+}
+
+.segmented > button {
+  min-height: 1.75rem;
+  border-radius: 0;
+  font-size: 0.8125rem;
+}
+
+.segmented > button:first-child {
+  border-radius: 0.375rem 0 0 0.375rem;
+}
+
+.segmented > button:last-child {
+  margin-left: -1px;
+  border-radius: 0 0.375rem 0.375rem 0;
+}
+
+.segmented > button[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--selected-text);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
+  gap: 0.5rem 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.setting-row > div:first-child > label {
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
+.setting-row > div:last-child > :is(input, select, textarea) {
+  max-width: 32rem;
+  margin-top: 0;
+}
+
+.setting-row > div:last-child > input[type='checkbox'] {
+  margin-top: 0.125rem;
+}
+
+.setting-group > .setting-row + .setting-row {
+  margin-top: 1rem;
+}
+
+.setting-row > div:last-child > [role='alert'] {
+  margin-top: 0.25rem;
+}
+
+.measured {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.measured > input {
+  width: 12rem;
+  margin-top: 0;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.check > label {
+  color: var(--text);
+}
+
+.check + textarea {
+  max-width: 32rem;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.25rem 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+/* The settings of a group stand under the switch that turns it on. */
+.setting-group {
+  margin-top: 0.75rem;
+  padding-left: 1rem;
+  border-left: 2px solid var(--line);
+}
+
+.setting-group .setting-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setting-group > .setting-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+textarea.document {
+  min-height: 8rem;
+}
+
+.setting > div > textarea.document {
+  min-height: 24rem;
+}
+
+.json-only {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.json-only li > .hint {
+  margin-left: 0.5rem;
 }
 
 /* ---- Notices ------------------------------------------------------------------------------- */
@@ -567,7 +716,7 @@ main:not(.auth) section > button {
   justify-self: start;
 }
 
-main div[role='group']:not(.table-scroll) {
+main div[role='group']:not(.table-scroll, .segmented) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -1136,8 +1285,32 @@ main > h1 {
     display: block;
   }
 
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .directory > div {
     display: none;
+  }
+
+  /* Whatever is pressed is as high as a finger is wide. */
+  button,
+  .segmented > button,
+  .row-actions > button,
+  .check,
+  input:not([type='checkbox']),
+  select {
+    min-height: 2.75rem;
+  }
+
+  .setting-row:has(> div > input[type='checkbox']:only-child) {
+    position: relative;
+  }
+
+  .setting-row:has(> div > input[type='checkbox']:only-child) > div > label::after {
+    position: absolute;
+    inset: 0;
+    content: '';
   }
 
   /* Below 16px, iOS zooms the page in on every field that takes the focus. */

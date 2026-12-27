@@ -2,6 +2,7 @@ import type { HTMLAttributes, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ApiError, NoTeamError } from '../../api/errors';
+import type { Refusal } from '../../api/errors';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
 import { Text } from '../../components/Text';
@@ -34,8 +35,15 @@ export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
 }
 
 /** A failed call, said in the console's words: refused, changed meanwhile, rate limited, not made
- * for want of a team, or whatever the gateway's own message is. */
-export function Failure({ error }: { error: unknown }) {
+ * for want of a team, or whatever the gateway's own message is, with the fields it names.
+ * `refusals` leaves out those that are said beside their field. */
+export function Failure({
+  error,
+  refusals = error instanceof ApiError ? error.refusals : [],
+}: {
+  error: unknown;
+  refusals?: readonly Refusal[];
+}) {
   const { t } = useTranslation();
   let said: ReactNode;
   if (error instanceof ApiError) {
@@ -46,7 +54,25 @@ export function Failure({ error }: { error: unknown }) {
         error.retryAfterSeconds === undefined
           ? t('shell.rateLimitedNow')
           : t('shell.rateLimited', { seconds: error.retryAfterSeconds });
-    } else said = <Text>{`${error.code}: ${error.message}`}</Text>;
+    } else {
+      said = (
+        <>
+          <Text>{`${error.code}: ${error.message}`}</Text>
+          {refusals.length === 0 ? null : (
+            <ul>
+              {refusals.map(({ path, reason }) => (
+                <li key={path}>
+                  <code>
+                    <Text>{path}</Text>
+                  </code>
+                  <Text>{reason === error.message ? '' : ` ${reason}`}</Text>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      );
+    }
   } else said = error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
   return (
     <Notice level={failureLevel(error)} role="alert">

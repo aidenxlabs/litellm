@@ -28,7 +28,22 @@ async fn settings_vitest_suite_passes_against_a_real_gateway() {
         &litellm_test_suite::test_id!(),
         "src/pages/settings.test.tsx",
         &[],
-        &["settings::the_declared_fields_match_every_document_of_the_gateway"],
+        &[
+            "settings::the_declared_fields_match_every_document_of_the_gateway",
+            "settings::every_panel_switches_between_form_and_json_and_back",
+            "settings::a_change_in_one_view_shows_in_the_other",
+            "settings::keys_the_form_does_not_know_survive_a_save",
+            "settings::invalid_json_and_a_wrong_type_stay_in_json_with_the_text_kept",
+            "settings::an_invalid_field_keeps_the_form_open",
+            "settings::deleting_a_key_of_the_auth_document_takes_effect",
+            "settings::a_first_save_sends_the_whole_document",
+            "settings::a_refusal_names_the_field_beside_it",
+            "settings::a_refusal_in_one_sentence_shows_once_below",
+            "settings::a_logging_policy_switched_off_is_stored_as_null",
+            "settings::all_three_sign_in_sections_ask_before_locking_out",
+            "settings::a_reader_without_the_permission_sees_both_views_read_only",
+            "settings::saving_twice_in_a_row_sends_one_request",
+        ],
     )
     .await;
 }

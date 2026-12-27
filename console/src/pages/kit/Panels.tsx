@@ -12,6 +12,7 @@ import { ApiError, toApiError } from '../../api/errors';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { SecretOnce } from './SecretOnce';
+import { SettingForm } from './SettingForm';
 import { useLoad } from './useLoad';
 import type {
   Field,
@@ -783,121 +784,15 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
 }
 
 function SettingView({ panel, lead }: { panel: SettingPanel; lead: boolean }) {
+  const writable = useOffered()(panel);
   return (
     <>
       <LicenseNotice feature={panel.widens} />
-      <ParamGate path={panel.path}>{(context) => <SettingData panel={panel} lead={lead} path={fillPath(panel.path, context)} />}</ParamGate>
+      <ParamGate path={panel.path}>
+        {(context) => <SettingForm panel={panel} path={fillPath(panel.path, context)} writable={writable} lead={lead} />}
+      </ParamGate>
     </>
   );
-}
-
-function SettingData({ panel, lead, path }: { panel: SettingPanel; lead: boolean; path: string }) {
-  const { t } = useTranslation();
-  const offered = useOffered();
-  // A document never written reads as 404: the panel shows an empty document and the first write
-  // carries no version.
-  const { state, reload } = useLoad(
-    (signal) =>
-      request<unknown>('GET', path, { signal }).catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return undefined;
-        throw error;
-      }),
-    path,
-  );
-  const [text, setText] = useState<string | undefined>(undefined);
-  const [failure, setFailure] = useState<unknown>(undefined);
-  const [invalid, setInvalid] = useState(false);
-  // The write the gateway said would lock the caller out, with the IP and allowlist it named.
-  const [lockout, setLockout] = useState<{ body: unknown; clientIp: string; allowlist: string[] } | undefined>(
-    undefined,
-  );
-  const id = useId();
-
-  if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
-  const { data, etag } = state.data ?? { data: undefined, etag: undefined };
-  const whole =
-    state.data === undefined ? {} : panel.value !== undefined && isRow(data) ? data[panel.value] : data;
-  const held =
-    panel.omit !== undefined && isRow(whole)
-      ? Object.fromEntries(Object.entries(whole).filter(([name]) => !(panel.omit ?? []).includes(name)))
-      : whole;
-  const stored = panel.version !== undefined && isRow(data) ? data[panel.version] : undefined;
-  const ifMatch =
-    etag ?? (typeof stored === 'number' && stored > 0 ? `"${String(stored)}"` : undefined);
-  const shown = text ?? JSON.stringify(held, null, 2);
-  const writable = offered(panel);
-
-  async function write(body: unknown, confirmed: boolean) {
-    setFailure(undefined);
-    setLockout(undefined);
-    try {
-      await request<unknown>(panel.method ?? 'PUT', path, {
-        body,
-        ...(ifMatch === undefined ? {} : { ifMatch }),
-        ...(confirmed ? { headers: { 'x-confirm-lockout': 'true' } } : {}),
-      });
-      setText(undefined);
-      reload();
-    } catch (error) {
-      const warned = lockoutOf(error);
-      if (panel.confirmLockout === true && warned !== undefined) setLockout({ body, ...warned });
-      else setFailure(error);
-    }
-  }
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setInvalid(false);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(shown) as unknown;
-    } catch {
-      setInvalid(true);
-      return;
-    }
-    await write(parsed, false);
-  }
-
-  if (!writable) {
-    return <ReplyDocument data={held} />;
-  }
-  return (
-    <form onSubmit={(event) => void save(event)} aria-label={t('actions.save')}>
-      <label htmlFor={id}>{t('kit.document')}</label>
-      <textarea id={id} value={shown} aria-invalid={invalid} onChange={(event) => setText(event.target.value)} />
-      {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
-      <button type="submit" className={lead ? 'primary' : undefined}>
-        {t('actions.save')}
-      </button>
-      {failure === undefined ? null : <Failure error={failure} />}
-      {lockout === undefined ? null : (
-        <Notice level="warning" role="alert" data-lockout="true">
-          <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
-          <ul>
-            {lockout.allowlist.map((entry) => (
-              <li key={entry}>
-                <Text>{entry}</Text>
-              </li>
-            ))}
-          </ul>
-          <button type="button" className="danger" onClick={() => void write(lockout.body, true)}>
-            {t('actions.confirm_lockout')}
-          </button>
-        </Notice>
-      )}
-    </form>
-  );
-}
-
-/** The caller IP and allowlist of a `lockout_warning` refusal; undefined for any other failure. */
-function lockoutOf(error: unknown): { clientIp: string; allowlist: string[] } | undefined {
-  if (!(error instanceof ApiError) || error.status !== 409 || error.code !== 'lockout_warning') return undefined;
-  const details = error.details as { client_ip?: unknown; allowlist?: unknown } | null;
-  return {
-    clientIp: typeof details?.client_ip === 'string' ? details.client_ip : '',
-    allowlist: Array.isArray(details?.allowlist) ? details.allowlist.filter((e): e is string => typeof e === 'string') : [],
-  };
 }
 
 /** Sends the chosen bitmap as the raw body. The gateway sniffs the bytes and refuses SVG and

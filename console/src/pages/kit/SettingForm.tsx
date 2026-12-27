@@ -1,0 +1,685 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+
+import { ApiError, request } from '../../api/request';
+import type { Refusal } from '../../api/errors';
+import { Text } from '../../components/Text';
+import { Failure, Notice } from './Failure';
+import {
+  mergePatch,
+  misfit,
+  parseField,
+  placeRefusals,
+  readAt,
+  replay,
+  same,
+  textOf,
+  undeclared,
+  writeAt,
+} from './settingDraft';
+import type { Parsed } from './settingDraft';
+import type { SettingField, SettingPanel } from './types';
+import { useLoad } from './useLoad';
+
+/** A document as it was read: `stored` is false for one that was never saved, whose defaults stand
+ * in for it. */
+interface Loaded {
+  doc: unknown;
+  ifMatch: string | undefined;
+  stored: boolean;
+}
+
+/** What the reader has made of a document. */
+interface Edit {
+  base: Loaded;
+  draft: unknown;
+  /** The JSON view's text, once it was typed in: not yet part of the draft. */
+  text: string | undefined;
+  /** What was typed in a field, by its path: kept as it is while it is typed. */
+  raw: Readonly<Record<string, string>>;
+}
+
+const untouched = (base: Loaded): Edit => ({ base, draft: base.doc, text: undefined, raw: {} });
+
+async function readSetting(panel: SettingPanel, path: string, signal?: AbortSignal): Promise<Loaded> {
+  try {
+    const { data, etag } = await request<unknown>('GET', path, signal === undefined ? {} : { signal });
+    const whole = panel.value === undefined ? data : readAt(data, panel.value);
+    const version = panel.version === undefined ? undefined : readAt(data, panel.version);
+    return {
+      doc: (panel.omit ?? []).reduce((doc: unknown, name) => writeAt(doc, name, undefined), whole),
+      ifMatch: etag ?? (typeof version === 'number' && version > 0 ? `"${String(version)}"` : undefined),
+      stored: true,
+    };
+  } catch (error) {
+    // A document that may be null is there with its owner: no owner, no document.
+    const never = error instanceof ApiError && error.status === 404 && panel.nullable !== true;
+    if (never && panel.initial !== undefined) return { doc: panel.initial, ifMatch: undefined, stored: false };
+    throw error;
+  }
+}
+
+const parseJson = (text: string): Parsed => parseField({ path: '', type: 'json', text: '' }, text);
+
+/** The paths of the fields on show whose content cannot be saved. */
+function invalidPaths(
+  fields: readonly SettingField[],
+  { draft, raw }: Pick<Edit, 'draft' | 'raw'>,
+  above = '',
+): string[] {
+  return fields.flatMap((field) => {
+    const path = `${above}${field.path}`;
+    const value = readAt(draft, path);
+    if (field.type === 'group') return isOn(value) ? invalidPaths(field.fields ?? [], { draft, raw }, `${path}.`) : [];
+    const typed = raw[path];
+    if (typed === undefined) return field.required === true && !isOn(value) ? [path] : [];
+    return parseField(field, typed).ok ? [] : [path];
+  });
+}
+
+/** Whether something is set: a key that is missing and one that is null both say no. */
+const isOn = (value: unknown): boolean => value !== undefined && value !== null;
+
+/** The fields on show: those of a group that is off are not. */
+function shownFields(fields: readonly SettingField[], doc: unknown, above = ''): SettingField[] {
+  return fields.map((field) => {
+    if (field.type !== 'group') return field;
+    const path = `${above}${field.path}`;
+    return { ...field, fields: isOn(readAt(doc, path)) ? shownFields(field.fields ?? [], doc, `${path}.`) : [] };
+  });
+}
+
+/** `held` on top of `fresh`: what was changed since `from` is changed again. Text that is no JSON
+ * cannot be, so it stays as it is, with the version it was written against. */
+function rebase(panel: SettingPanel, held: Edit, from: unknown, fresh: Loaded): Edit {
+  let mine = held.draft;
+  if (held.text !== undefined) {
+    const parsed = parseJson(held.text);
+    if (!parsed.ok) return held;
+    mine = parsed.value;
+  }
+  const invalid = invalidPaths(panel.fields, held);
+  return {
+    base: fresh,
+    draft: replay(from, mine, fresh.doc),
+    text: undefined,
+    raw: Object.fromEntries(Object.entries(held.raw).filter(([path]) => invalid.includes(path))),
+  };
+}
+
+/** The caller IP and allowlist of a `lockout_warning` refusal; undefined for any other failure. */
+function lockoutOf(error: unknown): { clientIp: string; allowlist: string[] } | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409 || error.code !== 'lockout_warning') return undefined;
+  const details = error.details as { client_ip?: unknown; allowlist?: unknown } | null;
+  return {
+    clientIp: typeof details?.client_ip === 'string' ? details.client_ip : '',
+    allowlist: Array.isArray(details?.allowlist)
+      ? details.allowlist.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  };
+}
+
+/** What a control needs to know of the form it is in. */
+interface Host {
+  id: string;
+  edit: Edit;
+  disabled: boolean;
+  /** Why the content of a field cannot stay as it is, by its path. */
+  wrong: ReadonlyMap<string, string>;
+  type: (field: SettingField, path: string, text: string) => void;
+  set: (path: string, value: unknown) => void;
+  clear: (path: string) => void;
+}
+
+/** One settings document, as a form and as JSON: two views of one draft. */
+export function SettingForm({
+  panel,
+  path,
+  writable,
+  lead,
+}: {
+  panel: SettingPanel;
+  path: string;
+  writable: boolean;
+  lead: boolean;
+}) {
+  const { t } = useTranslation();
+  const { state } = useLoad((signal) => readSetting(panel, path, signal), path);
+  if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
+  if (state.status === 'error') return <Failure error={state.error} />;
+  return <Editor panel={panel} path={path} loaded={state.data} writable={writable} lead={lead} />;
+}
+
+function Editor({
+  panel,
+  path,
+  loaded,
+  writable,
+  lead,
+}: {
+  panel: SettingPanel;
+  path: string;
+  loaded: Loaded;
+  writable: boolean;
+  lead: boolean;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [edit, setEdit] = useState<Edit>(() => untouched(loaded));
+  const [view, setView] = useState<'form' | 'json'>('form');
+  // Why the text of the JSON view cannot be shown as a form.
+  const [misread, setMisread] = useState<string | undefined>(undefined);
+  // Whether the reader tried to leave the form or to save it: from then on it says what is wrong.
+  const [tried, setTried] = useState(false);
+  const [failure, setFailure] = useState<unknown>(undefined);
+  // The write the gateway said would lock the caller out, with the IP and allowlist it named.
+  const [lockout, setLockout] = useState<
+    { sent: unknown; clientIp: string; allowlist: string[] } | undefined
+  >(undefined);
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  // The field to point at. A new object each time: the same field can be pointed at again.
+  const [pointed, setPointed] = useState<{ path: string } | undefined>(undefined);
+  useEffect(() => {
+    if (pointed !== undefined) document.getElementById(`${id}-${pointed.path}`)?.focus();
+  }, [id, pointed]);
+
+  const { base, draft, text, raw } = edit;
+  const absent = panel.nullable === true && !isOn(draft);
+  const fields = absent ? [] : shownFields(panel.fields, draft);
+  const invalid = invalidPaths(fields, edit);
+  const parsed: Parsed = text === undefined ? { ok: true, value: draft } : parseJson(text);
+  const unsaved = !parsed.ok || !same(parsed.value, base.doc) || invalid.some((at) => raw[at] !== undefined);
+
+  const refusals = failure instanceof ApiError ? failure.refusals : [];
+  const { beside, rest } = placeRefusals(refusals, view === 'form' ? fields : [], panel.value);
+  const wrong = new Map(beside);
+  if (tried) for (const at of invalid) wrong.set(at, t('kit.invalidValue'));
+
+  function change(next: (held: Edit) => Edit) {
+    setSaved(false);
+    setEdit(next);
+  }
+
+  const host: Host = {
+    id,
+    edit,
+    disabled: !writable,
+    wrong,
+    type: (field, at, typed) =>
+      change((held) => {
+        const read = parseField(field, typed);
+        const raw = { ...held.raw, [at]: typed };
+        if (!read.ok) return { ...held, raw };
+        const value = read.value === undefined ? emptied(held, at) : read.value;
+        return { ...held, raw, draft: writeAt(held.draft, at, value) };
+      }),
+    set: (at, value) => change((held) => ({ ...held, raw: below(held.raw, at), draft: writeAt(held.draft, at, value) })),
+    clear: (at) =>
+      change((held) => ({ ...held, raw: below(held.raw, at), draft: writeAt(held.draft, at, emptied(held, at)) })),
+  };
+
+  /** What an emptied field holds: null where the document has it that way, else no key. */
+  function emptied(held: Edit, at: string): null | undefined {
+    return readAt(held.base.doc, at) === null || readAt(panel.initial, at) === null ? null : undefined;
+  }
+
+  /** Says what is wrong in the form and goes to the first such field; false when nothing is. */
+  function stopped(): boolean {
+    if (invalid.length === 0) return false;
+    setTried(true);
+    setPointed({ path: invalid[0] ?? '' });
+    return true;
+  }
+
+  function show(next: 'form' | 'json') {
+    if (next === view) return;
+    if (next === 'json') {
+      if (stopped()) return;
+      setEdit((held) => ({ ...held, raw: {} }));
+    } else if (text !== undefined) {
+      if (!parsed.ok) return setMisread(t('kit.invalidJson'));
+      const found = misfit(panel.fields, parsed.value, panel.nullable === true);
+      if (found !== undefined) {
+        const expected = t(`kit.expected.${found.expected}`);
+        return setMisread(
+          found.path === '' ? t('kit.wrongDocument') : t('kit.wrongType', { path: found.path, expected }),
+        );
+      }
+      setEdit((held) => ({ ...held, draft: parsed.value, text: undefined }));
+    }
+    setMisread(undefined);
+    setTried(false);
+    setView(next);
+  }
+
+  function discard() {
+    setEdit(untouched(base));
+    setMisread(undefined);
+    setTried(false);
+    setFailure(undefined);
+    setLockout(undefined);
+  }
+
+  async function write(sent: unknown, confirmed: boolean) {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setSaved(false);
+    setFailure(undefined);
+    setLockout(undefined);
+    try {
+      await request<unknown>(panel.method ?? 'PUT', path, {
+        body: panel.method === 'PATCH' ? mergePatch(base.doc, sent) : sent,
+        ...(base.ifMatch === undefined ? {} : { ifMatch: base.ifMatch }),
+        ...(confirmed ? { headers: { 'x-confirm-lockout': 'true' } } : {}),
+      });
+      const fresh = await readSetting(panel, path);
+      setEdit((held) => rebase(panel, held, sent, fresh));
+      setTried(false);
+      setSaved(true);
+    } catch (error) {
+      const warned = lockoutOf(error);
+      if (panel.confirmLockout === true && warned !== undefined) setLockout({ sent, ...warned });
+      else {
+        setFailure(error);
+        if (view === 'form' && error instanceof ApiError) {
+          const [first] = placeRefusals(error.refusals, fields, panel.value).beside.keys();
+          if (first !== undefined) setPointed({ path: first });
+        }
+      }
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (view === 'form' && stopped()) return;
+    if (!parsed.ok) return setMisread(t('kit.invalidJson'));
+    void write(parsed.value, false);
+  }
+
+  const textId = `${id}-document`;
+  const noteId = `${id}-note`;
+  return (
+    <form onSubmit={save} aria-label={t('actions.save')} className="setting" noValidate>
+      <div className="setting-head">
+        {base.stored ? null : <p>{t('kit.notSavedYet')}</p>}
+        <div role="group" aria-label={t('kit.view')} className="segmented">
+          {(['form', 'json'] as const).map((name) => (
+            <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)}>
+              {t(`kit.${name}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {view === 'json' ? (
+        <div>
+          <label htmlFor={textId}>{t('kit.document')}</label>
+          <textarea
+            id={textId}
+            className="document"
+            spellCheck={false}
+            readOnly={!writable}
+            aria-invalid={misread !== undefined}
+            aria-describedby={noteId}
+            value={text ?? JSON.stringify(draft, null, 2)}
+            onChange={(event) => {
+              const typed = event.target.value;
+              setMisread(undefined);
+              change((held) => ({ ...held, text: typed }));
+            }}
+          />
+          {misread === undefined ? null : (
+            <p role="alert">
+              <Text>{misread}</Text>
+            </p>
+          )}
+          <p id={noteId} className="hint">
+            {panel.others.length === 0
+              ? t('kit.wholeDocument')
+              : t('kit.alsoHolds', { sections: panel.others.map((key) => t(key)).join(', ') })}
+          </p>
+        </div>
+      ) : (
+        <>
+          {panel.nullable === true ? (
+            <Row id={`${id}-policy`} label={t('kit.setPolicy')} hint={t('kit.setPolicy.hint')}>
+              <input
+                id={`${id}-policy`}
+                type="checkbox"
+                aria-describedby={`${id}-policy-hint`}
+                disabled={!writable}
+                checked={!absent}
+                onChange={(event) => {
+                  const on = event.target.checked;
+                  change((held) => ({
+                    ...held,
+                    raw: {},
+                    draft: on ? (isOn(held.base.doc) ? held.base.doc : panel.initial) : null,
+                  }));
+                }}
+              />
+            </Row>
+          ) : null}
+          <Fields fields={fields} host={host} />
+          <OnlyInJson panel={panel} doc={draft} onOpen={() => show('json')} />
+        </>
+      )}
+      {writable ? (
+        <div className="setting-foot">
+          <button type="button" disabled={!unsaved || saving} onClick={discard}>
+            {t('actions.discard')}
+          </button>
+          <button type="submit" className={lead ? 'primary' : undefined} disabled={saving}>
+            {t('actions.save')}
+          </button>
+          {saved ? <p role="status">{t('kit.saved')}</p> : null}
+        </div>
+      ) : null}
+      {failure === undefined || (beside.size > 0 && rest.length === 0) ? null : (
+        <Failure error={failure} refusals={rest} />
+      )}
+      {lockout === undefined ? null : (
+        <Notice level="warning" role="alert" data-lockout="true">
+          <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
+          <ul>
+            {lockout.allowlist.map((entry) => (
+              <li key={entry}>
+                <Text>{entry}</Text>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="danger" onClick={() => void write(lockout.sent, true)}>
+            {t('actions.confirm_lockout')}
+          </button>
+        </Notice>
+      )}
+    </form>
+  );
+}
+
+/** `raw` without what was typed at `path` or below it. */
+function below(raw: Edit['raw'], path: string): Edit['raw'] {
+  return Object.fromEntries(Object.entries(raw).filter(([at]) => at !== path && !at.startsWith(`${path}.`)));
+}
+
+/** The settings of the document no section has a control for. */
+function OnlyInJson({ panel, doc, onOpen }: { panel: SettingPanel; doc: unknown; onOpen: () => void }) {
+  const { t } = useTranslation();
+  const known = (panel.jsonOnly ?? []).filter((held) => readAt(doc, held.path) !== undefined);
+  const unknown: { path: string; text?: string }[] = undeclared(doc, panel.covered).map((path) => ({ path }));
+  const listed = [...known, ...unknown];
+  if (listed.length === 0) return null;
+  return (
+    <div className="json-only">
+      <p>{t('kit.onlyInJson')}</p>
+      <ul>
+        {listed.map(({ path, text }) => (
+          <li key={path}>
+            <code>
+              <Text>{path}</Text>
+            </code>
+            {text === undefined ? null : <span className="hint">{t(text)}</span>}
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={onOpen}>
+        {t('kit.editJson')}
+      </button>
+    </div>
+  );
+}
+
+/** One setting: its name and what it does at the left, its control at the right. */
+function Row({
+  id,
+  label,
+  hint,
+  wrong,
+  children,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  wrong?: string | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting-row">
+      <div>
+        <label id={`${id}-label`} htmlFor={id}>
+          {label}
+        </label>
+        <p id={`${id}-hint`} className="hint">
+          {hint}
+        </p>
+      </div>
+      <div>
+        {children}
+        {wrong === undefined ? null : (
+          <p id={`${id}-wrong`} role="alert">
+            <Text>{wrong}</Text>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Fields({ fields, host, above = '' }: { fields: readonly SettingField[]; host: Host; above?: string }) {
+  const { t } = useTranslation();
+  return fields.map((field) => {
+    const path = `${above}${field.path}`;
+    const wrong = host.wrong.get(path);
+    return (
+      <Row key={path} id={`${host.id}-${path}`} label={t(field.text)} hint={t(`${field.text}.hint`)} wrong={wrong}>
+        <Control field={field} path={path} host={host} />
+      </Row>
+    );
+  });
+}
+
+/** What the gateway takes in a number field, said after it. */
+function Bounds({ field: { unit, min, max } }: { field: SettingField }) {
+  const { t } = useTranslation();
+  const range =
+    min !== undefined && max !== undefined
+      ? t('kit.range.between', { min, max })
+      : min !== undefined
+        ? t('kit.range.from', { min })
+        : max === undefined
+          ? undefined
+          : t('kit.range.to', { max });
+  const said = [unit === undefined ? undefined : t(`kit.unit.${unit}`), range].filter((part) => part !== undefined);
+  return said.length === 0 ? null : <span className="hint">{said.join(', ')}</span>;
+}
+
+function Control({ field, path, host }: { field: SettingField; path: string; host: Host }) {
+  const { t } = useTranslation();
+  const id = `${host.id}-${path}`;
+  const value = readAt(host.edit.draft, path);
+  const shown = host.edit.raw[path] ?? textOf(field, value);
+  const wrong = host.wrong.get(path);
+  const common = {
+    id,
+    disabled: host.disabled,
+    'aria-invalid': wrong !== undefined,
+    'aria-describedby': `${id}-hint${wrong === undefined ? '' : ` ${id}-wrong`}`,
+  };
+  const type = (typed: string) => host.type(field, path, typed);
+  switch (field.type) {
+    case 'text':
+      return (
+        <input
+          {...common}
+          type="text"
+          maxLength={field.maxLength}
+          required={field.required}
+          value={shown}
+          onChange={(event) => type(event.target.value)}
+        />
+      );
+    case 'number':
+    case 'decimal':
+      // A text box: a number box drops what is no number, and the reader would not see why.
+      return (
+        <div className="measured">
+          <input
+            {...common}
+            type="text"
+            inputMode="decimal"
+            required={field.required}
+            value={shown}
+            onChange={(event) => type(event.target.value)}
+          />
+          <Bounds field={field} />
+        </div>
+      );
+    case 'textarea':
+      return (
+        <textarea
+          {...common}
+          maxLength={field.maxLength}
+          value={shown}
+          onChange={(event) => type(event.target.value)}
+        />
+      );
+    case 'json':
+      return (
+        <textarea
+          {...common}
+          className="document"
+          spellCheck={false}
+          value={shown}
+          onChange={(event) => type(event.target.value)}
+        />
+      );
+    case 'bool':
+      return (
+        <input
+          {...common}
+          type="checkbox"
+          checked={value === true}
+          onChange={(event) => host.set(path, event.target.checked)}
+        />
+      );
+    case 'select': {
+      const known = field.options ?? [];
+      // A choice the console does not know yet is a choice all the same.
+      const options = shown === '' || known.includes(shown) ? known : [...known, shown];
+      return (
+        <select
+          {...common}
+          value={shown}
+          onChange={(event) => (event.target.value === '' ? host.clear(path) : host.set(path, event.target.value))}
+        >
+          {field.optional === true || shown === '' ? <option value="">{t('kit.notSet')}</option> : null}
+          {options.map((option) => (
+            <option key={option} value={option}>
+              {option}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    case 'list':
+      return field.options === undefined ? (
+        <Lines common={common} value={shown} onChange={type} />
+      ) : (
+        <Choices field={field} path={path} host={host} />
+      );
+    case 'optional_list': {
+      const on = isOn(value);
+      return (
+        <>
+          <span className="check">
+            <input
+              id={`${id}-set`}
+              type="checkbox"
+              aria-labelledby={`${id}-set-label ${id}-label`}
+              disabled={host.disabled}
+              checked={on}
+              onChange={(event) => (event.target.checked ? host.set(path, []) : host.clear(path))}
+            />
+            <label id={`${id}-set-label`} htmlFor={`${id}-set`}>
+              {t('kit.setList')}
+            </label>
+          </span>
+          {on ? <Lines common={common} value={shown} onChange={type} /> : null}
+        </>
+      );
+    }
+    case 'group':
+      return (
+        <>
+          <input
+            {...common}
+            type="checkbox"
+            checked={isOn(value)}
+            onChange={(event) => (event.target.checked ? host.set(path, field.initial) : host.clear(path))}
+          />
+          {isOn(value) ? (
+            <div className="setting-group">
+              <Fields fields={field.fields ?? []} host={host} above={`${path}.`} />
+            </div>
+          ) : null}
+        </>
+      );
+  }
+}
+
+function Lines({
+  common,
+  value,
+  onChange,
+}: {
+  common: { id: string; disabled: boolean; 'aria-invalid': boolean; 'aria-describedby': string };
+  value: string;
+  onChange: (text: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <textarea {...common} spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} />
+      <p className="hint">{t('kit.onePerLine')}</p>
+    </>
+  );
+}
+
+/** A list with known choices: a box for each, and one for every other entry the document has. */
+function Choices({ field, path, host }: { field: SettingField; path: string; host: Host }) {
+  const { t } = useTranslation();
+  const id = `${host.id}-${path}`;
+  const entries = (doc: unknown): string[] => {
+    const value = readAt(doc, path);
+    return Array.isArray(value) ? value.map(String) : [];
+  };
+  const chosen = entries(host.edit.draft);
+  const known = field.options ?? [];
+  const others = [...new Set([...entries(host.edit.base.doc), ...chosen])].filter((entry) => !known.includes(entry));
+  return (
+    <ul id={id} className="choices" tabIndex={-1} aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}>
+      {[...known, ...others].map((entry) => (
+        <li key={entry} className="check">
+          <input
+            id={`${id}-${entry}`}
+            type="checkbox"
+            disabled={host.disabled}
+            checked={chosen.includes(entry)}
+            onChange={(event) =>
+              host.set(path, event.target.checked ? [...chosen, entry] : chosen.filter((held) => held !== entry))
+            }
+          />
+          <label htmlFor={`${id}-${entry}`}>
+            {field.optionText === 'nav' && known.includes(entry) ? t(`nav.${entry}`) : <Text>{entry}</Text>}
+          </label>
+        </li>
+      ))}
+    </ul>
+  );
+}

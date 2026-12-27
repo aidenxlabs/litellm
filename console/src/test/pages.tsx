@@ -117,7 +117,6 @@ export function holds(me: Me): (permission: string) => boolean {
   return (permission) => me.permissions?.includes(permission) ?? false;
 }
 
-/** The section the heading of function `fn` of page `id` labels. */
 /** Every settings panel of the console, with the `<page id>.<function>` it is in. */
 export function settingPanels(): { section: string; panel: SettingPanel }[] {
   return Object.entries(specs).flatMap(([id, spec]) =>
@@ -196,10 +195,13 @@ export async function expectPanel(
         return;
       }
       await settled(scope);
-      const writable = offered(panel, can, licensed);
-      const saved = button('save').length > 0;
       // A document that failed to read shows its failure, not an editor.
-      if (within(scope).queryAllByRole('alert').length === 0) expect(saved).toBe(writable);
+      if (within(scope).queryAllByRole('alert').length > 0) return;
+      // Whoever reads it may switch the view; only who may write it is offered to save.
+      for (const view of ['form', 'json']) {
+        expect(within(scope).queryAllByRole('button', { name: say(`kit.${view}`) }).length, view).toBeGreaterThan(0);
+      }
+      expect(button('save').length > 0).toBe(offered(panel, can, licensed));
       return;
     }
     case 'integration_form':
