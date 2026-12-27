@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the four images and starts the production stack on this host. Running it again is safe:
-# digests, secrets and data that already exist are kept. "bootstrap.sh build" only builds, and
-# "bootstrap.sh start" starts the stack with images that are already on this host.
+# digests, secrets and data that already exist are kept. "bootstrap.sh build" only builds,
+# "bootstrap.sh start" starts the stack with images that are already on this host, and
+# "bootstrap.sh stop" stops the two gateways and leaves the other services running.
 set -Eeuo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -135,13 +136,23 @@ start_stack() {
   docker compose ps --all
 }
 
+stop_gateways() {
+  step "stopping ${GATEWAYS[*]}"
+  docker compose stop "${GATEWAYS[@]}"
+  docker compose ps --all
+}
+
 main() {
   local mode=${1:-all}
   case "$mode" in
-    all | build | start) ;;
-    *) fail "usage: bootstrap.sh [build|start]" ;;
+    all | build | start | stop) ;;
+    *) fail "usage: bootstrap.sh [build|start|stop]" ;;
   esac
   preflight
+  if [ "$mode" = stop ]; then
+    stop_gateways
+    return
+  fi
   if [ "$mode" != start ]; then
     write_digests
     build_images

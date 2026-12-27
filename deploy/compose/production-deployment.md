@@ -791,15 +791,25 @@ docker compose up -d gateway-1 gateway-2
 
 用 `ALTER ROLE ... PASSWORD` 时在 psql 里用 `\password gateway` 交互输入，口令不会进入 shell 历史与服务器日志。
 
-### 9.8 停止与启动整套栈
+### 9.8 停止与启动
+
+只停两个网关，PostgreSQL、Redis 与 Prometheus 继续运行：
 
 ```sh
 cd /opt/litellm/deploy/compose/production
-docker compose stop gateway-1 gateway-2
+./bootstrap.sh stop
+```
+
+先在 LB 上摘除两个目标再执行；每个网关最多有 150 秒优雅停机。重新启动用 `./bootstrap.sh start`，它等两个网关都就绪才返回。
+
+停止整套栈时，网关停下之后再停其余服务，数据层最后停：
+
+```sh
+docker compose stop prometheus
 docker compose stop redis pg-standby pg-primary
 ```
 
-先在 LB 上摘除两个目标，再停网关（各自最多 150 秒优雅停机），最后停数据层。启动用 `docker compose up -d`，依赖顺序由 `depends_on` 保证。主机重启后 Docker 会按 `restart: unless-stopped` 拉起所有服务；备库比主库晚就绪的那段时间里网关未就绪，属正常。
+启动同样用 `./bootstrap.sh start`。主机重启后 Docker 会按 `restart: unless-stopped` 拉起重启前在运行的服务，手动停掉的服务不会自动启动；备库比主库晚就绪的那段时间里网关未就绪，属正常。
 
 不要执行 `docker compose down --volumes`。数据卷绑定到 `/srv/litellm` 下的目录，该命令删除卷定义但不删目录内容，容易让人误判数据状态。
 
@@ -840,7 +850,7 @@ docker compose stop redis pg-standby pg-primary
 | 客户端偶发 502，网关日志里没有对应请求 | LB 复用了网关已关闭的空闲连接。LB 到后端的空闲超时必须短于 `header_read_timeout`（第 8.3 节） |
 | 流式响应一次性到达 | LB 或它前面的 CDN 在缓冲响应（第 8.3 节） |
 | 网关日志里客户端地址都是 LB 的地址 | `server.trusted_proxies.cidrs` 没有包含 LB 的地址，或 LB 没有发送 `X-Forwarded-For` |
-| `/ui` 返回 503 `console_not_built` | 镜像由旧源码构建，那时的 Dockerfile 还不构建控制台。更新源码后执行 `./bootstrap.sh build`，再按第 9.2 节逐个更新网关 |
+| `/ui` 返回 503 `console_not_built` | 镜像由旧源码构建，程序里没有嵌入控制台。更新源码后执行 `./bootstrap.sh build`，再按第 9.2 节逐个更新网关 |
 | Redis 写命令报 `OOM command not allowed` | 达到 `maxmemory`（第 8.2 节） |
 | 改了配置文件但容器里还是旧内容 | 挂载的是单个文件。本文的配置都按目录挂载，确认没有改成文件挂载 |
 
