@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection } from './support/pages';
+import { openCreate, openSection } from './support/pages';
 
 interface Adjustment {
   id: string;
@@ -19,13 +19,13 @@ test('price_override_and_cost_adjustment_edits_are_written_and_the_adjustment_un
 
   // A price override: created, then edited through its own form.
   const overrides = await openSection(page, 'cost-tracking', 'price_overrides');
-  await overrides.getByLabel('Model name').first().fill('e2e-priced-model');
-  await overrides
+  const created = await openCreate(overrides);
+  await created.getByLabel('Model name').fill('e2e-priced-model');
+  await created
     .getByLabel('Price fields (JSON)')
-    .first()
     .fill('{"input_cost_per_token": 0.000001, "output_cost_per_token": 0.000002}');
-  await overrides.getByRole('button', { name: 'Create' }).click();
-  await expect(overrides.getByRole('cell', { name: 'e2e-priced-model', exact: true })).toBeVisible();
+  await created.getByRole('button', { name: 'Create' }).click();
+  await expect(overrides.getByRole('cell').getByText('e2e-priced-model', { exact: true })).toBeVisible();
   const edit = overrides.getByRole('form', { name: 'Edit', exact: true });
   await edit.getByLabel('Model name').fill('e2e-priced-model');
   await edit.getByLabel('Price fields (JSON)').fill('{"output_cost_per_token": 0.000003}');

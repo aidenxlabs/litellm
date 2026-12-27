@@ -28,7 +28,7 @@ const modelHub: PageSpec = {
  * components, see `registry`. */
 export const topSpecs: Readonly<Record<string, PageSpec>> = {
   'chat-api-keys': {
-    list: list(`${KEYS}?owner=me`, { columns: ['id', 'name', 'state', 'prefix', 'expires_at'] }),
+    list: list(`${KEYS}?owner=me`, { detail: { path: `${KEYS}/{id}` }, columns: ['id', 'name', 'state', 'prefix', 'expires_at'] }),
     create: form('create', {
       method: 'POST',
       path: KEYS,
@@ -41,6 +41,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     revoke: list(`${KEYS}?owner=me`, {
+      detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state'],
       rowActions: [row('revoke', 'POST', `${KEYS}/{id}/revoke`, { confirm: true, needs: 'keys:write' })],
     }),

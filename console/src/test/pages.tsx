@@ -154,6 +154,27 @@ function offered(
   );
 }
 
+/** Opens the form of a new entry of the list in `scope`; its panel. */
+export async function openCreate(scope: HTMLElement, action = 'create'): Promise<HTMLElement> {
+  const name = say(`actions.${action}`);
+  await userEvent.click(await within(scope).findByRole('button', { name }));
+  return within(scope).findByRole('group', { name });
+}
+
+/** Opens the details of row `id` of the list in `scope`, or of its first row; their panel. */
+export async function openRow(scope: HTMLElement, id?: string): Promise<HTMLElement> {
+  const named = (name: string) => name.startsWith(`${say('actions.details')} `) && (id === undefined || name.endsWith(` ${id}`));
+  const [button] = await within(scope).findAllByRole('button', { name: named });
+  await userEvent.click(button as HTMLElement);
+  return within(scope).findByRole('group', { name: (name) => name.startsWith(`${say('actions.details')}: `) });
+}
+
+/** The entry of action `key` in the menu of row `id`, opened. */
+export async function rowAction(scope: HTMLElement, key: string, id: string): Promise<HTMLElement> {
+  await userEvent.click(await within(scope).findByRole('button', { name: `${say('kit.actions')} ${id}` }));
+  return within(scope).findByRole('menuitem', { name: `${say(`actions.${key}`)} ${id}` });
+}
+
 /** What one panel shows a caller who holds `can` and has the licensed features `licensed`. */
 export async function expectPanel(
   scope: HTMLElement,
@@ -181,6 +202,9 @@ export async function expectPanel(
       if (panel.create !== undefined) {
         const shown = offered(panel.create, can, licensed);
         expect(button('create').length > 0).toBe(shown);
+      }
+      for (const { action, submit } of panel.listForms ?? []) {
+        expect(button(action).length > 0, action).toBe(offered(submit, can, licensed));
       }
       return;
     }

@@ -6,7 +6,7 @@ import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, say, sectionOf, settled, wire } from '../test/pages';
+import { definePageCases, entryOf, openAs, openCreate, openRow, plantSecrets, rowAction, say, sectionOf, settled, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { defaultWindow, windowFault } from './kit/window';
 import { specs } from './registry';
@@ -157,8 +157,7 @@ describe('usage', () => {
     await openAs('admin', 'logs');
     const section = await sectionOf('logs', LOGS);
     const user = userEvent.setup();
-    await user.click(await within(section).findByRole('button', { name: `${say('actions.details')} ${requestId}` }));
-    await user.click(await within(section).findByRole('button', { name: say('actions.view_body') }));
+    await user.click(await within(await openRow(section, requestId)).findByRole('button', { name: say('actions.view_body') }));
     const body = await waitFor(() => {
       const found = section.querySelector('pre');
       expect(found).not.toBeNull();
@@ -175,9 +174,9 @@ describe('usage', () => {
     clearBrowserCookies();
     await openAs('org_admin', 'logs');
     const orgSection = await sectionOf('logs', LOGS);
-    await user.click(await within(orgSection).findByRole('button', { name: `${say('actions.details')} ${requestId}` }));
-    await within(orgSection).findByRole('group', { name: say('kit.detail') });
-    expect(within(orgSection).queryByRole('button', { name: say('actions.view_body') })).toBeNull();
+    const orgPanel = await openRow(orgSection, requestId);
+    await within(orgPanel).findByText('request_id', { selector: 'dt' });
+    expect(within(orgPanel).queryByRole('button', { name: say('actions.view_body') })).toBeNull();
     const denied = await request('GET', `/admin/v1/request-logs/${requestId}/body`).catch((error: unknown) => error);
     expect((denied as { status?: number }).status).toBe(403);
   });
@@ -322,6 +321,137 @@ describe('usage', () => {
     expect(seen.some((search) => search.includes('cursor=cursor-1'))).toBe(true);
     // The last page ends the paging.
     expect(within(section).queryByRole('button', { name: say('actions.load_more') })).toBeNull();
+  });
+
+  /** Answers `path` with what `reply` makes of the method and the query. */
+  function stub(path: string, reply: (method: string, query: URLSearchParams) => unknown): void {
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== path) return live(input, init);
+      const body = reply(init?.method ?? 'GET', url.searchParams);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+  }
+
+  /** A tag of the seeded organization, made by the administrator who is signed in. */
+  async function newTag(org: string): Promise<{ id: string; name: string }> {
+    const name = `list-${crypto.randomUUID()}`;
+    const made = await request<{ id: string }>('POST', '/admin/v1/tags', { body: { org_id: org, name } });
+    return { id: made.data.id, name };
+  }
+
+  it('lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows', async () => {
+    await openAs('admin', 'admin-panel', Object.fromEntries(entryOf('admin-panel').gated.map((name) => [name, true])));
+    const tokens = '/admin/v1/identity-providers/idp-1/scim-tokens';
+    const items = [{ id: 'tok-0', prefix: 'scim-old' }];
+    stub(tokens, (method) => {
+      if (method !== 'POST') return { items };
+      items.push({ id: `tok-${String(items.length)}`, prefix: 'scim-new' });
+      return { id: 'tok-1', token: 'scim-9f1c2b7e4a5d41c8a0b3', prefix: 'scim-new' };
+    });
+    const section = await sectionOf('admin-panel', 'scim_tokens_shown_once');
+    const user = userEvent.setup();
+    await user.type(within(section).getByLabelText(say('fields.idp_id')), 'idp-1');
+    await user.click(within(section).getByRole('button', { name: say('actions.load') }));
+    // The form is not on the page until it is asked for.
+    await within(section).findByText('scim-old');
+    expect(within(section).queryByRole('form', { name: say('actions.create') })).toBeNull();
+    const panel = await openCreate(section);
+    await user.type(within(panel).getByLabelText(say('fields.body')), '{{}');
+    const submit = within(panel).getByRole('button', { name: say('actions.create') });
+    await user.click(submit);
+    await within(panel).findByText('scim-9f1c2b7e4a5d41c8a0b3');
+    // The list is read again and the secret is still there, whatever the reader presses.
+    await within(section).findByText('scim-new');
+    await user.keyboard('{Escape}');
+    await user.click(within(section).getByRole('button', { name: `${say('actions.details')} tok-0` }));
+    expect(within(panel).getByText('scim-9f1c2b7e4a5d41c8a0b3')).toBeInTheDocument();
+    expect(within(panel).getByRole('alert')).toHaveTextContent(say('kit.secretHeld'));
+    // A second one would take the place of the first.
+    expect(submit).toBeDisabled();
+    await user.click(within(panel).getByRole('button', { name: say('kit.secretDone') }));
+    expect(document.body.textContent).not.toContain('scim-9f1c2b7e4a5d41c8a0b3');
+    await user.keyboard('{Escape}');
+    expect(panel).not.toBeInTheDocument();
+    expect(within(section).getByRole('button', { name: say('actions.create') })).toHaveFocus();
+  });
+
+  it('lists::a_row_opens_its_details_and_the_panel_follows_the_row_after_a_refresh', async () => {
+    const { gateway } = await openAs('admin', 'tag-management');
+    const [kept, other] = [await newTag(gateway.org_admin.org_id), await newTag(gateway.org_admin.org_id)];
+    cleanup();
+    await openAs('admin', 'tag-management');
+    const section = await sectionOf('tag-management', 'crud');
+    await within(section).findByText(kept.name);
+    const urls = spy();
+    const panel = await openRow(section, kept.id);
+    await within(panel).findByText('version', { selector: 'dt' });
+    expect(urls.filter((url) => new URL(url).pathname === `/admin/v1/tags/${kept.id}`)).toHaveLength(1);
+    // Another row goes: the panel stays with its own.
+    await userEvent.click(await rowAction(section, 'delete', other.id));
+    await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+    await waitFor(() => expect(within(section).queryByText(other.name)).toBeNull());
+    expect(panel).toBeInTheDocument();
+    // The same actions are in the panel; once its own row is gone, so is the panel.
+    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.delete')} ${kept.id}` }));
+    await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
+  });
+
+  it('lists::a_list_without_a_single_read_shows_the_row_and_sends_nothing', async () => {
+    await openAs('admin', 'users');
+    const section = await sectionOf('users', 'roles');
+    await within(section).findAllByRole('row');
+    await settled(section);
+    const urls = spy();
+    const panel = await openRow(section);
+    expect(within(panel).getByText('permissions', { selector: 'dt' })).toBeInTheDocument();
+    expect(urls).toEqual([]);
+  });
+
+  it('lists::an_empty_list_says_whether_a_filter_or_the_absence_of_rows_is_why', async () => {
+    const { gateway } = await openAs('admin', 'api-keys');
+    await plantSecrets(gateway);
+    cleanup();
+    await openAs('admin', 'api-keys');
+    const section = await sectionOf('api-keys', 'list_filter_search');
+    await within(section).findAllByText('planted-secret');
+    const user = userEvent.setup();
+    const filter = () => within(section).getByLabelText(say('fields.q'));
+    await user.type(filter(), 'no-key-has-this-name');
+    await user.click(within(section).getByRole('button', { name: say('actions.filter') }));
+    await within(section).findByText(say('kit.emptyFiltered'));
+    expect(within(section).queryByText(say('kit.emptyCreate'))).toBeNull();
+    await user.click(within(section).getByRole('button', { name: say('actions.clear_filter') }));
+    await within(section).findAllByText('planted-secret');
+    expect(filter()).toHaveValue('');
+    // Nothing there at all: only who may add something is told how.
+    for (const [who, text] of [['admin', 'kit.emptyCreate'], ['member', 'table.empty']] as const) {
+      cleanup();
+      clearBrowserCookies();
+      await signIn(wire()[who]);
+      stub('/admin/v1/prompts', () => ({ items: [], next_cursor: null }));
+      renderApp(entryOf('prompts').path);
+      const prompts = await sectionOf('prompts', 'crud_versions_environments');
+      await within(prompts).findByText(say(text));
+      expect(within(prompts).queryByRole('button', { name: say('actions.clear_filter') })).toBeNull();
+    }
+  });
+
+  it('lists::the_footer_counts_the_loaded_rows_and_never_a_total', async () => {
+    await signIn(wire().admin);
+    stubRequestLogs({
+      '': { items: [logRow('req_1', false), logRow('req_2', false)], next_cursor: 'more', total: 41 },
+      more: { items: [logRow('req_3', false)], next_cursor: null, total: 41 },
+    });
+    renderApp(entryOf('logs').path);
+    const section = await sectionOf('logs', LOGS);
+    const count = (key: string, n: number) => say(key).replace('{{n}}', String(n));
+    await within(section).findByText(count('kit.loadedMore', 2));
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.load_more') }));
+    await within(section).findByText(count('kit.loaded', 3));
+    expect(section.textContent).not.toContain('41');
   });
 
   it('pages_usage::spend_export_shows_its_progress', async () => {

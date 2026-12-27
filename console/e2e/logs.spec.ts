@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection } from './support/pages';
+import { openRow, openSection } from './support/pages';
 
 const SECTION = 'request_logs_filter_detail_session_body_permission';
 const MARKER = '<script>window.__e2ePwned = 1</script>';
@@ -72,8 +72,8 @@ test('request_log_body_view_is_for_the_platform_admin_only', async ({ page, requ
   const requestId = await plantRequest(page, request);
   await page.goto(consoleUrl('/logs'));
   const section = await openSection(page, 'logs', SECTION);
-  await section.getByRole('button', { name: `Details ${requestId}` }).click();
-  await section.getByRole('button', { name: 'View body' }).click();
+  const panel = await openRow(section, requestId);
+  await panel.getByRole('button', { name: 'View body' }).click();
   await expect(section.locator('pre')).toContainText(MARKER);
   // The body is text: nothing in it ran or became markup.
   expect(await section.locator('pre script').count()).toBe(0);
@@ -83,9 +83,9 @@ test('request_log_body_view_is_for_the_platform_admin_only', async ({ page, requ
   await signIn(page, seed().org_admin);
   await page.goto(consoleUrl('/logs'));
   const orgSection = await openSection(page, 'logs', SECTION);
-  await orgSection.getByRole('button', { name: `Details ${requestId}` }).click();
-  await expect(orgSection.getByRole('group', { name: 'Details' })).toBeVisible();
-  await expect(orgSection.getByRole('button', { name: 'View body' })).toHaveCount(0);
+  const orgPanel = await openRow(orgSection, requestId);
+  await expect(orgPanel.getByText('request_id', { exact: true })).toBeVisible();
+  await expect(orgPanel.getByRole('button', { name: 'View body' })).toHaveCount(0);
   const denied = await page.request.get(`${seed().base_url}/admin/v1/request-logs/${requestId}/body`);
   expect(denied.status()).toBe(403);
 });

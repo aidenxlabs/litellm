@@ -39,6 +39,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     callback_instances_crud_and_test: [
       integrationForm('integrations:write'),
       list(INTEGRATIONS, {
+        detail: { path: `${INTEGRATIONS}/{id}` },
         rowActions: [
           row('test', 'POST', `${INTEGRATIONS}/{id}/test`, { needs: 'integrations:write' }),
           row('pause', 'POST', `${INTEGRATIONS}/{id}/pause`, { needs: 'integrations:write' }),
@@ -85,6 +86,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     ms_teams: list('/admin/v1/alert-channels', {
+      detail: { path: '/admin/v1/alert-channels/{id}' },
       create: { method: 'POST', path: '/admin/v1/alert-channels', needs: 'alerts:write', fields: [body] },
       rowActions: [remove('/admin/v1/alert-channels/{id}', 'alerts:write')],
     }),
@@ -97,6 +99,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
   },
   guardrails: {
     instance_crud: list(GUARDRAILS, {
+      detail: { path: `${GUARDRAILS}/{id}` },
       create: { method: 'POST', path: GUARDRAILS, needs: 'guardrails:write', widens: 'scoped_guardrails', fields: [body] },
       rowActions: [remove(`${GUARDRAILS}/{id}`, 'guardrails:write')],
     }),
@@ -109,7 +112,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       fields: [json('draft', true), text('mode', true), names('texts')],
     }),
     blocked_words_validate: [
-      list('/admin/v1/content-filter-lists'),
+      list('/admin/v1/content-filter-lists', { detail: { path: '/admin/v1/content-filter-lists/{id}' } }),
       form('validate', {
         method: 'POST',
         path: '/admin/v1/content-filter-lists/validate',
@@ -118,6 +121,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     submissions_approve_reject: list(GUARDRAILS, {
+      detail: { path: `${GUARDRAILS}/{id}` },
       rowActions: [
         row('approve', 'POST', `${GUARDRAILS}/{id}/approve`, { needs: 'guardrails:review' }),
         row('reject', 'POST', `${GUARDRAILS}/{id}/reject`, { confirm: true, needs: 'guardrails:review' }),
@@ -134,6 +138,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
   policies: {
     policy_versions_draft_publish_archive: [
       list(POLICIES, {
+        detail: { path: `${POLICIES}/{id}` },
         create: { method: 'POST', path: POLICIES, needs: 'policies:write', fields: [body] },
         rowActions: [remove(`${POLICIES}/{id}`, 'policies:write')],
       }),
@@ -142,6 +147,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     attachments_and_impact_estimate: [
       list('/admin/v1/policy-attachments', {
+        detail: { path: '/admin/v1/policy-attachments/{id}' },
         create: { method: 'POST', path: '/admin/v1/policy-attachments', needs: 'policy_attachments:write', fields: [body] },
         rowActions: [remove('/admin/v1/policy-attachments/{id}', 'policy_attachments:write')],
       }),
@@ -157,7 +163,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       form('test', { method: 'POST', path: `${POLICIES}/test-pipeline`, needs: 'policies:test', fields: [body] }),
     ],
     templates_enrich_suggest_test: [
-      list('/admin/v1/policy-templates'),
+      list('/admin/v1/policy-templates', { detail: { path: '/admin/v1/policy-templates/{id}' } }),
       form('enrich', { method: 'POST', path: '/admin/v1/policy-templates/enrich', needs: 'policies:read', fields: [body] }),
       form('suggest', { method: 'POST', path: '/admin/v1/policy-templates/suggest', needs: 'policies:read', fields: [body] }),
       form('test', { method: 'POST', path: '/admin/v1/policy-templates/test', needs: 'policies:test', fields: [body] }),
@@ -166,6 +172,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
   prompts: {
     crud_versions_environments: [
       list('/admin/v1/prompts', {
+        detail: { path: '/admin/v1/prompts/{id}' },
         create: { method: 'POST', path: '/admin/v1/prompts', needs: 'prompts:write', fields: [body] },
         rowActions: [remove('/admin/v1/prompts/{id}', 'prompts:write')],
       }),
@@ -186,6 +193,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
   'mcp-servers': {
     server_crud_import_discover_openapi: [
       list(MCP, {
+        detail: { path: `${MCP}/{id}` },
         columns: ['id', 'name', 'transport', 'url', 'visibility', 'network_exposure', 'approval_status', 'default_cost_per_query', 'price_unstated', 'owner_org', 'version'],
         filters: ['org_id'],
         create: { method: 'POST', path: MCP, needs: 'mcp_servers:write', fields: SERVER_FIELDS },
@@ -200,6 +208,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       }),
       form('import', { method: 'POST', path: `${MCP}:import`, needs: 'mcp_servers:write', fields: [secretJson('servers', true)] }),
       list(OPENAPI_SPECS, {
+        detail: { path: `${OPENAPI_SPECS}/{id}` },
         columns: ['id', 'name', 'owner_org', 'source_url', 'content_sha256', 'fetched_at', 'version'],
         filters: ['org_id'],
         create: {
@@ -224,6 +233,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     submissions_and_toolsets: [
       form('submit', { method: 'POST', path: '/admin/v1/mcp-server-submissions', needs: 'mcp:submit', fields: SERVER_FIELDS }),
       list(MCP, {
+        detail: { path: `${MCP}/{id}` },
         columns: ['id', 'name', 'owner_org', 'approval_status', 'version'],
         rowActions: [
           row('approve', 'POST', '/admin/v1/mcp-server-submissions/{id}/approve', { needs: 'mcp:review_submission' }),
@@ -234,6 +244,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
         ],
       }),
       list(TOOLSETS, {
+        detail: { path: `${TOOLSETS}/{id}` },
         filters: ['org_id'],
         create: {
           method: 'POST',
@@ -295,6 +306,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
   'vector-stores': {
     // Managed stores only: registering an external index and editing a store have no route (design 8.11.7).
     register_create_edit_delete: list('/admin/v1/vector-stores', {
+      detail: { path: '/admin/v1/vector-stores/{id}' },
       columns: ['id', 'name', 'state', 'org_id', 'team_id', 'owner_user_id', 'owner_service_account_id', 'bytes', 'created_at', 'expires_at'],
       rowActions: [remove('/admin/v1/vector-stores/{id}', 'vector_stores:write')],
     }),
@@ -310,6 +322,9 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       needs: 'vector_stores:write',
       fields: [id, text('query', true), num('max_num_results')],
     }),
-    credentials_selector: list('/admin/v1/credentials', { columns: ['id', 'name', 'kind', 'owner_org_id', 'allowed_provider'] }),
+    credentials_selector: list('/admin/v1/credentials', {
+      detail: { path: '/admin/v1/credentials/{id}' },
+      columns: ['id', 'name', 'kind', 'owner_org_id', 'allowed_provider'],
+    }),
   },
 };

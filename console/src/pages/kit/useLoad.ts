@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type Load<T> =
   | { status: 'loading' }
@@ -6,9 +6,9 @@ export type Load<T> =
   | { status: 'ready'; data: T };
 
 /** Runs `load` on mount and whenever `key` changes; `reload` runs it again. The three states a
- * page shows (loading, error, ready) are the three values of the result. With `pollMs` the read
- * repeats at that interval and replaces the data in place, without showing the loading state;
- * a failed read shows its failure. */
+ * page shows (loading, error, ready) are the three values of the result. A read that is repeated, by
+ * `reload` or every `pollMs`, replaces the data in place, without showing the loading state; a
+ * failed read shows its failure. */
 export function useLoad<T>(
   load: (signal: AbortSignal) => Promise<T>,
   key: string,
@@ -19,9 +19,12 @@ export function useLoad<T>(
   // `key` stands for everything `load` closes over.
   const run = useCallback(load, [key]);
 
+  const last = useRef<typeof run | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController();
-    setState({ status: 'loading' });
+    const again = last.current === run;
+    last.current = run;
+    setState((held) => (again && held.status === 'ready' ? held : { status: 'loading' }));
     const read = () =>
       run(controller.signal).then(
         (data) => {

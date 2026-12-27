@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection } from './support/pages';
+import { openCreate, openSection } from './support/pages';
 
 const SECTION = 'credentials_without_payload_readback';
 const CANARY = 'sk-e2e-credential-canary-424242';
@@ -11,13 +11,14 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/models-and-endpoints'));
   const section = await openSection(page, 'models-and-endpoints', SECTION);
-  await section.getByLabel('Name').first().fill('e2e-credential');
-  await section.getByLabel('Kind').first().fill('api_key');
-  const payload = section.getByLabel('Payload (JSON, never shown again)').first();
+  const panel = await openCreate(section);
+  await panel.getByLabel('Name').fill('e2e-credential');
+  await panel.getByLabel('Kind').fill('api_key');
+  const payload = panel.getByLabel('Payload (JSON, never shown again)');
   // The payload goes into a masked field.
   await expect(payload).toHaveAttribute('type', 'password');
   await payload.fill(JSON.stringify({ api_key: CANARY }));
-  await section.getByRole('button', { name: 'Create' }).click();
+  await panel.getByRole('button', { name: 'Create' }).click();
   await expect(section.getByRole('cell', { name: 'e2e-credential', exact: true })).toBeVisible();
   // Nothing on the page holds the secret: not the form, not the list, not the reply shown.
   await expect(payload).toHaveValue('');

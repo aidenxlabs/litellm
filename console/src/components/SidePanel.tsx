@@ -1,9 +1,29 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Icon } from './Icon';
 import { Text } from './Text';
+
+/** Closes the panel that is open and says whether it did. */
+type Slot = { current: (() => boolean) | undefined };
+
+const Beside = createContext<Slot | undefined>(undefined);
+
+/** What shares the room for one panel: a section of a page. */
+export function SidePanelScope({ children }: { children: ReactNode }) {
+  const slot = useRef<(() => boolean) | undefined>(undefined);
+  return <Beside value={slot}>{children}</Beside>;
+}
+
+/** Runs `open`, which opens a panel, once the one that is open is closed; not at all when that one
+ * has to stay. */
+export function useSidePanel(): (open: () => void) => void {
+  const slot = useContext(Beside);
+  return (open) => {
+    if (slot?.current === undefined || slot.current()) open();
+  };
+}
 
 interface SidePanelProps {
   title: string;
@@ -36,10 +56,20 @@ export function SidePanel({ title, opener, hold = false, onClose, children }: Si
     if (!hold) setRefused(false);
   }, [hold]);
 
-  function close() {
+  function close(): boolean {
     if (hold) setRefused(true);
     else onClose();
+    return !hold;
   }
+
+  const slot = useContext(Beside);
+  useEffect(() => {
+    if (slot === undefined) return undefined;
+    slot.current = close;
+    return () => {
+      slot.current = undefined;
+    };
+  });
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

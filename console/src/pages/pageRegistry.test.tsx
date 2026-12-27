@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import en from '../i18n/locales/en.json';
@@ -41,6 +43,35 @@ describe('page registry', () => {
     expect(functions).toHaveLength(16);
     expect(adminPanelGroups.flatMap((group) => group.keys).sort()).toEqual([...functions].sort());
     for (const group of adminPanelGroups) expect(messages[group.title], group.title).toBeDefined();
+  });
+
+  it('every list whose route has a single read declares it', () => {
+    const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as { paths: Record<string, { get?: unknown }> };
+    const unnamed = (path: string) => path.replace(/\{\w+\}/g, '{}');
+    const reads = new Set(Object.entries(api.paths).flatMap(([path, { get }]) => (get === undefined ? [] : [unnamed(path)])));
+    const without: string[] = [];
+    for (const [page, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) {
+        for (const panel of panelsOf(entry)) {
+          if (panel.kind !== 'list') continue;
+          const [route = '', query = ''] = panel.path.split('?');
+          const single = `${unnamed(route)}/{}`;
+          if (!reads.has(single)) continue;
+          // The gateway answers 404 to the single read of what is deleted, and of a team the caller
+          // is not in yet.
+          if (/state=deleted|joinable=true/.test(query)) {
+            expect(panel.detail, `${page}.${fn}`).toBeUndefined();
+            without.push(`${page}.${fn}`);
+          } else expect(panel.detail?.path, `${page}.${fn}`).toBe(`${route}/{${panel.idField ?? 'id'}}`);
+        }
+      }
+    }
+    expect(without.sort()).toEqual([
+      'logs.deleted_keys',
+      'logs.deleted_teams',
+      'teams.deleted_teams_view',
+      'teams.joinable_teams',
+    ]);
   });
 
   it('every setting panel declares fields, their labels and their hints', () => {

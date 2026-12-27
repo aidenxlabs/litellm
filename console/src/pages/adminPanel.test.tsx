@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, plantSecrets, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, entryOf, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { signIn } from '../test/harness';
 
 beforeEach(async () => {
@@ -65,8 +65,9 @@ describe('admin-panel', () => {
     const user = userEvent.setup();
     await user.type(within(section).getByLabelText(say('fields.idp_id')), provider);
     await user.click(within(section).getByRole('button', { name: say('actions.load') }));
-    await user.type(await within(section).findByLabelText(say('fields.body')), '{{}');
-    await user.click(within(section).getByRole('button', { name: say('actions.create') }));
+    const panel = await openCreate(section);
+    await user.type(within(panel).getByLabelText(say('fields.body')), '{{}');
+    await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
     const notice = await within(section).findByRole('status', { name: say('kit.secretTitle') });
     expect(within(notice).getByText(token)).toBeInTheDocument();
     await user.click(within(notice).getByRole('button', { name: say('kit.secretDone') }));
@@ -207,7 +208,7 @@ describe('admin-panel', () => {
     renderApp('/admin-panel');
     const section = await sectionOf('admin-panel', 'plugin_list_and_enable');
     const user = userEvent.setup();
-    await user.click(await within(section).findByRole('button', { name: `${say('actions.disable')} pl-1` }));
+    await user.click(await rowAction(section, 'disable', 'pl-1'));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ method: 'PATCH', ifMatch: '"3"', body: { enabled: false } });
   });

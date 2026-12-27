@@ -20,6 +20,7 @@ const KEYS = '/admin/v1/keys';
 /** Versions of the price catalog: read by both pages, switched on cost tracking only. */
 const catalogList = (switching: boolean): Panel =>
   list(CATALOG, {
+    detail: { path: `${CATALOG}/{id}` },
     filters: ['doc_kind'],
     columns: ['id', 'doc_kind', 'is_active', 'source', 'source_url', 'entry_count', 'created_at', 'activated_at'],
     ...(switching
@@ -42,6 +43,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
   'models-and-endpoints': {
     group_and_deployment_crud_enable_disable: [
       list(GROUPS, {
+        detail: { path: `${GROUPS}/{id}` },
         columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'aliases', 'version'],
         create: {
           method: 'POST',
@@ -59,6 +61,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [id, { name: 'aliases', type: 'list', required: true }],
       }),
       list(DEPLOYMENTS, {
+        detail: { path: `${DEPLOYMENTS}/{id}` },
         filters: ['group_id'],
         columns: ['id', 'model_group_id', 'provider', 'upstream_model', 'state', 'weight', 'region', 'credential_id', 'version'],
         create: {
@@ -94,6 +97,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     credentials_without_payload_readback: [
       list(CREDENTIALS, {
+        detail: { path: `${CREDENTIALS}/{id}` },
         columns: ['id', 'name', 'kind', 'owner_org_id', 'allowed_provider', 'allowed_origins', 'version'],
         create: {
           method: 'POST',
@@ -169,6 +173,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     smart_router_config_test_validate: [
       list(ROUTER_PROFILES, {
+        detail: { path: `${ROUTER_PROFILES}/{id}` },
         columns: ['id', 'name', 'kind', 'default_target', 'tags', 'org_id', 'version'],
         create: {
           method: 'POST',
@@ -213,6 +218,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     passthrough_endpoints: [
       list(PASSTHROUGH, {
+        detail: { path: `${PASSTHROUGH}/{id}` },
         columns: ['id', 'path', 'target', 'auth', 'cost_per_request', 'max_cost_per_request', 'methods', 'org_id', 'version'],
         create: {
           method: 'POST',
@@ -267,7 +273,10 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       fields: [id, { name: 'model_aliases', type: 'json', required: true }],
     }),
     access_group_assignment: [
-      list('/admin/v1/access-groups', { columns: ['id', 'name', 'description', 'owner_org_id', 'version'] }),
+      list('/admin/v1/access-groups', {
+        detail: { path: '/admin/v1/access-groups/{id}' },
+        columns: ['id', 'name', 'description', 'owner_org_id', 'version'],
+      }),
       form('set_members', {
         method: 'PUT',
         path: '/admin/v1/access-groups/{id}/members',
@@ -295,6 +304,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
   'cost-tracking': {
     margin_and_discount: [
       list(ADJUSTMENTS, {
+        detail: { path: `${ADJUSTMENTS}/{id}` },
         columns: ['id', 'provider', 'model_group_id', 'margin', 'discount', 'effective_from', 'effective_to', 'version'],
         create: {
           method: 'POST',

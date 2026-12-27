@@ -642,6 +642,11 @@ tbody tr:hover {
   white-space: nowrap;
 }
 
+/* The button of the menu is as tall as the row, not taller. */
+.row-menu {
+  margin-block: -0.5rem;
+}
+
 thead .row-actions {
   z-index: 2;
   background: var(--side);
@@ -649,22 +654,6 @@ thead .row-actions {
 
 tbody tr:hover > .row-actions {
   background: var(--hover);
-}
-
-.row-actions > button {
-  min-height: 1.75rem;
-  padding: 0 0.5rem;
-  font-size: 0.8125rem;
-}
-
-.row-actions > button + button {
-  margin-left: 0.5rem;
-}
-
-.row-actions > [role='alert'] {
-  margin-top: 0.5rem;
-  text-align: left;
-  white-space: normal;
 }
 
 dl {
@@ -695,6 +684,7 @@ dd {
 /* ---- Pages --------------------------------------------------------------------------------- */
 
 main:not(.auth) {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
@@ -838,7 +828,6 @@ main.auth {
 }
 
 .shell > main {
-  position: relative;
   align-content: start;
   padding: 1.5rem 2rem 3rem;
 }
@@ -1194,6 +1183,82 @@ main > h1 {
   border-radius: var(--radius);
 }
 
+/* ---- Lists ---------------------------------------------------------------------------------- */
+
+/* The time range, the filters and what can be added, in one line where they fit. */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem 1rem;
+}
+
+.toolbar:empty {
+  display: none;
+}
+
+.toolbar > form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  max-width: 100%;
+}
+
+.toolbar > form > div {
+  width: 12rem;
+  max-width: 100%;
+}
+
+.toolbar > form + button,
+.toolbar > button:first-child {
+  margin-left: auto;
+}
+
+.link-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0.125rem;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.link-button:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+tr[data-open='true'] > td {
+  background: var(--selected);
+}
+
+.table-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* A page has one solid button at most: with a panel open, it is the panel's. */
+main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
+  border-color: var(--control-line);
+  background: var(--surface);
+  color: var(--text);
+}
+
 /* ---- Beside a list: the panel of a row or of a new entry, and the menu of a row ------------ */
 
 .icon-button {
@@ -1269,7 +1334,7 @@ main > h1 {
   box-shadow: var(--shadow-float);
 }
 
-[role='menuitem'] {
+button[role='menuitem'] {
   border-color: transparent;
   background: none;
   font-weight: 400;
@@ -1412,7 +1477,6 @@ main > h1 {
   /* Whatever is pressed is as high as a finger is wide. */
   button,
   .segmented > button,
-  .row-actions > button,
   .check,
   input:not([type='checkbox']),
   select {

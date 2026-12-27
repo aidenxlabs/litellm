@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { definePageCases, openAs, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, openAs, openCreate, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -56,14 +56,15 @@ describe('models', () => {
     await settled(section);
     await within(section).findByText('planted-credential');
     // The payload is typed into a masked field, sent once, and gone from the form and the page.
-    const payload = within(section).getAllByLabelText(say('fields.payload'))[0] as HTMLElement;
+    const panel = await openCreate(section);
+    const payload = within(panel).getByLabelText(say('fields.payload'));
     expect(payload).toHaveAttribute('type', 'password');
     const user = userEvent.setup();
     const typed = 'sk-typed-in-the-form-9876543210';
-    await user.type(within(section).getAllByLabelText(say('fields.name'))[0] as HTMLElement, 'typed-credential');
-    await user.type(within(section).getAllByLabelText(say('fields.kind'))[0] as HTMLElement, 'api_key');
+    await user.type(within(panel).getByLabelText(say('fields.name')), 'typed-credential');
+    await user.type(within(panel).getByLabelText(say('fields.kind')), 'api_key');
     await user.type(payload, JSON.stringify({ api_key: typed }).replaceAll('{', '{{'));
-    await user.click(within(section).getAllByRole('button', { name: say('actions.create') })[0] as HTMLElement);
+    await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
     await within(section).findByText('typed-credential');
     expect(payload).toHaveValue('');
     const text = document.body.textContent ?? '';

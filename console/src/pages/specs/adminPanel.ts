@@ -41,6 +41,7 @@ export const adminPanelGroups: readonly SectionGroup[] = [
 export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
   'admin-panel': {
     idp_crud_and_test: list(IDP, {
+      detail: { path: `${IDP}/{id}` },
       create: { method: 'POST', path: IDP, needs: 'identity_providers:write', widens: 'org_idp', fields: [body] },
       rowActions: [
         row('test', 'POST', `${IDP}/{id}/test`, { needs: 'identity_providers:write' }),
@@ -107,21 +108,12 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
         remove(`${IDP}/{idp_id}/scim-tokens/{id}`, 'scim_tokens:write'),
       ],
     }),
-    scim_guard_approve_reset: [
-      list(`${IDP}/{idp_id}/scim-guard`),
-      form('approve', {
-        method: 'POST',
-        path: `${IDP}/{idp_id}/scim-guard/approve`,
-        needs: 'scim_guard:approve',
-        fields: [text('idp_id', true)],
-      }),
-      form('reset', {
-        method: 'POST',
-        path: `${IDP}/{idp_id}/scim-guard/reset`,
-        needs: 'scim_guard:approve',
-        fields: [text('idp_id', true)],
-      }),
-    ],
+    scim_guard_approve_reset: list(`${IDP}/{idp_id}/scim-guard`, {
+      listForms: [
+        form('approve', { method: 'POST', path: `${IDP}/{idp_id}/scim-guard/approve`, needs: 'scim_guard:approve' }),
+        form('reset', { method: 'POST', path: `${IDP}/{idp_id}/scim-guard/reset`, needs: 'scim_guard:approve' }),
+      ],
+    }),
     nav_visibility_and_page_access: setting('/admin/v1/ui-settings', {
       value: 'value',
       needs: 'ui_settings:write',
@@ -163,6 +155,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     plugin_list_and_enable: [
       list(UI_PLUGINS, {
+        detail: { path: `${UI_PLUGINS}/{id}` },
         columns: ['id', 'name', 'display_name', 'url', 'enabled', 'version'],
         create: {
           method: 'POST',

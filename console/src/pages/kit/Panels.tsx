@@ -7,6 +7,9 @@ import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { TableScroll } from '../../components/DataTable';
+import { RowMenu } from '../../components/RowMenu';
+import type { MenuItem } from '../../components/RowMenu';
+import { SidePanel, useSidePanel } from '../../components/SidePanel';
 import { Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
 import { Failure, Notice } from './Failure';
@@ -16,6 +19,7 @@ import { SettingForm } from './SettingForm';
 import { useLoad } from './useLoad';
 import type {
   Field,
+  FormPanel,
   ListPanel,
   Panel,
   ReportPanel,
@@ -190,12 +194,15 @@ export function WriteForm({
   actionKey,
   submit,
   onDone,
+  onSecret,
   lead = false,
   context = {},
 }: {
   actionKey: string;
   submit: Submit;
   onDone: () => void;
+  /** Told whether the form shows a secret that was not copied yet. */
+  onSecret?: (held: boolean) => void;
   /** Whether its button is the solid one of the section. */
   lead?: boolean;
   /** Path values already chosen (a list's `{id}`): the form does not ask for them again. */
@@ -205,9 +212,14 @@ export function WriteForm({
   const [values, setValues] = useState<Values>({});
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState<string | undefined>(undefined);
-  const [secret, setSecret] = useState<string | undefined>(undefined);
+  const [secret, setShown] = useState<string | undefined>(undefined);
   const [done, setDone] = useState<unknown>(undefined);
   const [busy, setBusy] = useState(false);
+
+  function setSecret(next: string | undefined) {
+    setShown(next);
+    onSecret?.(next !== undefined);
+  }
 
   async function run(event: FormEvent) {
     event.preventDefault();
@@ -239,7 +251,7 @@ export function WriteForm({
           invalid={invalid === field.name}
         />
       ))}
-      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || secret !== undefined}>
         {t(`actions.${actionKey}`)}
       </button>
       {failure === undefined ? null : <Failure error={failure} />}
@@ -248,63 +260,6 @@ export function WriteForm({
       )}
       {done === undefined || done === null || done === '' ? null : <ReplyDocument data={done} />}
     </form>
-  );
-}
-
-function RowButton({
-  action,
-  row,
-  idField,
-  context,
-  onDone,
-  onSecret,
-}: {
-  action: RowAction;
-  row: Row;
-  idField: string;
-  context: Readonly<Record<string, string>>;
-  onDone: () => void;
-  onSecret: (secret: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [asking, setAsking] = useState(false);
-  const [failure, setFailure] = useState<unknown>(undefined);
-  const id = scalar(row[idField]);
-  const label = t(`actions.${action.key}`);
-
-  async function run() {
-    setAsking(false);
-    setFailure(undefined);
-    try {
-      const outcome = await perform(action, {}, { ...context, ...row });
-      if (outcome.secret !== undefined) onSecret(outcome.secret);
-      onDone();
-    } catch (error) {
-      setFailure(error);
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        className={action.confirm === true ? 'danger' : undefined}
-        aria-label={`${label} ${id}`}
-        onClick={() => (action.confirm === true ? setAsking(true) : void run())}
-      >
-        {label}
-      </button>
-      <ConfirmDialog
-        open={asking}
-        title={label}
-        message={t('kit.confirmRow', { id })}
-        confirmLabel={t('dialog.confirm')}
-        cancelLabel={t('dialog.cancel')}
-        onConfirm={() => void run()}
-        onCancel={() => setAsking(false)}
-      />
-      {failure === undefined ? null : <Failure error={failure} />}
-    </>
   );
 }
 
@@ -444,22 +399,47 @@ function Cell({ name, value }: { name: string; value: string }) {
   );
 }
 
+/** What tells a row from the others; a row without an id is told by all it holds. */
+const idOf = (row: Row, idField: string): string => scalar(row[idField]) || JSON.stringify(row);
+
 function RowsTable({
   caption,
   rows,
   columns,
   idField,
-  withActions,
-  renderActions,
+  empty,
+  open,
+  onOpen,
+  menuOf,
 }: {
   caption: string;
   rows: readonly Row[];
   columns: readonly string[];
   idField: string;
-  withActions: boolean;
-  renderActions: (row: Row) => ReactNode;
+  /** Said in the place of the rows when there are none. */
+  empty?: ReactNode;
+  /** The row whose details are open. */
+  open?: string | undefined;
+  /** Makes the first cell of a row the button that opens its details. */
+  onOpen?: (row: Row, at: number, opener: HTMLElement) => void;
+  menuOf?: ((row: Row) => readonly MenuItem[]) | undefined;
 }) {
   const { t } = useTranslation();
+  const cell = (row: Row, at: number, name: string): ReactNode => {
+    const value = scalar(row[name]);
+    if (onOpen === undefined || name !== columns[0]) return <Cell name={name} value={value} />;
+    const named = [t('actions.details'), name === idField ? '' : value, scalar(row[idField])];
+    return (
+      <button
+        type="button"
+        className="link-button"
+        aria-label={named.filter((part) => part !== '').join(' ')}
+        onClick={(event) => onOpen(row, at, event.currentTarget)}
+      >
+        {value === '' ? t('actions.details') : <Cell name={name} value={value} />}
+      </button>
+    );
+  };
   return (
     <TableScroll label={caption}>
       <table>
@@ -473,27 +453,31 @@ function RowsTable({
                 <Text>{name}</Text>
               </th>
             ))}
-            {withActions ? (
+            {menuOf === undefined ? null : (
               <th scope="col" className="row-actions">
                 {t('kit.actions')}
               </th>
-            ) : null}
+            )}
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={Math.max(1, columns.length + (withActions ? 1 : 0))}>{t('table.empty')}</td>
+              <td colSpan={Math.max(1, columns.length + (menuOf === undefined ? 0 : 1))}>
+                {empty ?? t('table.empty')}
+              </td>
             </tr>
           ) : (
             rows.map((row, at) => (
-              <tr key={scalar(row[idField]) || String(at)}>
+              <tr key={scalar(row[idField]) || String(at)} data-open={open === idOf(row, idField) ? 'true' : undefined}>
                 {columns.map((name) => (
-                  <td key={name}>
-                    <Cell name={name} value={scalar(row[name])} />
-                  </td>
+                  <td key={name}>{cell(row, at, name)}</td>
                 ))}
-                {withActions ? <td className="row-actions">{renderActions(row)}</td> : null}
+                {menuOf === undefined ? null : (
+                  <td className="row-actions">
+                    <RowMenu label={`${t('kit.actions')} ${scalar(row[idField])}`} items={menuOf(row)} />
+                  </td>
+                )}
               </tr>
             ))
           )}
@@ -512,7 +496,6 @@ function seriesOf(value: unknown): Row[] | undefined {
 
 /** A report reply: every series as a table of its own, every other field as text. */
 function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
-  const noActions = () => null;
   const whole = seriesOf(data);
   if (whole !== undefined) {
     return (
@@ -521,8 +504,6 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
         rows={whole}
         columns={columnsOf(whole, undefined)}
         idField="id"
-        withActions={false}
-        renderActions={noActions}
       />
     );
   }
@@ -542,8 +523,6 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
           rows={rows}
           columns={columnsOf(rows, undefined)}
           idField="id"
-          withActions={false}
-          renderActions={noActions}
         />
       ))}
     </>
@@ -553,25 +532,26 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
 const BODY_CHARS = 20_000;
 
 /** A row's own document, and its body for a caller who may read bodies: always text, cut at a
- * fixed length. */
+ * fixed length. A list without a single read shows what the row holds. */
 function RowDetailView({
   detail,
   row,
   context,
-  onClose,
 }: {
-  detail: RowDetail;
+  detail: RowDetail | undefined;
   row: Row;
   context: Readonly<Record<string, string>>;
-  onClose: () => void;
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
-  const path = fillPath(detail.path, { ...context, ...row });
-  const { state } = useLoad(async (signal) => (await request<unknown>('GET', path, { signal })).data, path);
+  const path = detail === undefined ? '' : fillPath(detail.path, { ...context, ...row });
+  const { state } = useLoad<unknown>(
+    async (signal) => (path === '' ? undefined : (await request<unknown>('GET', path, { signal })).data),
+    path,
+  );
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
-  const bodyRoute = detail.body !== undefined && can(detail.body.needs) ? detail.body.path : undefined;
+  const bodyRoute = detail?.body !== undefined && can(detail.body.needs) ? detail.body.path : undefined;
 
   async function readBody(route: string) {
     setFailure(undefined);
@@ -583,13 +563,11 @@ function RowDetailView({
     }
   }
 
-  let content: ReactNode;
-  if (state.status === 'loading') content = <p role="status">{t('shell.loading')}</p>;
-  else if (state.status === 'error') content = <Failure error={state.error} />;
-  else content = <ReplyDocument data={state.data} />;
+  if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
+  if (state.status === 'error') return <Failure error={state.error} />;
   return (
-    <div role="group" aria-label={t('kit.detail')}>
-      {content}
+    <>
+      <ReplyDocument data={state.data ?? row} />
       {bodyRoute === undefined ? null : (
         <button type="button" onClick={() => void readBody(bodyRoute)}>
           {t('actions.view_body')}
@@ -601,10 +579,7 @@ function RowDetailView({
           <Text>{shown}</Text>
         </pre>
       )}
-      <button type="button" onClick={onClose}>
-        {t('actions.close')}
-      </button>
-    </div>
+    </>
   );
 }
 
@@ -623,6 +598,12 @@ function nextCursor(data: unknown): string | undefined {
   return typeof held === 'string' && held !== '' ? held : undefined;
 }
 
+/** What stands beside a list: the form of a new entry or another of its forms, or one row. */
+type Beside = { opener: HTMLElement } & (
+  | { kind: 'form'; form: Omit<FormPanel, 'kind'> }
+  | { kind: 'row'; id: string; at: number; row: Row }
+);
+
 function ListData({
   panel,
   lead,
@@ -634,8 +615,11 @@ function ListData({
 }) {
   const { t } = useTranslation();
   const offered = useOffered();
+  const beside = useSidePanel();
   const base = fillPath(panel.path, context);
   const [applied, setApplied] = useState<Values>({});
+  // How often the filters were cleared: their fields start over.
+  const [cleared, setCleared] = useState(0);
   const [span, setSpan] = useState<Values>(() =>
     panel.window === undefined ? {} : defaultWindow(panel.window),
   );
@@ -645,17 +629,33 @@ function ListData({
     path,
     panel.poll === undefined ? undefined : panel.poll * 1000,
   );
-  const [secret, setSecret] = useState<string | undefined>(undefined);
-  const [selected, setSelected] = useState<Row | undefined>(undefined);
+  const [shown, setShown] = useState<Beside | undefined>(undefined);
+  // How often the row that is shown was written: its details are read again.
+  const [written, setWritten] = useState(0);
+  // The secrets row actions returned, and whether the form beside the list shows one.
+  const [secrets, setSecrets] = useState<readonly string[]>([]);
+  const [formHolds, setFormHolds] = useState(false);
+  const [asking, setAsking] = useState<{ action: RowAction; row: Row } | undefined>(undefined);
+  const [failure, setFailure] = useState<unknown>(undefined);
   // The pages after the first, read by following the cursor; a fresh read drops them.
   const [extra, setExtra] = useState<{ rows: Row[]; next: string | undefined } | undefined>(undefined);
   const [moreFailure, setMoreFailure] = useState<unknown>(undefined);
+  const idField = panel.idField ?? 'id';
   useEffect(() => {
     setExtra(undefined);
     setMoreFailure(undefined);
-    setSelected(undefined);
-  }, [state]);
-  const idField = panel.idField ?? 'id';
+    if (state.status !== 'ready') return;
+    const rows = rowsOf(state.data, panel.items) ?? [];
+    const whole = nextCursor(state.data) === undefined;
+    // The panel follows its row; once the list is there without it, the row is gone.
+    setShown((held) => {
+      if (held?.kind !== 'row') return held;
+      const is = (row: Row | undefined) => row !== undefined && idOf(row, idField) === held.id;
+      const row = is(rows[held.at]) ? rows[held.at] : rows.find(is);
+      if (row !== undefined) return { ...held, row };
+      return whole ? undefined : held;
+    });
+  }, [state, panel.items, idField]);
 
   async function loadMore(cursor: string) {
     setMoreFailure(undefined);
@@ -666,6 +666,57 @@ function ListData({
       setMoreFailure(error);
     }
   }
+
+  async function run(action: RowAction, row: Row) {
+    setAsking(undefined);
+    setFailure(undefined);
+    try {
+      const { secret } = await perform(action, {}, { ...context, ...row });
+      if (secret !== undefined) setSecrets((held) => [...held, secret]);
+      const its = (held: Beside | undefined) => held?.kind === 'row' && held.id === idOf(row, idField);
+      if (action.method === 'DELETE') setShown((held) => (its(held) ? undefined : held));
+      else if (its(shown)) setWritten((n) => n + 1);
+      reload();
+    } catch (error) {
+      setFailure(error);
+    }
+  }
+
+  const actions = (panel.rowActions ?? []).filter(offered);
+  const itemsOf = (row: Row): (MenuItem & { name: string })[] =>
+    actions.map((action) => {
+      const label = t(`actions.${action.key}`);
+      return {
+        key: action.key,
+        label,
+        name: `${label} ${scalar(row[idField])}`,
+        danger: action.confirm === true,
+        onSelect: () => (action.confirm === true ? setAsking({ action, row }) : void run(action, row)),
+      };
+    });
+  const forms = [
+    ...(panel.create === undefined ? [] : [{ action: 'create', submit: panel.create }]),
+    ...(panel.listForms ?? []),
+  ].filter((form) => offered(form.submit));
+
+  let empty: ReactNode;
+  if (Object.values(applied).some((value) => value.trim() !== '')) {
+    empty = (
+      <>
+        <p>{t('kit.emptyFiltered')}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setApplied({});
+            setCleared((n) => n + 1);
+          }}
+        >
+          {t('actions.clear_filter')}
+        </button>
+      </>
+    );
+  } else if (panel.window !== undefined) empty = t('kit.emptyWindow');
+  else if (forms.some((form) => form.action === 'create')) empty = t('kit.emptyCreate');
 
   let body: ReactNode;
   if (state.status === 'loading') {
@@ -679,8 +730,6 @@ function ListData({
     } else {
       const rows = [...first, ...(extra?.rows ?? [])];
       const next = extra === undefined ? nextCursor(state.data) : extra.next;
-      const columns = columnsOf(rows, panel.columns);
-      const actions = (panel.rowActions ?? []).filter(offered);
       const flagged = panel.flag !== undefined && rows.some((row) => Boolean(row[panel.flag?.field ?? '']));
       body = (
         <>
@@ -692,65 +741,122 @@ function ListData({
           <RowsTable
             caption={path}
             rows={rows}
-            columns={columns}
+            columns={columnsOf(rows, panel.columns)}
             idField={idField}
-            withActions={actions.length > 0 || panel.detail !== undefined}
-            renderActions={(row) => (
-              <>
-                {panel.detail === undefined ? null : (
-                  <button
-                    type="button"
-                    aria-label={`${t('actions.details')} ${scalar(row[idField])}`}
-                    onClick={() => setSelected(row)}
-                  >
-                    {t('actions.details')}
-                  </button>
-                )}
-                {actions.map((action) => (
-                  <RowButton
-                    key={action.key}
-                    action={action}
-                    row={row}
-                    idField={idField}
-                    context={context}
-                    onDone={reload}
-                    onSecret={setSecret}
-                  />
-                ))}
-              </>
-            )}
+            empty={empty}
+            open={shown?.kind === 'row' ? shown.id : undefined}
+            onOpen={(row, at, opener) =>
+              beside(() => setShown({ kind: 'row', id: idOf(row, idField), at, row, opener }))
+            }
+            menuOf={actions.length === 0 ? undefined : itemsOf}
           />
-          {next === undefined ? null : (
-            <button type="button" onClick={() => void loadMore(next)}>
-              {t('actions.load_more')}
-            </button>
+          {rows.length === 0 ? null : (
+            <div className="table-foot">
+              <p>{t(next === undefined ? 'kit.loaded' : 'kit.loadedMore', { n: rows.length })}</p>
+              {next === undefined ? null : (
+                <button type="button" onClick={() => void loadMore(next)}>
+                  {t('actions.load_more')}
+                </button>
+              )}
+            </div>
           )}
           {moreFailure === undefined ? null : <Failure error={moreFailure} />}
-          {panel.detail === undefined || selected === undefined ? null : (
-            <RowDetailView
-              key={scalar(selected[idField])}
-              detail={panel.detail}
-              row={selected}
-              context={context}
-              onClose={() => setSelected(undefined)}
-            />
-          )}
         </>
       );
     }
   }
 
+  // What came of a row's action stands with the row while it is shown, else above the list.
+  const outcome = (
+    <>
+      {secrets.map((secret) => (
+        <SecretOnce
+          key={secret}
+          secret={secret}
+          onDismiss={() => setSecrets((held) => held.filter((other) => other !== secret))}
+        />
+      ))}
+      {failure === undefined ? null : <Failure error={failure} />}
+    </>
+  );
+  const close = () => setShown(undefined);
   return (
     <>
-      {panel.window === undefined || panel.window.fixed === true ? null : (
-        <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
-      )}
-      <FilterBar names={panel.filters ?? []} onApply={setApplied} />
-      {panel.create === undefined || !offered(panel.create) ? null : (
-        <WriteForm actionKey="create" submit={panel.create} onDone={reload} lead={lead} context={context} />
-      )}
-      {secret === undefined ? null : <SecretOnce secret={secret} onDismiss={() => setSecret(undefined)} />}
+      <div className="toolbar">
+        {panel.window === undefined || panel.window.fixed === true ? null : (
+          <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
+        )}
+        <FilterBar key={cleared} names={panel.filters ?? []} onApply={setApplied} />
+        {forms.map((form, at) => (
+          <button
+            key={form.action}
+            type="button"
+            className={lead && at === 0 ? 'primary' : undefined}
+            onClick={(event) => {
+              const opener = event.currentTarget;
+              beside(() => setShown({ kind: 'form', form, opener }));
+            }}
+          >
+            {t(`actions.${form.action}`)}
+          </button>
+        ))}
+      </div>
+      {shown?.kind === 'row' ? null : outcome}
       {body}
+      {shown?.kind === 'form' ? (
+        <SidePanel
+          key={shown.form.action}
+          title={t(`actions.${shown.form.action}`)}
+          opener={shown.opener}
+          hold={formHolds}
+          onClose={close}
+        >
+          <WriteForm
+            actionKey={shown.form.action}
+            submit={shown.form.submit}
+            onDone={reload}
+            onSecret={setFormHolds}
+            lead
+            context={context}
+          />
+        </SidePanel>
+      ) : null}
+      {shown?.kind === 'row' ? (
+        <SidePanel
+          key={shown.id}
+          title={t('kit.detailOf', { name: scalar(shown.row['name']) || scalar(shown.row[idField]) })}
+          opener={shown.opener}
+          hold={secrets.length > 0}
+          onClose={close}
+        >
+          {outcome}
+          {actions.length === 0 ? null : (
+            <div className="panel-actions">
+              {itemsOf(shown.row).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={item.danger === true ? 'danger' : undefined}
+                  aria-label={item.name}
+                  onClick={item.onSelect}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <RowDetailView key={written} detail={panel.detail} row={shown.row} context={context} />
+        </SidePanel>
+      ) : null}
+      <ConfirmDialog
+        open={asking !== undefined}
+        title={asking === undefined ? '' : t(`actions.${asking.action.key}`)}
+        message={asking === undefined ? '' : t('kit.confirmRow', { id: scalar(asking.row[idField]) })}
+        confirmLabel={t('dialog.confirm')}
+        cancelLabel={t('dialog.cancel')}
+        onConfirm={() => asking !== undefined && void run(asking.action, asking.row)}
+        onCancel={() => setAsking(undefined)}
+      />
     </>
   );
 }

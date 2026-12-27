@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, say, sectionOf } from '../test/pages';
+import { definePageCases, entryOf, openAs, rowAction, say, sectionOf } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
 
@@ -74,7 +74,7 @@ describe('tenancy', () => {
     await openAs('org_admin', 'api-keys');
     const section = await sectionOf('api-keys', 'rotate_claim_block_unblock_revoke');
     const user = userEvent.setup();
-    await user.click(await within(section).findByRole('button', { name: `${say('actions.rotate')} ${keyId}` }));
+    await user.click(await rowAction(section, 'rotate', keyId));
     await user.click(screen.getByRole('button', { name: say('dialog.confirm') }));
     const notice = await within(section).findByRole('status', { name: say('kit.secretTitle') });
     const secret = within(notice).getByText(/\S+/, { selector: 'code' }).textContent ?? '';

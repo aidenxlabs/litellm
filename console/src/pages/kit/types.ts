@@ -84,6 +84,8 @@ export interface ListPanel {
    * create form see them too. */
   rowActions?: readonly RowAction[];
   create?: Submit;
+  /** Writes that concern the list as a whole: a button each, beside the one of a new entry. */
+  listForms?: readonly FormPanel[];
 }
 
 export interface FormPanel {
@@ -235,7 +237,7 @@ export function leadPanel(panels: readonly Panel[]): number {
       panel.kind === 'form' ||
       panel.kind === 'setting' ||
       panel.kind === 'integration_form' ||
-      (panel.kind === 'list' && panel.create !== undefined),
+      (panel.kind === 'list' && (panel.create !== undefined || panel.listForms !== undefined)),
   );
 }
 

@@ -3,7 +3,7 @@ import type { Locator } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection } from './support/pages';
+import { openSection, rowAction } from './support/pages';
 
 const CREATE = 'create_incl_service_account_and_agent_key';
 const ROTATE = 'rotate_claim_block_unblock_revoke';
@@ -45,7 +45,7 @@ test('api_key_rotate_shows_the_new_secret_once', async ({ page }) => {
   const keyId = ((await made.json()) as { key_id: string }).key_id;
   await page.goto(consoleUrl('/api-keys'));
   const section = await openSection(page, 'api-keys', ROTATE);
-  await section.getByRole('button', { name: `Rotate ${keyId}` }).click();
+  await (await rowAction(section, 'rotate', keyId)).click();
   await page.getByRole('button', { name: 'Confirm' }).click();
   const secret = await secretShown(section);
   await page.reload();

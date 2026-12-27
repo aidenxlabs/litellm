@@ -234,6 +234,7 @@ export function Playground() {
           <McpAttach attached={attached} onChange={setAttached} />
           <PanelView
             panel={list('/admin/v1/vector-stores', {
+              detail: { path: '/admin/v1/vector-stores/{id}' },
               columns: ['id', 'name', 'state', 'org_id', 'team_id', 'bytes', 'expires_at'],
             })}
             lead={false}

@@ -30,6 +30,11 @@ async fn usage_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_usage::spend_export_shows_its_progress",
             "pages_usage::window_caps_of_each_list_match_its_route",
             "pages_usage::evaluation_settings_saved_by_one_user_are_not_read_by_another_user_of_the_browser",
+            "lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows",
+            "lists::a_row_opens_its_details_and_the_panel_follows_the_row_after_a_refresh",
+            "lists::a_list_without_a_single_read_shows_the_row_and_sends_nothing",
+            "lists::an_empty_list_says_whether_a_filter_or_the_absence_of_rows_is_why",
+            "lists::the_footer_counts_the_loaded_rows_and_never_a_total",
         ],
     )
     .await;

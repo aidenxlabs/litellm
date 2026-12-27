@@ -134,6 +134,25 @@ export async function openSection(page: Page, id: string, fn: string): Promise<L
   return page.getByRole('region', { name, exact: true });
 }
 
+/** Opens the form of a new entry of the list in `section`; its panel. */
+export async function openCreate(section: Locator, action = 'create'): Promise<Locator> {
+  const name = text(`actions.${action}`);
+  await section.getByRole('button', { name, exact: true }).click();
+  return section.getByRole('group', { name, exact: true });
+}
+
+/** Opens the details of row `id` of the list in `section`; their panel. */
+export async function openRow(section: Locator, id: string): Promise<Locator> {
+  await section.getByRole('button', { name: new RegExp(`^${text('actions.details')} (.* )?${id}$`) }).click();
+  return section.getByRole('group', { name: new RegExp(`^${text('actions.details')}: `) });
+}
+
+/** The entry of action `key` in the menu of row `id`, opened. */
+export async function rowAction(section: Locator, key: string, id: string): Promise<Locator> {
+  await section.getByRole('button', { name: `${text('kit.actions')} ${id}`, exact: true }).click();
+  return section.getByRole('menuitem', { name: `${text(`actions.${key}`)} ${id}`, exact: true });
+}
+
 /** The signed-in principals of the seeded gateway that have somewhere to land: the platform
  * administrator, the administrator of an organization and a plain member. */
 export function callers(): { name: string; credentials: Credentials }[] {

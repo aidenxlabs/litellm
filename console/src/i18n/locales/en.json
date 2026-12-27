@@ -600,7 +600,7 @@
   "kit.windowTooLong": "The window may span at most {{days}} days.",
   "kit.windowOrder": "The end of the window must come after its start.",
   "kit.windowInvalid": "The window needs a start and an end in the form the gateway reads.",
-  "kit.detail": "Details",
+  "kit.detailOf": "Details: {{name}}",
   "widgets.spend_export": "Spend export",
   "widgets.api_reference": "API reference documents",
   "widgets.api_reference_admin": "Management API",
@@ -984,5 +984,11 @@
   "kit.loadLatest": "Load the latest version",
   "kit.unsaved": "Unsaved",
   "kit.unsavedTitle": "{{title}} (unsaved)",
-  "kit.secretHeld": "Copy the secret first, then choose “I have copied it”. It is not shown again."
+  "kit.secretHeld": "Copy the secret first, then choose “I have copied it”. It is not shown again.",
+  "kit.emptyFiltered": "Nothing matches the filter.",
+  "kit.emptyWindow": "Nothing in this time range.",
+  "kit.emptyCreate": "Nothing here yet. Choose “Create” to add the first one.",
+  "kit.loaded": "{{n}} loaded",
+  "kit.loadedMore": "{{n}} loaded, and there are more",
+  "actions.clear_filter": "Clear filter"
 }

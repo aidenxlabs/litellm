@@ -113,7 +113,8 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
 
   // A destructive action is outlined in the danger colour, never solid.
   await page.goto(consoleUrl('/teams'));
-  const remove = page.getByRole('button', { name: /^Delete / }).first();
+  await page.getByRole('button', { name: /^Details / }).first().click();
+  const remove = page.getByRole('button', { name: /^Delete \w{26}$/ });
   await expect(remove).toBeVisible();
   await expect(remove).toHaveCSS('border-top-color', 'rgb(168, 35, 28)');
   await expect(remove).toHaveCSS('color', 'rgb(168, 35, 28)');

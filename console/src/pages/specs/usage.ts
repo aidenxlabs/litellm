@@ -95,6 +95,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   home: {
     overview_cards: report('/admin/v1/analytics/overview', { window: { ...DAYS, fixed: true } }),
     recent_requests: list(`${REQUEST_LOGS}?limit=10`, {
+      detail: { path: `${REQUEST_LOGS}/{request_id}` },
       idField: 'request_id',
       columns: ['request_id', 'started_at', 'outcome', 'http_status', 'requested_model', 'provider', 'duration_ms'],
       window: { days: 6, maxDays: 31, timestamps: true, fixed: true },
@@ -117,6 +118,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     subscription_accounts: [
       report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { filters: ['start_date', 'end_date'] }),
       list(SUBSCRIPTION_ACCOUNTS, {
+        detail: { path: `${SUBSCRIPTION_ACCOUNTS}/{id}` },
         columns: ['id', 'name', 'provider', 'account_id', 'label', 'monthly_fee', 'currency', 'billing_period_start', 'org_id', 'version'],
         create: {
           method: 'POST',
@@ -164,6 +166,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       sessionLogs(),
     ],
     audit_logs: list('/admin/v1/audit-logs', {
+      detail: { path: '/admin/v1/audit-logs/{id}' },
       filters: ['org_id', 'actor_id', 'target_kind', 'target_id', 'action'],
       columns: ['id', 'at', 'actor_kind', 'actor_id', 'action', 'target_kind', 'target_id', 'org_id'],
       window: { days: 7, maxDays: 31, timestamps: true },
@@ -179,6 +182,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       report('/admin/v1/analytics/prompt-caching/leaky-keys', { window: MONTH }),
     ],
     prompt_compression: list('/admin/v1/plugins', {
+      detail: { path: '/admin/v1/plugins/{id}' },
       columns: ['id', 'kind', 'enabled', 'position', 'owner_org', 'credential_id', 'version'],
       create: {
         method: 'POST',
@@ -208,6 +212,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     // No `needs`: the gateway decides who may start or stop a job and refuses everyone else.
     shadow_eval: list(SHADOW_EVALS, {
+      detail: { path: `${SHADOW_EVALS}/{id}` },
       columns: ['id', 'direction', 'router_group_ids', 'models', 'judge_model', 'shadow_percentage', 'active', 'created_at', 'org_id'],
       create: {
         method: 'POST',
@@ -241,6 +246,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   'tool-policies': {
     registry_and_default_policy: [
       list('/admin/v1/tools', {
+        detail: { path: '/admin/v1/tools/{id}' },
         filters: ['name'],
         columns: ['id', 'name', 'kind', 'server_id', 'owner_org', 'policy'],
       }),

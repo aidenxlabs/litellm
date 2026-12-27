@@ -20,6 +20,7 @@ const DEFAULTS = '/admin/v1/tenant-defaults';
 export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   'api-keys': {
     list_filter_search: list(KEYS, {
+      detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'team_id', 'prefix', 'expires_at', 'version'],
       filters: ['q', 'state', 'project_id'],
     }),
@@ -60,6 +61,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     rotate_claim_block_unblock_revoke: list(KEYS, {
+      detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'owner_user_id'],
       rowActions: [
         row('rotate', 'POST', `${KEYS}/{id}/rotate`, { secret: 'secret', confirm: true, needs: 'keys:rotate' }),
@@ -92,6 +94,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   'access-groups': {
     crud: [
       list(ACCESS_GROUPS, {
+        detail: { path: `${ACCESS_GROUPS}/{id}` },
         columns: ['id', 'name', 'owner_org_id', 'description', 'version'],
         create: {
           method: 'POST',
@@ -120,6 +123,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         fields: [id, names('model_group_ids'), names('mcp_server_ids')],
       }),
       list(GRANTS, {
+        detail: { path: `${GRANTS}/{id}` },
         columns: ['id', 'resource_kind', 'resource_id', 'grantee', 'created_by_user_id'],
         filters: ['grantee_org_id', 'grantee_team_id', 'grantee_project_id', 'resource_kind'],
         create: {
@@ -138,6 +142,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   budgets: {
     template_crud: [
       list(TEMPLATES, {
+        detail: { path: `${TEMPLATES}/{id}` },
         columns: ['id', 'name', 'owner_org_id', 'policy', 'version'],
         create: {
           method: 'POST',
@@ -161,6 +166,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   },
   organizations: {
     crud: list(ORGS, {
+      detail: { path: `${ORGS}/{id}` },
       columns: ['id', 'name', 'allowed_models', 'end_user_auto_create', 'end_user_cap', 'version'],
       create: { method: 'POST', path: ORGS, needs: 'organizations:write', fields: [text('name', true)] },
       rowActions: [remove(`${ORGS}/{id}`, 'organizations:write')],
@@ -201,12 +207,14 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     teams_under_org: list(`${TEAMS}?org_id={org_id}`, {
+      detail: { path: `${TEAMS}/{id}` },
       columns: ['id', 'name', 'org_id', 'blocked', 'version'],
     }),
   },
   projects: {
     crud: [
       list(PROJECTS, {
+        detail: { path: `${PROJECTS}/{id}` },
         columns: ['id', 'org_id', 'team_id', 'name', 'allowed_models', 'priority_class', 'version'],
         create: {
           method: 'POST',
@@ -243,6 +251,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     project_keys: list(`${KEYS}?project_id={project_id}`, {
+      detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'project_id'],
     }),
     model_quota: note('projects.model_quota_note'),
@@ -250,6 +259,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   'tag-management': {
     crud: [
       list(TAGS, {
+        detail: { path: `${TAGS}/{id}` },
         columns: ['id', 'org_id', 'name', 'version'],
         filters: ['org_id'],
         create: {
@@ -274,6 +284,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   teams: {
     crud: [
       list(TEAMS, {
+        detail: { path: `${TEAMS}/{id}` },
         columns: ['id', 'name', 'org_id', 'blocked', 'version'],
         filters: ['q'],
         create: {
@@ -323,6 +334,14 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'memberships:write',
           fields: [text('user_id', true), text('role', true)],
         },
+        listForms: [
+          form('bulk_add', {
+            method: 'POST',
+            path: `${TEAMS}/{team_id}/members/bulk`,
+            needs: 'memberships:write',
+            fields: [json('members', true)],
+          }),
+        ],
         rowActions: [remove(`${TEAMS}/{team_id}/members/{id}`, 'memberships:write')],
       }),
       form('set_role', {
@@ -331,12 +350,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         ifMatchFrom: 'version',
         needs: 'memberships:write',
         fields: [text('team_id', true), text('membership_id', true), num('version', true), text('role', true)],
-      }),
-      form('bulk_add', {
-        method: 'POST',
-        path: `${TEAMS}/{team_id}/members/bulk`,
-        needs: 'memberships:write',
-        fields: [text('team_id', true), json('members', true)],
       }),
     ],
     member_permissions_read_only: list(`${TEAMS}/{team_id}/member-permissions`),
@@ -385,6 +398,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       rowActions: [row('join', 'POST', '/admin/v1/teams/{id}/join')],
     }),
     team_keys: list(`${KEYS}?team_id={team_id}`, {
+      detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'team_id'],
     }),
     spend_by_member: spend(`/admin/v1/spend?scope_type=team&scope_id={team_id}&group_by=user`),
@@ -395,6 +409,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   users: {
     crud: [
       list(USERS, {
+        detail: { path: `${USERS}/{id}` },
         columns: ['id', 'email', 'status', 'platform_role', 'display_name', 'version'],
         filters: ['q', 'role', 'org_id'],
         create: { method: 'POST', path: USERS, needs: 'users:write', fields: [text('email', true), text('platform_role')] },

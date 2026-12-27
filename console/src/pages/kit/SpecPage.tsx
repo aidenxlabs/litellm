@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useMe } from '../../auth/AuthProvider';
 import { Icon } from '../../components/Icon';
+import { SidePanelScope } from '../../components/SidePanel';
 import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
@@ -118,7 +119,9 @@ export function Sections({
                 <h2 ref={item.key === shown ? heading : undefined} id={`${pageId}-${item.key}`} tabIndex={-1}>
                   {item.title}
                 </h2>
-                <SectionScope onUnsaved={(on) => mark(item.key, on)}>{item.body}</SectionScope>
+                <SectionScope onUnsaved={(on) => mark(item.key, on)}>
+                  <SidePanelScope>{item.body}</SidePanelScope>
+                </SectionScope>
               </section>
             ))}
         </div>
@@ -159,12 +162,14 @@ export function SpecPage({
       {items.length > 1 && !publicPageIds.has(entry.id) ? (
         <Sections key={entry.id} pageId={entry.id} items={items} groups={groups} />
       ) : (
-        items.map((item) => (
-          <section key={item.key} aria-labelledby={`${entry.id}-${item.key}`}>
-            <h2 id={`${entry.id}-${item.key}`}>{item.title}</h2>
-            {item.body}
-          </section>
-        ))
+        <SidePanelScope>
+          {items.map((item) => (
+            <section key={item.key} aria-labelledby={`${entry.id}-${item.key}`}>
+              <h2 id={`${entry.id}-${item.key}`}>{item.title}</h2>
+              {item.body}
+            </section>
+          ))}
+        </SidePanelScope>
       )}
     </>
   );

@@ -16,6 +16,7 @@ const RUNS = '/admin/v1/workflows/runs';
 export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   agents: {
     registry_crud: list(AGENTS, {
+      detail: { path: `${AGENTS}/{id}` },
       create: { method: 'POST', path: AGENTS, needs: 'agents:write', fields: [body] },
       rowActions: [remove(`${AGENTS}/{id}`, 'agents:write')],
     }),
@@ -37,7 +38,10 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       fields: [id, body],
     }),
     agent_keys: [
-      list('/admin/v1/keys?agent_id={id}', { columns: ['id', 'name', 'state', 'team_id', 'prefix', 'agent_id', 'expires_at', 'version'] }),
+      list('/admin/v1/keys?agent_id={id}', {
+        detail: { path: '/admin/v1/keys/{id}' },
+        columns: ['id', 'name', 'state', 'team_id', 'prefix', 'agent_id', 'expires_at', 'version'],
+      }),
       form('create_agent_key', {
         method: 'POST',
         path: `${AGENTS}/{id}/keys`,
@@ -51,6 +55,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   memory: {
     list_edit_delete_by_user_and_team: [
       list(MEMORIES, {
+        detail: { path: `${MEMORIES}/{id}` },
         columns: ['id', 'org_id', 'key', 'user_id', 'team_id', 'version'],
         filters: ['org_id', 'user_id', 'team_id'],
         rowActions: [remove(`${MEMORIES}/{id}`, 'memories:write')],
@@ -66,6 +71,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   },
   skills: {
     plugin_marketplace_register_toggle_delete: list(PLUGINS, {
+      detail: { path: `${PLUGINS}/{id}` },
       columns: ['id', 'owner_org_id', 'name', 'plugin_version', 'enabled', 'version'],
       create: { method: 'POST', path: PLUGINS, needs: 'claude_code_plugins:write', fields: [body] },
       rowActions: [
@@ -76,6 +82,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     hosted_skills: [
       list(SKILLS, {
+        detail: { path: `${SKILLS}/{id}` },
         columns: ['id', 'owner_org_id', 'name', 'visibility', 'version'],
         rowActions: [remove(`${SKILLS}/{id}`, 'skills:write')],
       }),
@@ -107,6 +114,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'search-tools': {
     crud: list(SEARCH, {
+      detail: { path: `${SEARCH}/{id}` },
       create: { method: 'POST', path: SEARCH, needs: 'search_tools:write', fields: [body] },
       rowActions: [remove(`${SEARCH}/{id}`, 'search_tools:write')],
     }),
@@ -125,7 +133,10 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         needs: 'settings:write',
         ...settingFields('hub', 'model-hub-table.visibility_toggles_for_groups_agents_servers'),
       }),
-      list('/admin/v1/model-groups', { columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'version'] }),
+      list('/admin/v1/model-groups', {
+        detail: { path: '/admin/v1/model-groups/{id}' },
+        columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'version'],
+      }),
       form('set_visibility', {
         method: 'PUT',
         path: '/admin/v1/model-groups/{id}/visibility',
@@ -140,6 +151,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       ...settingFields('hub', 'model-hub-table.useful_links_and_intro'),
     }),
     claude_code_plugin_toggle: list(PLUGINS, {
+      detail: { path: `${PLUGINS}/{id}` },
       columns: ['id', 'name', 'enabled', 'version'],
       rowActions: [
         row('enable', 'POST', `${PLUGINS}/{id}/enable`, { ifMatchFrom: 'version', needs: 'claude_code_plugins:write' }),
