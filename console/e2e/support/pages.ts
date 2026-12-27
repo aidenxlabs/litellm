@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './gateway';
 import type { Credentials } from './gateway';
-import { signIn } from './login';
+import { mainNavigation, signIn } from './login';
 
 /** One page of `console/pages.json`, the registry the console itself is built from. */
 export interface PageEntry {
@@ -153,8 +153,9 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
     await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toHaveCount(0);
   }
   if (entry.group === 'dashboard') {
-    const link = page.getByRole('navigation').getByRole('link', { name: label, exact: true });
-    if (permitted) await expect(link.first()).toBeVisible();
+    // The group of the page that is open is open too; a link of a closed group counts as listed.
+    const link = mainNavigation(page).getByRole('link', { name: label, exact: true, includeHidden: true });
+    if (permitted) await expect(link).toBeVisible();
     else await expect(link).toHaveCount(0);
   }
   for (const feature of entry.gated) {

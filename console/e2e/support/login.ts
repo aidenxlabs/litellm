@@ -4,6 +4,9 @@ import type { Page } from '@playwright/test';
 import { consoleUrl } from './gateway';
 import type { Credentials } from './gateway';
 
+/** The console's own navigation, apart from the directory of a page's sections. */
+export const mainNavigation = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
+
 /** Counts Content-Security-Policy violations the page reports; read with `violations(page)`. */
 export async function watchCsp(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -25,5 +28,5 @@ export async function signIn(page: Page, who: Credentials): Promise<void> {
   await page.getByLabel('Email').fill(who.email);
   await page.getByLabel('Password').fill(who.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('navigation')).toBeVisible();
+  await expect(mainNavigation(page)).toBeVisible();
 }

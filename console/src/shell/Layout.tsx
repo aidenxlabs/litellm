@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router-dom';
 
-import { useAuth, useMe } from '../auth/AuthProvider';
+import { useMe } from '../auth/AuthProvider';
 import { Text } from '../components/Text';
 import { getFullUiConfig } from '../pages/custom/uiConfig';
 import type { UiConfigState } from '../pages/custom/uiConfig';
@@ -13,13 +13,11 @@ import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
 
-/** The frame of every signed-in page: skip link, navigation at the side, the bar with the logo and
- * the way out, the gateway's banner, one `main` landmark. The navigation comes first in the markup,
- * so that it follows the skip link in the tab order. The public UI config it reads once gives the
- * brand and the feature flags. */
+/** The frame of every signed-in page: skip link, navigation at the side, one `main` landmark. The
+ * navigation comes first in the markup, so that it follows the skip link in the tab order. The
+ * gateway's banner and the license notice are in `main` before the page; the style sheet shows them
+ * below the page's title. The public UI config it reads once gives the brand and the feature flags. */
 export function Layout() {
-  const { t } = useTranslation();
-  const { signOut } = useAuth();
   const [config, setConfig] = useState<UiConfigState>(undefined);
 
   useEffect(() => {
@@ -36,31 +34,23 @@ export function Layout() {
     };
   }, []);
 
-  const brand = typeof config === 'object' ? config.brand : undefined;
+  const banner = typeof config === 'object' ? config.brand.banner : undefined;
   return (
     <>
       <SkipLink />
       <div className="shell">
         <Nav config={config} />
-        <header className="topbar">
-          {brand?.logo_url ? <img src={brand.logo_url} alt={t('shell.logo')} /> : <p>{t('app.title')}</p>}
-          <button type="button" onClick={() => void signOut()}>
-            {t('shell.signOut')}
-          </button>
-        </header>
-        <div className="content">
-          {brand?.banner ? (
-            <p role="note">
-              <Text>{brand.banner}</Text>
+        <main id="main" tabIndex={-1}>
+          {banner ? (
+            <p role="note" className="banner">
+              <Text>{banner}</Text>
             </p>
           ) : null}
           <LicenseBanner />
-          <main id="main" tabIndex={-1}>
-            <ErrorBoundary>
-              <Outlet />
-            </ErrorBoundary>
-          </main>
-        </div>
+          <ErrorBoundary>
+            <Outlet />
+          </ErrorBoundary>
+        </main>
       </div>
     </>
   );

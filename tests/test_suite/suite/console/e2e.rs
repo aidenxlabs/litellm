@@ -92,6 +92,7 @@ async fn shell() {
             "color_contrast_has_no_violations",
             "type_scale_and_buttons_follow_the_design",
             "control_outlines_reach_three_to_one",
+            "narrow_navigation_opens_closes_and_returns_focus",
         ],
     )
     .await;

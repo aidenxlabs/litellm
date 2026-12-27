@@ -37,7 +37,7 @@ export function LicenseBanner() {
   const { feature, dismiss } = useLicenseNotice();
   if (feature === undefined) return null;
   return (
-    <div role="status">
+    <div role="status" className="banner">
       <p>
         <Text>{t('license.banner', { feature })}</Text>
       </p>

@@ -314,10 +314,11 @@ describe('platform', () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/home');
-    const nav = await screen.findByRole('navigation');
+    const nav = await screen.findByRole('navigation', { name: say('shell.navigation') });
     await waitFor(() => expect(within(nav).queryAllByRole('link').length).toBeGreaterThan(0));
-    expect(within(nav).queryByRole('link', { name: say('nav.telemetry') })).toBeNull();
-    expect(within(nav).queryByRole('link', { name: say('nav.moyai') })).toBeNull();
+    // Closed groups keep their links in the document: a hidden one counts as listed.
+    expect(within(nav).queryByRole('link', { name: say('nav.telemetry'), hidden: true })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: say('nav.moyai'), hidden: true })).toBeNull();
     cleanup();
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
@@ -332,8 +333,10 @@ describe('platform', () => {
       return resp;
     };
     renderApp('/home');
-    const flagged = await screen.findByRole('navigation');
-    await within(flagged).findByRole('link', { name: say('nav.telemetry') });
+    const flagged = await screen.findByRole('navigation', { name: say('shell.navigation') });
+    await within(flagged).findByRole('link', { name: say('nav.telemetry'), hidden: true });
+    await userEvent.setup().click(within(flagged).getByRole('button', { name: say('shell.navGroup.settings') }));
+    expect(within(flagged).getByRole('link', { name: say('nav.telemetry') })).toBeVisible();
   });
 
   it('pages_platform::ui_theme_upload_rejects_svg_and_oversize_with_the_server_error_shown', async () => {

@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
-import { signIn, violations, watchCsp } from './support/login';
+import { mainNavigation, signIn, violations, watchCsp } from './support/login';
 
 test('cookie_login_sets_csrf_and_survives_reload', async ({ page, context }) => {
   await signIn(page, seed().member);
@@ -13,7 +13,7 @@ test('cookie_login_sets_csrf_and_survives_reload', async ({ page, context }) => 
   const session = (await context.cookies()).find((cookie) => cookie.name.endsWith('litellm_session'));
   expect(session?.httpOnly).toBe(true);
   await page.reload();
-  await expect(page.getByRole('navigation')).toBeVisible();
+  await expect(mainNavigation(page)).toBeVisible();
 });
 
 test('session_flow_with_real_cookies', async ({ page, request }) => {
@@ -119,4 +119,41 @@ test('control_outlines_reach_three_to_one', async ({ page }) => {
     const controls = [main.getByRole('textbox').first(), main.locator('button:not(.primary):visible').first()];
     for (const control of controls) expect(await outlineContrast(control), colorScheme).toBeGreaterThanOrEqual(3);
   }
+});
+
+test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
+  await signIn(page, seed().admin);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(consoleUrl('/teams'));
+  const nav = mainNavigation(page);
+  const menu = nav.getByRole('button', { name: 'Menu' });
+  const teams = nav.getByRole('link', { name: 'Teams', exact: true });
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+  await expect(teams).toBeHidden();
+  const tall = async (what: Locator) => expect((await what.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await tall(menu);
+
+  await menu.click();
+  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  await expect(teams).toBeVisible();
+  const box = await nav.boundingBox();
+  expect([box?.x, box?.y, box?.width, box?.height]).toEqual([0, 0, 390, 844]);
+  await tall(teams);
+  await tall(nav.getByRole('button', { name: 'Access' }));
+
+  await page.keyboard.press('Escape');
+  await expect(teams).toBeHidden();
+  await expect(menu).toBeFocused();
+
+  await menu.click();
+  await nav.getByRole('link', { name: 'Budgets', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Budgets' })).toBeVisible();
+  await expect(teams).toBeHidden();
+  await expect(menu).toBeFocused();
+
+  // Leaving the open navigation by keyboard closes it: focus never goes behind it.
+  await menu.click();
+  await nav.getByRole('button', { name: 'Sign out' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(teams).toBeHidden();
 });

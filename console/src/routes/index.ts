@@ -34,13 +34,85 @@ export const flaggedPages: ReadonlyMap<string, string> = new Map([
   ['moyai', 'moyai'],
 ]);
 
-/** The signed-in pages of `group` the caller may open: every permission a page requires is held. The
- * sign-in page and the pages that open without a session are not among them. */
-export function visiblePages(group: PageEntry['group'], can: (permission: string) => boolean): PageEntry[] {
-  return pages.filter(
-    (page) =>
-      page.group === group && page.id !== 'login' && !publicPageIds.has(page.id) && page.requires.every(can),
-  );
+export type NavGroupId =
+  | 'workspace'
+  | 'overview'
+  | 'monitoring'
+  | 'models'
+  | 'access'
+  | 'protection'
+  | 'agents'
+  | 'settings';
+
+/** The groups of the navigation and the pages of each, in the order they are shown. */
+export const navGroups: readonly { id: NavGroupId; pages: readonly string[] }[] = [
+  {
+    id: 'workspace',
+    pages: [
+      'chat',
+      'chat-api-keys',
+      'chat-usage',
+      'chat-models',
+      'chat-integrations',
+      'chat-logs',
+      'chat-credentials',
+      'connect',
+      'moyai',
+    ],
+  },
+  { id: 'overview', pages: ['home', 'usage', 'model-insights', 'cost-optimization'] },
+  { id: 'monitoring', pages: ['logs', 'lens', 'guardrails-monitor', 'logging-and-alerts'] },
+  {
+    id: 'models',
+    pages: [
+      'models-and-endpoints',
+      'router-settings',
+      'caching',
+      'cost-tracking',
+      'model-hub-table',
+      'playground',
+      'transform-request',
+    ],
+  },
+  {
+    id: 'access',
+    pages: [
+      'api-keys',
+      'teams',
+      'users',
+      'organizations',
+      'projects',
+      'access-groups',
+      'budgets',
+      'tag-management',
+    ],
+  },
+  { id: 'protection', pages: ['guardrails', 'policies', 'tool-policies'] },
+  {
+    id: 'agents',
+    pages: [
+      'agents',
+      'mcp-servers',
+      'prompts',
+      'skills',
+      'memory',
+      'vector-stores',
+      'search-tools',
+      'workflows',
+    ],
+  },
+  { id: 'settings', pages: ['admin-panel', 'ui-theme', 'api-reference', 'telemetry'] },
+];
+
+/** The pages of the account area below the groups. */
+export const accountPages: readonly string[] = ['change-password'];
+
+/** The pages the navigation never lists: the sign-in page and those that open without a session. */
+export const unlistedPages: readonly string[] = ['login', ...publicPageIds];
+
+/** The pages named `ids` whose permissions the caller holds, in that order. */
+export function heldPages(ids: readonly string[], can: (permission: string) => boolean): PageEntry[] {
+  return ids.flatMap((id) => pages.filter((page) => page.id === id && page.requires.every(can)));
 }
 
 const allows = (list: readonly string[], id: string) => list.length === 0 || list.includes(id);
@@ -69,8 +141,7 @@ export function landingPath(
   if (pageOpens(navigation, preferred)) return `/${preferred}`;
   const open = pages.find(
     (page) =>
-      page.id !== 'login' &&
-      !publicPageIds.has(page.id) &&
+      !unlistedPages.includes(page.id) &&
       !flaggedPages.has(page.id) &&
       page.requires.every(can) &&
       pageOpens(navigation, page.id),

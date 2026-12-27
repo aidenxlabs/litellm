@@ -16,6 +16,7 @@ import { Text } from '../components/Text';
 import { initI18n } from '../i18n';
 import { applyBrand } from '../pages/custom/uiConfig';
 import type { FullUiConfig } from '../pages/custom/uiConfig';
+import { accountPages, navGroups, pages, unlistedPages } from '../routes';
 import { legacyPageRedirect } from '../routes/legacy';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
@@ -28,6 +29,9 @@ afterEach(() => {
   cleanup();
   clearBrowserCookies();
 });
+
+/** The groups the seeded member has a page in, besides the one that is open. */
+const MEMBER_GROUPS = ['Overview', 'Monitoring', 'Models', 'Access', 'Agents and tools', 'Settings'];
 
 function headersOf(init: RequestInit | undefined): Headers {
   return new Headers(init?.headers);
@@ -84,8 +88,8 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation');
-    expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
+    await screen.findByRole('navigation', { name: 'Main navigation' });
+    expect(screen.queryByRole('link', { name: 'Home', hidden: true })).toBeNull();
     const refused = await request('GET', '/admin/v1/license').catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(ApiError);
     expect((refused as ApiError).status).toBe(403);
@@ -125,24 +129,43 @@ describe('shell', () => {
     withNavigation({ nav_visibility: ['change-password'], page_access: [] });
     await signIn(gateway.member);
     renderApp('/change-password');
-    const nav = await screen.findByRole('navigation');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
     await waitFor(() => expect(within(nav).queryAllByRole('link').length).toBeGreaterThan(0));
-    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual(['Change password']);
+    expect(within(nav).getAllByRole('link', { hidden: true }).map((link) => link.textContent)).toEqual(['Change password']);
   });
 
   it('nav_lists_the_personal_and_the_management_pages_in_two_groups', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/chat/usage');
-    const nav = await screen.findByRole('navigation');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
     const linksOf = (name: string) =>
-      within(within(nav).getByRole('list', { name }))
-        .getAllByRole('link')
+      within(within(nav).getByRole('list', { name, hidden: true }))
+        .getAllByRole('link', { hidden: true })
         .map((link) => link.textContent);
-    await waitFor(() => expect(linksOf('Personal')).toContain('Chat'));
-    expect(linksOf('Management')).toContain('Change password');
+    await waitFor(() =>
+      expect(linksOf('My workspace')).toEqual([
+        'Chat',
+        'My API keys',
+        'My usage',
+        'My models',
+        'My integrations',
+        'My logs',
+        'My credentials',
+        'Connect',
+      ]),
+    );
+    // The member holds something in each of these groups, and a group without a page is not there.
+    const titles = within(nav)
+      .getAllByRole('button', { expanded: false })
+      .map((button) => button.textContent)
+      .filter((title) => title !== ''); // the menu button of a narrow window has a drawing only
+    expect(titles).toEqual(MEMBER_GROUPS);
     // The sign-in page, the pages that open without a session and the flagged ones are not listed.
-    const listed = [...linksOf('Personal'), ...linksOf('Management')];
+    const listed = within(nav)
+      .getAllByRole('link', { hidden: true })
+      .map((link) => link.textContent);
+    expect(listed).toContain('Change password');
     for (const name of ['Sign in', 'Onboarding', 'MCP authorization', 'Model hub table', 'Moyai', 'Telemetry']) {
       expect(listed).not.toContain(name);
     }
@@ -152,7 +175,102 @@ describe('shell', () => {
         .getAllByRole('link')
         .filter((link) => link.getAttribute('aria-current') === 'page')
         .map((link) => link.textContent),
-    ).toEqual(['Chat usage']);
+    ).toEqual(['My usage']);
+  });
+
+  it('nav_groups_hold_every_listed_page_exactly_once', () => {
+    const placed = [...navGroups.flatMap((group) => group.pages), ...accountPages, ...unlistedPages];
+    expect(placed.sort()).toEqual(pages.map((page) => page.id).sort());
+  });
+
+  it('nav_opens_the_group_of_the_current_page_and_keeps_what_the_reader_opened', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+    const group = (name: string) => within(nav).getByRole('button', { name });
+    const user = userEvent.setup();
+    expect(group('Access')).toHaveAttribute('aria-expanded', 'true');
+    expect(group('Models')).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nav).queryByRole('link', { name: 'Caching' })).toBeNull();
+    await user.click(group('Models'));
+    expect(within(nav).getByRole('link', { name: 'Caching' })).toBeInTheDocument();
+    await user.click(within(nav).getByRole('link', { name: 'Budgets' }));
+    await screen.findByRole('heading', { level: 1, name: 'Budgets' });
+    expect(group('Models')).toHaveAttribute('aria-expanded', 'true');
+    expect(group('Access')).toHaveAttribute('aria-expanded', 'true');
+    // Closing a group holds until a page of it is opened again.
+    await user.click(group('Access'));
+    expect(group('Access')).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nav).queryByRole('link', { name: 'Budgets' })).toBeNull();
+  });
+
+  it('nav_search_lists_matching_pages_of_the_caller_only', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+    const user = userEvent.setup();
+    const search = within(nav).getByRole('searchbox', { name: 'Find a page' });
+    const found = () =>
+      within(nav)
+        .getAllByRole('list')
+        .flatMap((list) => within(list).queryAllByRole('link'))
+        .map((link) => link.textContent);
+    await user.type(search, 'KEY');
+    expect(found()).toEqual(['My API keys', 'API keys']);
+    await user.clear(search);
+    await user.type(search, 'zzz');
+    expect(within(nav).getByText('No page matches')).toBeInTheDocument();
+    await user.clear(search);
+    expect(within(nav).queryByText('No page matches')).toBeNull();
+    expect(within(nav).getByRole('button', { name: 'Access' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(nav).getByRole('button', { name: 'Models' })).toHaveAttribute('aria-expanded', 'false');
+    cleanup();
+    // A caller without the permission finds nothing the navigation would not list.
+    const other = connectGateway();
+    await signIn(other.bare);
+    renderApp('/change-password');
+    const bare = await screen.findByRole('navigation', { name: 'Main navigation' });
+    await user.type(within(bare).getByRole('searchbox', { name: 'Find a page' }), 'admin');
+    expect(within(bare).getByText('No page matches')).toBeInTheDocument();
+  });
+
+  it('account_area_shows_the_role_and_user_id_and_signs_out', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.member);
+    renderApp('/change-password');
+    const account = await screen.findByRole('group', { name: 'Account' });
+    expect(account).toHaveTextContent('Member');
+    expect(account).toHaveTextContent(gateway.member.user_id);
+    cleanup();
+    // The master key is nobody's: the role alone is shown.
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const resp = await live(input, init);
+      if (!String(input).endsWith('/admin/v1/me') || !resp.ok) return resp;
+      const me = (await resp.json()) as Me;
+      const grants: Me['grants'] = [{ role: 'platform_admin', scope: { type: 'platform' } }];
+      return new Response(JSON.stringify({ ...me, caller: 'master_key', user_id: null, grants }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    renderApp('/change-password');
+    const nobody = await screen.findByRole('group', { name: 'Account' });
+    expect(nobody).toHaveTextContent('Platform admin');
+    expect(nobody).not.toHaveTextContent(gateway.member.user_id);
+    await userEvent.setup().click(within(nobody).getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
+  });
+
+  it('the_gateway_banner_and_the_license_notice_are_inside_main', async () => {
+    const gateway = connectGateway();
+    withUiConfig({ brand: { theme: null, banner: 'Maintenance at noon', logo_url: null, favicon_url: null } });
+    await signIn(gateway.member);
+    renderApp('/change-password');
+    const main = await screen.findByRole('main');
+    expect(await within(main).findByRole('note')).toHaveTextContent('Maintenance at noon');
   });
 
   it('page_lists_come_with_the_signed_in_caller_and_never_with_the_public_ui_config', async () => {
@@ -170,7 +288,7 @@ describe('shell', () => {
     withNavigation(null);
     await signIn(gateway.member);
     renderApp('/change-password');
-    const nav = await screen.findByRole('navigation');
+    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
     expect(await screen.findByText('The console could not reach the gateway.')).toHaveAttribute('role', 'alert');
     expect(screen.queryByRole('heading', { level: 1, name: 'Change password' })).toBeNull();
     expect(within(nav).queryAllByRole('link')).toEqual([]);
@@ -221,7 +339,7 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation');
+    await screen.findByRole('navigation', { name: 'Main navigation' });
     const live = runtime.fetch;
     runtime.fetch = (input, init) =>
       String(input).endsWith('/admin/v1/gated')
@@ -346,7 +464,7 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     const { container } = renderApp('/change-password');
-    await screen.findByRole('navigation');
+    await screen.findByRole('navigation', { name: 'Main navigation' });
     const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
     const blocking = result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
     expect(blocking.map((v) => v.id)).toEqual([]);
@@ -356,7 +474,7 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation');
+    await screen.findByRole('navigation', { name: 'Main navigation' });
     const user = userEvent.setup();
     await user.tab();
     const skip = screen.getByRole('link', { name: 'Skip to main content' });
@@ -370,7 +488,7 @@ describe('shell', () => {
     // From the skip link the next stop is the navigation.
     skip.focus();
     await user.tab();
-    expect(screen.getByRole('navigation')).toContainElement(document.activeElement as HTMLElement);
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toContainElement(document.activeElement as HTMLElement);
   });
 
   it('focus_returns_to_the_trigger_when_a_dialog_closes', async () => {
