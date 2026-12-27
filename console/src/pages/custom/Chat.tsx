@@ -8,6 +8,7 @@ import { NoTeamError } from '../../api/errors';
 import { request } from '../../api/request';
 import { useAuth, useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
+import { PageTitle } from '../../shell/Layout';
 import { Failure, Notice } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
 import { ChatPane, usePlayground } from './playgroundState';
@@ -164,7 +165,7 @@ export function Chat() {
   }
   return (
     <>
-      <h1>{t('nav.chat')}</h1>
+      <PageTitle id="chat" />
       {pane}
     </>
   );

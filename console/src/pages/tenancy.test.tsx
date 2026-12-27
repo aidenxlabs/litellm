@@ -132,6 +132,10 @@ describe('tenancy', () => {
         }
         const panel = await openRow(section, id);
         await settled(panel);
+        // The state stands beside the title, and the actions have a heading of their own.
+        const title = within(panel).getByRole('heading', { level: 2 });
+        expect(within(title.parentElement as HTMLElement).getByText(state)).toHaveClass('status');
+        expect(within(panel).queryByRole('heading', { level: 3, name: say('kit.actions') }) !== null).toBe(wanted.length > 0);
         const beside = within(panel).queryAllByRole('button', { name: (name) => name.endsWith(` ${id}`) });
         expect(beside.map((button) => button.getAttribute('aria-label')), `${page}: ${state}`).toEqual(wanted);
         await closePanel(panel);
@@ -170,7 +174,7 @@ describe('tenancy', () => {
       const section = await sectionOf('api-keys', 'list_filter_search');
       await within(section).findByRole('button', { name: `${say('actions.details')} key-0 key-0` });
       const table = within(section).getByRole('table');
-      const at = within(table).getAllByRole('columnheader').map((header) => header.textContent).indexOf('team_id');
+      const at = within(table).getAllByRole('columnheader').map((header) => header.textContent).indexOf('Team');
       const teams = () => within(table).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[at]?.textContent);
       await waitFor(() => expect(teams()).toEqual([reads ? team.name : team.id, 'team-of-a-later-page']));
       expect(asked).toBe(reads ? 1 : 0);
@@ -236,7 +240,7 @@ describe('tenancy', () => {
     await waitFor(() => expect(within(section).queryAllByRole('table').length).toBeGreaterThan(0));
     const table = within(section).getByRole('table');
     const columns = within(table).getAllByRole('columnheader').map((header) => header.textContent);
-    const at = columns.indexOf('org_id');
+    const at = columns.indexOf('Organization');
     expect(at).toBeGreaterThanOrEqual(0);
     const cells = within(table)
       .getAllByRole('row')

@@ -26,13 +26,21 @@ export function TableScroll({ label, children }: { label: string; children: Reac
   );
 }
 
+/** The name of a table. A request path is no name to read: it is left to a screen reader, which tells
+ * the tables apart by it. */
+export function TableCaption({ children }: { children: string }) {
+  return (
+    <caption className={children.startsWith('/') ? 'visually-hidden' : undefined}>
+      <Text>{children}</Text>
+    </caption>
+  );
+}
+
 export function DataTable<Row>({ caption, columns, rows, rowKey, empty }: DataTableProps<Row>) {
   return (
     <TableScroll label={caption}>
       <table>
-        <caption>
-          <Text>{caption}</Text>
-        </caption>
+        <TableCaption>{caption}</TableCaption>
         <thead>
           <tr>
             {columns.map((column) => (

@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 /** The groups the seeded member has a page in, besides the one that is open. */
-const MEMBER_GROUPS = ['Overview', 'Monitoring', 'Models', 'Access', 'Agents and tools', 'Settings'];
+const MEMBER_GROUPS = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Agents and tools', 'Settings'];
 
 function headersOf(init: RequestInit | undefined): Headers {
   return new Headers(init?.headers);
@@ -160,9 +160,8 @@ describe('shell', () => {
     );
     // The member holds something in each of these groups, and a group without a page is not there.
     const titles = within(nav)
-      .getAllByRole('button', { expanded: false })
-      .map((button) => button.textContent)
-      .filter((title) => title !== ''); // the menu button of a narrow window has a drawing only
+      .getAllByRole('list')
+      .map((list) => document.getElementById(list.getAttribute('aria-labelledby') ?? '')?.textContent);
     expect(titles).toEqual(MEMBER_GROUPS);
     // The sign-in page, the pages that open without a session and the flagged ones are not listed.
     const listed = within(nav)
@@ -182,46 +181,74 @@ describe('shell', () => {
   });
 
   it('nav_groups_hold_every_listed_page_exactly_once', () => {
-    const placed = [...navGroups.flatMap((group) => group.pages), ...accountPages, ...unlistedPages];
+    const placed = [...navGroups.flatMap((group) => Object.keys(group.pages)), ...accountPages, ...unlistedPages];
     expect(placed.sort()).toEqual(pages.map((page) => page.id).sort());
   });
 
-  it('nav_groups_have_a_drawing_each_before_their_name', async () => {
+  it('nav_pages_have_a_drawing_each_before_their_name', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/teams');
     const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-    const names = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Protection', 'Agents and tools', 'Settings'];
-    const drawingOf = (title: Element | null) => (title?.firstChild as Element | null)?.querySelector?.('path')?.getAttribute('d');
-    const drawings = names.map((name) => drawingOf(within(nav).getByRole('button', { name })));
-    expect(drawings).not.toContain(undefined);
-    expect(new Set(drawings).size).toBe(names.length);
-    // The titles of what a search finds look the same, and a page has its name only.
+    await within(nav).findByRole('link', { name: 'Budgets' });
+    const drawingOf = (link: HTMLElement) => (link.firstChild as Element | null)?.querySelector?.('path')?.getAttribute('d');
+    for (const list of within(nav).getAllByRole('list')) {
+      const drawings = within(list).getAllByRole('link').map(drawingOf);
+      expect(drawings).not.toContain(undefined);
+      // No two pages of a group look the same.
+      expect(new Set(drawings).size).toBe(drawings.length);
+    }
+    const budgets = drawingOf(within(nav).getByRole('link', { name: 'Budgets' }));
     await userEvent.setup().type(within(nav).getByRole('searchbox', { name: 'Find a page' }), 'budgets');
-    expect(drawingOf(within(nav).getByText('Access'))).toBe(drawings[names.indexOf('Access')]);
-    expect(within(nav).getByRole('link', { name: 'Budgets' }).querySelector('svg')).toBeNull();
+    expect(drawingOf(within(nav).getByRole('link', { name: 'Budgets' }))).toBe(budgets);
   });
 
-  it('nav_opens_the_group_of_the_current_page_and_keeps_what_the_reader_opened', async () => {
+  it('nav_shows_every_group_and_scrolls_to_the_open_page', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
-    renderApp('/teams');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-    const group = (name: string) => within(nav).getByRole('button', { name });
-    const user = userEvent.setup();
-    expect(group('Access')).toHaveAttribute('aria-expanded', 'true');
-    expect(group('Models')).toHaveAttribute('aria-expanded', 'false');
-    expect(within(nav).queryByRole('link', { name: 'Caching' })).toBeNull();
-    await user.click(group('Models'));
-    expect(within(nav).getByRole('link', { name: 'Caching' })).toBeInTheDocument();
-    await user.click(within(nav).getByRole('link', { name: 'Budgets' }));
-    await screen.findByRole('heading', { level: 1, name: 'Budgets' });
-    expect(group('Models')).toHaveAttribute('aria-expanded', 'true');
-    expect(group('Access')).toHaveAttribute('aria-expanded', 'true');
-    // Closing a group holds until a page of it is opened again.
-    await user.click(group('Access'));
-    expect(group('Access')).toHaveAttribute('aria-expanded', 'false');
-    expect(within(nav).queryByRole('link', { name: 'Budgets' })).toBeNull();
+    // The list is 300 high and starts at 100; a page is below what it shows.
+    const rect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.matches('.sidebar-groups')) return DOMRect.fromRect({ y: 100, height: 300 });
+      if (this.matches('.sidebar-groups a')) return DOMRect.fromRect({ y: 700, height: 34 });
+      return rect.call(this);
+    };
+    try {
+      renderApp('/admin-panel');
+      const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+      await within(nav).findByRole('link', { name: 'Admin panel' });
+      const titles = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Protection', 'Agents and tools', 'Settings'];
+      for (const name of titles) {
+        expect(within(nav).getByRole('list', { name })).toBeVisible();
+        expect(within(nav).queryByRole('button', { name })).toBeNull();
+      }
+      const list = nav.querySelector('.sidebar-groups') as HTMLElement;
+      await waitFor(() => expect(list.scrollTop).toBeGreaterThanOrEqual(700 + 34 - 400));
+      expect(list.scrollTop).toBeLessThanOrEqual(600);
+      // What the reader scrolled to stays until another page is opened.
+      list.scrollTop = 7;
+      await userEvent.setup().type(within(nav).getByRole('searchbox', { name: 'Find a page' }), 'a');
+      expect(list.scrollTop).toBe(7);
+    } finally {
+      Element.prototype.getBoundingClientRect = rect;
+    }
+  });
+
+  it('page_title_follows_the_name_of_its_group', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    for (const [path, name, group] of [
+      ['/teams', 'Teams', 'Access'],
+      ['/chat', 'Chat', 'My workspace'],
+      ['/playground', 'Playground', 'Models'],
+      ['/change-password', 'Change password', undefined],
+    ] as const) {
+      renderApp(path);
+      // The title is the page's name alone; the group stands before it.
+      const title = await screen.findByRole('heading', { level: 1, name });
+      expect(title.previousElementSibling?.textContent, path).toBe(group);
+      cleanup();
+    }
   });
 
   it('nav_search_lists_matching_pages_of_the_caller_only', async () => {
@@ -243,8 +270,7 @@ describe('shell', () => {
     expect(within(nav).getByText('No page matches')).toBeInTheDocument();
     await user.clear(search);
     expect(within(nav).queryByText('No page matches')).toBeNull();
-    expect(within(nav).getByRole('button', { name: 'Access' })).toHaveAttribute('aria-expanded', 'true');
-    expect(within(nav).getByRole('button', { name: 'Models' })).toHaveAttribute('aria-expanded', 'false');
+    expect(found()).toEqual(expect.arrayContaining(['Teams', 'Caching', 'Admin panel']));
     cleanup();
     // A caller without the permission finds nothing the navigation would not list.
     const other = connectGateway();

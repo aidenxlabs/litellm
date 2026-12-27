@@ -69,17 +69,17 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     await page.goto(consoleUrl(path));
     const main = page.getByRole('main');
     const title = main.getByRole('heading', { level: 1 });
-    await expect(title).toHaveCSS('font-size', '20px');
-    await expect(title).toHaveCSS('font-weight', '650');
+    await expect(title).toHaveCSS('font-size', '15px');
+    await expect(title).toHaveCSS('font-weight', '500');
     // The keys are one list, right under the title.
     if (path !== '/api-keys') {
       const section = main.getByRole('heading', { level: 2 }).first();
       await expect(section).toHaveCSS('font-size', '18px');
-      await expect(section).toHaveCSS('font-weight', '650');
+      await expect(section).toHaveCSS('font-weight', '500');
     }
     const button = main.getByRole('button').first();
-    await expect(button).toHaveCSS('font-size', '13px');
-    await expect(button).toHaveCSS('font-weight', '600');
+    await expect(button).toHaveCSS('font-size', '14px');
+    await expect(button).toHaveCSS('font-weight', '500');
     await expect(page.locator('body')).toHaveCSS('font-size', '14px');
     expect(await page.locator('button.primary:visible').count(), `${path} has one solid button at most`).toBeLessThanOrEqual(1);
   }
@@ -124,23 +124,27 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await expect(remove).not.toHaveCSS('background-color', 'rgb(168, 35, 28)');
 });
 
-/** The navigation reads as titles with their pages below (the approved design): what the browser shows. */
+/** The navigation reads as small titles with their pages below: what the browser shows. */
 test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/teams'));
   const nav = mainNavigation(page);
-  const title = nav.getByRole('button', { name: 'Access' });
+  const title = nav.getByText('Access', { exact: true });
   const current = nav.getByRole('link', { name: 'Teams', exact: true });
   const other = nav.getByRole('link', { name: 'Budgets', exact: true });
-  await expect(title).toHaveCSS('font-weight', '600');
-  await expect(current).toHaveCSS('font-weight', '600');
-  await expect(current).toHaveCSS('box-shadow', 'none');
-  await expect(other).toHaveCSS('font-weight', '400');
-  const colorOf = (one: Locator) => one.evaluate((element) => getComputedStyle(element).color);
-  expect(await colorOf(current)).toBe(await colorOf(title));
-  expect(await colorOf(other)).not.toBe(await colorOf(title));
+  await expect(title).toHaveCSS('font-size', '11px');
+  await expect(title).toHaveCSS('text-transform', 'uppercase');
+  for (const link of [current, other]) {
+    await expect(link).toHaveCSS('font-size', '13px');
+    await expect(link).toHaveCSS('font-weight', '500');
+  }
+  const groundOf = (one: Locator) => one.evaluate((element) => getComputedStyle(element).backgroundColor);
+  expect(await groundOf(current)).not.toBe(await groundOf(other));
+  // The page that is open is marked by a bar at its left, not by its colour alone.
+  expect(await current.evaluate((element) => getComputedStyle(element, '::before').width)).toBe('3px');
+  expect(await other.evaluate((element) => getComputedStyle(element, '::before').content)).toBe('none');
 
-  // The names of the pages begin where the name of their group does, right of its drawing.
+  // The drawing of a page begins where the name of its group does.
   const wordsOf = (one: Locator) =>
     one.evaluate((element) => {
       const range = document.createRange();
@@ -148,9 +152,13 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
       const { left, top, bottom } = range.getBoundingClientRect();
       return { left, top, bottom };
     });
-  expect((await wordsOf(other)).left).toBeCloseTo((await wordsOf(title)).left, 0);
-  const drawing = await title.locator('svg').first().boundingBox();
-  expect((drawing?.x ?? Infinity) + (drawing?.width ?? 0)).toBeLessThan((await wordsOf(title)).left);
+  const drawing = await other.locator('svg').boundingBox();
+  expect(Math.abs((drawing?.x ?? Infinity) - (await wordsOf(title)).left)).toBeLessThanOrEqual(3);
+  expect((drawing?.x ?? Infinity) + (drawing?.width ?? 0)).toBeLessThan((await wordsOf(other)).left);
+
+  // A page far down the list is in view when it is opened by its address.
+  await page.goto(consoleUrl('/admin-panel'));
+  await expect(nav.getByRole('link', { name: 'Admin panel', exact: true })).toBeInViewport({ ratio: 1 });
 
   // Signing out stands beside who is signed in, not below.
   const account = nav.getByRole('group', { name: 'Account' });
@@ -162,35 +170,56 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   expect(change.bottom - change.top).toBeLessThan(24);
 });
 
-/** The WCAG contrast of a control's outline against what is behind the control. */
-function outlineContrast(control: Locator): Promise<number> {
-  return control.evaluate((element) => {
-    const channels = (color: string): number[] => (color.match(/[\d.]+/g) ?? []).map(Number);
-    const luminance = (color: string): number => {
-      const [r = 0, g = 0, b = 0] = channels(color).map((value) => {
-        const part = value / 255;
-        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    let behind = element.parentElement;
-    while (behind !== null && (channels(getComputedStyle(behind).backgroundColor)[3] ?? 1) === 0) behind = behind.parentElement;
-    const outline = luminance(getComputedStyle(element).borderTopColor);
-    const ground = luminance(behind === null ? 'rgb(255, 255, 255)' : getComputedStyle(behind).backgroundColor);
-    return (Math.max(outline, ground) + 0.05) / (Math.min(outline, ground) + 0.05);
-  });
-}
-
-test('control_outlines_reach_three_to_one', async ({ page }) => {
+/** The form of the original dashboard: one faint line around controls and cards, sections as tabs. */
+test('controls_tabs_and_cards_have_the_form_of_the_original_dashboard', async ({ page }) => {
   await signIn(page, seed().admin);
+  const styleOf = (one: Locator, name: string) => one.evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), name);
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
-    await page.goto(consoleUrl('/api-keys'));
+    await page.goto(consoleUrl('/usage'));
     const main = page.getByRole('main');
-    await expect(main.getByRole('textbox').first()).toBeVisible();
-    const controls = [main.getByRole('textbox').first(), main.locator('button:not(.primary):visible').first()];
-    for (const control of controls) expect(await outlineContrast(control), colorScheme).toBeGreaterThanOrEqual(3);
+    const card = main.getByRole('region').first();
+    const field = main.getByRole('textbox').first();
+    const button = main.getByRole('button', { name: 'Load' }).first();
+    await expect(field).toBeVisible();
+    for (const control of [field, button]) {
+      expect((await control.boundingBox())?.height).toBe(36);
+      await expect(control).toHaveCSS('border-top-width', '1px');
+      await expect(control).toHaveCSS('border-top-left-radius', '6px');
+      expect(await styleOf(control, 'border-top-color'), colorScheme).toBe(await styleOf(card, 'border-top-color'));
+      expect(await styleOf(control, 'box-shadow')).not.toBe('none');
+    }
+    await expect(card).toHaveCSS('border-top-left-radius', '12px');
+
+    // The sections are side by side above the card; the open one is raised from the track.
+    const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('link');
+    const boxes = await tabs.evaluateAll((all) => all.map((one) => one.getBoundingClientRect().toJSON() as { top: number; bottom: number }));
+    expect(boxes[1]?.top).toBe(boxes[0]?.top);
+    expect(boxes.at(-1)?.bottom ?? Infinity).toBeLessThan((await card.boundingBox())?.y ?? 0);
+    const ground = (at: number) => styleOf(tabs.nth(at), 'background-color');
+    expect(await ground(0)).not.toBe(await ground(1));
   }
+
+  // A page with groups of sections keeps them at the side.
+  await page.goto(consoleUrl('/admin-panel'));
+  const side = await page.getByRole('navigation', { name: 'Sections' }).boundingBox();
+  const shown = await page.getByRole('main').getByRole('region').first().boundingBox();
+  expect((side?.x ?? Infinity) + (side?.width ?? 0)).toBeLessThanOrEqual(shown?.x ?? 0);
+
+  // A field that has the focus is ringed, however faint its own line is.
+  const field = page.getByLabel('Find a page');
+  await field.focus();
+  await expect(field).toHaveCSS('outline-width', '2px');
+
+  // In the details of a row the button that saves stays in view.
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await page.goto(consoleUrl('/teams'));
+  await page.getByRole('button', { name: /^Details / }).first().click();
+  const panel = page.locator('.side-panel');
+  await expect(panel.getByRole('button', { name: 'Save changes' }).first()).toBeInViewport({ ratio: 1 });
+  // Nothing of the form shows below what the button stands on.
+  const foot = await panel.locator('.form-foot').first().evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(Math.round(foot)).toBe(500);
 });
 
 test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
@@ -203,6 +232,8 @@ test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   await expect(menu).toHaveAttribute('aria-expanded', 'false');
   await expect(teams).toBeHidden();
   const tall = async (what: Locator) => expect((await what.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  // The page behind it does not show through.
+  await expect(page.locator('.sidebar')).toHaveCSS('background-color', await page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor));
   await tall(menu);
 
   await menu.click();
@@ -211,7 +242,6 @@ test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   const box = await nav.boundingBox();
   expect([box?.x, box?.y, box?.width, box?.height]).toEqual([0, 0, 390, 844]);
   await tall(teams);
-  await tall(nav.getByRole('button', { name: 'Access' }));
 
   await page.keyboard.press('Escape');
   await expect(teams).toBeHidden();

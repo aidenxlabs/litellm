@@ -35,7 +35,7 @@ export const flaggedPages: ReadonlyMap<string, string> = new Map([
   ['moyai', 'moyai'],
 ]);
 
-export type NavGroupId =
+type NavGroupId =
   | 'workspace'
   | 'overview'
   | 'monitoring'
@@ -45,69 +45,96 @@ export type NavGroupId =
   | 'agents'
   | 'settings';
 
-/** The groups of the navigation, the drawing before the name of each and its pages, in the order they
- * are shown. */
-export const navGroups: readonly { id: NavGroupId; icon: IconName; pages: readonly string[] }[] = [
+/** The groups of the navigation and the pages of each, in the order they are shown, with the drawing
+ * before the name of a page. */
+export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string, IconName>> }[] = [
   {
     id: 'workspace',
-    icon: 'chat',
-    pages: [
-      'chat',
-      'chat-api-keys',
-      'chat-usage',
-      'chat-models',
-      'chat-integrations',
-      'chat-logs',
-      'chat-credentials',
-      'connect',
-      'moyai',
-    ],
+    pages: {
+      chat: 'chat',
+      'chat-api-keys': 'key',
+      'chat-usage': 'chart',
+      'chat-models': 'cube',
+      'chat-integrations': 'blocks',
+      'chat-logs': 'document',
+      'chat-credentials': 'card',
+      connect: 'plug',
+      moyai: 'spark',
+    },
   },
-  { id: 'overview', icon: 'bars', pages: ['home', 'usage', 'model-insights', 'cost-optimization'] },
-  { id: 'monitoring', icon: 'pulse', pages: ['logs', 'lens', 'guardrails-monitor', 'logging-and-alerts'] },
+  {
+    id: 'overview',
+    pages: {
+      home: 'home',
+      usage: 'chart',
+      'model-insights': 'trend',
+      'cost-optimization': 'saving',
+    },
+  },
+  {
+    id: 'monitoring',
+    pages: {
+      logs: 'document',
+      lens: 'eye',
+      'guardrails-monitor': 'shieldPulse',
+      'logging-and-alerts': 'bell',
+    },
+  },
   {
     id: 'models',
-    icon: 'cube',
-    pages: [
-      'models-and-endpoints',
-      'router-settings',
-      'caching',
-      'cost-tracking',
-      'model-hub-table',
-      'playground',
-      'transform-request',
-    ],
+    pages: {
+      'models-and-endpoints': 'cube',
+      'router-settings': 'route',
+      caching: 'bolt',
+      'cost-tracking': 'coin',
+      'model-hub-table': 'grid',
+      playground: 'play',
+      'transform-request': 'swap',
+    },
   },
   {
     id: 'access',
-    icon: 'key',
-    pages: [
-      'api-keys',
-      'teams',
-      'users',
-      'organizations',
-      'projects',
-      'access-groups',
-      'budgets',
-      'tag-management',
-    ],
+    pages: {
+      'api-keys': 'key',
+      teams: 'people',
+      users: 'person',
+      organizations: 'building',
+      projects: 'folder',
+      'access-groups': 'layers',
+      budgets: 'wallet',
+      'tag-management': 'tag',
+    },
   },
-  { id: 'protection', icon: 'shield', pages: ['guardrails', 'policies', 'tool-policies'] },
+  {
+    id: 'protection',
+    pages: {
+      guardrails: 'shieldCheck',
+      policies: 'clipboard',
+      'tool-policies': 'wrench',
+    },
+  },
   {
     id: 'agents',
-    icon: 'sliders',
-    pages: [
-      'agents',
-      'mcp-servers',
-      'prompts',
-      'skills',
-      'memory',
-      'vector-stores',
-      'search-tools',
-      'workflows',
-    ],
+    pages: {
+      agents: 'robot',
+      'mcp-servers': 'server',
+      prompts: 'prompt',
+      skills: 'star',
+      memory: 'chip',
+      'vector-stores': 'database',
+      'search-tools': 'globe',
+      workflows: 'flow',
+    },
   },
-  { id: 'settings', icon: 'gear', pages: ['admin-panel', 'ui-theme', 'api-reference', 'telemetry'] },
+  {
+    id: 'settings',
+    pages: {
+      'admin-panel': 'sliders',
+      'ui-theme': 'contrast',
+      'api-reference': 'code',
+      telemetry: 'pulse',
+    },
+  },
 ];
 
 /** The pages of the account area below the groups. */

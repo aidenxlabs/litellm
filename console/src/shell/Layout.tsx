@@ -4,11 +4,12 @@ import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router-dom';
 
 import { useMe } from '../auth/AuthProvider';
+import { Icon } from '../components/Icon';
 import { Text } from '../components/Text';
 import { getFullUiConfig } from '../pages/custom/uiConfig';
 import type { UiConfigState } from '../pages/custom/uiConfig';
 import { Notice } from '../pages/kit/Failure';
-import { pageOpens } from '../routes';
+import { navGroups, pageOpens } from '../routes';
 import { ErrorBoundary } from './ErrorBoundary';
 import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
@@ -57,6 +58,23 @@ export function Layout({ assistant }: { assistant: ReactNode }) {
         {assistant}
       </div>
     </>
+  );
+}
+
+/** The title of page `id`, after the name of the group the navigation lists it in. */
+export function PageTitle({ id }: { id: string }) {
+  const { t } = useTranslation();
+  const group = navGroups.find(({ pages }) => id in pages);
+  return (
+    <div className="page-title">
+      {group === undefined ? null : (
+        <p>
+          {t(`shell.navGroup.${group.id}`)}
+          <Icon name="chevron" />
+        </p>
+      )}
+      <h1 id={`${id}-title`}>{t(`nav.${id}`)}</h1>
+    </div>
   );
 }
 

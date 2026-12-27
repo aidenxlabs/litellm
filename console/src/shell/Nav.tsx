@@ -1,14 +1,15 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NavLink, useLocation } from 'react-router-dom';
 
 import { useAuth, useMe } from '../auth/AuthProvider';
 import { Icon } from '../components/Icon';
+import type { IconName } from '../components/Icon';
 import { Text } from '../components/Text';
 import type { UiConfigState } from '../pages/custom/uiConfig';
 import { accountPages, flaggedPages, heldPages, listedInNav, navGroups } from '../routes';
-import type { NavGroupId, PageEntry } from '../routes';
+import type { PageEntry } from '../routes';
 
 /** The roles a grant may name, the widest first. */
 const ROLES = [
@@ -32,10 +33,9 @@ export function Nav({ config }: { config: UiConfigState }) {
   const { can, me } = useMe();
   const { pathname } = useLocation();
   const menu = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [openGroups, setOpenGroups] = useState<ReadonlySet<NavGroupId>>(new Set());
-  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
   const brand = typeof config === 'object' ? config.brand : undefined;
   const flags: Record<string, boolean> = typeof config === 'object' ? config.features : {};
 
@@ -45,16 +45,21 @@ export function Nav({ config }: { config: UiConfigState }) {
       return (flag === undefined || flags[flag] === true) && listedInNav(me?.navigation, page.id);
     });
   const groups = navGroups
-    .map(({ id, icon, pages }) => ({ id, icon, listed: listed(pages) }))
+    .map(({ id, pages }) => ({ id, icons: pages, listed: listed(Object.keys(pages)) }))
     .filter((group) => group.listed.length > 0);
 
-  // Opening a page opens its group; what the reader opened or closed besides stays as it is.
-  const here = groups.find((group) => group.listed.some((page) => page.path === pathname))?.id;
-  const place = `${pathname} ${here ?? ''}`;
-  if (place !== openedFor) {
-    setOpenedFor(place);
-    if (here !== undefined) setOpenGroups(new Set([...openGroups, here]));
-  }
+  // A page is brought into view in the list when it is opened; after that the list stays where the
+  // reader scrolls it.
+  const here = groups.some((group) => group.listed.some((page) => page.path === pathname));
+  useEffect(() => {
+    const current = list.current?.querySelector('[aria-current="page"]');
+    if (!here || list.current === null || current === null || current === undefined) return;
+    const box = list.current.getBoundingClientRect();
+    const at = current.getBoundingClientRect();
+    if (at.top < box.top || at.bottom > box.bottom) {
+      list.current.scrollTop += at.top - box.top - (box.height - at.height) / 2;
+    }
+  }, [pathname, here, open]);
 
   const wanted = query.trim().toLowerCase();
   const searching = wanted !== '';
@@ -66,12 +71,6 @@ export function Nav({ config }: { config: UiConfigState }) {
         }))
         .filter((group) => group.listed.length > 0)
     : groups;
-
-  function toggle(id: NavGroupId) {
-    const next = new Set(openGroups);
-    if (!next.delete(id)) next.add(id);
-    setOpenGroups(next);
-  }
 
   function close() {
     if (!open) return;
@@ -88,8 +87,9 @@ export function Nav({ config }: { config: UiConfigState }) {
     if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }
 
-  const link = (page: PageEntry) => (
+  const link = (page: PageEntry, icon?: IconName) => (
     <NavLink to={page.path} end onClick={close}>
+      {icon === undefined ? null : <Icon name={icon} />}
       {t(`nav.${page.id}`)}
     </NavLink>
   );
@@ -122,34 +122,13 @@ export function Nav({ config }: { config: UiConfigState }) {
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
-        <div className="sidebar-groups">
+        <div ref={list} className="sidebar-groups">
           {shown.map((group) => (
             <div key={group.id}>
-              {searching ? (
-                <p id={`nav-group-${group.id}`}>
-                  <Icon name={group.icon} />
-                  {t(`shell.navGroup.${group.id}`)}
-                </p>
-              ) : (
-                <button
-                  type="button"
-                  id={`nav-group-${group.id}`}
-                  aria-expanded={openGroups.has(group.id)}
-                  aria-controls={`nav-pages-${group.id}`}
-                  onClick={() => toggle(group.id)}
-                >
-                  <Icon name={group.icon} />
-                  {t(`shell.navGroup.${group.id}`)}
-                  <Icon name="chevron" />
-                </button>
-              )}
-              <ul
-                id={`nav-pages-${group.id}`}
-                aria-labelledby={`nav-group-${group.id}`}
-                hidden={!searching && !openGroups.has(group.id)}
-              >
+              <p id={`nav-group-${group.id}`}>{t(`shell.navGroup.${group.id}`)}</p>
+              <ul aria-labelledby={`nav-group-${group.id}`}>
                 {group.listed.map((page) => (
-                  <li key={page.id}>{link(page)}</li>
+                  <li key={page.id}>{link(page, group.icons[page.id])}</li>
                 ))}
               </ul>
             </div>

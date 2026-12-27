@@ -336,7 +336,6 @@ describe('platform', () => {
     renderApp('/home');
     const flagged = await screen.findByRole('navigation', { name: say('shell.navigation') });
     await within(flagged).findByRole('link', { name: say('nav.telemetry'), hidden: true });
-    await userEvent.setup().click(within(flagged).getByRole('button', { name: say('shell.navGroup.settings') }));
     expect(within(flagged).getByRole('link', { name: say('nav.telemetry') })).toBeVisible();
   });
 

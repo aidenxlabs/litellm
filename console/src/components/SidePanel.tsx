@@ -27,6 +27,8 @@ export function useSidePanel(): (open: () => void) => void {
 
 interface SidePanelProps {
   title: string;
+  /** What is said of it beside the title. */
+  mark?: ReactNode;
   /** What opened the panel: it has the focus again once the panel is gone. */
   opener: HTMLElement | null;
   /** The panel shows something that would be lost with it: it does not close, and says why. */
@@ -37,7 +39,7 @@ interface SidePanelProps {
 
 /** A panel at the right of the page. It is not modal: what is beside it stays in use. Focus moves to
  * its title on open; Escape closes it, unless something on top of it took the key. */
-export function SidePanel({ title, opener, hold = false, onClose, children }: SidePanelProps) {
+export function SidePanel({ title, mark, opener, hold = false, onClose, children }: SidePanelProps) {
   const { t } = useTranslation();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -88,6 +90,7 @@ export function SidePanel({ title, opener, hold = false, onClose, children }: Si
           <h2 ref={heading} id={id} tabIndex={-1}>
             <Text>{title}</Text>
           </h2>
+          {mark}
           <button type="button" className="icon-button" aria-label={t('actions.close')} onClick={close}>
             <Icon name="close" />
           </button>

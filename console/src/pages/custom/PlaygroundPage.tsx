@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Text } from '../../components/Text';
+import { PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
 import { PanelView } from '../kit/Panels';
 import { Sections } from '../kit/SpecPage';
@@ -254,7 +255,7 @@ export function Playground() {
   ];
   return (
     <>
-      <h1>{t('nav.playground')}</h1>
+      <PageTitle id="playground" />
       <Sections
         pageId="playground"
         items={items.map((item) => ({ ...item, title: t(`pages.playground.${item.key}`) }))}

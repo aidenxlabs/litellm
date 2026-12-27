@@ -6,7 +6,7 @@ import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { TableScroll } from '../../components/DataTable';
+import { TableCaption, TableScroll } from '../../components/DataTable';
 import { RowMenu } from '../../components/RowMenu';
 import type { MenuItem } from '../../components/RowMenu';
 import { SidePanel, useSidePanel } from '../../components/SidePanel';
@@ -281,13 +281,15 @@ export function WriteForm({
           invalid={invalid === field.name}
         />
       ))}
-      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || secret !== undefined}>
-        {t(`actions.${actionKey}`)}
-      </button>
-      {failure === undefined ? null : <Failure error={failure} />}
-      {secret === undefined ? null : (
-        <SecretOnce secret={secret} onDismiss={() => setSecret(undefined)} />
-      )}
+      <footer className="form-foot">
+        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || secret !== undefined}>
+          {t(`actions.${actionKey}`)}
+        </button>
+        {failure === undefined ? null : <Failure error={failure} />}
+        {secret === undefined ? null : (
+          <SecretOnce secret={secret} onDismiss={() => setSecret(undefined)} />
+        )}
+      </footer>
       {done === undefined || done === null || done === '' ? null : <ReplyDocument data={done} />}
     </form>
   );
@@ -456,6 +458,28 @@ function useNames(names: ListPanel['names']): ReadonlyMap<string, string> {
   );
 }
 
+/** The words of a field name that a reader sees written otherwise. */
+const WORDS: ReadonlyMap<string, string> = new Map([
+  ['id', 'ID'],
+  ['ids', 'IDs'],
+  ['org', 'organization'],
+  ['api', 'API'],
+  ['http', 'HTTP'],
+  ['ip', 'IP'],
+  ['mcp', 'MCP'],
+  ['url', 'URL'],
+]);
+
+/** The heading of the column or series `name`: its words. That it holds an id or a time is left out,
+ * unless another one of `all` would read the same. */
+function headingOf(name: string, all: readonly string[] = []): string {
+  const short = (of: string) => of.replace(/_(id|at)$/, '');
+  const alike = all.some((other) => other !== name && short(other) === short(name));
+  const words = (alike ? name : short(name)).split('_').map((word) => WORDS.get(word) ?? word);
+  const heading = words.join(' ');
+  return heading.charAt(0).toUpperCase() + heading.slice(1);
+}
+
 function RowsTable({
   caption,
   rows,
@@ -501,14 +525,12 @@ function RowsTable({
   return (
     <TableScroll label={caption}>
       <table>
-        <caption>
-          <Text>{caption}</Text>
-        </caption>
+        <TableCaption>{caption}</TableCaption>
         <thead>
           <tr>
             {columns.map((name) => (
               <th key={name} scope="col">
-                <Text>{name}</Text>
+                <Text>{headingOf(name, columns)}</Text>
               </th>
             ))}
             {menuOf === undefined ? null : (
@@ -579,7 +601,7 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
       {series.map(([name, rows]) => (
         <RowsTable
           key={name}
-          caption={name}
+          caption={headingOf(name)}
           rows={rows}
           columns={columnsOf(rows, undefined)}
           idFields={BY_ID}
@@ -756,23 +778,25 @@ function RowFormView({
           </fieldset>
         );
       })}
-      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading}>
-        {t(`actions.${form.action}`)}
-      </button>
-      {said === undefined ? null : <p role="status">{t(said)}</p>}
-      {failure === undefined ? null : <Failure error={failure} />}
-      {isConflict(failure) ? (
-        <button
-          type="button"
-          disabled={rereading}
-          onClick={() => {
-            dropping.current = true;
-            onReread();
-          }}
-        >
-          {t('kit.loadLatest')}
+      <footer className="form-foot">
+        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading}>
+          {t(`actions.${form.action}`)}
         </button>
-      ) : null}
+        {said === undefined ? null : <p role="status">{t(said)}</p>}
+        {failure === undefined ? null : <Failure error={failure} />}
+        {isConflict(failure) ? (
+          <button
+            type="button"
+            disabled={rereading}
+            onClick={() => {
+              dropping.current = true;
+              onReread();
+            }}
+          >
+            {t('kit.loadLatest')}
+          </button>
+        ) : null}
+      </footer>
       <ConfirmDialog
         open={asking}
         title={t(`actions.${form.action}`)}
@@ -1198,6 +1222,7 @@ function ListData({
     />
   );
   const items = shown?.kind === 'row' ? itemsOf(shown.row, shown.filters) : [];
+  const stateField = shown?.kind === 'row' ? ['state', 'status'].find((name) => scalar(shown.row[name]) !== '') : undefined;
   return (
     <>
       <div className="toolbar">
@@ -1243,25 +1268,29 @@ function ListData({
         <SidePanel
           key={shown.id}
           title={t('kit.detailOf', { name: scalar(shown.row['name']) || labelOf(shown.row, idFields) })}
+          mark={stateField === undefined ? null : <Cell name={stateField} value={scalar(shown.row[stateField])} />}
           opener={shown.opener}
           hold={secrets.length > 0}
           onClose={close}
         >
           {outcome}
           {items.length === 0 ? null : (
-            <div className="panel-actions">
-              {items.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={item.danger === true ? 'danger' : undefined}
-                  aria-label={item.name}
-                  onClick={item.onSelect}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <>
+              <h3>{t('kit.actions')}</h3>
+              <div className="panel-actions">
+                {items.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={item.danger === true ? 'danger' : undefined}
+                    aria-label={item.name}
+                    onClick={item.onSelect}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
           {panel.tabs === undefined ? (
             detailsOf(shown)(panel.rowForms ?? [])

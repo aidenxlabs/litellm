@@ -92,7 +92,7 @@ async fn shell() {
             "color_contrast_has_no_violations",
             "type_scale_and_buttons_follow_the_design",
             "navigation_sets_the_pages_apart_from_their_groups",
-            "control_outlines_reach_three_to_one",
+            "controls_tabs_and_cards_have_the_form_of_the_original_dashboard",
             "narrow_navigation_opens_closes_and_returns_focus",
             "assistant_takes_its_own_room_and_covers_nothing",
         ],

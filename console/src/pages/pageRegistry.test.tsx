@@ -6,6 +6,7 @@ import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
+import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds } from '../routes';
 import { settingPanels } from '../test/pages';
@@ -72,6 +73,27 @@ describe('page registry', () => {
       'teams.deleted_teams_view',
       'teams.joinable_teams',
     ]);
+  });
+
+  it('every field, filter and path value of a panel has a label', () => {
+    const missing = new Set<string>();
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      const held = value as { kind?: unknown; path?: unknown; filters?: unknown; fields?: unknown };
+      // The fields of a setting are named by their place in its document: the next case has them.
+      if (held.kind === 'setting') return;
+      const names = [
+        ...(typeof held.path === 'string' ? pathParams(held.path) : []),
+        ...(Array.isArray(held.filters) ? (held.filters as string[]) : []),
+        ...(Array.isArray(held.fields) ? (held.fields as { name: string; label?: string }[]).map((field) => field.label ?? field.name) : []),
+      ];
+      for (const name of names) if (messages[`fields.${name}`] === undefined) missing.add(`${at}: ${name}`);
+      for (const one of Object.values(value)) walk(one, at);
+    };
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
+    }
+    expect([...missing]).toEqual([]);
   });
 
   it('every setting panel declares fields, their labels and their hints', () => {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { request } from '../../api/request';
 import { FormField } from '../../components/FormField';
+import { PageTitle } from '../../shell/Layout';
 import { Failure, Notice } from '../kit/Failure';
 
 /** `POST /admin/v1/me/password`: the signed-in caller changes their own password. The new
@@ -38,7 +39,7 @@ export function ChangePassword() {
 
   return (
     <>
-      <h1>{t('nav.change-password')}</h1>
+      <PageTitle id="change-password" />
       <section aria-labelledby="change-password-change_password">
         <h2 id="change-password-change_password">{t('pages.change-password.change_password')}</h2>
         <form onSubmit={(event) => void submit(event)} aria-label={t('actions.change_password')}>

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import { Text } from '../../components/Text';
+import { PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
 import { usePlayground } from './playgroundState';
 
@@ -11,7 +12,7 @@ export function ModelList() {
   const { state } = usePlayground();
   return (
     <>
-      <h1>{t('nav.chat-models')}</h1>
+      <PageTitle id="chat-models" />
       <section aria-labelledby="chat-models-models_with_price_and_context">
         <h2 id="chat-models-models_with_price_and_context">
           {t('pages.chat-models.models_with_price_and_context')}

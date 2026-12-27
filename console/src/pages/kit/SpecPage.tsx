@@ -6,6 +6,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMe } from '../../auth/AuthProvider';
 import { Icon } from '../../components/Icon';
 import { SidePanelScope } from '../../components/SidePanel';
+import { PageTitle } from '../../shell/Layout';
 import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
@@ -72,7 +73,7 @@ export function Sections({
     </option>
   );
   return (
-    <div className="sections">
+    <div className={groups === undefined ? 'sections' : 'sections grouped'}>
       <nav className="directory" aria-label={t('kit.sections')}>
         <select
           aria-label={t('kit.sections')}
@@ -160,7 +161,7 @@ export function SpecPage({
   });
   const content = (
     <>
-      <h1 id={`${entry.id}-title`}>{t(`nav.${entry.id}`)}</h1>
+      <PageTitle id={entry.id} />
       {list !== undefined ? (
         <SidePanelScope>
           <section aria-labelledby={`${entry.id}-title`}>

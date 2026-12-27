@@ -210,8 +210,28 @@ describe('usage', () => {
     await user.type(within(usage).getByLabelText(say('fields.scope_type')), 'team');
     await user.type(within(usage).getByLabelText(say('fields.scope_id')), gateway.member.team_id);
     await user.click(within(usage).getAllByRole('button', { name: say('actions.load') })[0] as HTMLElement);
-    await within(usage).findByRole('columnheader', { name: 'cost' });
-    expect(within(usage).getByRole('columnheader', { name: 'metered_only_cost' })).toBeInTheDocument();
+    await within(usage).findByRole('columnheader', { name: 'Cost' });
+    expect(within(usage).getByRole('columnheader', { name: 'Metered only cost' })).toBeInTheDocument();
+    // The path a list was read from is no name to show; a screen reader has it still.
+    expect(within(usage).getByText(/^\/admin\/v1\/spend/, { selector: 'caption' })).toHaveClass('visually-hidden');
+    cleanup();
+    // The series of a report are named in words, and two columns are never headed the same.
+    await openAs('admin', 'cost-optimization', undefined, async () => {
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) =>
+        new URL(String(input)).pathname === '/admin/v1/router-profiles/profile/benchmarks'
+          ? new Response(JSON.stringify({ by_status: [{ run: 'a', run_id: 'b', ended_at: 'c' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          : live(input, init);
+    });
+    const benchmarks = await sectionOf('cost-optimization', 'router_benchmarks');
+    await user.type(within(benchmarks).getByLabelText(say('fields.id')), 'profile');
+    await user.click(within(benchmarks).getByRole('button', { name: say('actions.load') }));
+    const series = await within(benchmarks).findByRole('table', { name: 'By status' });
+    expect(within(series).getByText('By status', { selector: 'caption' })).not.toHaveClass('visually-hidden');
+    expect(within(series).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Run', 'Run ID', 'Ended']);
   });
 
   it('pages_usage::windows_longer_than_the_api_cap_are_blocked_in_the_form', async () => {

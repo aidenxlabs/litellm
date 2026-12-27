@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { request } from '../../api/request';
-import { TableScroll } from '../../components/DataTable';
+import { TableCaption, TableScroll } from '../../components/DataTable';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -155,9 +155,7 @@ export function ProviderConnections() {
     <>
       <TableScroll label={ROUTE}>
         <table>
-          <caption>
-            <Text>{ROUTE}</Text>
-          </caption>
+          <TableCaption>{ROUTE}</TableCaption>
           <thead>
             <tr>
               <th scope="col">{t('widgets.column_credential')}</th>

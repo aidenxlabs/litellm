@@ -11,12 +11,11 @@
   color-scheme: light dark;
 
   --page: light-dark(#ffffff, #0f1216);
-  --side: light-dark(#f4f5f7, #0a0c0f);
   --surface: light-dark(#ffffff, #181c22);
   --inset: light-dark(#f4f5f7, #0a0c0f);
+  --track: light-dark(#f3f4f6, #1b2028);
   --hover: light-dark(#eceef2, #222831);
-  --line: light-dark(#dce0e6, #2b323c);
-  --control-line: light-dark(#7a8594, #727d8c);
+  --line: light-dark(#e5e7eb, #2f3641);
 
   --text: light-dark(#14181d, #e9ecf0);
   --muted: light-dark(#55606d, #a6b0bc);
@@ -36,6 +35,7 @@
   --ok: light-dark(#13693b, #6fd49a);
   --ok-surface: light-dark(#e4f5eb, #14291e);
 
+  --shadow-low: 0 1px 2px light-dark(rgb(16 24 40 / 0.06), rgb(0 0 0 / 0.35));
   --shadow-float: 0 10px 25px light-dark(rgb(20 24 29 / 0.15), rgb(0 0 0 / 0.5));
 
   --radius: 0.5rem;
@@ -77,7 +77,7 @@ h2,
 h3 {
   margin: 0;
   line-height: 1.25;
-  font-weight: 650;
+  font-weight: 500;
 }
 
 h1 {
@@ -167,14 +167,15 @@ main:focus {
 button,
 .button {
   min-height: 2.25rem;
-  padding: 0.25rem 1rem;
-  border: 1px solid var(--control-line);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--line);
   border-radius: 0.375rem;
   background: var(--surface);
+  box-shadow: var(--shadow-low);
   color: var(--text);
   font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.875rem;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -250,15 +251,21 @@ form:not(.setting):has(> div:nth-of-type(4)) > :not(div:has(> label)) {
   grid-column: 1 / -1;
 }
 
-form > button {
+form > button,
+.form-foot > button {
   justify-self: start;
+}
+
+/* The button that sends a form, and what came of it. */
+.form-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
 }
 
 label,
 legend {
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 input,
@@ -268,17 +275,27 @@ textarea {
   width: 100%;
   min-height: 2.25rem;
   margin-top: 0.25rem;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--control-line);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--line);
   border-radius: 0.375rem;
   background: var(--surface);
+  box-shadow: var(--shadow-low);
   color: var(--text);
   font: 0.875rem/1.5 var(--sans);
 }
 
+/* The browser's own arrow comes with the browser's own frame. */
+select {
+  appearance: none;
+  padding-right: 2.25rem;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808a97' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 0.625rem center / 1rem;
+}
+
 textarea {
   min-height: 8rem;
-  padding: 0.5rem;
+  padding: 0.5rem 0.75rem;
   font: 0.75rem/1.5 var(--mono);
   resize: vertical;
 }
@@ -309,6 +326,7 @@ input:is([type='checkbox'], [type='radio']) {
   height: 1rem;
   min-height: 0;
   margin: 0;
+  box-shadow: none;
   accent-color: var(--accent);
 }
 
@@ -325,7 +343,6 @@ label:has(> input[type='checkbox']) {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--text);
 }
 
 [aria-invalid='true'] {
@@ -340,6 +357,40 @@ fieldset {
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+
+/* Choices side by side on a track, the chosen one raised from it. */
+.segmented,
+.sections:not(.grouped) > .directory ul {
+  display: inline-flex;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--radius);
+  background: var(--track);
+}
+
+.segmented > button,
+.sections:not(.grouped) > .directory a {
+  min-height: 1.875rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+:is(.segmented > button, .sections:not(.grouped) > .directory a):hover {
+  color: var(--text);
+}
+
+.segmented > button[aria-pressed='true'],
+.sections:not(.grouped) > .directory a[aria-current='true'] {
+  background: var(--surface);
+  box-shadow: var(--shadow-low), 0 0 0 1px var(--line);
+  color: var(--text);
 }
 
 /* ---- Settings: one document as a form or as JSON ------------------------------------------- */
@@ -362,30 +413,6 @@ form.setting {
   margin-left: auto;
 }
 
-.segmented {
-  display: inline-flex;
-}
-
-.segmented > button {
-  min-height: 1.75rem;
-  border-radius: 0;
-  font-size: 0.8125rem;
-}
-
-.segmented > button:first-child {
-  border-radius: 0.375rem 0 0 0.375rem;
-}
-
-.segmented > button:last-child {
-  margin-left: -1px;
-  border-radius: 0 0.375rem 0.375rem 0;
-}
-
-.segmented > button[aria-pressed='true'] {
-  background: var(--selected);
-  color: var(--selected-text);
-}
-
 .hint {
   color: var(--muted);
   font-size: 0.8125rem;
@@ -397,11 +424,6 @@ form.setting {
   gap: 0.5rem 2rem;
   padding-top: 1rem;
   border-top: 1px solid var(--line);
-}
-
-.setting-row > div:first-child > label {
-  color: var(--text);
-  font-size: 0.875rem;
 }
 
 .setting-row > div:last-child > :is(input, select, textarea) {
@@ -544,12 +566,12 @@ textarea.document {
 
 .status {
   display: inline-block;
-  padding: 0 0.5rem;
+  padding: 0.0625rem 0.5rem;
   border-radius: 1rem;
   background: var(--hover);
   color: var(--text);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.75rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -586,6 +608,7 @@ output code {
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  background: var(--surface);
 }
 
 /* As wide as its text asks for: a cell wraps at its own limit, not to squeeze the table in. */
@@ -598,8 +621,7 @@ table {
 
 caption {
   padding: 0.5rem 1rem;
-  color: var(--muted);
-  font: 0.75rem/1.5 var(--mono);
+  font-weight: 500;
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -618,12 +640,16 @@ thead th {
   position: sticky;
   z-index: 1;
   top: 0;
-  border-top: 1px solid var(--line);
-  background: var(--side);
+  background: var(--track);
   color: var(--muted);
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
+}
+
+/* Below a name that is shown, the head of the table has a line above it too. */
+caption:not(.visually-hidden) + thead th {
+  border-top: 1px solid var(--line);
 }
 
 tbody tr:last-child td {
@@ -640,7 +666,7 @@ tbody tr:hover {
   right: 0;
   max-width: none;
   border-left: 1px solid var(--line);
-  background: var(--page);
+  background: var(--surface);
   text-align: right;
   white-space: nowrap;
 }
@@ -652,7 +678,7 @@ tbody tr:hover {
 
 thead .row-actions {
   z-index: 2;
-  background: var(--side);
+  background: var(--track);
 }
 
 tbody tr:hover > .row-actions {
@@ -703,6 +729,19 @@ main:not(.auth) > section,
 main:not(.auth) > section + section {
   padding-top: 1.5rem;
   border-top: 1px solid var(--line);
+}
+
+/* A section among others is a card; on a page that is one list, the table is. */
+.sections section,
+main:not(.auth) > section .table-scroll {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-low);
+}
+
+.sections section {
+  padding: 1.5rem;
 }
 
 main:not(.auth) section > button {
@@ -923,7 +962,7 @@ main.auth {
 .auth li > a {
   display: block;
   padding: 0.5rem 1rem;
-  border: 1px solid var(--control-line);
+  border: 1px solid var(--line);
   border-radius: 0.375rem;
   color: var(--text);
   font-weight: 500;
@@ -955,24 +994,53 @@ main.auth {
 .shell {
   position: relative;
   display: grid;
-  grid-template-columns: 15.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 17.5rem minmax(0, 1fr) auto;
   min-height: 100vh;
 }
 
 .shell > main {
   align-content: start;
-  padding: 1.5rem 2rem 3rem;
+  padding: 0 2rem 3rem;
 }
 
 /* What concerns every page comes before the page in the markup and below its title on screen. */
-main > h1 {
+.page-title {
   order: -2;
 }
 
-/* The first line of the page leaves room for the assistant's button. */
-.shell > main > h1,
-.shell > main:not(:has(> h1)) {
-  padding-right: 12rem;
+/* The title is a bar as wide as the page: the group, then the name of the page. It leaves room for
+ * the assistant's button. */
+.shell > main > .page-title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3.5rem;
+  margin: 0 -2rem;
+  padding: 0 12rem 0 2rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.shell > main > .page-title > h1 {
+  font-size: 0.9375rem;
+}
+
+.page-title > p {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+
+.page-title .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.shell > main:not(:has(> .page-title)) {
+  padding: 1.5rem 12rem 3rem 2rem;
 }
 
 .banners {
@@ -1005,15 +1073,16 @@ main > h1 {
   flex-direction: column;
   height: 100vh;
   border-right: 1px solid var(--line);
-  background: var(--side);
+  background: var(--page);
 }
 
 .sidebar-head {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 3.25rem;
-  padding: 0.875rem 1.375rem 0.375rem;
+  min-height: 3.5rem;
+  padding: 0 1.25rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .sidebar-head > img {
@@ -1022,7 +1091,7 @@ main > h1 {
 
 .sidebar-head > p {
   font-size: 1rem;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .sidebar .menu {
@@ -1038,13 +1107,13 @@ main > h1 {
 
 .sidebar-search {
   position: relative;
-  padding: 0.375rem 0.75rem;
+  margin: 0.75rem 0.75rem 0.25rem;
 }
 
 .sidebar-search > .icon {
   position: absolute;
   top: 50%;
-  left: 1.375rem;
+  left: 0.625rem;
   width: 1rem;
   height: 1rem;
   color: var(--muted);
@@ -1055,17 +1124,15 @@ main > h1 {
 .sidebar-search > input {
   margin: 0;
   padding-left: 2.125rem;
-  background: var(--page);
 }
 
 .sidebar-groups {
   display: grid;
   flex: 1;
   align-content: start;
-  gap: 0.25rem;
   min-height: 0;
   overflow-y: auto;
-  padding: 0.375rem 0.75rem;
+  padding: 0.25rem 0.75rem 1rem;
 }
 
 .sidebar-groups > p[role='status'] {
@@ -1073,63 +1140,47 @@ main > h1 {
   color: var(--muted);
 }
 
-.sidebar-groups > div > :is(button, p) {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  width: 100%;
-  min-height: 2rem;
-  padding: 0.25rem 0.625rem;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  text-align: left;
-}
-
-.sidebar-groups > div > button:hover {
-  background: var(--hover);
-}
-
-.sidebar-groups > div > :is(button, p) > .icon {
-  width: 1rem;
-  height: 1rem;
-}
-
-.sidebar-groups > div > button > .icon:last-child {
-  width: 0.875rem;
-  height: 0.875rem;
-  margin-left: auto;
+/* The name of a group, of the navigation or of a directory: small capitals over what it holds. */
+.sidebar-groups > div > p,
+.directory p {
   color: var(--muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
-.sidebar-groups [aria-expanded='true'] > .icon:last-child {
-  transform: rotate(90deg);
+.sidebar-groups > div > p {
+  margin-top: 0.5rem;
+  padding: 0.625rem 0.5rem;
 }
 
 .sidebar ul {
   display: grid;
-  gap: 1px;
-  padding: 0.125rem 0 0.375rem;
+  gap: 2px;
+  padding: 0;
   list-style: none;
 }
 
-.sidebar ul[hidden] {
-  display: none;
-}
-
-/* The name of a page begins below the name of its group, right of the drawing. */
 .sidebar a {
+  position: relative;
   display: flex;
   align-items: center;
-  min-height: 2rem;
-  padding: 0.25rem 0.75rem 0.25rem 2.25rem;
+  gap: 0.625rem;
+  min-height: 2.125rem;
+  padding: 0 0.625rem;
   border-radius: 0.375rem;
-  color: var(--muted);
+  color: var(--text);
   font-size: 0.8125rem;
-  font-weight: 400;
+  font-weight: 500;
   text-decoration: none;
+}
+
+.sidebar a > .icon {
+  width: 1.0625rem;
+  height: 1.0625rem;
+  color: var(--muted);
+  stroke-width: 1.6;
 }
 
 .sidebar a:hover {
@@ -1139,7 +1190,19 @@ main > h1 {
 .sidebar a[aria-current='page'] {
   background: var(--selected);
   color: var(--selected-text);
-  font-weight: 600;
+}
+
+.sidebar a[aria-current='page'] > .icon {
+  color: var(--accent);
+}
+
+.sidebar-groups a[aria-current='page']::before {
+  position: absolute;
+  inset: 0.375rem auto 0.375rem 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: '';
 }
 
 /* The list scrolls: a ring outside a control would be cut at its edge. */
@@ -1160,7 +1223,7 @@ main > h1 {
 
 .sidebar-account > p {
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .sidebar-account a,
@@ -1169,13 +1232,13 @@ main > h1 {
   min-height: 1.5rem;
   padding: 0;
   background: none;
+  color: var(--muted);
   text-decoration: underline;
   white-space: nowrap;
 }
 
 .sidebar-account > button {
   grid-area: 1 / 2 / span 2;
-  padding-inline: 0.75rem;
 }
 
 .sidebar-account > code {
@@ -1188,16 +1251,22 @@ main > h1 {
 
 .sections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+
+/* Sections in groups are too many for a line of tabs: they are listed at the side. */
+.sections.grouped {
   grid-template-columns: 14rem minmax(0, 1fr);
   gap: 2rem;
-  align-items: start;
 }
 
 .sections h2:focus {
   outline: none;
 }
 
-.directory {
+.grouped > .directory {
   position: sticky;
   top: 1.5rem;
   display: grid;
@@ -1212,14 +1281,15 @@ main > h1 {
 
 .directory p {
   padding: 0.25rem 0.75rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 600;
 }
 
 .directory ul {
-  padding: 0;
+  flex-wrap: wrap;
   list-style: none;
+}
+
+.grouped > .directory ul {
+  padding: 0;
 }
 
 .directory li {
@@ -1229,21 +1299,26 @@ main > h1 {
 }
 
 .directory a {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.grouped > .directory a {
   flex: 1;
   min-height: 2rem;
   padding: 0.375rem 0.75rem;
   border-radius: 0.375rem;
   color: var(--text);
   font-size: 0.8125rem;
-  font-weight: 600;
-  text-decoration: none;
+  font-weight: 500;
 }
 
-.directory a:hover {
+.grouped > .directory a:hover {
   background: var(--hover);
 }
 
-.directory a[aria-current='true'] {
+.grouped > .directory a[aria-current='true'] {
   background: var(--selected);
   color: var(--selected-text);
 }
@@ -1254,7 +1329,7 @@ main > h1 {
 
 .directory [role='img'] {
   display: inline-flex;
-  color: var(--warning);
+  color: var(--muted);
 }
 
 .unsaved {
@@ -1298,7 +1373,7 @@ main > h1 {
 
 .aria-launcher {
   position: absolute;
-  top: 1.25rem;
+  top: 0.625rem;
   right: 2rem;
 }
 
@@ -1390,9 +1465,10 @@ main > h1 {
   border: 0;
   border-radius: 0.125rem;
   background: none;
+  box-shadow: none;
   color: var(--link);
   font: inherit;
-  font-weight: 600;
+  font-weight: 500;
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -1435,6 +1511,7 @@ tr[data-open='true'] > td {
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: none;
+  box-shadow: none;
   color: var(--muted);
 }
 
@@ -1451,7 +1528,7 @@ tr[data-open='true'] > td {
 
 /* A page has one solid button at most: with a panel open, it is the panel's. */
 main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
-  border-color: var(--control-line);
+  border-color: var(--line);
   background: var(--surface);
   color: var(--text);
 }
@@ -1465,12 +1542,13 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   padding: 0;
   border-color: transparent;
   background: none;
+  box-shadow: none;
 }
 
-/* Below the line of the page's title, and as long as the page: the panel in it stays in view. */
+/* Below the bar of the page's title, and as long as the page: the panel in it stays in view. */
 .side-panel {
   position: absolute;
-  top: 4.5rem;
+  top: 3.5rem;
   right: 0;
   bottom: 0;
   z-index: 20;
@@ -1484,33 +1562,50 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 1rem;
-  max-height: min(100%, 100vh - 4.5rem);
-  min-height: min(100%, 100vh - 4.5rem);
+  max-height: min(100%, 100vh - 3.5rem);
+  min-height: min(100%, 100vh - 3.5rem);
   overflow-y: auto;
   padding: 1rem 1.5rem 1.5rem;
-  border: 1px solid var(--line);
-  border-right: 0;
-  border-radius: var(--radius) 0 0 0;
+  border-left: 1px solid var(--line);
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
 
 .side-panel-head {
   display: flex;
-  align-items: start;
-  justify-content: space-between;
-  gap: 1rem;
+  align-items: center;
+  gap: 0.75rem;
   overflow-wrap: anywhere;
 }
 
 .side-panel-head > .icon-button {
   flex: none;
+  margin-left: auto;
+}
+
+.side-panel h3 {
+  font-size: 0.875rem;
+}
+
+/* However long the form, the button that sends it stays in view. */
+.side-panel .form-foot {
+  position: sticky;
+  z-index: 2;
+  bottom: -1.5rem;
+  margin: 0 -1.5rem;
+  padding: 0.75rem 1.5rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
 
 /* Where there is room, the page makes way for the panel. */
 @media (min-width: 90rem) {
   .shell > main:has(section:not([hidden]) .side-panel) {
     padding-right: 32rem;
+  }
+
+  .shell > main:has(section:not([hidden]) .side-panel) > .page-title {
+    margin-right: -32rem;
   }
 
   .side-panel > [role='group'] {
@@ -1534,6 +1629,7 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
 button[role='menuitem'] {
   border-color: transparent;
   background: none;
+  box-shadow: none;
   font-weight: 400;
   text-align: left;
 }
@@ -1555,21 +1651,31 @@ button[role='menuitem'] {
     right: auto;
   }
 
+  /* The button in the first cell is higher than a line of text: the row lines up at its middle. */
+  td {
+    vertical-align: middle;
+  }
+
   .shell {
     grid-template: auto 1fr / minmax(0, 1fr);
   }
 
   .shell > main {
+    padding: 0 1rem 3rem;
+  }
+
+  .shell > main:not(:has(> .page-title)) {
     padding: 1rem 1rem 3rem;
+  }
+
+  .shell > main > .page-title {
+    min-height: 3rem;
+    margin: 0 -1rem;
+    padding: 0 1rem;
   }
 
   .shell:has(> main > .chat) {
     grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .shell > main > h1,
-  .shell > main:not(:has(> h1)) {
-    padding-right: 0;
   }
 
   /* The bar has room for the button, whatever the page. */
@@ -1599,7 +1705,12 @@ button[role='menuitem'] {
   }
 
   .sidebar-head {
+    min-height: 3.25rem;
     padding: 0.25rem 0.5rem;
+  }
+
+  .sidebar:not([data-open='true']) > .sidebar-head {
+    border-bottom: 0;
   }
 
   .sidebar .menu {
@@ -1609,6 +1720,7 @@ button[role='menuitem'] {
     padding: 0;
     border-color: transparent;
     background: none;
+    box-shadow: none;
   }
 
   .sidebar-body {
@@ -1625,22 +1737,24 @@ button[role='menuitem'] {
     display: flex;
   }
 
-  .sidebar :is(a, button),
-  .sidebar-groups > div > button {
+  .sidebar :is(a, button) {
     min-height: 2.75rem;
   }
 
-  .sidebar-groups > div > :is(button, p),
   .sidebar-groups a {
     font-size: 0.9375rem;
   }
 
-  .sections {
+  .sections.grouped {
     grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
   }
 
-  .directory {
+  .sections section {
+    padding: 1rem;
+  }
+
+  .grouped > .directory {
     position: static;
     max-height: none;
   }
