@@ -71,9 +71,12 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     const title = main.getByRole('heading', { level: 1 });
     await expect(title).toHaveCSS('font-size', '20px');
     await expect(title).toHaveCSS('font-weight', '650');
-    const section = main.getByRole('heading', { level: 2 }).first();
-    await expect(section).toHaveCSS('font-size', '18px');
-    await expect(section).toHaveCSS('font-weight', '650');
+    // The keys are one list, right under the title.
+    if (path !== '/api-keys') {
+      const section = main.getByRole('heading', { level: 2 }).first();
+      await expect(section).toHaveCSS('font-size', '18px');
+      await expect(section).toHaveCSS('font-weight', '650');
+    }
     const button = main.getByRole('button').first();
     await expect(button).toHaveCSS('font-size', '13px');
     await expect(button).toHaveCSS('font-weight', '600');

@@ -1,11 +1,11 @@
-import { cleanup, screen, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { holds, openAs, say, sectionOf } from '../test/pages';
+import { createKey, holds, openAs, openRow, openTab, say, sectionOf, settled } from '../test/pages';
 
 beforeEach(async () => {
   await strictI18n();
@@ -45,18 +45,26 @@ function recordAdjustments(): Sent[] {
  * writes a credit with a reason (design 8.11.8, reset_spend equivalent). */
 describe('budget adjustments', () => {
   it('api-keys::reset_spend_sends_one_credit_with_a_reason_and_an_idempotency_key_and_no_zeroing_call', async () => {
-    const { gateway, me } = await openAs('org_admin', 'api-keys');
+    let key = '';
+    const { gateway, me } = await openAs('org_admin', 'api-keys', undefined, async ({ org_admin }) => {
+      key = await createKey(org_admin.team_id, 'console-adjust');
+    });
     expect(holds(me)('billing:adjust')).toBe(true);
     const sent = recordAdjustments();
-    const section = await sectionOf('api-keys', 'reset_spend_via_adjustment');
+    const panel = await openRow(await sectionOf('api-keys', 'reset_spend_via_adjustment'), key);
+    const tab = await openTab(panel, 'spend');
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.scope_type')), 'team');
-    await user.type(within(section).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
-    await user.type(within(section).getByLabelText(say('fields.period')), 'total');
-    await user.type(within(section).getByLabelText(say('fields.amount')), '1.50');
-    await user.type(within(section).getByLabelText(say('fields.reason')), 'console reset test');
-    await user.click(within(section).getByRole('button', { name: say('actions.adjust') }));
-    await within(section).findAllByText(/\S/);
+    // The form starts at the key; the credit is the team's.
+    await user.clear(within(tab).getByLabelText(say('fields.scope_type')));
+    await user.type(within(tab).getByLabelText(say('fields.scope_type')), 'team');
+    await user.clear(within(tab).getByLabelText(say('fields.scope_id')));
+    await user.type(within(tab).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
+    await user.type(within(tab).getByLabelText(say('fields.period')), 'total');
+    await user.type(within(tab).getByLabelText(say('fields.amount')), '1.50');
+    await user.type(within(tab).getByLabelText(say('fields.reason')), 'console reset test');
+    await user.click(within(tab).getByRole('button', { name: say('actions.adjust') }));
+    await waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await settled(tab);
     expect(sent).toHaveLength(1);
     expect(sent[0]?.idempotencyKey).toMatch(/\S{8,}/);
     expect(sent[0]?.body).toEqual({
@@ -69,10 +77,13 @@ describe('budget adjustments', () => {
   });
 
   it('api-keys::reset_spend_is_not_offered_to_a_caller_without_billing_adjust', async () => {
-    const { me } = await openAs('member', 'api-keys');
+    let key = '';
+    const { me } = await openAs('member', 'api-keys', undefined, async ({ member }) => {
+      key = await createKey(member.team_id, 'console-no-adjust', member.user_id);
+    });
     expect(holds(me)('billing:adjust')).toBe(false);
-    const section = await sectionOf('api-keys', 'reset_spend_via_adjustment');
-    expect(within(section).queryAllByRole('button', { name: say('actions.adjust') })).toHaveLength(0);
+    const panel = await openRow(await sectionOf('api-keys', 'reset_spend_via_adjustment'), key);
+    await settled(await openTab(panel, 'spend'));
     expect(screen.queryAllByRole('button', { name: say('actions.adjust') })).toHaveLength(0);
   });
 

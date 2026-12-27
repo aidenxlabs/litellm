@@ -1,5 +1,6 @@
 import type { PageSpec } from '../kit/types';
 import { form, list, note, report, row, secretJson, text, widget } from './helpers';
+import { revokeKey } from './tenancy';
 import { logs, spend } from './usage';
 
 const KEYS = '/admin/v1/keys';
@@ -43,7 +44,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
     revoke: list(`${KEYS}?owner=me`, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state'],
-      rowActions: [row('revoke', 'POST', `${KEYS}/{id}/revoke`, { confirm: true, needs: 'keys:write' })],
+      rowActions: [revokeKey],
     }),
   },
   'chat-usage': {

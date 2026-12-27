@@ -1246,6 +1246,34 @@ tr[data-open='true'] > td {
   gap: 0.5rem;
 }
 
+[role='tablist'] {
+  display: flex;
+  gap: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+[role='tab'] {
+  min-height: 2.25rem;
+  margin-bottom: -1px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+
+[role='tab'][aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+[role='tabpanel']:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
 /* A page has one solid button at most: with a panel open, it is the panel's. */
 main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   border-color: var(--control-line);

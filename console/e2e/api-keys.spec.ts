@@ -3,7 +3,7 @@ import type { Locator } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection, rowAction } from './support/pages';
+import { openCreate, openSection, rowAction } from './support/pages';
 
 const CREATE = 'create_incl_service_account_and_agent_key';
 const ROTATE = 'rotate_claim_block_unblock_revoke';
@@ -24,10 +24,11 @@ test('api_key_create_shows_the_secret_once_and_never_after_reload', async ({ pag
   await signIn(page, seed().org_admin);
   await page.goto(consoleUrl('/api-keys'));
   const section = await openSection(page, 'api-keys', CREATE);
-  await section.getByLabel('Name').fill('e2e-secret-once');
-  await section.getByLabel('Team').fill(seed().org_admin.team_id);
-  await section.getByLabel('Scopes').fill('inference');
-  await section.getByRole('button', { name: 'Create' }).click();
+  const panel = await openCreate(section, 'create_key');
+  await panel.getByLabel('Name').fill('e2e-secret-once');
+  await panel.getByLabel('Team').fill(seed().org_admin.team_id);
+  await panel.getByLabel('Scopes').fill('inference');
+  await panel.getByRole('button', { name: 'Create key' }).click();
   const secret = await secretShown(section);
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: 'API keys' })).toBeVisible();

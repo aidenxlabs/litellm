@@ -422,19 +422,20 @@ describe('usage', () => {
     await user.type(filter(), 'no-key-has-this-name');
     await user.click(within(section).getByRole('button', { name: say('actions.filter') }));
     await within(section).findByText(say('kit.emptyFiltered'));
-    expect(within(section).queryByText(say('kit.emptyCreate'))).toBeNull();
+    const nothingYet = (action: string) => say('kit.emptyCreate').replace('{{action}}', say(`actions.${action}`));
+    expect(within(section).queryByText(nothingYet('create_key'))).toBeNull();
     await user.click(within(section).getByRole('button', { name: say('actions.clear_filter') }));
     await within(section).findAllByText('planted-secret');
     expect(filter()).toHaveValue('');
     // Nothing there at all: only who may add something is told how.
-    for (const [who, text] of [['admin', 'kit.emptyCreate'], ['member', 'table.empty']] as const) {
+    for (const [who, text] of [['admin', nothingYet('create')], ['member', say('table.empty')]] as const) {
       cleanup();
       clearBrowserCookies();
       await signIn(wire()[who]);
       stub('/admin/v1/prompts', () => ({ items: [], next_cursor: null }));
       renderApp(entryOf('prompts').path);
       const prompts = await sectionOf('prompts', 'crud_versions_environments');
-      await within(prompts).findByText(say(text));
+      await within(prompts).findByText(text);
       expect(within(prompts).queryByRole('button', { name: say('actions.clear_filter') })).toBeNull();
     }
   });
@@ -442,8 +443,8 @@ describe('usage', () => {
   it('lists::the_footer_counts_the_loaded_rows_and_never_a_total', async () => {
     await signIn(wire().admin);
     stubRequestLogs({
-      '': { items: [logRow('req_1', false), logRow('req_2', false)], next_cursor: 'more', total: 41 },
-      more: { items: [logRow('req_3', false)], next_cursor: null, total: 41 },
+      '': { items: [logRow('req_1', false), logRow('req_2', false)], next_cursor: 'more', total: 987654 },
+      more: { items: [logRow('req_3', false)], next_cursor: null, total: 987654 },
     });
     renderApp(entryOf('logs').path);
     const section = await sectionOf('logs', LOGS);
@@ -451,7 +452,8 @@ describe('usage', () => {
     await within(section).findByText(count('kit.loadedMore', 2));
     await userEvent.click(within(section).getByRole('button', { name: say('actions.load_more') }));
     await within(section).findByText(count('kit.loaded', 3));
-    expect(section.textContent).not.toContain('41');
+    // The section also says the window that was read, to the millisecond: no part of it has six digits.
+    expect(section.textContent).not.toContain('987654');
   });
 
   it('pages_usage::spend_export_shows_its_progress', async () => {

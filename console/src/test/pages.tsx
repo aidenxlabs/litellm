@@ -17,6 +17,7 @@ import { connectGateway } from './gateway';
 import type { Seed } from './gateway';
 import { renderApp, signIn } from './harness';
 import { placeOf } from './places';
+import type { Place } from './places';
 import type { PageEntry } from '../routes';
 
 const messages = en as Record<string, string>;
@@ -133,10 +134,15 @@ export function settingPanels(): { section: string; panel: SettingPanel }[] {
   );
 }
 
-/** The section of function `fn`, opened through the directory of its page when it has one. */
+/** The section of function `fn`, opened through the directory of its page when it has one. On a page
+ * that is one list, the section is that list. */
 export async function sectionOf(id: string, fn: string): Promise<HTMLElement> {
+  const place = placeOf(entryOf(id), fn);
+  if (place.kind !== 'page' && place.kind !== 'section') {
+    return screen.findByRole('region', { name: say(`nav.${id}`) });
+  }
   const name = say(`pages.${id}.${fn}`);
-  if (placeOf(entryOf(id), fn).kind === 'section') {
+  if (place.kind === 'section') {
     const directory = await screen.findByRole('navigation', { name: say('kit.sections') });
     await userEvent.click(within(directory).getByRole('link', { name }));
   }
@@ -180,6 +186,13 @@ export async function openRow(scope: HTMLElement, id?: string): Promise<HTMLElem
 export async function rowAction(scope: HTMLElement, key: string, id: string): Promise<HTMLElement> {
   await userEvent.click(await within(scope).findByRole('button', { name: `${say('kit.actions')} ${id}` }));
   return within(scope).findByRole('menuitem', { name: `${say(`actions.${key}`)} ${id}` });
+}
+
+/** The tab `key` in the details of a row, opened. */
+export async function openTab(panel: HTMLElement, key: 'access' | 'spend'): Promise<HTMLElement> {
+  const name = say(`tabs.${key}`);
+  await userEvent.click(within(panel).getByRole('tab', { name }));
+  return within(panel).findByRole('tabpanel', { name });
 }
 
 export async function closePanel(panel: HTMLElement): Promise<void> {
@@ -228,6 +241,15 @@ const made = async (path: string, body: Row, method = 'POST'): Promise<string> =
     })
   ).data.id;
 
+/** A new key, as `owner` or else as the caller, who has to be a member of the team; its id. */
+export async function createKey(teamId: string, name: string, owner?: string): Promise<string> {
+  const reply = await request<{ key_id: string }>('POST', '/admin/v1/keys', {
+    body: { team_id: teamId, name, scopes: ['inference'], ...(owner === undefined ? {} : { owner: { user_id: owner } }) },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  return reply.data.key_id;
+}
+
 /** Puts a row into the list at a path, for every list whose rows have forms. */
 const ROWS: Readonly<Record<string, (name: string, gateway: Seed) => unknown>> = {
   '/admin/v1/access-groups': (name) => made('/admin/v1/access-groups', { name }),
@@ -245,8 +267,7 @@ const ROWS: Readonly<Record<string, (name: string, gateway: Seed) => unknown>> =
       upstream_model: name,
     }),
   // A key's owner is a member of its team, which the administrator is not.
-  '/admin/v1/keys': (name, { member }) =>
-    made('/admin/v1/keys', { team_id: member.team_id, name, scopes: ['inference'], owner: { user_id: member.user_id } }),
+  '/admin/v1/keys': (name, { member }) => createKey(member.team_id, name, member.user_id),
   '/admin/v1/limit-policy-templates': (name) => made('/admin/v1/limit-policy-templates', { name, policy: {} }),
   '/admin/v1/mcp-servers': (name) =>
     made('/admin/v1/mcp-servers', {
@@ -290,14 +311,19 @@ const ROWS: Readonly<Record<string, (name: string, gateway: Seed) => unknown>> =
   '/admin/v1/users': () => undefined,
 };
 
+async function haveRow(path: string, gateway: Seed): Promise<void> {
+  const put = ROWS[path];
+  if (put === undefined) throw new Error(`no row for ${path}`);
+  // A name every kind of row takes: an MCP server's has no dashes.
+  await put(`row_${crypto.randomUUID().replaceAll('-', '_')}`, gateway);
+}
+
 /** Every list of `panels` whose rows have forms has a row. */
 async function haveRows(panels: readonly Panel[], gateway: Seed): Promise<void> {
   for (const panel of panels) {
-    if (panel.kind !== 'list' || panel.rowForms === undefined || pathParams(panel.path).length > 0) continue;
-    const put = ROWS[panel.path];
-    if (put === undefined) throw new Error(`no row for ${panel.path}`);
-    // A name every kind of row takes: an MCP server's has no dashes.
-    await put(`row_${crypto.randomUUID().replaceAll('-', '_')}`, gateway);
+    if (panel.kind === 'list' && panel.rowForms !== undefined && pathParams(panel.path).length === 0) {
+      await haveRow(panel.path, gateway);
+    }
   }
 }
 
@@ -327,6 +353,58 @@ async function expectRowForms(
     expect(shown, action).toBe(applies && offered(submit, can, licensed));
   }
   await closePanel(beside);
+}
+
+/** Opens what function `place` of a page that is one list stands behind: the panel of a button, or the
+ * details of the first row, at the tab. */
+async function openPlace(scope: HTMLElement, place: Place): Promise<HTMLElement> {
+  if (place.kind === 'button') return openCreate(scope, place.action);
+  if (place.kind !== 'row') return scope;
+  const beside = await openRow(scope);
+  await settled(beside);
+  return place.part === 'actions' ? beside : openTab(beside, place.part);
+}
+
+/** What a function of a page that is one list shows a caller who holds `can`: its button and the
+ * fields behind it, or what a row has of it. */
+async function expectInList(
+  scope: HTMLElement,
+  place: Place,
+  panel: Panel,
+  can: (permission: string) => boolean,
+  licensed: (feature: string) => boolean,
+): Promise<void> {
+  if (place.kind === 'button' && panel.kind === 'form') {
+    const shown = offered(panel.submit, can, licensed);
+    await settled(scope);
+    expect(within(scope).queryAllByRole('button', { name: say(`actions.${place.action}`) }).length > 0).toBe(shown);
+    if (!shown) return;
+    const beside = await openPlace(scope, place);
+    for (const { name, label } of panel.submit.fields ?? []) {
+      expect(within(beside).getByLabelText(say(`fields.${label ?? name}`))).toBeInTheDocument();
+    }
+  } else if (place.kind === 'row' && place.part === 'actions' && panel.kind === 'list') {
+    const [row] = (visibleRows((await request<unknown>('GET', panel.path)).data) ?? []) as Row[];
+    const beside = await openPlace(scope, place);
+    for (const action of panel.rowActions ?? []) {
+      const name = `${say(`actions.${action.key}`)} ${String(row?.['id'])}`;
+      const applies = action.when?.state?.includes(String(row?.['state'])) !== false;
+      expect(within(beside).queryAllByRole('button', { name }).length > 0, action.key).toBe(
+        applies && offered(action, can, licensed),
+      );
+    }
+  } else if (place.kind === 'row' && place.part === 'spend') {
+    const tab = await openPlace(scope, place);
+    await settled(tab);
+    // The row says what is read: nothing is asked for first.
+    expect(within(tab).queryAllByRole('button', { name: say('actions.load') })).toEqual([]);
+    if (panel.kind === 'form') {
+      const buttons = within(tab).queryAllByRole('button', { name: say(`actions.${panel.action}`) });
+      expect(buttons.length > 0).toBe(offered(panel.submit, can, licensed));
+    } else {
+      expect(within(tab).queryAllByRole('table').length + within(tab).queryAllByRole('alert').length).toBeGreaterThan(0);
+    }
+  } else await expectPanel(scope, panel, can, licensed);
 }
 
 /** What one panel shows a caller who holds `can` and has the licensed features `licensed`. */
@@ -581,20 +659,28 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
       const panels = panelsOf(spec[fn]);
       expect(panels.length).toBeGreaterThan(0);
       const features = Object.fromEntries(gated.map((feature) => [feature, true]));
-      const { me } = await openAs(reader, id, features, (gateway) => haveRows(panels, gateway));
+      const place = placeOf(entry, fn);
+      const { me } = await openAs(reader, id, features, (gateway) =>
+        place.kind === 'row' ? haveRow('/admin/v1/keys', gateway) : haveRows(panels, gateway),
+      );
       const scope = await sectionOf(id, fn);
       for (const panel of panels) {
-        await expectPanel(scope, panel, holds(me), (feature) => gated.includes(feature));
+        await expectInList(scope, place, panel, holds(me), (feature) => gated.includes(feature));
       }
     });
   }
 
   it(`${id}::axe_has_no_serious_or_critical_violations`, async () => {
-    const { view } = await openAs(reader, id);
+    const places = entry.functions.map((fn) => placeOf(entry, fn));
+    const { view } = await openAs(reader, id, undefined, async (gateway) => {
+      if (places.some((place) => place.kind === 'row')) await haveRow('/admin/v1/keys', gateway);
+    });
     await screen.findByRole('heading', { level: 1, name: label });
-    const together = entry.functions.every((fn) => placeOf(entry, fn).kind === 'page');
+    const together = places.every((place) => place.kind === 'page');
     for (const fn of entry.functions) {
-      await settled(await sectionOf(id, fn));
+      const scope = await sectionOf(id, fn);
+      await settled(scope);
+      await settled(await openPlace(scope, placeOf(entry, fn)));
       // Functions shown at once are checked at once, after the last of them.
       if (together && fn !== entry.functions.at(-1)) continue;
       const result = await axe.run(view.container, { rules: { 'color-contrast': { enabled: false } } });

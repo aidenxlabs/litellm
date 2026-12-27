@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { request, runtime } from '../../api/request';
@@ -18,6 +18,7 @@ import { SecretOnce } from './SecretOnce';
 import { SettingForm, isConflict } from './SettingForm';
 import { readAt } from './settingDraft';
 import { useLoad } from './useLoad';
+import { leadPanel } from './types';
 import type {
   Field,
   FormPanel,
@@ -27,6 +28,7 @@ import type {
   RowAction,
   RowDetail,
   RowForm,
+  RowTab,
   SettingPanel,
   Submit,
   UploadPanel,
@@ -222,6 +224,7 @@ export function WriteForm({
   onSecret,
   lead = false,
   context = {},
+  given = {},
 }: {
   actionKey: string;
   submit: Submit;
@@ -232,9 +235,11 @@ export function WriteForm({
   lead?: boolean;
   /** Path values already chosen (a list's `{id}`): the form does not ask for them again. */
   context?: Readonly<Record<string, string>>;
+  /** What its fields start with; the reader may change it. */
+  given?: Values;
 }) {
   const { t } = useTranslation();
-  const [values, setValues] = useState<Values>({});
+  const [values, setValues] = useState<Values>(given);
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState<string | undefined>(undefined);
   const [secret, setShown] = useState<string | undefined>(undefined);
@@ -255,7 +260,7 @@ export function WriteForm({
       const outcome = await perform(submit, values, context);
       setSecret(outcome.secret);
       setDone(outcome.secret === undefined ? outcome.data : undefined);
-      setValues({});
+      setValues(given);
       onDone();
     } catch (error) {
       if (error instanceof FieldError) setInvalid(error.field);
@@ -288,18 +293,21 @@ export function WriteForm({
   );
 }
 
-/** Asks for the `{name}` segments of `path` before showing what is read or written there. */
+/** Asks for the `{name}` segments of `path` before showing what is read or written there, unless they
+ * are all `given`. */
 function ParamGate({
   path,
+  given = {},
   children,
 }: {
   path: string;
+  given?: Values | undefined;
   children: (context: Values) => ReactNode;
 }) {
   const { t } = useTranslation();
   const names = pathParams(path);
   const [typed, setTyped] = useState<Values>({});
-  const [chosen, setChosen] = useState<Values | undefined>(names.length === 0 ? {} : undefined);
+  const [chosen, setChosen] = useState<Values | undefined>(names.every((name) => name in given) ? given : undefined);
   if (chosen !== undefined) return <>{children(chosen)}</>;
   return (
     <form
@@ -434,6 +442,20 @@ const labelOf = (row: Row, idFields: readonly string[]): string =>
 /** What tells a row from the others; a row without a name is told by all it holds. */
 const idOf = (row: Row, idFields: readonly string[]): string => labelOf(row, idFields) || JSON.stringify(row);
 
+/** The names a column shows for ids, by id. */
+function useNames(names: ListPanel['names']): ReadonlyMap<string, string> {
+  const { can } = useMe();
+  const from = names !== undefined && can(names.needs) ? names.from : '';
+  const { state } = useLoad(
+    async (signal) => (from === '' ? [] : (rowsOf((await request<unknown>('GET', from, { signal })).data, undefined) ?? [])),
+    from,
+  );
+  return useMemo(
+    () => new Map(state.status === 'ready' ? state.data.map((row) => [scalar(row['id']), scalar(row['name'])]) : []),
+    [state],
+  );
+}
+
 function RowsTable({
   caption,
   rows,
@@ -443,6 +465,7 @@ function RowsTable({
   open,
   onOpen,
   menuOf,
+  names,
 }: {
   caption: string;
   rows: readonly Row[];
@@ -455,10 +478,13 @@ function RowsTable({
   /** Makes the first cell of a row the button that opens its details. */
   onOpen?: (row: Row, at: number, opener: HTMLElement) => void;
   menuOf?: ((row: Row) => readonly MenuItem[]) | undefined;
+  /** The column that shows names, and the name of each id. */
+  names?: { column: string | undefined; of: ReadonlyMap<string, string> };
 }) {
   const { t } = useTranslation();
   const cell = (row: Row, at: number, name: string): ReactNode => {
-    const value = scalar(row[name]);
+    const held = scalar(row[name]);
+    const value = (name === names?.column ? names.of.get(held) : undefined) || held;
     if (onOpen === undefined || name !== columns[0]) return <Cell name={name} value={value} />;
     const named = [t('actions.details'), name === idFields[0] ? '' : value, labelOf(row, idFields)];
     return (
@@ -851,11 +877,89 @@ function RowDetailView({
   );
 }
 
-function ListView({ panel, lead }: { panel: ListPanel; lead: boolean }) {
+/** The details of row `id` in tabs. A tab is made when it is first opened and only hidden after that:
+ * it keeps what was typed and reads its data once. */
+function RowTabs({
+  tabs,
+  id,
+  details,
+}: {
+  tabs: readonly RowTab[];
+  id: string;
+  details: (forms: readonly RowForm[]) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const base = useId();
+  const bar = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(0);
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set([0]));
+  // How often a form was sent: what the panels beside it read is read again.
+  const [written, setWritten] = useState(0);
+
+  function show(at: number) {
+    setShown(at);
+    setOpened((held) => new Set([...held, at]));
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    const to = { ArrowLeft: shown - 1, ArrowRight: shown + 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const at = (to + tabs.length) % tabs.length;
+    show(at);
+    bar.current?.querySelectorAll('button')[at]?.focus();
+  }
+
+  return (
+    <>
+      <div ref={bar} role="tablist" aria-label={t('actions.details')} onKeyDown={onKeyDown}>
+        {tabs.map((tab, at) => (
+          <button
+            key={tab.key}
+            id={`${base}-${tab.key}`}
+            type="button"
+            role="tab"
+            aria-selected={at === shown}
+            aria-controls={`${base}-${tab.key}-panel`}
+            tabIndex={at === shown ? 0 : -1}
+            onClick={() => show(at)}
+          >
+            {t(`tabs.${tab.key}`)}
+          </button>
+        ))}
+      </div>
+      {tabs.map((tab, at) => (
+        <div
+          key={tab.key}
+          id={`${base}-${tab.key}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${base}-${tab.key}`}
+          hidden={at !== shown}
+        >
+          {!opened.has(at)
+            ? null
+            : tab.panels === undefined
+              ? details(tab.forms ?? [])
+              : tab.panels.map((panel, index) => (
+                  <PanelView
+                    key={panel.kind === 'form' ? String(index) : `${String(index)}-${String(written)}`}
+                    panel={panel}
+                    lead={index === leadPanel(tab.panels ?? [])}
+                    given={tab.scope === undefined ? {} : { scope_type: tab.scope, scope_id: id }}
+                    onDone={() => setWritten((n) => n + 1)}
+                  />
+                ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function ListView({ panel, lead, given }: { panel: ListPanel; lead: boolean; given: Values | undefined }) {
   return (
     <>
       <LicenseNotice feature={panel.create?.widens} />
-      <ParamGate path={panel.path}>{(context) => <ListData panel={panel} lead={lead} context={context} />}</ParamGate>
+      <ParamGate path={panel.path} given={given}>{(context) => <ListData panel={panel} lead={lead} context={context} />}</ParamGate>
     </>
   );
 }
@@ -909,6 +1013,7 @@ function ListData({
   // The pages after the first, read by following the cursor; a fresh read drops them.
   const [extra, setExtra] = useState<{ rows: Row[]; next: string | undefined } | undefined>(undefined);
   const [moreFailure, setMoreFailure] = useState<unknown>(undefined);
+  const titles = useNames(panel.names);
   const idField = panel.idField ?? 'id';
   const { scopeField } = panel;
   const idFields = useMemo(() => (scopeField === undefined ? [idField] : [idField, scopeField]), [idField, scopeField]);
@@ -972,8 +1077,9 @@ function ListData({
   // The filters a row's forms depend on: under others the same id is another row.
   const scopeOf = (filters: Values): string =>
     (panel.rowForms ?? []).map(({ when }) => (when?.filter === undefined ? '' : (filters[when.filter.name] ?? ''))).join(' ');
+  const createAs = panel.createAs ?? 'create';
   const forms = [
-    ...(panel.create === undefined ? [] : [{ action: 'create', submit: panel.create }]),
+    ...(panel.create === undefined ? [] : [{ action: createAs, submit: panel.create }]),
     ...(panel.listForms ?? []),
   ].filter((form) => offered(form.submit));
 
@@ -994,7 +1100,9 @@ function ListData({
       </>
     );
   } else if (panel.window !== undefined) empty = t('kit.emptyWindow');
-  else if (forms.some((form) => form.action === 'create')) empty = t('kit.emptyCreate');
+  else if (panel.create !== undefined && offered(panel.create)) {
+    empty = t('kit.emptyCreate', { action: t(`actions.${createAs}`) });
+  }
 
   let body: ReactNode;
   if (state.status === 'loading') {
@@ -1028,6 +1136,7 @@ function ListData({
               beside(() => setShown({ kind: 'row', id: idOf(row, idFields), at, row, filters, opener }))
             }
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
+            names={{ column: panel.names?.column, of: titles }}
           />
           {rows.length === 0 ? null : (
             <div className="table-foot">
@@ -1059,6 +1168,23 @@ function ListData({
     </>
   );
   const close = () => setShown(undefined);
+  const detailsOf = (of: Beside & { kind: 'row' }) => (rowForms: readonly RowForm[]) => (
+    <RowDetailView
+      key={scopeOf(of.filters)}
+      detail={panel.detail}
+      row={of.row}
+      id={of.row[idField]}
+      context={context}
+      filters={of.filters}
+      forms={rowForms.filter((form) => offered(form.submit))}
+      round={written}
+      onReread={() => {
+        setWritten((n) => n + 1);
+        reload();
+      }}
+    />
+  );
+  const items = shown?.kind === 'row' ? itemsOf(shown.row, shown.filters) : [];
   return (
     <>
       <div className="toolbar">
@@ -1109,9 +1235,9 @@ function ListData({
           onClose={close}
         >
           {outcome}
-          {actions.length === 0 ? null : (
+          {items.length === 0 ? null : (
             <div className="panel-actions">
-              {itemsOf(shown.row, shown.filters).map((item) => (
+              {items.map((item) => (
                 <button
                   key={item.key}
                   type="button"
@@ -1124,20 +1250,11 @@ function ListData({
               ))}
             </div>
           )}
-          <RowDetailView
-            key={scopeOf(shown.filters)}
-            detail={panel.detail}
-            row={shown.row}
-            id={shown.row[idField]}
-            context={context}
-            filters={shown.filters}
-            forms={(panel.rowForms ?? []).filter((form) => offered(form.submit))}
-            round={written}
-            onReread={() => {
-              setWritten((n) => n + 1);
-              reload();
-            }}
-          />
+          {panel.tabs === undefined ? (
+            detailsOf(shown)(panel.rowForms ?? [])
+          ) : (
+            <RowTabs tabs={panel.tabs} id={scalar(shown.row[idField])} details={detailsOf(shown)} />
+          )}
         </SidePanel>
       ) : null}
       <ConfirmDialog
@@ -1153,8 +1270,8 @@ function ListData({
   );
 }
 
-function ReportView({ panel }: { panel: ReportPanel }) {
-  return <ParamGate path={panel.path}>{(context) => <ReportData panel={panel} context={context} />}</ParamGate>;
+function ReportView({ panel, given }: { panel: ReportPanel; given: Values | undefined }) {
+  return <ParamGate path={panel.path} given={given}>{(context) => <ReportData panel={panel} context={context} />}</ParamGate>;
 }
 
 function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<Record<string, string>> }) {
@@ -1249,18 +1366,30 @@ function UploadView({ panel }: { panel: UploadPanel }) {
   );
 }
 
-/** One panel of a section. `lead` gives its button the solid look; a page has one at most. */
-export function PanelView({ panel, lead }: { panel: Panel; lead: boolean }) {
+/** One panel of a section. `lead` gives its button the solid look; a page has one at most. The path
+ * values in `given` are not asked for, and a form starts with them. */
+export function PanelView({
+  panel,
+  lead,
+  given,
+  onDone = () => undefined,
+}: {
+  panel: Panel;
+  lead: boolean;
+  given?: Values;
+  /** Told that the form was sent. */
+  onDone?: () => void;
+}) {
   const { t } = useTranslation();
   const offered = useOffered();
   switch (panel.kind) {
     case 'list':
-      return <ListView panel={panel} lead={lead} />;
+      return <ListView panel={panel} lead={lead} given={given} />;
     case 'setting':
       return <SettingView panel={panel} lead={lead} />;
     case 'form':
       if (offered(panel.submit)) {
-        return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={() => undefined} lead={lead} />;
+        return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={onDone} lead={lead} given={given ?? {}} />;
       }
       return <LicenseNotice feature={panel.submit.widens} />;
     case 'upload':
@@ -1270,7 +1399,7 @@ export function PanelView({ panel, lead }: { panel: Panel; lead: boolean }) {
     case 'note':
       return <p>{t(panel.text)}</p>;
     case 'report':
-      return <ReportView panel={panel} />;
+      return <ReportView panel={panel} given={given} />;
     case 'widget':
       return <WidgetView panel={panel} />;
   }

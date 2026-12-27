@@ -12,7 +12,7 @@ import type { PageEntry } from '../../routes';
 import { PanelView } from './Panels';
 import { SectionScope, SettingsPage } from './SettingForm';
 import { leadPanel, panelsOf, widenedBy } from './types';
-import type { PageSpec, SectionGroup } from './types';
+import type { ListPanel, PageSpec, SectionGroup } from './types';
 
 export interface SectionItem {
   key: string;
@@ -132,16 +132,18 @@ export function Sections({
 
 /** A page made of its declared functions: a heading and the panels of each, in the order
  * `pages.json` lists them. A page with several shows one at a time; the public catalog, read by a
- * visitor as one page, shows all. The permission gate wraps the whole page; every panel shows its own
+ * visitor as one page, shows all; with `list`, the page is that one list. The permission gate wraps the whole page; every panel shows its own
  * loading, empty and failure states. */
 export function SpecPage({
   entry,
   spec,
   groups,
+  list,
 }: {
   entry: PageEntry;
   spec: PageSpec;
   groups?: readonly SectionGroup[] | undefined;
+  list?: ListPanel | undefined;
 }) {
   const { t } = useTranslation();
   const { licensed } = useMe();
@@ -158,8 +160,14 @@ export function SpecPage({
   });
   const content = (
     <>
-      <h1>{t(`nav.${entry.id}`)}</h1>
-      {items.length > 1 && !publicPageIds.has(entry.id) ? (
+      <h1 id={`${entry.id}-title`}>{t(`nav.${entry.id}`)}</h1>
+      {list !== undefined ? (
+        <SidePanelScope>
+          <section aria-labelledby={`${entry.id}-title`}>
+            <PanelView panel={list} lead />
+          </section>
+        </SidePanelScope>
+      ) : items.length > 1 && !publicPageIds.has(entry.id) ? (
         <Sections key={entry.id} pageId={entry.id} items={items} groups={groups} />
       ) : (
         <SidePanelScope>

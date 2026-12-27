@@ -42,6 +42,8 @@ export interface Submit {
 
 /** Which rows a form or an action is for. */
 export interface When {
+  /** The states of the row it is for. */
+  state?: readonly string[];
   /** Whether the row holds a value in `field`. */
   row?: { field: string; present: boolean };
   /** Whether the list was read with a value in the filter `name`: what is typed there and not applied
@@ -96,9 +98,25 @@ export interface ListPanel {
    * create form see them too. */
   rowActions?: readonly RowAction[];
   create?: Submit;
+  /** What making a new entry is called (`actions.*`), when it is not `create`. */
+  createAs?: string;
   /** Writes that concern the list as a whole: a button each, beside the one of a new entry. */
   listForms?: readonly FormPanel[];
   rowForms?: readonly RowForm[];
+  /** The details of a row in tabs, instead of one below the other. */
+  tabs?: readonly RowTab[];
+  /** The rows of another list whose names `column` shows for their ids: its first page is read, for a
+   * caller who holds `needs`. An id that is not there is shown as it is. */
+  names?: { column: string; from: string; needs: string };
+}
+
+/** One tab of a row's details: the row itself with its forms, or panels about it. */
+export interface RowTab {
+  key: 'access' | 'spend';
+  forms?: readonly RowForm[];
+  panels?: readonly Panel[];
+  /** What the row is as a scope of spend: the panels start at it. */
+  scope?: string;
 }
 
 /** A form in the details of a row: it is filled with what was read, and saved at the version that was

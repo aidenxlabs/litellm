@@ -113,7 +113,9 @@ async function setCatalog(on: boolean) {
 }
 
 describe('top', () => {
-  for (const id of ['chat-api-keys', 'chat-usage', 'chat-integrations', 'chat-logs', 'chat-credentials']) {
+  // The keys are the caller's own: the administrator, a member of no team, has none.
+  describe('chat-api-keys', () => definePageCases('chat-api-keys', 'member'));
+  for (const id of ['chat-usage', 'chat-integrations', 'chat-logs', 'chat-credentials']) {
     describe(id, () => definePageCases(id));
   }
   // The credentials are a user's own inside an organization: a user without one has none to show.

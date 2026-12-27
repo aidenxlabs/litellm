@@ -1,4 +1,5 @@
-import type { PageSpec } from '../kit/types';
+import { panelsOf } from '../kit/types';
+import type { ListPanel, PageSpec } from '../kit/types';
 import { body, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
@@ -13,6 +14,42 @@ const TAGS = '/admin/v1/tags';
 const TEAMS = '/admin/v1/teams';
 const USERS = '/admin/v1/users';
 const DEFAULTS = '/admin/v1/tenant-defaults';
+
+/** Revoking a key, in the states it can still be revoked in. */
+export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
+  confirm: true,
+  when: { state: ['active', 'rotating', 'pending_claim', 'blocked'] },
+  needs: 'keys:write',
+});
+
+/** A page of keys as one list: a new key and the bulk update behind its buttons, the actions and the
+ * forms of a key with its row, and what is spent, where the page has it, in a tab of the row. */
+export function mergedKeys(spec: PageSpec): ListPanel {
+  const panels = Object.values(spec).flatMap((entry) => panelsOf(entry));
+  const lists = panels.filter((panel) => panel.kind === 'list');
+  const forms = panels.filter((panel) => panel.kind === 'form');
+  const spend = panels.filter((panel) => panel.kind === 'report' || (panel.kind === 'form' && panel.action === 'adjust'));
+  const [keys] = lists;
+  const create = forms.find((panel) => panel.action === 'create');
+  if (keys === undefined || create === undefined) throw new Error('a page of keys lists them and makes new ones');
+  return {
+    ...keys,
+    columns: ['name', 'state', 'team_id', 'prefix', 'expires_at'],
+    names: { column: 'team_id', from: TEAMS, needs: 'teams:read' },
+    create: create.submit,
+    createAs: 'create_key',
+    listForms: forms.filter((panel) => panel.action === 'bulk_update'),
+    rowActions: lists.flatMap((panel) => panel.rowActions ?? []),
+    ...(spend.length === 0
+      ? {}
+      : {
+          tabs: [
+            { key: 'access', forms: lists.flatMap((panel) => panel.rowForms ?? []) },
+            { key: 'spend', panels: spend, scope: 'key' },
+          ],
+        }),
+  };
+}
 
 /** Identity and tenancy pages. Routes the gateway has: keys, budget balances and adjustments,
  * teams (list, joinable, join), invitations. The rest of the resources have no management route
@@ -73,11 +110,22 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'owner_user_id'],
       rowActions: [
-        row('rotate', 'POST', `${KEYS}/{id}/rotate`, { secret: 'secret', confirm: true, needs: 'keys:rotate' }),
-        row('claim', 'POST', `${KEYS}/{id}/claim`, { secret: 'secret', confirm: true, needs: 'keys:claim' }),
-        row('block', 'POST', `${KEYS}/{id}/block`, { needs: 'keys:write' }),
-        row('unblock', 'POST', `${KEYS}/{id}/unblock`, { needs: 'keys:write' }),
-        row('revoke', 'POST', `${KEYS}/{id}/revoke`, { confirm: true, needs: 'keys:write' }),
+        row('rotate', 'POST', `${KEYS}/{id}/rotate`, {
+          secret: 'secret',
+          confirm: true,
+          when: { state: ['active'] },
+          needs: 'keys:rotate',
+        }),
+        row('claim', 'POST', `${KEYS}/{id}/claim`, {
+          secret: 'secret',
+          confirm: true,
+          when: { state: ['pending_claim'] },
+          needs: 'keys:claim',
+        }),
+        // A block of a rotating key would revoke it: that key can be revoked, and says so.
+        row('block', 'POST', `${KEYS}/{id}/block`, { when: { state: ['active'] }, needs: 'keys:write' }),
+        row('unblock', 'POST', `${KEYS}/{id}/unblock`, { when: { state: ['blocked'] }, needs: 'keys:write' }),
+        revokeKey,
       ],
     }),
     bulk_update: form('bulk_update', {
@@ -86,7 +134,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       needs: 'keys:write',
       fields: [{ name: 'items', type: 'json', required: true }],
     }),
-    period_spend: list('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}'),
+    period_spend: report('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}'),
     reset_spend_via_adjustment: form('adjust', {
       method: 'POST',
       path: '/admin/v1/budget-adjustments',

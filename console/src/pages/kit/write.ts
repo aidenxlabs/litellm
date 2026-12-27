@@ -96,6 +96,7 @@ export interface Read {
 
 /** Whether a form or an action is for the row `doc` of a list that was read with `filters`. */
 export function applies(when: When | undefined, doc: unknown, filters: Values): boolean {
+  if (when?.state !== undefined && !when.state.some((state) => state === readAt(doc, 'state'))) return false;
   if (when?.row !== undefined) {
     const held = readAt(doc, when.row.field);
     if ((held !== undefined && held !== null) !== when.row.present) return false;

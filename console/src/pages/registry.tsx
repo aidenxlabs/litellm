@@ -9,12 +9,12 @@ import { ModelList } from './custom/ModelList';
 import { Onboarding } from './custom/Onboarding';
 import { Playground } from './custom/PlaygroundPage';
 import { SpecPage } from './kit/SpecPage';
-import type { PageSpec, SectionGroup } from './kit/types';
+import type { ListPanel, PageSpec, SectionGroup } from './kit/types';
 import { adminPanelGroups, adminPanelSpecs } from './specs/adminPanel';
 import { integrationSpecs } from './specs/integrations';
 import { modelSpecs } from './specs/models';
 import { platformSpecs } from './specs/platform';
-import { tenancySpecs } from './specs/tenancy';
+import { mergedKeys, tenancySpecs } from './specs/tenancy';
 import { topSpecs } from './specs/top';
 import { usageSpecs } from './specs/usage';
 
@@ -31,6 +31,12 @@ export const specs: Readonly<Record<string, PageSpec>> = {
 
 /** The headings of the directory of a page with many sections, by page id. */
 const groups: Readonly<Record<string, readonly SectionGroup[]>> = { 'admin-panel': adminPanelGroups };
+
+/** The pages that are one list instead of their functions one by one, by page id. */
+const lists: Readonly<Record<string, ListPanel>> = {
+  'api-keys': mergedKeys(specs['api-keys'] ?? {}),
+  'chat-api-keys': mergedKeys(specs['chat-api-keys'] ?? {}),
+};
 
 const components: Readonly<Record<string, () => ReactElement>> = {
   onboarding: () => <Onboarding />,
@@ -49,7 +55,9 @@ export function pageElement(entry: PageEntry): ReactElement | undefined {
   const component = components[entry.id];
   if (component !== undefined) return component();
   const spec = specs[entry.id];
-  return spec === undefined ? undefined : <SpecPage entry={entry} spec={spec} groups={groups[entry.id]} />;
+  return spec === undefined ? undefined : (
+    <SpecPage entry={entry} spec={spec} groups={groups[entry.id]} list={lists[entry.id]} />
+  );
 }
 
 /** The ids of the pages this module builds, for the tests that walk them. */

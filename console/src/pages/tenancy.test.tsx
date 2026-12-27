@@ -6,7 +6,23 @@ import { ApiError } from '../api/errors';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, openRow, rowAction, say, sectionOf, watchWrites } from '../test/pages';
+import {
+  closePanel,
+  createKey,
+  definePageCases,
+  entryOf,
+  holds,
+  openAs,
+  openCreate,
+  openRow,
+  openTab,
+  rowAction,
+  say,
+  sectionOf,
+  settled,
+  stubRows,
+  watchWrites,
+} from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
 import type { FormPanel, ListPanel, RowForm, Submit } from './kit/types';
@@ -32,14 +48,6 @@ const PAGES = [
   'users',
 ] as const;
 
-async function createKey(teamId: string, name: string): Promise<string> {
-  const reply = await request<{ key_id: string }>('POST', '/admin/v1/keys', {
-    body: { team_id: teamId, name, scopes: ['inference'] },
-    idempotencyKey: crypto.randomUUID(),
-  });
-  return reply.data.key_id;
-}
-
 describe('tenancy', () => {
   for (const id of PAGES) describe(id, () => definePageCases(id));
 
@@ -48,11 +56,12 @@ describe('tenancy', () => {
     // who is one, not by the platform administrator, who holds no membership.
     const { gateway } = await openAs('org_admin', 'api-keys');
     const section = await sectionOf('api-keys', 'create_incl_service_account_and_agent_key');
+    const panel = await openCreate(section, 'create_key');
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.name')), 'console-secret-once');
-    await user.type(within(section).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
-    await user.type(within(section).getByLabelText(say('fields.scopes')), 'inference');
-    await user.click(within(section).getByRole('button', { name: say('actions.create') }));
+    await user.type(within(panel).getByLabelText(say('fields.name')), 'console-secret-once');
+    await user.type(within(panel).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
+    await user.type(within(panel).getByLabelText(say('fields.scopes')), 'inference');
+    await user.click(within(panel).getByRole('button', { name: say('actions.create_key') }));
     const notice = await within(section).findByRole('status', { name: say('kit.secretTitle') });
     const secret = within(notice).getByText(/\S+/, { selector: 'code' }).textContent ?? '';
     expect(secret.length).toBeGreaterThan(8);
@@ -84,6 +93,141 @@ describe('tenancy', () => {
     expect(secret.length).toBeGreaterThan(8);
     await user.click(within(notice).getByRole('button', { name: say('kit.secretDone') }));
     expect(document.body.textContent).not.toContain(secret);
+  });
+
+  it('api-keys::row_actions_follow_the_state_of_the_key', async () => {
+    // What the gateway takes in each state; blocking a rotating key would revoke it.
+    const ACTIONS = {
+      active: ['rotate', 'block', 'revoke'],
+      rotating: ['revoke'],
+      pending_claim: ['claim', 'revoke'],
+      blocked: ['unblock', 'revoke'],
+      expired: [],
+      revoked: [],
+    };
+    const states = Object.entries(ACTIONS);
+    for (const [page, fn, who, keys] of [
+      ['api-keys', 'rotate_claim_block_unblock_revoke', 'admin', ['rotate', 'claim', 'block', 'unblock', 'revoke']],
+      ['chat-api-keys', 'revoke', 'member', ['revoke']],
+    ] as const) {
+      const { me } = await openAs(who, page, undefined, async () =>
+        stubRows(
+          '/admin/v1/keys',
+          states.map(([state]) => ({ id: `key-${state}`, name: state, state, team_id: 'team', prefix: 'p', expires_at: null })),
+        ),
+      );
+      for (const needed of ['keys:write', 'keys:rotate', 'keys:claim']) expect(holds(me)(needed)).toBe(true);
+      const section = await sectionOf(page, fn);
+      await within(section).findByRole('button', { name: `${say('actions.details')} active key-active` });
+      for (const [state, taken] of states) {
+        const id = `key-${state}`;
+        const wanted = taken.filter((key) => keys.some((one) => one === key)).map((key) => `${say(`actions.${key}`)} ${id}`);
+        const menu = within(section).queryByRole('button', { name: `${say('kit.actions')} ${id}` });
+        expect(menu !== null, `${page}: ${state}`).toBe(wanted.length > 0);
+        if (menu !== null) {
+          await userEvent.click(menu);
+          const listed = within(section).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'));
+          expect(listed, `${page}: ${state}`).toEqual(wanted);
+          await userEvent.keyboard('{Escape}');
+        }
+        const panel = await openRow(section, id);
+        await settled(panel);
+        const beside = within(panel).queryAllByRole('button', { name: (name) => name.endsWith(` ${id}`) });
+        expect(beside.map((button) => button.getAttribute('aria-label')), `${page}: ${state}`).toEqual(wanted);
+        await closePanel(panel);
+      }
+      cleanup();
+      clearBrowserCookies();
+    }
+  });
+
+  it('api-keys::the_team_column_names_the_team_or_shows_its_id', async () => {
+    for (const reads of [true, false]) {
+      let asked = 0;
+      let team = { id: '', name: '' };
+      await openAs('org_admin', 'api-keys', undefined, async (gateway) => {
+        team = (await request<typeof team>('GET', `/admin/v1/teams/${gateway.org_admin.team_id}`)).data;
+        // One key of a team on the first page of teams, one of a team that is not.
+        stubRows(
+          '/admin/v1/keys',
+          [team.id, 'team-of-a-later-page'].map((team_id, at) => ({ id: `key-${at}`, name: `key-${at}`, state: 'active', team_id })),
+        );
+        const live = runtime.fetch;
+        runtime.fetch = async (input, init) => {
+          const { pathname } = new URL(String(input));
+          if (pathname === '/admin/v1/teams') asked += 1;
+          const reply = await live(input, init);
+          if (pathname !== '/admin/v1/me' || reads) return reply;
+          const me = (await reply.json()) as { permissions: string[] };
+          const permissions = me.permissions.filter((permission) => permission !== 'teams:read');
+          return new Response(JSON.stringify({ ...me, permissions }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        };
+      });
+      expect(team.name).not.toBe('');
+      const section = await sectionOf('api-keys', 'list_filter_search');
+      await within(section).findByRole('button', { name: `${say('actions.details')} key-0 key-0` });
+      const table = within(section).getByRole('table');
+      const at = within(table).getAllByRole('columnheader').map((header) => header.textContent).indexOf('team_id');
+      const teams = () => within(table).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[at]?.textContent);
+      await waitFor(() => expect(teams()).toEqual([reads ? team.name : team.id, 'team-of-a-later-page']));
+      expect(asked).toBe(reads ? 1 : 0);
+      cleanup();
+      clearBrowserCookies();
+    }
+  });
+
+  it('api-keys::the_spend_tab_covers_this_key', async () => {
+    let id = '';
+    const asked: string[] = [];
+    const sent: unknown[] = [];
+    const { gateway } = await openAs('org_admin', 'api-keys', undefined, async (seeded) => {
+      id = await createKey(seeded.org_admin.team_id, 'console-spend');
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        const { pathname, search } = new URL(String(input));
+        if (pathname === '/admin/v1/budget-balances') asked.push(search);
+        if (pathname !== '/admin/v1/budget-adjustments') return live(input, init);
+        // The gateway adjusts a budget that is there; this key has none.
+        sent.push(JSON.parse(String(init?.body)));
+        return Promise.resolve(new Response('{}', { status: 201, headers: { 'content-type': 'application/json' } }));
+      };
+    });
+    const panel = await openRow(await sectionOf('api-keys', 'period_spend'), id);
+    await settled(panel);
+    const name = within(panel).getByLabelText(say('fields.name'));
+    await retype(name, 'typed-and-not-saved');
+    expect(asked).toEqual([]);
+    const tab = await openTab(panel, 'spend');
+    await settled(tab);
+    expect(asked).toEqual([`?scope_type=key&scope_id=${id}`]);
+    expect(name).not.toBeVisible();
+
+    // The adjustment starts at this key, and may be of something else.
+    const field = (key: string) => within(tab).getByLabelText(say(`fields.${key}`));
+    expect(field('scope_type')).toHaveValue('key');
+    expect(field('scope_id')).toHaveValue(id);
+    await retype(field('scope_type'), 'team');
+    await retype(field('scope_id'), gateway.org_admin.team_id);
+    await retype(field('period'), 'total');
+    await retype(field('amount'), '1.50');
+    await retype(field('reason'), 'spend tab');
+    await userEvent.click(within(tab).getByRole('button', { name: say('actions.adjust') }));
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(sent).toEqual([
+      { scope_type: 'team', scope_id: gateway.org_admin.team_id, period: 'total', amount: '1.50', reason: 'spend tab' },
+    ]);
+    expect(field('scope_type')).toHaveValue('key');
+    expect(field('scope_id')).toHaveValue(id);
+
+    // The arrow keys move between the tabs, and what was typed in the other one is still there.
+    within(panel).getByRole('tab', { name: say('tabs.spend') }).focus();
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(within(panel).getByRole('tab', { name: say('tabs.access') })).toHaveFocus();
+    expect(name).toBeVisible();
+    expect(name).toHaveValue('typed-and-not-saved');
   });
 
   it('pages_tenancy::org_admin_does_not_see_other_orgs_in_any_selector', async () => {
@@ -372,7 +516,7 @@ describe('tenancy', () => {
     const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
     await retype(within(form).getByLabelText(say('fields.name')), 'console-unread-2');
     await save();
-    await within(section).findByText('console-unread-2', { selector: 'td' });
+    await within(section).findByRole('button', { name: `${say('actions.details')} console-unread-2 ${id}` });
     expect(sent.map((write) => write.body)).toEqual([{ name: 'console-unread-2' }]);
     await userEvent.click(within(policies).getByRole('radio', { name: say('kit.replace') }));
     expect(within(policies).getByRole('textbox')).toHaveValue('');

@@ -124,11 +124,15 @@ export async function signOut(page: Page): Promise<void> {
 export const directoryOf = (page: Page) => page.getByRole('navigation', { name: text('kit.sections'), exact: true });
 
 /** The section of function `fn` on the page that is open, opened through its directory when the page
- * has one. */
+ * has one. On a page that is one list, the section is that list. */
 export async function openSection(page: Page, id: string, fn: string): Promise<Locator> {
   const [entry] = entriesOf([id]);
+  const place = entry === undefined ? undefined : placeOf(entry, fn);
+  if (place !== undefined && place.kind !== 'page' && place.kind !== 'section') {
+    return page.getByRole('region', { name: text(`nav.${id}`), exact: true });
+  }
   const name = text(`pages.${id}.${fn}`);
-  if (entry !== undefined && placeOf(entry, fn).kind === 'section') {
+  if (place?.kind === 'section') {
     await directoryOf(page).getByRole('link', { name, exact: true }).click();
   }
   return page.getByRole('region', { name, exact: true });
@@ -175,8 +179,18 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
   if (permitted) {
     await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible();
     for (const name of entry.functions) {
-      const heading = (await openSection(page, entry.id, name)).getByRole('heading', { level: 2 });
-      await expect(heading.first(), `${entry.id}: ${name}`).toBeVisible();
+      const section = await openSection(page, entry.id, name);
+      const place = placeOf(entry, name);
+      if (place.kind === 'button') {
+        // Both buttons of a page of keys write keys.
+        const button = section.getByRole('button', { name: text(`actions.${place.action}`), exact: true });
+        await expect(button, `${entry.id}: ${name}`).toHaveCount(caller.permissions.has('keys:write') ? 1 : 0);
+        continue;
+      }
+      // What a row has is opened by the cases of the page: here there may be no row.
+      const sign =
+        place.kind === 'list' || place.kind === 'row' ? section.getByRole('table') : section.getByRole('heading', { level: 2 });
+      await expect(sign.first(), `${entry.id}: ${name}`).toBeVisible();
     }
   } else {
     await expect(page.getByRole('alert').filter({ hasText: text('shell.forbidden') })).toBeVisible();
