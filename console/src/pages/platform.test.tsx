@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runtime } from '../api/request';
 import { clearBrowserCookies, connectGateway, seed } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
-import { renderApp, signIn, strictI18n } from '../test/harness';
+import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import { definePageCases, entryOf, openAs, say, sectionOf, settled } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
@@ -315,11 +315,10 @@ describe('platform', () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/home');
-    const nav = await screen.findByRole('navigation', { name: say('shell.navigation') });
-    await waitFor(() => expect(within(nav).queryAllByRole('link').length).toBeGreaterThan(0));
-    // Closed groups keep their links in the document: a hidden one counts as listed.
-    expect(within(nav).queryByRole('link', { name: say('nav.telemetry'), hidden: true })).toBeNull();
-    expect(within(nav).queryByRole('link', { name: say('nav.moyai'), hidden: true })).toBeNull();
+    const nav = await openAllPages();
+    expect(within(nav).queryAllByRole('link').length).toBeGreaterThan(0);
+    expect(within(nav).queryByRole('link', { name: say('nav.telemetry') })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: say('nav.moyai') })).toBeNull();
     cleanup();
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
@@ -334,9 +333,9 @@ describe('platform', () => {
       return resp;
     };
     renderApp('/home');
-    const flagged = await screen.findByRole('navigation', { name: say('shell.navigation') });
-    await within(flagged).findByRole('link', { name: say('nav.telemetry'), hidden: true });
-    expect(within(flagged).getByRole('link', { name: say('nav.telemetry') })).toBeVisible();
+    const flagged = await openAllPages();
+    expect(await within(flagged).findByRole('link', { name: say('nav.telemetry') })).toBeVisible();
+    expect(within(flagged).getByRole('link', { name: say('nav.moyai') })).toBeVisible();
   });
 
   it('pages_platform::ui_theme_upload_rejects_svg_and_oversize_with_the_server_error_shown', async () => {

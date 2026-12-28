@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router-dom';
 
+import { Aria, useAssistant } from '../aria/Aria';
 import { useMe } from '../auth/AuthProvider';
 import { Icon } from '../components/Icon';
 import { Text } from '../components/Text';
@@ -15,13 +16,17 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
+import { TopBar } from './TopBar';
 
-/** The frame of every signed-in page: skip link, navigation at the side, one `main` landmark. The
- * navigation comes first in the markup, so that it follows the skip link in the tab order. The
- * gateway's banner and the license notice are in `main` before the page; the style sheet shows them
- * below the page's title. `assistant` has its place beside `main`. The public UI config it reads once gives the brand and the feature flags. */
-export function Layout({ assistant }: { assistant: ReactNode }) {
+/** The frame of every signed-in page: skip link, the bar with the button of the menu, one `main` landmark.
+ * The gateway's banner and the license notice are in `main` before the page; the style sheet shows them
+ * below the page's title. The assistant has its place beside `main`. The public UI config it reads once
+ * gives the brand and the feature flags. */
+export function Layout() {
   const [config, setConfig] = useState<UiConfigState>(undefined);
+  // The button that opened the menu, while the menu is open.
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const assistant = useAssistant();
 
   useEffect(() => {
     let live = true;
@@ -41,8 +46,16 @@ export function Layout({ assistant }: { assistant: ReactNode }) {
   return (
     <>
       <SkipLink />
+      <TopBar config={config} onMenu={setOpener} assistant={assistant} />
+      <Nav
+        open={opener !== null}
+        onClose={() => {
+          opener?.focus();
+          setOpener(null);
+        }}
+        config={config}
+      />
       <div className="shell">
-        <Nav config={config} />
         <main id="main" tabIndex={-1}>
           <div className="banners">
             {banner ? (
@@ -56,7 +69,7 @@ export function Layout({ assistant }: { assistant: ReactNode }) {
             <Outlet />
           </ErrorBoundary>
         </main>
-        {assistant}
+        <Aria assistant={assistant} />
       </div>
     </>
   );

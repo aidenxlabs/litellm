@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openRow, openSection } from './support/pages';
+import { openRow, openSection, signOut } from './support/pages';
 
 const SECTION = 'request_logs_filter_detail_session_body_permission';
 const MARKER = '<script>window.__e2ePwned = 1</script>';
@@ -79,7 +79,7 @@ test('request_log_body_view_is_for_the_platform_admin_only', async ({ page, requ
   expect(await section.locator('pre script').count()).toBe(0);
   expect(await page.evaluate(() => (window as unknown as { __e2ePwned?: number }).__e2ePwned)).toBeUndefined();
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signOut(page);
   await signIn(page, seed().org_admin);
   await page.goto(consoleUrl('/logs'));
   const orgSection = await openSection(page, 'logs', SECTION);

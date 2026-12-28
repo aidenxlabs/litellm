@@ -46,12 +46,39 @@ export function firstTeam(grants: { scope: { type: string; id?: string } }[]): s
   return undefined;
 }
 
-export function Aria() {
+/** Whether the assistant is open, and whether the reader turned it off for themselves. */
+export interface Assistant {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  disabled: boolean;
+  setDisabled: (disabled: boolean) => void;
+}
+
+/** The state of the assistant for the frame that has its button and its place. Ctrl+J or Cmd+J opens and
+ * closes it too. */
+export function useAssistant(): Assistant {
+  const { me } = useMe();
+  const [disabled, setDisabled] = useDisableAria(me?.user_id ?? 'anonymous');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        setOpen((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return { open, setOpen, disabled, setDisabled };
+}
+
+export function Aria({ assistant }: { assistant: Assistant }) {
   const { t } = useTranslation();
   const { me, licensed } = useMe();
-  const user = me?.user_id ?? 'anonymous';
-  const [disabled, setDisabled] = useDisableAria(user);
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, disabled, setDisabled } = assistant;
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
@@ -70,17 +97,6 @@ export function Aria() {
   const note = useCallback((who: Line['who'], text: string) => {
     nextId.current += 1;
     setLines((current) => [...current, { id: nextId.current, who, text }]);
-  }, []);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
-        event.preventDefault();
-        setOpen((value) => !value);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   useEffect(() => {
@@ -152,20 +168,7 @@ export function Aria() {
     await handle(current.resolve(approved));
   }
 
-  if (disabled) {
-    return (
-      <button type="button" className="aria-launcher" onClick={() => setDisabled(false)}>
-        {t('aria.enable')}
-      </button>
-    );
-  }
-  if (!open) {
-    return (
-      <button type="button" className="aria-launcher" aria-label={t('aria.open')} onClick={() => setOpen(true)}>
-        {t('aria.title')}
-      </button>
-    );
-  }
+  if (disabled || !open) return null;
   return (
     <aside className="aria-panel" aria-label={t('aria.title')}>
       <h2>{t('aria.title')}</h2>

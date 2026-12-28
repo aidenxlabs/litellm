@@ -7,7 +7,7 @@ use super::gateway_seed::seed;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
-const CASES: [&str; 36] = [
+const CASES: [&str; 43] = [
     "nav_hides_items_without_permission_but_the_server_still_returns_403",
     "brand_logo_and_banner_from_the_ui_config_render_as_an_image_url_and_as_text",
     "brand_theme_and_favicon_apply_to_the_document_and_clear_when_unset",
@@ -37,6 +37,12 @@ const CASES: [&str; 36] = [
     "page_title_follows_the_name_of_its_group",
     "nav_search_lists_matching_pages_of_the_caller_only",
     "account_area_shows_the_role_and_user_id_and_signs_out",
+    "the_account_menu_names_the_role_and_signs_out",
+    "the_menu_keeps_the_focus_and_gives_it_back",
+    "arrows_move_through_the_menu",
+    "a_favourite_is_kept_for_its_reader",
+    "recent_pages_list_the_last_four",
+    "the_menu_offers_a_key_only_to_who_may_make_one",
     "the_gateway_banner_and_the_license_notice_are_inside_main",
     "refusals_show_at_the_level_of_what_went_wrong",
     "refusals_name_their_fields_in_whatever_form_the_gateway_lists_them",

@@ -4,7 +4,8 @@ import { expect, test } from '@playwright/test';
 import type { Locator } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
-import { mainNavigation, signIn, violations, watchCsp } from './support/login';
+import { accountButton, openMenu, signIn, violations, watchCsp } from './support/login';
+import { signOut } from './support/pages';
 
 test('cookie_login_sets_csrf_and_survives_reload', async ({ page, context }) => {
   await signIn(page, seed().member);
@@ -13,7 +14,7 @@ test('cookie_login_sets_csrf_and_survives_reload', async ({ page, context }) => 
   const session = (await context.cookies()).find((cookie) => cookie.name.endsWith('litellm_session'));
   expect(session?.httpOnly).toBe(true);
   await page.reload();
-  await expect(mainNavigation(page)).toBeVisible();
+  await expect(accountButton(page)).toBeVisible();
 });
 
 test('session_flow_with_real_cookies', async ({ page, request }) => {
@@ -29,8 +30,7 @@ test('session_flow_with_real_cookies', async ({ page, request }) => {
     headers: { 'x-csrf-token': csrf?.value ?? '' },
   });
   expect(withToken.status()).toBe(201);
-  await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await signOut(page);
   const anonymous = await request.get(`${base}/admin/v1/me`);
   expect(anonymous.status()).toBe(401);
 });
@@ -177,50 +177,77 @@ test('chart_colors_reach_three_to_one', async ({ page }) => {
   }
 });
 
-/** The navigation reads as small titles with their pages below: what the browser shows. */
+/** The menu and the bar above the pages (design 4.1, 4.2): what the browser lays out. */
 test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/teams'));
-  const nav = mainNavigation(page);
-  const title = nav.getByText('Access', { exact: true });
-  const current = nav.getByRole('link', { name: 'Teams', exact: true });
-  const other = nav.getByRole('link', { name: 'Budgets', exact: true });
-  await expect(title).toHaveCSS('font-size', '12px');
-  await expect(title).toHaveCSS('text-transform', 'uppercase');
-  for (const link of [current, other]) {
-    await expect(link).toHaveCSS('font-size', '13px');
-    await expect(link).toHaveCSS('font-weight', '500');
-  }
+  const bar = await page.getByRole('banner').boundingBox();
+  expect([bar?.x, bar?.y, bar?.width, bar?.height]).toEqual([0, 0, 1440, 56]);
+  const field = await page.getByRole('combobox', { name: 'Search pages, settings, teams and keys' }).boundingBox();
+  expect([field?.width, field?.height]).toEqual([640, 40]);
+  await expect(page.getByRole('link', { name: 'API reference' })).toBeVisible();
+
+  const nav = await openMenu(page);
+  const menu = nav.getByRole('dialog');
+  const drawer = await menu.boundingBox();
+  expect([drawer?.x, drawer?.y, drawer?.width, drawer?.height]).toEqual([0, 0, 286, 900]);
+  const access = nav.getByRole('button', { name: 'Access', exact: true });
+  const settings = nav.getByRole('button', { name: 'Settings', exact: true });
+  for (const row of [access, settings]) expect((await row.boundingBox())?.height).toBe(44);
+  // The group of the page that is open stands out.
   const groundOf = (one: Locator) => one.evaluate((element) => getComputedStyle(element).backgroundColor);
-  expect(await groundOf(current)).not.toBe(await groundOf(other));
-  // The page that is open is marked by a bar at its left, not by its colour alone.
-  expect(await current.evaluate((element) => getComputedStyle(element, '::before').width)).toBe('3px');
-  expect(await other.evaluate((element) => getComputedStyle(element, '::before').content)).toBe('none');
+  expect(await groundOf(access)).not.toBe(await groundOf(settings));
 
-  // The drawing of a page begins where the name of its group does.
-  const wordsOf = (one: Locator) =>
-    one.evaluate((element) => {
-      const range = document.createRange();
-      range.selectNodeContents([...element.childNodes].find((node) => node.nodeType === Node.TEXT_NODE) ?? element);
-      const { left, top, bottom } = range.getBoundingClientRect();
-      return { left, top, bottom };
-    });
-  const drawing = await other.locator('svg').boundingBox();
-  expect(Math.abs((drawing?.x ?? Infinity) - (await wordsOf(title)).left)).toBeLessThanOrEqual(3);
-  expect((drawing?.x ?? Infinity) + (drawing?.width ?? 0)).toBeLessThan((await wordsOf(other)).left);
+  // The pages of a group stand beside it, over the page, and inside the window.
+  await access.hover();
+  const pages = nav.locator('.menu-pages');
+  const teams = pages.getByRole('link', { name: 'Teams', exact: true });
+  await expect(teams).toBeVisible();
+  await expect(teams).toHaveAttribute('aria-current', 'page');
+  await expect(pages).toHaveCSS('border-top-left-radius', '12px');
+  expect((await pages.boundingBox())?.x).toBe(270);
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await settings.hover();
+  await expect(pages.getByRole('link', { name: 'API reference', exact: true })).toBeInViewport({ ratio: 1 });
+  await nav.getByRole('link', { name: 'Usage', exact: true }).hover();
+  await expect(pages).toHaveCount(0);
 
-  // A page far down the list is in view when it is opened by its address.
+  // A group far down the list is in view when one of its pages is open.
   await page.goto(consoleUrl('/admin-panel'));
-  await expect(nav.getByRole('link', { name: 'Admin panel', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect((await openMenu(page)).getByRole('button', { name: 'Settings', exact: true })).toBeInViewport({ ratio: 1 });
+});
 
-  // Signing out stands beside who is signed in, not below.
-  const account = nav.getByRole('group', { name: 'Account' });
-  const role = await wordsOf(account.getByText('Platform admin'));
-  const out = await account.getByRole('button', { name: 'Sign out' }).boundingBox();
-  expect(out?.y ?? Infinity).toBeLessThan(role.bottom);
-  expect(out?.x ?? 0).toBeGreaterThan(role.left);
-  const change = await wordsOf(account.getByRole('link', { name: 'Change password' }));
-  expect(change.bottom - change.top).toBeLessThan(24);
+test('the_search_fills_the_bar_on_a_phone', async ({ page }) => {
+  await signIn(page, seed().admin);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(consoleUrl('/teams'));
+  const bar = page.getByRole('banner');
+  const field = bar.getByRole('combobox', { name: 'Search pages, settings, teams and keys' });
+  await expect(field).toHaveCount(0);
+  // The reference is in the menu only.
+  await expect(bar.getByRole('link', { name: 'API reference' })).toHaveCount(0);
+
+  const open = bar.getByRole('button', { name: 'Open the search' });
+  await open.click();
+  await expect(field).toBeFocused();
+  const whole = await bar.locator('.search').boundingBox();
+  expect([whole?.x, whole?.y, whole?.width, whole?.height]).toEqual([0, 0, 390, 56]);
+  await field.fill('budgets');
+  const found = page.getByRole('option', { name: /^Budgets/ });
+  expect((await found.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await found.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Budgets' })).toBeVisible();
+  await expect(field).toHaveCount(0);
+
+  await open.click();
+  await bar.getByRole('button', { name: 'Close the search' }).click();
+  await expect(field).toHaveCount(0);
+  await expect(open).toBeFocused();
+  await open.click();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
 });
 
 /** The sizes of the controls (design 5.3): what the browser lays out, in both looks. */
@@ -321,7 +348,7 @@ test('controls_tabs_and_cards_have_the_form_of_the_design', async ({ page }) => 
   expect((side?.x ?? Infinity) + (side?.width ?? 0)).toBeLessThanOrEqual(shown?.x ?? 0);
 
   // A field that has the focus is ringed, however faint its own line is.
-  const field = page.getByLabel('Find a page');
+  const field = page.getByRole('combobox', { name: 'Search pages, settings, teams and keys' });
   await field.focus();
   await expect(field).toHaveCSS('outline-width', '2px');
 
@@ -374,41 +401,50 @@ test('sections_of_a_page_are_tabs', async ({ page }) => {
 });
 
 test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await signIn(page, seed().admin);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(consoleUrl('/teams'));
-  const nav = mainNavigation(page);
-  const menu = nav.getByRole('button', { name: 'Menu' });
-  const teams = nav.getByRole('link', { name: 'Teams', exact: true });
-  await expect(menu).toHaveAttribute('aria-expanded', 'false');
-  await expect(teams).toBeHidden();
+  const opener = page.getByRole('button', { name: 'Open the menu' });
   const tall = async (what: Locator) => expect((await what.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-  // The page behind it does not show through.
-  await expect(page.locator('.sidebar')).toHaveCSS('background-color', await page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor));
-  await tall(menu);
+  await tall(opener);
 
-  await menu.click();
-  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  const nav = await openMenu(page);
+  const menu = nav.getByRole('dialog');
+  const box = await menu.boundingBox();
+  expect([box?.x, box?.y, box?.width, box?.height]).toEqual([0, 0, 320, 844]);
+  // The pages of a group open below its row, once it is pressed: they push the next one down.
+  const access = nav.getByRole('button', { name: 'Access', exact: true });
+  const next = nav.getByRole('button', { name: 'Protection', exact: true });
+  const teams = nav.getByRole('link', { name: 'Teams', exact: true });
+  await access.focus();
+  await expect(teams).toHaveCount(0);
+  await access.click();
   await expect(teams).toBeVisible();
-  const box = await nav.boundingBox();
-  expect([box?.x, box?.y, box?.width, box?.height]).toEqual([0, 0, 390, 844]);
   await tall(teams);
+  const row = await access.boundingBox();
+  const first = await teams.boundingBox();
+  expect(first?.y ?? 0).toBeGreaterThanOrEqual((row?.y ?? 0) + (row?.height ?? 0));
+  expect((await next.boundingBox())?.y ?? 0).toBeGreaterThan(first?.y ?? Infinity);
+  await access.click();
+  await expect(teams).toHaveCount(0);
 
   await page.keyboard.press('Escape');
-  await expect(teams).toBeHidden();
-  await expect(menu).toBeFocused();
+  await expect(menu).toHaveCount(0);
+  await expect(opener).toBeFocused();
 
-  await menu.click();
+  await opener.click();
+  await access.click();
   await nav.getByRole('link', { name: 'Budgets', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Budgets' })).toBeVisible();
-  await expect(teams).toBeHidden();
-  await expect(menu).toBeFocused();
+  await expect(menu).toHaveCount(0);
+  await expect(opener).toBeFocused();
 
-  // Leaving the open navigation by keyboard closes it: focus never goes behind it.
-  await menu.click();
-  await nav.getByRole('button', { name: 'Sign out' }).focus();
+  // The keyboard does not leave the open menu: focus never goes behind it.
+  await opener.click();
+  await nav.getByRole('link', { name: 'Create API key' }).focus();
   await page.keyboard.press('Tab');
-  await expect(teams).toBeHidden();
+  await expect(nav.getByRole('button', { name: 'Close the menu' })).toBeFocused();
 });
 
 test('assistant_takes_its_own_room_and_covers_nothing', async ({ page }) => {
@@ -421,34 +457,20 @@ test('assistant_takes_its_own_room_and_covers_nothing', async ({ page }) => {
   await signIn(page, seed().admin);
   await page.goto(consoleUrl('/teams'));
   const open = page.getByRole('button', { name: 'Open the assistant' });
-  const title = page.getByRole('heading', { level: 1 });
   const panel = page.getByRole('complementary', { name: 'Assistant' });
   const main = page.getByRole('main');
-  const button = await box(open);
-  const head = await box(title);
-  expect(button.top).toBeLessThan(head.bottom);
-  expect(button.bottom).toBeGreaterThan(head.top);
-  // The words of the title end before the button starts, however long the title is.
-  await title.evaluate((element) => {
-    element.textContent = 'A title so long that it needs more than one line '.repeat(6);
-  });
-  const words = await title.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getBoundingClientRect().right;
-  });
-  expect(words).toBeLessThanOrEqual(button.left);
-  // It stays with the head of the page: scrolled down, nothing floats over the content.
+  // Its button is in the bar, which stays above the page however far that is scrolled.
+  expect((await box(open)).bottom).toBeLessThanOrEqual((await box(main)).top);
   await page.setViewportSize({ width: 1440, height: 300 });
   await page.evaluate(() => window.scrollTo(0, 200));
-  expect((await box(open)).top).toBeLessThan(0);
+  expect(await box(page.getByRole('banner'))).toEqual({ left: 0, right: 1440, top: 0, bottom: 56 });
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await open.click();
   const beside = await box(panel);
   expect((await box(main)).right).toBeLessThanOrEqual(beside.left);
-  expect(beside).toEqual({ left: beside.left, right: 1440, top: 0, bottom: 900 });
+  expect(beside).toEqual({ left: beside.left, right: 1440, top: 56, bottom: 900 });
   await page.keyboard.press('ControlOrMeta+j');
   await expect(panel).toBeHidden();
 

@@ -15,7 +15,7 @@ import { defaultWindow } from '../pages/kit/window';
 import { fillPath, pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
 import type { Seed } from './gateway';
-import { renderApp, signIn } from './harness';
+import { openAllPages, renderApp, signIn } from './harness';
 import { placeOf } from './places';
 import type { Place } from './places';
 import type { PageEntry } from '../routes';
@@ -645,8 +645,7 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
       return live(input, init);
     };
     renderApp(entry.path);
-    await screen.findByRole('navigation', { name: say('shell.navigation') });
-    expect(screen.queryByRole('link', { name: label, hidden: true })).toBeNull();
+    expect(within(await openAllPages()).queryByRole('link', { name: label })).toBeNull();
     await screen.findByText(say('shell.forbidden'));
     expect(screen.queryByRole('heading', { level: 1, name: label })).toBeNull();
     expect(dataCalls(urls)).toEqual([]);

@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
-import { signIn, violations, watchCsp } from './support/login';
+import { openMenu, signIn, violations, watchCsp } from './support/login';
 import {
   batchedEntries,
   callerOf,
@@ -83,25 +83,45 @@ test.describe('accessibility the unit environment cannot check', () => {
         }
       });
     }
-    expect(failing).toEqual([]);
-
-    // Every control the keyboard reaches shows where the focus is.
+    const unmarked: string[] = [];
+    const walk = async () => {
+      for (let step = 0; step < 25; step += 1) {
+        await page.keyboard.press('Tab');
+        const state = await page.evaluate(() => {
+          const element = document.activeElement;
+          if (element === null || element === document.body) return undefined;
+          const style = getComputedStyle(element);
+          const outlined = style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0;
+          const shadowed = style.boxShadow !== 'none';
+          return { name: `${element.tagName.toLowerCase()} ${(element.textContent ?? '').trim().slice(0, 40)}`, marked: outlined || shadowed };
+        });
+        if (state !== undefined && !state.marked) unmarked.push(state.name);
+      }
+    };
+    // Every control the keyboard reaches shows where the focus is, on the page and in the menu over it.
     await page.goto(consoleUrl('/home'));
     await expect(page.getByRole('main')).toBeVisible();
-    const unmarked: string[] = [];
-    for (let step = 0; step < 25; step += 1) {
-      await page.keyboard.press('Tab');
-      const state = await page.evaluate(() => {
-        const element = document.activeElement;
-        if (element === null || element === document.body) return undefined;
-        const style = getComputedStyle(element);
-        const outlined = style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0;
-        const shadowed = style.boxShadow !== 'none';
-        return { name: `${element.tagName.toLowerCase()} ${(element.textContent ?? '').trim().slice(0, 40)}`, marked: outlined || shadowed };
-      });
-      if (state !== undefined && !state.marked) unmarked.push(state.name);
-    }
+    await walk();
+    const menu = await openMenu(page);
+    await walk();
     expect(unmarked).toEqual([]);
+
+    // What the bar opens is as easy to read as the page.
+    await page.addScriptTag({ path: createRequire(import.meta.url).resolve('axe-core') });
+    const both = async (what: string) => {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        for (const id of await contrastViolations(page)) failing.push(`${colorScheme} ${what}: ${id}`);
+      }
+    };
+    await menu.getByRole('button', { name: text('shell.navGroup.access'), exact: true }).hover();
+    await both('the menu');
+    await menu.getByRole('button', { name: text('shell.allPages') }).click();
+    await both('all pages');
+    await menu.getByRole('button', { name: text('shell.closeMenu') }).click();
+    await page.getByRole('combobox', { name: text('shell.search') }).fill('key');
+    await both('the search');
+    expect(failing).toEqual([]);
   });
 });
 
@@ -170,8 +190,11 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
     await everySection(page, (section) => look(`${entry.path} ${section}`));
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: text('shell.menu') }).click();
+  const menu = await openMenu(page);
+  await menu.getByRole('button', { name: text('shell.navGroup.access'), exact: true }).click();
+  await menu.getByRole('button', { name: text('shell.editFavourites') }).click();
   for (const wrong of await misfits(page, true)) failing.push(`the menu: ${wrong}`);
+  await menu.getByRole('button', { name: text('shell.closeMenu') }).click();
   await page.setViewportSize({ width: 1440, height: 900 });
   await signOut(page);
 

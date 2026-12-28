@@ -94,6 +94,7 @@ async fn shell() {
             "text_is_set_in_the_font_of_the_console",
             "chart_colors_reach_three_to_one",
             "navigation_sets_the_pages_apart_from_their_groups",
+            "the_search_fills_the_bar_on_a_phone",
             "controls_have_the_sizes_of_the_design",
             "controls_tabs_and_cards_have_the_form_of_the_design",
             "sections_of_a_page_are_tabs",

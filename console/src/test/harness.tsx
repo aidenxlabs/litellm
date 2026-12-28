@@ -1,4 +1,5 @@
-import { render } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom';
 
@@ -15,6 +16,19 @@ export async function strictI18n(): Promise<void> {
 
 export async function signIn(who: Credentials): Promise<void> {
   await login(who.email, who.password);
+}
+
+/** The menu of the signed-in console, opened. */
+export async function openMenu(): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByRole('button', { name: 'Open the menu' }));
+  return screen.findByRole('navigation', { name: 'Main navigation' });
+}
+
+/** The menu with the pages of every group in it. */
+export async function openAllPages(): Promise<HTMLElement> {
+  const menu = await openMenu();
+  await userEvent.click(within(menu).getByRole('button', { name: 'View all pages' }));
+  return menu;
 }
 
 function Where() {

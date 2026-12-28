@@ -6,7 +6,7 @@ import type { Locator, Page } from '@playwright/test';
 import { placeOf } from '../../src/test/places';
 import { consoleUrl, seed } from './gateway';
 import type { Credentials } from './gateway';
-import { mainNavigation, signIn } from './login';
+import { accountButton, openMenu, signIn } from './login';
 
 /** One page of `console/pages.json`, the registry the console itself is built from. */
 export interface PageEntry {
@@ -116,6 +116,7 @@ export async function open(page: Page, entry: PageEntry): Promise<void> {
 }
 
 export async function signOut(page: Page): Promise<void> {
+  await accountButton(page).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 }
@@ -201,10 +202,11 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
     await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toHaveCount(0);
   }
   if (entry.group === 'dashboard') {
-    // The group of the page that is open is open too; a link of a closed group counts as listed.
-    const link = mainNavigation(page).getByRole('link', { name: label, exact: true, includeHidden: true });
-    if (permitted) await expect(link).toBeVisible();
-    else await expect(link).toHaveCount(0);
+    const menu = await openMenu(page);
+    await menu.getByRole('button', { name: text('shell.allPages') }).click();
+    await expect(menu.getByRole('link').first()).toBeVisible();
+    await expect(menu.getByRole('link', { name: label, exact: true })).toHaveCount(permitted ? 1 : 0);
+    await menu.getByRole('button', { name: text('shell.closeMenu') }).click();
   }
   for (const feature of entry.gated) {
     const locked = page.locator(`[data-gated="${feature}"]`);

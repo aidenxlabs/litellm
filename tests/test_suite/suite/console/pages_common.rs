@@ -67,6 +67,15 @@ pub(crate) async fn run_batch(test: &str, file: &'static str, page_ids: &[&str],
         "public_catalog.rate_limit_per_window",
         toml::Value::Integer(10_000),
     );
+    // One file makes several hundred management reads and over a hundred writes in well under a minute,
+    // most of them as one administrator: about as many as a caller has.
+    for limit in ["read_per_min", "write_per_min"] {
+        crate::server::set(
+            &mut config,
+            &format!("admin.rate_limit.{limit}"),
+            toml::Value::Integer(100_000),
+        );
+    }
     let server = fx.spawn(&slug, &config, &[]);
     server.wait_ready(crate::server::STARTUP).await.unwrap();
     let seed = seed(&fx, &server).await;

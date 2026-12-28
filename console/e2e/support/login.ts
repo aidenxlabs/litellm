@@ -1,11 +1,17 @@
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { consoleUrl } from './gateway';
 import type { Credentials } from './gateway';
 
-/** The console's own navigation, apart from the directory of a page's sections. */
-export const mainNavigation = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
+/** The menu of the console, opened; apart from the directory of a page's sections. */
+export async function openMenu(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: 'Open the menu' }).click();
+  return page.getByRole('navigation', { name: 'Main navigation' });
+}
+
+/** The button that names the account: it is there once the caller is signed in. */
+export const accountButton = (page: Page) => page.getByRole('button', { name: /^Account: / });
 
 /** Counts Content-Security-Policy violations the page reports; read with `violations(page)`. */
 export async function watchCsp(page: Page): Promise<void> {
@@ -32,5 +38,5 @@ export async function signIn(page: Page, who: Credentials): Promise<void> {
   await page.getByLabel('Email').fill(who.email);
   await page.getByLabel('Password').fill(who.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(mainNavigation(page)).toBeVisible();
+  await expect(accountButton(page)).toBeVisible();
 }

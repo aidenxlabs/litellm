@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
+import { signOut } from './support/pages';
 
 async function change(page: import('@playwright/test').Page, from: string, to: string) {
   await page.goto(consoleUrl('/change-password'));
@@ -18,7 +19,7 @@ test('change_password_with_real_cookies_and_back', async ({ page }) => {
   await signIn(page, who);
   await change(page, who.password, next);
   // The new password signs in; the old one no longer does. Then it is changed back.
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await signOut(page);
   await signIn(page, { email: who.email, password: next });
   await change(page, next, who.password);
 });

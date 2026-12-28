@@ -1201,12 +1201,13 @@ describe('mcp oauth callback', () => {
     await user.type(within(group).getByLabelText(say('fields.draft_id')), 'draft-1');
     await user.type(within(group).getByLabelText(say('fields.scopes')), 'read, write');
     const authorize = within(group).getByRole('button', { name: say('actions.authorize') });
+    const kept = storedValues();
     // Not https, then no state: refused, nothing kept, the browser stays.
     for (let refusal = 1; refusal <= 2; refusal++) {
       await user.click(authorize);
       await waitFor(() => expect(asked).toHaveLength(refusal));
       await within(group).findByText(say('widgets.mcp_draft_oauth_unusable_url'));
-      expect(storedValues()).toEqual([]);
+      expect(storedValues()).toEqual(kept);
       expect(went).toEqual([]);
     }
     await user.click(authorize);
@@ -1217,6 +1218,6 @@ describe('mcp oauth callback', () => {
     const gateway = await openCallback('code=code-6&state=state-from-gateway');
     await screen.findByText(say('pages.mcp.forwarded'));
     expect(went[1]).toBe(`${gateway.base_url}/callback?code=code-6&state=state-from-gateway`);
-    expect(storedValues()).toEqual([]);
+    expect(storedValues()).toEqual(kept);
   });
 });

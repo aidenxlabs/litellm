@@ -3,7 +3,6 @@ import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-rou
 
 import { useAuth, useMe } from './auth/AuthProvider';
 import { loginPath } from './auth/session';
-import { Aria } from './aria/Aria';
 import { Notice } from './pages/kit/Failure';
 import { Layout, PageGate } from './shell/Layout';
 import { Login } from './shell/Login';
@@ -32,7 +31,7 @@ function Protected() {
   if (status === 'anonymous') {
     return <Navigate to={loginPath(`${location.pathname}${location.search}`)} replace />;
   }
-  return <Layout assistant={<Aria />} />;
+  return <Layout />;
 }
 
 export function App() {

@@ -45,7 +45,7 @@ function write(key: string, list: readonly unknown[]): void {
   try {
     window.localStorage.setItem(PREFIX + key, JSON.stringify(list));
   } catch {
-    // Storage can be unavailable (private window); the list then lasts for this page only.
+    // Storage can be unavailable (private window); nothing is kept then.
   }
 }
 

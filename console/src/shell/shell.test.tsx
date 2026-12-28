@@ -22,7 +22,7 @@ import { Failure } from '../pages/kit/Failure';
 import { accountPages, navGroups, pages, unlistedPages } from '../routes';
 import { legacyPageRedirect } from '../routes/legacy';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
-import { renderApp, signIn, strictI18n } from '../test/harness';
+import { openAllPages, openMenu, renderApp, signIn, strictI18n } from '../test/harness';
 
 beforeEach(async () => {
   await strictI18n();
@@ -31,10 +31,25 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   clearBrowserCookies();
+  window.localStorage.clear();
 });
+
+const shellShown = () => screen.findByRole('button', { name: 'Open the menu' });
+
+/** What the button of the account shows, opened. */
+async function openAccount(): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByRole('button', { name: /^Account: / }));
+  return screen.getByRole('group', { name: 'Account' });
+}
+
+/** The words of the rows of `list`, without what stands beside them. */
+const rowsOf = (list: HTMLElement) => [...list.children].map((item) => item.querySelector('[data-row]')?.textContent);
 
 /** The groups the seeded member has a page in, besides the one that is open. */
 const MEMBER_GROUPS = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Agents and tools', 'Settings'];
+
+/** The name of the search in the bar. */
+const SEARCH = 'Search pages, settings, teams and keys';
 
 function headersOf(init: RequestInit | undefined): Headers {
   return new Headers(init?.headers);
@@ -91,8 +106,10 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation', { name: 'Main navigation' });
-    expect(screen.queryByRole('link', { name: 'Home', hidden: true })).toBeNull();
+    await openMenu();
+    expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'View all pages' }));
+    expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
     const refused = await request('GET', '/admin/v1/license').catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(ApiError);
     expect((refused as ApiError).status).toBe(403);
@@ -132,19 +149,22 @@ describe('shell', () => {
     withNavigation({ nav_visibility: ['change-password'], page_access: [] });
     await signIn(gateway.member);
     renderApp('/change-password');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-    await waitFor(() => expect(within(nav).queryAllByRole('link').length).toBeGreaterThan(0));
-    expect(within(nav).getAllByRole('link', { hidden: true }).map((link) => link.textContent)).toEqual(['Change password']);
+    const account = await openAccount();
+    expect(within(account).getAllByRole('link').map((link) => link.textContent)).toEqual(['Change password']);
+    const nav = await openMenu();
+    expect(within(nav).queryAllByRole('list')).toEqual([]);
+    expect(within(nav).queryByRole('button', { name: 'View all pages' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'API reference' })).toBeNull();
   });
 
   it('nav_lists_the_personal_and_the_management_pages_in_two_groups', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/chat/usage');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+    const nav = await openAllPages();
     const linksOf = (name: string) =>
-      within(within(nav).getByRole('list', { name, hidden: true }))
-        .getAllByRole('link', { hidden: true })
+      within(within(nav).getByRole('list', { name }))
+        .getAllByRole('link')
         .map((link) => link.textContent);
     await waitFor(() =>
       expect(linksOf('My workspace')).toEqual([
@@ -165,9 +185,9 @@ describe('shell', () => {
     expect(titles).toEqual(MEMBER_GROUPS);
     // The sign-in page, the pages that open without a session and the flagged ones are not listed.
     const listed = within(nav)
-      .getAllByRole('link', { hidden: true })
+      .getAllByRole('link')
       .map((link) => link.textContent);
-    expect(listed).toContain('Change password');
+    expect(listed).toContain('API reference');
     for (const name of ['Sign in', 'Onboarding', 'MCP authorization', 'Model hub table', 'Moyai', 'Telemetry']) {
       expect(listed).not.toContain(name);
     }
@@ -189,8 +209,7 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/teams');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-    await within(nav).findByRole('link', { name: 'Budgets' });
+    const nav = await openAllPages();
     const drawingOf = (link: HTMLElement) => (link.firstChild as Element | null)?.querySelector?.('path')?.getAttribute('d');
     for (const list of within(nav).getAllByRole('list')) {
       const drawings = within(list).getAllByRole('link').map(drawingOf);
@@ -199,8 +218,9 @@ describe('shell', () => {
       expect(new Set(drawings).size).toBe(drawings.length);
     }
     const budgets = drawingOf(within(nav).getByRole('link', { name: 'Budgets' }));
-    await userEvent.setup().type(within(nav).getByRole('searchbox', { name: 'Find a page' }), 'budgets');
-    expect(drawingOf(within(nav).getByRole('link', { name: 'Budgets' }))).toBe(budgets);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.type(screen.getByRole('combobox', { name: SEARCH }), 'budgets');
+    expect(drawingOf(screen.getByRole('option', { name: /^Budgets/ }))).toBe(budgets);
   });
 
   it('nav_shows_every_group_and_scrolls_to_the_open_page', async () => {
@@ -209,25 +229,23 @@ describe('shell', () => {
     // The list is 300 high and starts at 100; a page is below what it shows.
     const rect = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = function (this: Element) {
-      if (this.matches('.sidebar-groups')) return DOMRect.fromRect({ y: 100, height: 300 });
-      if (this.matches('.sidebar-groups a')) return DOMRect.fromRect({ y: 700, height: 34 });
+      if (this.matches('.menu-rows')) return DOMRect.fromRect({ y: 100, height: 300 });
+      if (this.matches('.menu-rows [data-row]')) return DOMRect.fromRect({ y: 700, height: 34 });
       return rect.call(this);
     };
     try {
       renderApp('/admin-panel');
-      const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
-      await within(nav).findByRole('link', { name: 'Admin panel' });
+      const nav = await openMenu();
       const titles = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Protection', 'Agents and tools', 'Settings'];
-      for (const name of titles) {
-        expect(within(nav).getByRole('list', { name })).toBeVisible();
-        expect(within(nav).queryByRole('button', { name })).toBeNull();
-      }
-      const list = nav.querySelector('.sidebar-groups') as HTMLElement;
+      for (const name of titles) expect(within(nav).getByRole('button', { name })).toBeVisible();
+      expect([...nav.querySelectorAll('[data-current]')].map((row) => row.textContent)).toEqual(['Settings']);
+      const list = nav.querySelector('.menu-rows') as HTMLElement;
       await waitFor(() => expect(list.scrollTop).toBeGreaterThanOrEqual(700 + 34 - 400));
       expect(list.scrollTop).toBeLessThanOrEqual(600);
-      // What the reader scrolled to stays until another page is opened.
+      // What the reader scrolled to stays, whatever they look at.
       list.scrollTop = 7;
-      await userEvent.setup().type(within(nav).getByRole('searchbox', { name: 'Find a page' }), 'a');
+      await userEvent.hover(within(nav).getByRole('button', { name: 'Settings' }));
+      expect(within(nav).getByRole('link', { name: 'Admin panel' })).toHaveAttribute('aria-current', 'page');
       expect(list.scrollTop).toBe(7);
     } finally {
       Element.prototype.getBoundingClientRect = rect;
@@ -255,37 +273,47 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/teams');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
+    const search = await screen.findByRole('combobox', { name: SEARCH });
     const user = userEvent.setup();
-    const search = within(nav).getByRole('searchbox', { name: 'Find a page' });
     const found = () =>
-      within(nav)
-        .getAllByRole('list')
-        .flatMap((list) => within(list).queryAllByRole('link'))
-        .map((link) => link.textContent);
+      within(screen.getByRole('group', { name: 'Pages' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent);
+    expect(screen.queryByRole('listbox')).toBeNull();
     await user.type(search, 'KEY');
-    expect(found()).toEqual(['My API keys', 'API keys']);
+    expect(found()).toEqual(['My API keysMy workspace', 'API keysAccess']);
     await user.clear(search);
     await user.type(search, 'zzz');
-    expect(within(nav).getByText('No page matches')).toBeInTheDocument();
-    await user.clear(search);
-    expect(within(nav).queryByText('No page matches')).toBeNull();
-    expect(found()).toEqual(expect.arrayContaining(['Teams', 'Caching', 'Admin panel']));
+    expect(screen.getByText('No page matches')).toBeInTheDocument();
+    // Escape empties the field and closes the list.
+    await user.keyboard('{Escape}');
+    expect(search).toHaveValue('');
+    expect(screen.queryByText('No page matches')).toBeNull();
+    // The arrow keys choose and Enter opens; the list does not stay.
+    await user.type(search, 'key');
+    await user.keyboard('{ArrowUp}');
+    expect(search).toHaveAttribute('aria-activedescendant', screen.getByRole('option', { name: /^API keys/ }).id);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/api-keys$/));
+    expect(search).toHaveValue('');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await user.type(search, 'budgets');
+    await user.click(screen.getByRole('option', { name: /^Budgets/ }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/budgets$/));
     cleanup();
     // A caller without the permission finds nothing the navigation would not list.
     const other = connectGateway();
     await signIn(other.bare);
     renderApp('/change-password');
-    const bare = await screen.findByRole('navigation', { name: 'Main navigation' });
-    await user.type(within(bare).getByRole('searchbox', { name: 'Find a page' }), 'admin');
-    expect(within(bare).getByText('No page matches')).toBeInTheDocument();
+    await user.type(await screen.findByRole('combobox', { name: SEARCH }), 'admin');
+    expect(screen.getByText('No page matches')).toBeInTheDocument();
   });
 
   it('account_area_shows_the_role_and_user_id_and_signs_out', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    const account = await screen.findByRole('group', { name: 'Account' });
+    const account = await openAccount();
     expect(account).toHaveTextContent('Member');
     expect(account).toHaveTextContent(gateway.member.user_id);
     cleanup();
@@ -302,11 +330,205 @@ describe('shell', () => {
       });
     };
     renderApp('/change-password');
-    const nobody = await screen.findByRole('group', { name: 'Account' });
+    const nobody = await openAccount();
     expect(nobody).toHaveTextContent('Platform admin');
     expect(nobody).not.toHaveTextContent(gateway.member.user_id);
     await userEvent.setup().click(within(nobody).getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
+  });
+
+  it('the_account_menu_names_the_role_and_signs_out', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const button = await screen.findByRole('button', { name: 'Account: Platform admin' });
+    expect(button).toHaveTextContent(/^P$/);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    const user = userEvent.setup();
+    const account = () => screen.queryByRole('group', { name: 'Account' });
+    await user.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(account()).toHaveTextContent('Platform admin');
+    await user.keyboard('{Escape}');
+    expect(account()).toBeNull();
+    expect(button).toHaveFocus();
+    // What is pressed elsewhere closes it, and so does a page that is opened from it.
+    await user.click(button);
+    await user.click(screen.getByRole('main'));
+    expect(account()).toBeNull();
+    await user.click(button);
+    await user.click(screen.getByRole('link', { name: 'Change password' }));
+    await screen.findByRole('heading', { level: 1, name: 'Change password' });
+    expect(account()).toBeNull();
+    await user.click(button);
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
+  });
+
+  it('the_menu_keeps_the_focus_and_gives_it_back', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const opener = await shellShown();
+    const user = userEvent.setup();
+    await user.click(opener);
+    const menu = screen.getByRole('dialog', { name: 'Menu' });
+    const close = within(menu).getByRole('button', { name: 'Close the menu' });
+    expect(close).toHaveFocus();
+    // Neither end of it leads out.
+    await user.tab({ shift: true });
+    expect(within(menu).getByRole('link', { name: 'Create API key' })).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+    // Escape closes the pages of a group, then the menu.
+    const access = within(menu).getByRole('button', { name: 'Access' });
+    const pagesOf = () => within(menu).queryByRole('list', { name: 'Access' });
+    expect(access).toHaveAttribute('aria-expanded', 'false');
+    act(() => access.focus());
+    expect(access).toHaveAttribute('aria-expanded', 'true');
+    act(() => within(pagesOf() as HTMLElement).getByRole('link', { name: 'Budgets' }).focus());
+    await user.keyboard('{Escape}');
+    expect(pagesOf()).toBeNull();
+    expect(access).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(opener).toHaveFocus();
+    // So do the ground beside it and a page that is opened from it.
+    await user.click(opener);
+    await user.click(document.querySelector('.menu > .scrim') as HTMLElement);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(opener).toHaveFocus();
+    await user.click(opener);
+    await user.click(screen.getByRole('link', { name: 'Usage' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/usage$/));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('arrows_move_through_the_menu', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const nav = await openMenu();
+    const user = userEvent.setup();
+    const at = () => document.activeElement?.textContent;
+    const press = async (keys: string) => {
+      await user.keyboard(keys);
+      return at();
+    };
+    expect(await press('{ArrowDown}')).toBe('Home');
+    expect(await press('{ArrowUp}')).toBe('Home');
+    expect(await press('{ArrowDown}')).toBe('My workspace');
+    expect(await press('{ArrowDown}')).toBe('Recently visited');
+    expect(await press('{ArrowUp}')).toBe('My workspace');
+    expect(await press('{ArrowRight}')).toBe('Chat');
+    expect(await press('{ArrowDown}')).toBe('My API keys');
+    expect(await press('{ArrowRight}')).toBe('My API keys');
+    expect(await press('{ArrowLeft}')).toBe('My workspace');
+    // A group whose pages were closed opens them again.
+    await user.keyboard('{Escape}');
+    expect(within(nav).queryByRole('list', { name: 'My workspace' })).toBeNull();
+    expect(await press('{ArrowRight}')).toBe('Chat');
+    await user.keyboard('{ArrowLeft}{ArrowDown}');
+    // A row without pages of its own closes those of the last one.
+    expect(await press('{ArrowDown}')).toBe('API keys');
+    expect(within(nav).queryByRole('list', { name: 'Recently visited' })).toBeNull();
+    // The pointer does what the focus does.
+    await user.hover(within(nav).getByRole('button', { name: 'Protection' }));
+    expect(within(nav).getByRole('list', { name: 'Protection' })).toBeInTheDocument();
+    await user.hover(within(nav).getByRole('link', { name: 'Usage' }));
+    expect(within(nav).queryByRole('list', { name: 'Protection' })).toBeNull();
+  });
+
+  it('a_favourite_is_kept_for_its_reader', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const user = userEvent.setup();
+    const listOf = (name: string) => rowsOf(screen.getByRole('list', { name }));
+    await openMenu();
+    expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Models', 'Monitoring']);
+    expect(listOf('All groups')).toEqual(['Overview', 'Access', 'Protection', 'Agents and tools', 'Settings']);
+    const star = (name: string) => screen.getByRole('button', { name: `Favourite: ${name}` });
+    expect(star('Models')).toHaveAttribute('aria-pressed', 'true');
+    expect(star('Access')).toHaveAttribute('aria-pressed', 'false');
+    // The star that was pressed keeps the focus where its group goes.
+    await user.click(star('Access'));
+    expect(star('Access')).toHaveFocus();
+    expect(star('Access')).toHaveAttribute('aria-pressed', 'true');
+    await user.click(star('Models'));
+    expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Monitoring', 'Access']);
+    expect(listOf('All groups')).toEqual(['Overview', 'Models', 'Protection', 'Agents and tools', 'Settings']);
+    // A page has a star where its group lists it.
+    await user.hover(within(screen.getByRole('list', { name: 'Favourites' })).getByRole('button', { name: 'Access' }));
+    await user.click(star('Budgets'));
+    await user.keyboard('{Escape}{Escape}');
+    cleanup();
+
+    renderApp('/teams');
+    await openMenu();
+    expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Monitoring', 'Access', 'Budgets']);
+    // The pencil offers to order them and to take them away.
+    expect(screen.queryByRole('button', { name: 'Remove Usage' })).toBeNull();
+    const pencil = screen.getByRole('button', { name: 'Edit the favourites' });
+    await user.click(pencil);
+    expect(pencil).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: 'Move Budgets up' }));
+    await user.click(screen.getByRole('button', { name: 'Move API keys down' }));
+    await user.click(screen.getByRole('button', { name: 'Remove Monitoring' }));
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+    expect(listOf('Favourites')).toEqual(['Usage', 'API keys', 'Budgets', 'Access']);
+    expect(listOf('All groups')).toContain('Monitoring');
+    // The first one has nowhere further up to go, and says so.
+    expect(screen.getByRole('button', { name: 'Move Usage up' })).toHaveAttribute('aria-disabled', 'true');
+    await user.click(pencil);
+    expect(screen.queryByRole('button', { name: 'Remove Usage' })).toBeNull();
+    cleanup();
+
+    // Whoever signs in next has their own.
+    await signIn(gateway.org_admin);
+    renderApp('/teams');
+    await openMenu();
+    expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Models', 'Monitoring']);
+  });
+
+  it('recent_pages_list_the_last_four', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    for (const [path, title] of [
+      ['/teams', 'Teams'],
+      ['/budgets', 'Budgets'],
+      ['/logs', 'Logs'],
+      ['/change-password', 'Change password'],
+      ['/usage', 'Usage'],
+      ['/admin-panel?section=body_mode_retention_redaction', 'Admin panel'],
+    ] as const) {
+      renderApp(path);
+      await screen.findByRole('heading', { level: 1, name: title });
+      cleanup();
+    }
+    renderApp('/budgets');
+    const nav = await openMenu();
+    await userEvent.hover(within(nav).getByRole('button', { name: 'Recently visited' }));
+    const links = within(within(nav).getByRole('list', { name: 'Recently visited' })).getAllByRole('link');
+    expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([
+      ['Budgets', 'Access'],
+      ['Request logging and retention', 'Admin panel'],
+      ['Usage', 'Overview'],
+      ['Logs', 'Monitoring'],
+    ]);
+    expect(links[1]).toHaveAttribute('href', '/admin-panel?section=body_mode_retention_redaction');
+  });
+
+  it('the_menu_offers_a_key_only_to_who_may_make_one', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    expect(within(await openMenu()).getByRole('link', { name: 'Create API key' })).toHaveAttribute('href', '/api-keys?new=1');
+    cleanup();
+    await signIn(gateway.bare);
+    expect((await request<Me>('GET', '/admin/v1/me')).data.permissions ?? []).not.toContain('keys:write');
+    renderApp('/change-password');
+    expect(within(await openMenu()).queryByRole('link', { name: 'Create API key' })).toBeNull();
   });
 
   it('the_gateway_banner_and_the_license_notice_are_inside_main', async () => {
@@ -333,10 +555,9 @@ describe('shell', () => {
     withNavigation(null);
     await signIn(gateway.member);
     renderApp('/change-password');
-    const nav = await screen.findByRole('navigation', { name: 'Main navigation' });
     expect(await screen.findByText('The console could not reach the gateway.')).toHaveAttribute('role', 'alert');
     expect(screen.queryByRole('heading', { level: 1, name: 'Change password' })).toBeNull();
-    expect(within(nav).queryAllByRole('link')).toEqual([]);
+    expect(within(await openMenu()).queryAllByRole('link')).toEqual([]);
   });
 
   it('landing_goes_to_the_first_page_page_access_opens_when_the_preferred_one_is_closed', async () => {
@@ -384,7 +605,7 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation', { name: 'Main navigation' });
+    await shellShown();
     const live = runtime.fetch;
     runtime.fetch = (input, init) =>
       String(input).endsWith('/admin/v1/gated')
@@ -509,17 +730,27 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     const { container } = renderApp('/change-password');
-    await screen.findByRole('navigation', { name: 'Main navigation' });
-    const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
-    const blocking = result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-    expect(blocking.map((v) => v.id)).toEqual([]);
+    await shellShown();
+    const blocking = async () => {
+      const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
+      return result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id);
+    };
+    expect(await blocking()).toEqual([]);
+    // With what the bar opens: the account, what the search finds, the menu with the pages of a group.
+    await openAccount();
+    expect(await blocking()).toEqual([]);
+    await userEvent.type(screen.getByRole('combobox', { name: SEARCH }), 'my');
+    expect(await blocking()).toEqual([]);
+    const nav = await openMenu();
+    await userEvent.click(within(nav).getByRole('button', { name: 'Access' }));
+    expect(await blocking()).toEqual([]);
   });
 
   it('keyboard_navigation_reaches_the_skip_link_nav_and_main', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/change-password');
-    await screen.findByRole('navigation', { name: 'Main navigation' });
+    await shellShown();
     const user = userEvent.setup();
     await user.tab();
     const skip = screen.getByRole('link', { name: 'Skip to main content' });
@@ -530,10 +761,10 @@ describe('shell', () => {
     await user.tab({ shift: true });
     expect(screen.getByRole('main')).not.toContainElement(document.activeElement as HTMLElement);
     expect(document.activeElement).not.toBe(document.body);
-    // From the skip link the next stop is the navigation.
+    // From the skip link the next stop is the button of the menu.
     skip.focus();
     await user.tab();
-    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toContainElement(document.activeElement as HTMLElement);
+    expect(await shellShown()).toHaveFocus();
   });
 
   it('focus_returns_to_the_trigger_when_a_dialog_closes', async () => {

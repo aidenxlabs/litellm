@@ -306,6 +306,30 @@ describe('aria', () => {
     expect(screen.getByRole('button', { name: 'Turn the assistant on' })).toBeInTheDocument();
   });
 
+  it('the_assistant_is_opened_from_the_top_bar', async () => {
+    gateway = connectGateway();
+    wire(false);
+    await signIn(gateway.member);
+    renderApp('/change-password');
+    const user = userEvent.setup();
+    const bar = await screen.findByRole('banner');
+    const panel = () => screen.queryByRole('complementary', { name: 'Assistant' });
+    const open = within(bar).getByRole('button', { name: 'Open the assistant' });
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+    await user.click(open);
+    expect(panel()).toBeInTheDocument();
+    // The same button closes it again.
+    await user.click(within(bar).getByRole('button', { name: 'Close the assistant' }));
+    expect(panel()).toBeNull();
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
+    await user.click(await screen.findByRole('button', { name: 'Turn the assistant off for me' }));
+    expect(panel()).toBeNull();
+    // Turned off, the button turns it on again: it is open, as it was.
+    await user.click(within(bar).getByRole('button', { name: 'Turn the assistant on' }));
+    expect(panel()).toBeInTheDocument();
+    expect(within(bar).queryByRole('button', { name: 'Turn the assistant on' })).toBeNull();
+  });
+
   it('a_caller_in_no_team_is_told_so_in_a_neutral_notice', async () => {
     gateway = connectGateway();
     wire(true);

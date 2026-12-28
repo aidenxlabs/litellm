@@ -7,7 +7,7 @@ import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import type { Seed } from '../test/gateway';
-import { renderApp, signIn, strictI18n } from '../test/harness';
+import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import {
   addFilter,
   changeUsage,
@@ -1362,7 +1362,7 @@ describe('tenancy', () => {
     await userEvent.type(within(form).getByRole('combobox', { name: say('fields.team_id') }), team.name);
     await userEvent.click(await within(form).findByRole('option', { name: new RegExp(team.name) }));
     const card = screen.getByRole('complementary', { name: say('create_key.card') });
-    expect(card).toHaveTextContent(team.name);
+    await waitFor(() => expect(card).toHaveTextContent(team.name));
     expect(card).toHaveTextContent(say('create_key.models.all'));
     await makeKey(form);
     const { notice, secret } = await shownSecret();
@@ -1434,8 +1434,7 @@ describe('tenancy', () => {
     const question = () => screen.queryByRole('dialog', { name: say('create_key.leave') });
     const answer = (key: 'confirm' | 'cancel') =>
       userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: say(`create_key.leave.${key}`) }));
-    const elsewhere = () =>
-      userEvent.click(within(screen.getByRole('navigation', { name: say('shell.navigation') })).getByRole('link', { name: say('nav.teams') }));
+    const elsewhere = async () => userEvent.click(within(await openAllPages()).getByRole('link', { name: say('nav.teams') }));
 
     // An untouched form is left without a word.
     await begin();
