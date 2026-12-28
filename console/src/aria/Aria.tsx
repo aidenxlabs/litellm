@@ -27,7 +27,7 @@ interface Line {
 export class KeyHolder {
   private key: { secret: string; expiresAt: number } | undefined;
 
-  constructor(private readonly team: string) {}
+  constructor(readonly team: string) {}
 
   /** The key, minted again when it is about to expire; `signal` abandons the mint of a reader that left. */
   async current(signal?: AbortSignal): Promise<string> {

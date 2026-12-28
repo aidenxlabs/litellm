@@ -2,11 +2,21 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { runtime } from '../api/request';
+import { request, runtime } from '../api/request';
 import { clearBrowserCookies, connectGateway, seed } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, say, sectionOf, settled } from '../test/pages';
+import {
+  definePageCases,
+  entryOf,
+  newTeam,
+  openAs,
+  say,
+  sectionOf,
+  settled,
+  teamButton,
+  teamListed,
+} from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -28,15 +38,18 @@ afterEach(async () => {
 const SPEC_PAGES = ['agents', 'memory', 'skills', 'workflows', 'search-tools', 'model-hub-table', 'ui-theme'] as const;
 
 /** `stub` answers some management routes in their own shape before the page reads them. */
-async function openPlayground(stub?: (path: string) => Response | undefined) {
+async function openPlayground(
+  stub?: (path: string) => Response | undefined,
+  who: 'member' | 'org_admin' = 'member',
+) {
   const gateway = connectGateway();
   wireModel(model, gateway);
   if (stub !== undefined) {
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => stub(new URL(String(input)).pathname) ?? live(input, init);
   }
-  // The playground mints a key for the caller's team: the member has one, the administrator none.
-  await signIn(gateway.member);
+  // The playground mints a key for a team of the caller: these two are in one, the administrator is in none.
+  await signIn(gateway[who]);
   renderApp('/playground');
   await screen.findByRole('heading', { level: 1, name: say('nav.playground') });
   return userEvent.setup();
@@ -171,7 +184,9 @@ describe('platform', () => {
   });
 
   it('pages_platform::playground_agent_builder_saves_a_definition_the_gateway_judges_and_chats_with_it', async () => {
-    const user = await openPlayground();
+    const user = await openPlayground(undefined, 'org_admin');
+    const own = await request<{ name: string }>('GET', `/admin/v1/teams/${seed().org_admin.team_id}`);
+    const { id: owner_team_id, name: team } = await newTeam(seed().org_admin.org_id);
     // Every save is recorded with the gateway's status; once `stored` is set, the save is answered
     // with it instead (the stand-in data plane serves no model group the gateway could pin).
     const saves: { body: Record<string, unknown>; status: number }[] = [];
@@ -188,6 +203,10 @@ describe('platform', () => {
       return resp;
     };
     const section = await sectionOf('playground', 'chat_compare_agent_builder_compliance_systemone');
+    // The agent belongs to the team that is chosen, which need not be the first the caller is in.
+    await user.click(await teamButton(own.data.name));
+    await user.click(await teamListed(team));
+    await teamButton(team);
     const builder = await within(section).findByRole('group', { name: say('pages.playground.agent_builder') });
     await waitFor(() => expect(within(builder).getByLabelText(say('fields.model'))).toHaveValue('model-a'));
     await user.type(within(builder).getByLabelText(say('fields.name')), 'helper');
@@ -208,8 +227,8 @@ describe('platform', () => {
         model_group: 'model-a',
         system_prompt: 'You answer briefly.',
         mcp_tools: [],
-        owner_team_id: seed().member.team_id,
-        owner_user_id: seed().member.user_id,
+        owner_team_id,
+        owner_user_id: seed().org_admin.user_id,
       },
     });
     expect(within(builder).queryByRole('form', { name: say('actions.send') })).not.toBeInTheDocument();

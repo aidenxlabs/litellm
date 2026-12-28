@@ -1,21 +1,30 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig, listModels } from '../../api/client';
-import { ApiError, NoTeamError, toApiError } from '../../api/errors';
-import { runtime } from '../../api/request';
-import { KeyHolder, firstTeam } from '../../aria/Aria';
-import { useMe } from '../../auth/AuthProvider';
+import type { Me } from '../../api/client';
+import { ApiError, toApiError } from '../../api/errors';
+import { request, runtime } from '../../api/request';
+import { KeyHolder } from '../../aria/Aria';
+import { useAuth, useMe } from '../../auth/AuthProvider';
 import { Icon } from '../../components/Icon';
 import { Text } from '../../components/Text';
-import { Failure } from '../kit/Failure';
+import { Failure, Notice } from '../kit/Failure';
+import { useHanging } from '../kit/ListBar';
+import { ObjectPicker, WHOLE_ID } from '../kit/ObjectPicker';
+import type { KnownObject } from '../kit/ObjectPicker';
 import { useLoad } from '../kit/useLoad';
+import type { Load } from '../kit/useLoad';
+import { readAll } from './SpendOverview';
+import { mayOwn } from './createKeyBody';
 
 /** What the inference pages talk to: the model ids the caller may call and a way to call the data
  * plane with the caller's short-lived playground key. The key lives in a closure of this hook, in
  * memory; it is in no storage, no cookie, no URL, and the call never carries the session cookie. */
 export interface Playground {
+  /** The team whose key it is. */
+  team: string;
   models: string[];
   call: (path: string, body: unknown, signal?: AbortSignal) => Promise<Response>;
   /** The tools of the MCP servers named, through `GET /mcp-rest/tools/list`; `x-mcp-servers`
@@ -77,13 +86,115 @@ export function toolText(result: McpToolResult): string {
     .join('\n');
 }
 
+/** Where this browser keeps the team the caller chose last. Only a convenience: it is shared with nobody. */
+const CHOSEN = 'litellm.console.team.';
+
+function readChosen(user: string): KnownObject | undefined {
+  try {
+    const held = JSON.parse(window.localStorage.getItem(CHOSEN + user) ?? '{}') as Partial<Record<keyof KnownObject, unknown>>;
+    return typeof held.id === 'string' && typeof held.name === 'string' ? { id: held.id, name: held.name } : undefined;
+  } catch {
+    // No storage, or something else under this name: no team was chosen.
+    return undefined;
+  }
+}
+
+const teamsOf = (grants: Me['grants']): string[] => [
+  ...new Set(grants.flatMap(({ scope }) => (scope.type === 'team' ? [scope.id] : []))),
+];
+
+/** The team an inference page works for: its models are called, and it pays for them. */
+export interface Team {
+  /** None until one is chosen. */
+  id: string | undefined;
+  /** The team itself, first, and the others the caller is in or can join. */
+  known: Load<readonly KnownObject[]>;
+  /** Whether the caller chooses from every team the gateway lists, and can be put into one of them. */
+  adds: boolean;
+  /** Whether what is chosen can make the caller a member. */
+  joins: boolean;
+  /** Whether it was chosen on this page. */
+  chosen: boolean;
+  reload: () => void;
+  change: (id: string) => Promise<void>;
+}
+
+/** The team that was chosen last, as long as the caller may still use it, or else the first the caller is in.
+ * The gateway wants the owner of a key to be a member of its team or of the organization of that: a caller
+ * who is neither becomes one when the team is chosen. */
+function useTeam(): Team {
+  const { me, can } = useMe();
+  const { refresh } = useAuth();
+  const user = me?.user_id ?? '';
+  const grants = me?.grants ?? [];
+  const holds = (scope: Me['grants'][number]['scope']['type']) => grants.some((grant) => grant.scope.type === scope);
+  const own = teamsOf(grants);
+  const [picked, setPicked] = useState(() => readChosen(user));
+  const [chosen, setChosen] = useState(false);
+  const id = picked !== undefined && (own.includes(picked.id) || holds('org')) ? picked.id : own[0];
+  const adds = can('teams:read') && can('memberships:write');
+  const { state: known, reload } = useLoad<readonly KnownObject[]>(
+    async (signal) => {
+      // A member may not read its own team: that goes by the name it was chosen by, or by its id.
+      const nameOf = async (team: string) => {
+        const kept = picked?.id === team ? picked.name : team;
+        if (!can('teams:read')) return kept;
+        return request<KnownObject>('GET', `/admin/v1/teams/${team}`, { signal }).then(({ data }) => data.name, () => kept);
+      };
+      const held = [...new Set(id === undefined ? own : [id, ...own])];
+      const named = await Promise.all(held.map(async (team) => ({ id: team, name: await nameOf(team) })));
+      return adds ? named : [...named, ...(await readAll<KnownObject>('/admin/v1/teams', { joinable: 'true' }, signal))];
+    },
+    JSON.stringify([id, own, adds]),
+  );
+  const listed = known.status === 'ready' ? known.data : [];
+
+  /** Makes the caller a member of `team`. That it is one by now is as good. */
+  async function join(team: string) {
+    const refused = await request('POST', `/admin/v1/teams/${team}/${adds ? 'members' : 'join'}`, {
+      ...(adds ? { body: { user_id: me?.user_id, role: 'member' } } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    if (refused !== undefined && !(refused instanceof ApiError && refused.status === 409)) throw refused;
+    const now = teamsOf((await refresh()).grants);
+    if (refused !== undefined && !now.includes(team)) throw refused;
+  }
+
+  async function change(next: string) {
+    if (next === id) return;
+    let name = listed.find((team) => team.id === next)?.name;
+    if (!own.includes(next)) {
+      let usable = false;
+      if (adds) {
+        const { data } = await request<KnownObject & { org_id: string }>('GET', `/admin/v1/teams/${next}`);
+        name = data.name;
+        usable = mayOwn(grants, next, data.org_id, '');
+      }
+      if (!usable) await join(next);
+    }
+    const team = { id: next, name: name ?? next };
+    setPicked(team);
+    setChosen(true);
+    try {
+      window.localStorage.setItem(CHOSEN + user, JSON.stringify(team));
+    } catch {
+      // Storage can be unavailable (private window) or full; the choice then lasts for this page only.
+    }
+  }
+
+  const joins = adds ? holds('platform') : listed.some((team) => !own.includes(team.id));
+  return { id, known, adds, joins, chosen, reload, change };
+}
+
 export function usePlayground() {
-  const { me } = useMe();
-  const team = me === undefined ? undefined : firstTeam(me.grants);
+  const team = useTeam();
   const holder = useRef<KeyHolder | undefined>(undefined);
-  return useLoad<Playground>(async (signal) => {
-    if (team === undefined) throw new NoTeamError();
-    holder.current ??= new KeyHolder(team);
+  const { state, reload } = useLoad<Playground | undefined>(async (signal) => {
+    if (team.id === undefined) return undefined;
+    if (holder.current?.team !== team.id) holder.current = new KeyHolder(team.id);
     const keys = holder.current;
     // Every step reads the signal: a page left while it loads sends no further session request.
     const base = (await getUiConfig(signal)).data.data_plane_base_url;
@@ -114,6 +225,7 @@ export function usePlayground() {
     };
     const narrow = (servers: readonly string[]) => ({ 'x-mcp-servers': servers.join(',') });
     return {
+      team: keys.team,
       models: listed.data.data.map((model) => model.id),
       call: (path, body, abort) => send('POST', path, body, {}, abort),
       mcpTools: async (servers, abort) => {
@@ -138,7 +250,182 @@ export function usePlayground() {
         return new WebSocket(socketUrl(base, '/v1/realtime', { model }), ['realtime', `${KEY_SUBPROTOCOL}${secret}`]);
       },
     };
-  }, team ?? 'no-team');
+  }, team.id ?? '');
+  return { team, state, reload };
+}
+
+/** Why a team cannot be used. A refusal is about the team, not about the page. */
+function TeamFailure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  const { t } = useTranslation();
+  if (error instanceof ApiError && error.status === 403 && error.licenseFeature === undefined) {
+    return (
+      <Notice level="neutral" role="alert">
+        {t('team.refused')}
+      </Notice>
+    );
+  }
+  return <Failure error={error} {...(onRetry === undefined ? {} : { onRetry })} />;
+}
+
+/** The field a team is chosen in, by its name, and what comes of that. */
+function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [value, setValue] = useState('');
+  const [wrong, setWrong] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<unknown>(undefined);
+
+  async function choose(next: string) {
+    // One at a time: the caller may be put into the team.
+    if (busy) return;
+    setFailure(undefined);
+    if (!WHOLE_ID.test(next)) return setWrong(true);
+    setBusy(true);
+    try {
+      await team.change(next.toUpperCase());
+      onDone?.();
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <label htmlFor={id}>{t('fields.team_id')}</label>
+      <ObjectPicker
+        id={id}
+        kind="team"
+        value={value}
+        onChange={(next) => {
+          if (busy) return;
+          setValue(next);
+          setWrong(false);
+        }}
+        onChoose={(next) => void choose(next)}
+        known={{ items: team.known.status === 'ready' ? team.known.data : [], only: !team.adds }}
+        required={false}
+        invalid={wrong}
+        describedBy={wrong ? `${id}-wrong` : undefined}
+      />
+      {wrong ? (
+        <p id={`${id}-wrong`} role="alert">
+          {t('kit.wholeId')}
+        </p>
+      ) : null}
+      {busy ? <p role="status">{t('shell.loading')}</p> : null}
+      {failure === undefined ? null : <TeamFailure error={failure} />}
+      {team.joins ? <p className="hint">{t('team.joins')}</p> : null}
+    </div>
+  );
+}
+
+/** What hangs at the button of the team. It can stand in the form of a message, so it is no form of its own,
+ * and Enter in it sends nothing. */
+function TeamPanel({ id, team, onDone }: { id: string; team: Team; onDone: () => void }) {
+  const { t } = useTranslation();
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => panel.current?.querySelector('input')?.focus(), []);
+  return (
+    <div
+      ref={panel}
+      id={id}
+      className="filter-form"
+      role="group"
+      aria-label={t('team.choose')}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.preventDefault();
+      }}
+    >
+      <TeamField team={team} onDone={onDone} />
+    </div>
+  );
+}
+
+/** Which team it is, on a button that opens the others; nothing for a caller who has no other. */
+function TeamSwitch({ team }: { team: Team }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const { open, setOpen, close, button, around } = useHanging();
+  const known = team.known.status === 'ready' ? team.known.data : [];
+  const shown = known.length > (team.adds ? 0 : 1);
+  useEffect(() => {
+    // What it was chosen from is gone, and the focus with it.
+    if (shown && team.chosen && document.activeElement === document.body) button.current?.focus();
+  }, [shown, team.chosen, button]);
+  if (!shown) return null;
+  return (
+    <div className="filter" {...around}>
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <span>
+          <Text>{t('team.current', { name: known[0]?.name })}</Text>
+        </span>
+        <Icon name="chevron" />
+      </button>
+      {open ? <TeamPanel id={id} team={team} onDone={close} /> : null}
+    </div>
+  );
+}
+
+/** What stands in for a page that works for a team, until there is one. */
+function ChooseTeam({ team }: { team: Team }) {
+  const { t } = useTranslation();
+  const { me } = useMe();
+  const title = useId();
+  if (!team.adds) {
+    if (team.known.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
+    if (team.known.status === 'error') return <Failure error={team.known.error} onRetry={team.reload} />;
+    if (team.known.data.length === 0) {
+      return (
+        <Notice level="neutral" role="alert">
+          <p>{t('team.none')}</p>
+          <p>{t('team.ask')}</p>
+          <p>
+            {t('team.your_id')} <code>{me?.user_id}</code>
+          </p>
+        </Notice>
+      );
+    }
+  }
+  return (
+    <section className="choose-team" aria-labelledby={title}>
+      <h2 id={title}>{t('team.choose')}</h2>
+      <p>{t('team.why')}</p>
+      <TeamField team={team} />
+    </section>
+  );
+}
+
+/** What an inference page shows: the choice of a team, the wait for its models, why they do not come, or the
+ * page itself, which is given the button that changes the team. */
+export function Session({
+  held: { team, state, reload },
+  children,
+}: {
+  held: ReturnType<typeof usePlayground>;
+  children: (pg: Playground, choice: ReactNode) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  if (team.id === undefined) return <ChooseTeam team={team} />;
+  const choice = <TeamSwitch team={team} />;
+  if (state.status === 'error') {
+    return (
+      <>
+        <div className="team-bar">{choice}</div>
+        <TeamFailure error={state.error} onRetry={reload} />
+      </>
+    );
+  }
+  if (state.status === 'loading' || state.data === undefined) return <p role="status">{t('shell.loading')}</p>;
+  return children(state.data, choice);
 }
 
 interface Turn {
@@ -236,6 +523,7 @@ export function ChatPane({
   label,
   lead,
   mcpServers = [],
+  team,
   tools: controls,
 }: {
   pg: Playground;
@@ -243,6 +531,8 @@ export function ChatPane({
   /** Whether its button is the solid one of the page. */
   lead: boolean;
   mcpServers?: readonly string[];
+  /** The button that changes the team, before the model: which models there are goes by the team. */
+  team?: ReactNode;
   /** Controls of the page itself, beside the model. */
   tools?: ReactNode;
 }) {
@@ -339,6 +629,7 @@ export function ChatPane({
           </p>
         )}
         <div className="composer-tools">
+          {team}
           <label htmlFor={modelId}>{t('fields.model')}</label>
           <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
             {pg.models.map((id) => (

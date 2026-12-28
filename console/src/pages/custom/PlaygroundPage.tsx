@@ -11,8 +11,8 @@ import { Sections } from '../kit/SpecPage';
 import { form, body, id, list, num, text } from '../specs/helpers';
 import { AgentBuilder } from './AgentBuilder';
 import { McpAttach } from './Chat';
-import { ChatPane, usePlayground } from './playgroundState';
-import type { Playground as Session } from './playgroundState';
+import { ChatPane, Session, usePlayground } from './playgroundState';
+import type { Playground as Held } from './playgroundState';
 
 const ENDPOINTS = [
   '/v1/chat/completions',
@@ -33,7 +33,7 @@ const KEPT_EVENTS = 50;
 
 /** One request to a data-plane endpoint with a JSON body the reader writes; the reply is shown as
  * text, cut at a fixed length. */
-function EndpointRunner({ pg, endpoints }: { pg: Session; endpoints: readonly string[] }) {
+function EndpointRunner({ pg, endpoints }: { pg: Held; endpoints: readonly string[] }) {
   const { t } = useTranslation();
   const selectId = useId();
   const bodyId = useId();
@@ -95,7 +95,7 @@ type SocketState = 'idle' | 'connecting' | 'open' | 'closed';
 
 /** A realtime session over `/v1/realtime`: connect with a model, send JSON events, read the events
  * the gateway relays back (each cut at a fixed length). The socket closes with the page. */
-function RealtimeRunner({ pg }: { pg: Session }) {
+function RealtimeRunner({ pg }: { pg: Held }) {
   const { t } = useTranslation();
   const modelId = useId();
   const eventId = useId();
@@ -193,13 +193,18 @@ function RealtimeRunner({ pg }: { pg: Session }) {
  * retrieval test, and the policy and guardrail tests. */
 export function Playground() {
   const { t } = useTranslation();
-  const { state, reload } = usePlayground();
+  const held = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
-  const withSession = (render: (pg: Session) => ReactNode): ReactNode => {
-    if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-    if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
-    return render(state.data);
-  };
+  const withSession = (render: (pg: Held) => ReactNode): ReactNode => (
+    <Session held={held}>
+      {(pg, team) => (
+        <>
+          <div className="team-bar">{team}</div>
+          {render(pg)}
+        </>
+      )}
+    </Session>
+  );
   const items: { key: string; body: ReactNode }[] = [
     {
       key: 'chat_compare_agent_builder_compliance_systemone',

@@ -38,7 +38,7 @@ const filterLabel = (t: TFunction, name: string): string => t([`filters.${name}`
 
 /** What opens below its button, over what is there. Its button and Escape close it, which gives the button
  * the focus, and so does going elsewhere, by a click or with the focus. */
-function useHanging() {
+export function useHanging() {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);

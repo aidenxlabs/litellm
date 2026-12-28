@@ -2,7 +2,6 @@ import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { firstTeam } from '../../aria/Aria';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
@@ -39,7 +38,7 @@ function answerOf(raw: string): string {
 }
 
 /** The playground agent builder (design 8.23.7.1): saves a stored agent definition of the caller
- * (its own, in its team) through `POST /admin/v1/agents` — a model group the caller may call, a
+ * (its own, in the team the page works for) through `POST /admin/v1/agents` — a model group the caller may call, a
  * system prompt and MCP servers the caller may see — and chats with it as `a2a/<name>` with the
  * playground key. The gateway pins the group, judges the group and servers against the caller's
  * scope on every call and bills the caller's key; the builder decides none of that. */
@@ -81,7 +80,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
             model_group: group,
             ...(prompt.trim() === '' ? {} : { system_prompt: prompt }),
             mcp_tools: chosen.map((server_id) => ({ server_id, auto_execute: true })),
-            owner_team_id: me === undefined ? undefined : firstTeam(me.grants),
+            owner_team_id: pg.team,
             owner_user_id: me?.user_id ?? undefined,
           },
         },

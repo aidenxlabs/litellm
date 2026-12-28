@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { issuePlaygroundKey } from '../api/client';
 import type { Me, Navigation } from '../api/client';
-import { ApiError, NoTeamError } from '../api/errors';
+import { ApiError } from '../api/errors';
 import { ifMatchOf } from '../api/etag';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { safeReturnTo } from '../auth/session';
@@ -1145,7 +1145,6 @@ describe('shell', () => {
     const license = new ApiError(403, 'license_required', 'x', { feature_id: 'sso' });
     const cases: [unknown, string][] = [
       [new ApiError(403, 'forbidden', 'x'), 'neutral'],
-      [new NoTeamError(), 'neutral'],
       [license, 'warning'],
       [new ApiError(409, 'conflict', 'x'), 'warning'],
       [new ApiError(412, 'version_mismatch', 'x'), 'warning'],

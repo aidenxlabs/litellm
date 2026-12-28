@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ApiError, NoTeamError } from '../../api/errors';
+import { ApiError } from '../../api/errors';
 import type { Refusal } from '../../api/errors';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
@@ -28,15 +28,14 @@ export function Notice({
 /** How bad a failed call is: `neutral` when the caller may not do it at all, `warning` when something
  * can be done about it (a license, a newer version, a wait), `error` for the rest. */
 export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
-  if (error instanceof NoTeamError) return 'neutral';
   if (!(error instanceof ApiError)) return 'error';
   if (error.status === 403) return error.licenseFeature === undefined ? 'neutral' : 'warning';
   return error.status === 409 || error.status === 412 || error.status === 429 ? 'warning' : 'error';
 }
 
-/** Why a call failed, in the console's words: refused, changed meanwhile, rate limited, not made for
- * want of a team, or whatever the gateway's own message is, with the fields it names. `refusals` leaves
- * out those that are said beside their field. */
+/** Why a call failed, in the console's words: refused, changed meanwhile, rate limited, or
+ * whatever the gateway's own message is, with the fields it names. `refusals` leaves out those that are
+ * said beside their field. */
 export function Reason({
   error,
   refusals = error instanceof ApiError ? error.refusals : [],
@@ -45,7 +44,7 @@ export function Reason({
   refusals?: readonly Refusal[] | undefined;
 }) {
   const { t } = useTranslation();
-  if (!(error instanceof ApiError)) return error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
+  if (!(error instanceof ApiError)) return t('shell.failed');
   if (error.status === 403 && error.licenseFeature === undefined) return t('shell.forbidden');
   if (error.status === 409 || error.status === 412) return t('shell.conflict');
   if (error.status === 429) {
@@ -85,7 +84,7 @@ export function Failure({
 }) {
   const { t } = useTranslation();
   const said = <Reason error={error} refusals={refusals} />;
-  const refused = error instanceof NoTeamError || (error instanceof ApiError && error.status === 403);
+  const refused = error instanceof ApiError && error.status === 403;
   return (
     <Notice level={failureLevel(error)} role="alert">
       {onRetry === undefined || refused ? (

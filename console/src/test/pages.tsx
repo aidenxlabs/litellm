@@ -257,6 +257,24 @@ export async function closePanel(panel: HTMLElement): Promise<void> {
   await waitFor(() => expect(panel).not.toBeInTheDocument());
 }
 
+/** A new team of the organization, made by whoever is signed in. */
+export async function newTeam(org_id: string): Promise<{ id: string; name: string }> {
+  const name = `team-${crypto.randomUUID()}`;
+  const made = await request<{ id: string }>('POST', '/admin/v1/teams', {
+    body: { org_id, name },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  return { id: made.data.id, name };
+}
+
+/** The button that says which team an inference page works for, and opens the others. */
+export const teamButton = (name: string) =>
+  screen.findByRole('button', { name: say('team.current').replace('{{name}}', name) });
+
+/** The entry of a team in the list that is open. */
+export const teamListed = async (name: string) =>
+  within(await screen.findByRole('listbox')).findByRole('option', { name: (label) => label.startsWith(name) });
+
 /** Records every write the console sends from now on: its path, its body and its `If-Match`. */
 export function watchWrites(): { path: string; body: unknown; ifMatch: string | null }[] {
   const sent: { path: string; body: unknown; ifMatch: string | null }[] = [];

@@ -9,6 +9,7 @@ import { ApiError } from '../api/errors';
 import type { FullUiConfig } from './custom/uiConfig';
 import { browser, rememberPending } from './kit/oauthPending';
 import { clearBrowserCookies } from '../test/gateway';
+import type { Seed } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
@@ -18,12 +19,15 @@ import {
   entryOf,
   headings,
   holds,
+  newTeam,
   openAs,
   openRow,
   say,
   sectionOf,
   settled,
   stubRows,
+  teamButton,
+  teamListed,
   watchReplies,
   watchWrites,
   wire,
@@ -101,26 +105,55 @@ async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
 
 const heading = (fn: string) => ({ level: 2, name: say(`pages.login.${fn}`) });
 
-/** The caller as the gateway describes them, but holding `permissions` and, until `inTeam`, no team.
- * `gate` holds the reply back. */
-function stubCaller(permissions: string[]) {
-  const held = { reads: 0, inTeam: false, gate: Promise.resolve() };
-  const live = runtime.fetch;
-  runtime.fetch = async (input, init) => {
-    const resp = await live(input, init);
-    if (new URL(String(input)).pathname !== '/admin/v1/me' || !resp.ok) return resp;
-    held.reads += 1;
-    await held.gate;
-    if (held.inTeam) return resp;
-    const me = (await resp.json()) as Me;
-    const grants = me.grants.filter((grant) => grant.scope.type !== 'team');
-    return new Response(JSON.stringify({ ...me, permissions, grants }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
-  return held;
+/** Whether whoever is in the organization can join the team. */
+async function setJoinable(team: string, joinable: boolean) {
+  const { etag } = await request('GET', `/admin/v1/teams/${team}`);
+  await request('PATCH', `/admin/v1/teams/${team}`, { body: { joinable }, ...(etag === undefined ? {} : { ifMatch: etag }) });
 }
+
+const addTo = (team: string, user_id: string | null, role: string) =>
+  request('POST', `/admin/v1/teams/${team}/members`, { body: { user_id, role }, idempotencyKey: crypto.randomUUID() });
+
+/** Takes the user out of the team again, as the administrator: other tests count on who is in which. */
+async function takeOut(gateway: Seed, team: string, user: string | null) {
+  await signIn(gateway.admin);
+  const { data } = await request<{ items: { id: string; user_id: string }[] }>('GET', `/admin/v1/teams/${team}/members?limit=200`);
+  for (const row of data.items.filter(({ user_id }) => user_id === user)) {
+    await request('DELETE', `/admin/v1/teams/${team}/members/${row.id}`);
+  }
+}
+
+const whoAmI = async () => (await request<Me>('GET', '/admin/v1/me')).data;
+const nameOfTeam = async (id: string) => (await request<{ name: string }>('GET', `/admin/v1/teams/${id}`)).data.name;
+
+/** Holds the calls to what starts with `path` back until they are let go, or answers them itself. */
+function holdBack(method: string, path: string, answer?: () => Response) {
+  const live = runtime.fetch;
+  let go = () => {};
+  const gate = new Promise<void>((done) => {
+    go = done;
+  });
+  runtime.fetch = async (input, init) => {
+    const { pathname, search } = new URL(String(input));
+    if ((init?.method ?? 'GET') !== method || !`${pathname}${search}`.startsWith(path)) return live(input, init);
+    if (answer !== undefined) return answer();
+    await gate;
+    return live(input, init);
+  };
+  return {
+    go: () => go(),
+    stop: () => {
+      runtime.fetch = live;
+    },
+  };
+}
+
+const teamField = () => screen.getByRole('combobox', { name: say('fields.team_id') });
+const teamsListed = () =>
+  within(screen.getByRole('listbox'))
+    .queryAllByRole('option')
+    .map((option) => option.firstChild?.textContent);
+const modelsCome = () => waitFor(() => expect(screen.getByLabelText(say('fields.model'))).toHaveValue('model-a'));
 
 /** The form at the foot of the conversation. */
 const composer = () => screen.getByRole('form', { name: say('actions.send') });
@@ -163,15 +196,21 @@ describe('top', () => {
     describe(id, () => definePageCases(id, 'public'));
   }
 
-  it('pages_top::a_caller_without_a_team_is_told_so_and_not_that_the_gateway_is_unreachable', async () => {
+  it('pages_top::a_caller_without_a_team_chooses_one_on_every_inference_page', async () => {
     // The seeded platform administrator is a member of no team.
     await signIn(wire().admin);
     for (const id of ['chat', 'chat-models', 'playground']) {
       renderApp(entryOf(id).path);
-      expect((await screen.findAllByText(say('shell.noTeam'))).length).toBeGreaterThan(0);
-      expect(screen.queryByText(say('shell.failed'))).toBeNull();
+      expect(await screen.findByRole('heading', { level: 2, name: say('team.choose') })).toBeInTheDocument();
+      await waitFor(() => expect(teamsListed()).toContain('platform-system'));
+      expect(screen.queryByRole('alert')).toBeNull();
       cleanup();
     }
+    // What needs no key needs no team.
+    renderApp('/playground?section=attach_mcp_vector_guardrail_policy');
+    const attach = await sectionOf('playground', 'attach_mcp_vector_guardrail_policy');
+    expect((await within(attach).findAllByRole('form')).length).toBeGreaterThan(1);
+    expect(within(attach).queryByRole('heading', { name: say('team.choose') })).toBeNull();
   });
 
   it('pages_top::my_keys_show_no_owner', async () => {
@@ -794,73 +833,247 @@ describe('top', () => {
     }
   });
 
-  it('chat::a_caller_in_no_team_is_told_the_way_in_it_can_take', async () => {
-    const ways: { permissions: string[]; steps: number; link?: [string, string] }[] = [
-      {
-        permissions: ['teams:read', 'memberships:write'],
-        steps: 3,
-        link: [say('pages.chat.open_teams'), '/teams?section=members_incl_bulk'],
-      },
-      {
-        permissions: ['teams:read'],
-        steps: 0,
-        link: [say('pages.chat.see_joinable'), '/teams?section=joinable_teams'],
-      },
-      // It may not open the page of teams, so nothing leads there.
-      { permissions: ['memberships:write'], steps: 0 },
-      { permissions: [], steps: 0 },
-    ];
-    expect(entryOf('teams').functions).toEqual(expect.arrayContaining(['members_incl_bulk', 'joinable_teams']));
-    for (const { permissions, steps, link } of ways) {
-      const gateway = wire();
-      stubCaller(permissions);
-      await signIn(gateway.member);
+  it('chat::an_administrator_in_no_team_chooses_one_and_becomes_a_member_of_it', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    const { user_id, grants } = await whoAmI();
+    expect(grants.map(({ scope }) => scope.type)).toEqual(['platform']);
+    try {
       renderApp('/chat');
-      const notice = (await screen.findByText(say('shell.noTeam'))).closest<HTMLElement>('[role="alert"]');
-      if (notice === null) throw new Error('the reason is not in a notice');
-      expect(notice).toHaveAttribute('data-level', 'neutral');
-      expect(within(notice).queryAllByRole('listitem')).toHaveLength(steps);
-      const links = within(notice).queryAllByRole('link');
-      expect(links.map((to) => [to.textContent, to.getAttribute('href')])).toEqual(link === undefined ? [] : [link]);
-      if (link === undefined) expect(within(notice).getByText(say('pages.chat.ask_to_join'))).toBeInTheDocument();
-      // Whoever adds the caller needs the identifier.
-      expect(notice).toHaveTextContent(gateway.member.user_id);
-      expect(within(notice).getByRole('button', { name: say('pages.chat.check_again') })).toBeEnabled();
+      const user = userEvent.setup();
+      expect(await screen.findByRole('heading', { level: 2, name: say('team.choose') })).toBeInTheDocument();
+      expect(screen.getByText(say('team.joins'))).toBeInTheDocument();
       expect(screen.queryByRole('form', { name: say('actions.send') })).toBeNull();
-      expect(screen.queryByText(say('pages.chat.key_note'))).toBeNull();
+      const writes = watchWrites();
+      await user.click(await teamListed(name));
+      await modelsCome();
+      expect(writes.map(({ path, body }) => [path, body])).toEqual([
+        [`/admin/v1/teams/${id}/members`, { user_id, role: 'member' }],
+        ['/admin/v1/me/playground-keys', { team_id: id }],
+      ]);
+      expect((await whoAmI()).grants).toContainEqual({ role: 'member', scope: { type: 'team', id } });
+      // What was chosen from is gone: the button that opens it again has the focus.
+      expect(await teamButton(name)).toHaveFocus();
+      const members = await request<{ items: { id: string; user_id: string }[] }>('GET', `/admin/v1/teams/${id}/members?limit=200`);
+      const [from, to] = [-1, 1].map((hours) => new Date(Date.now() + hours * 3_600_000).toISOString());
+      const logged = await request<{ items: object[] }>('GET', `/admin/v1/audit-logs?from=${from ?? ''}&to=${to ?? ''}&limit=200`);
+      expect(logged.data.items).toContainEqual(
+        expect.objectContaining({ action: 'membership.add', actor_id: user_id, target_id: members.data.items[0]?.id }),
+      );
+    } finally {
       cleanup();
+      await takeOut(gateway, id, user_id);
     }
   });
 
-  it('chat::check_again_reads_the_caller_without_a_reload', async () => {
+  it('chat::a_refused_team_says_why_and_another_can_be_chosen', async () => {
     const gateway = wire();
     wireModel(model, gateway);
-    const caller = stubCaller([]);
-    await signIn(gateway.member);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    const { user_id } = await whoAmI();
+    try {
+      renderApp('/chat');
+      const user = userEvent.setup();
+      await teamListed(name);
+      const writes = watchWrites();
+      const held = holdBack('POST', '/admin/v1/teams/');
+      await user.click(await teamListed('platform-system'));
+      expect(await screen.findByText(say('shell.loading'))).toBeInTheDocument();
+      // One at a time: what is chosen meanwhile is not another team to be put into.
+      await user.click(teamField());
+      await user.click(await teamListed(name));
+      held.go();
+      expect(await screen.findByRole('alert')).toHaveTextContent('a system team has no members');
+      await waitFor(() => expect(teamField()).toHaveValue('platform-system'));
+      expect(writes.map(({ path }) => path)).toEqual([expect.stringMatching(/^\/admin\/v1\/teams\/[^/]+\/members$/)]);
+      // Somebody else puts the caller into the other one while the page is open.
+      await addTo(id, user_id, 'member');
+      await user.click(teamField());
+      await user.click(await teamListed(name));
+      await modelsCome();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      cleanup();
+      await takeOut(gateway, id, user_id);
+    }
+  });
+
+  it('chat::a_member_joins_a_team_that_is_open_to_them', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    await setJoinable(id, true);
+    const own = gateway.member.team_id;
+    try {
+      await signIn(gateway.member);
+      // Which teams are open cannot be read: the conversation is there, without a way to another team.
+      const none = holdBack('GET', '/admin/v1/teams?joinable=true', () => new Response('{}', { status: 500 }));
+      renderApp('/chat');
+      await modelsCome();
+      expect(screen.queryByRole('button', { name: /^Team: / })).toBeNull();
+      cleanup();
+      none.stop();
+      renderApp('/chat');
+      await modelsCome();
+      const user = userEvent.setup();
+      // A member may not read the name of its own team.
+      await user.click(await teamButton(own));
+      expect(teamField()).toHaveFocus();
+      expect(teamsListed()).toEqual(expect.arrayContaining([own, name]));
+      expect(screen.getByText(say('team.joins'))).toBeInTheDocument();
+      const writes = watchWrites();
+      await user.click(await teamListed(name));
+      expect(await teamButton(name)).toHaveFocus();
+      expect(writes.map(({ path }) => path)).toEqual([`/admin/v1/teams/${id}/join`, '/admin/v1/me/playground-keys']);
+      expect((await whoAmI()).grants).toContainEqual({ role: 'member', scope: { type: 'team', id } });
+      // The name it was chosen by is what it is called on the next visit too.
+      cleanup();
+      renderApp('/chat');
+      expect(await teamButton(name)).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await takeOut(gateway, id, gateway.member.user_id);
+      await setJoinable(id, false);
+    }
+  });
+
+  it('chat::an_organization_administrator_uses_a_team_without_joining_it', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    await signIn(gateway.org_admin);
+    const before = (await whoAmI()).grants;
+    const own = await nameOfTeam(gateway.org_admin.team_id);
     renderApp('/chat');
+    await modelsCome();
     const user = userEvent.setup();
-    const again = await screen.findByRole('button', { name: say('pages.chat.check_again') });
-    const title = screen.getByRole('heading', { level: 1, name: say('nav.chat') });
-    // Still in no team: the page says that it looked.
-    await user.click(again);
-    await screen.findByText(say('pages.chat.still_no_team'));
-    // One read at a time.
-    const before = caller.reads;
-    let open = () => {};
-    caller.gate = new Promise((done) => {
-      open = done;
-    });
-    caller.inTeam = true;
-    await user.click(again);
-    expect(again).toBeDisabled();
-    await user.click(again);
-    open();
-    await waitFor(() => expect(screen.getByLabelText(say('fields.model'))).toHaveValue('model-a'));
-    expect(caller.reads).toBe(before + 1);
-    expect(composer()).toBeInTheDocument();
-    expect(screen.queryByText(say('shell.noTeam'))).toBeNull();
-    // The page is the one that was open, not a new one.
-    expect(screen.getByRole('heading', { level: 1, name: say('nav.chat') })).toBe(title);
+    const writes = watchWrites();
+    await user.click(await teamButton(own));
+    expect(screen.queryByText(say('team.joins'))).toBeNull();
+    await user.type(teamField(), name);
+    await user.click(await teamListed(name));
+    await teamButton(name);
+    await modelsCome();
+    expect(writes.map(({ path, body }) => [path, body])).toEqual([['/admin/v1/me/playground-keys', { team_id: id }]]);
+    expect((await whoAmI()).grants).toEqual(before);
+  });
+
+  it('chat::another_team_starts_another_conversation', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    const own = await nameOfTeam(gateway.org_admin.team_id);
+    await signIn(gateway.org_admin);
+    stubVisibleServers(['docs']);
+    renderApp('/chat');
+    await modelsCome();
+    const user = userEvent.setup();
+    model.says.push('first answer');
+    await ask(user, 'first question');
+    await screen.findByText('first answer');
+    await user.click(serversButton());
+    await user.click(await within(composer()).findByLabelText('docs'));
+    await user.type(screen.getByLabelText(say('fields.message')), 'half a mess');
+
+    // Enter in the field is about the team: the message is not sent by it.
+    await user.click(await teamButton(own));
+    await user.keyboard('{Enter}');
+    await user.type(teamField(), 'zzz{Enter}');
+    expect(await screen.findByText(say('kit.wholeId'))).toBeInTheDocument();
+    expect(model.completions()).toHaveLength(1);
+    // Escape puts it away, and the message is as it was.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(await teamButton(own)).toHaveFocus();
+    // So does the team that is in use already.
+    await user.click(await teamButton(own));
+    await user.click(await teamListed(own));
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    expect(await teamButton(own)).toHaveFocus();
+    expect(screen.getByLabelText(say('fields.message'))).toHaveValue('half a mess');
+    expect(screen.getByText('first answer')).toBeInTheDocument();
+
+    await user.click(await teamButton(own));
+    await user.type(teamField(), name);
+    await user.click(await teamListed(name));
+    expect(await teamButton(name)).toHaveFocus();
+    expect(screen.queryByText('first answer')).toBeNull();
+    expect(screen.getByLabelText(say('fields.message'))).toHaveValue('');
+    expect(serversButton()).toBeInTheDocument();
+    model.says.push('second answer');
+    await ask(user, 'second question');
+    await screen.findByText('second answer');
+    const [first, second] = model.completions();
+    expect(second?.body?.messages).toEqual([{ role: 'user', content: 'second question' }]);
+    expect(second?.authorization).not.toBe(first?.authorization);
+
+    // The next visit goes on with it. The browser keeps which team it is, and no key.
+    cleanup();
+    renderApp('/chat');
+    await teamButton(name);
+    const kept = window.localStorage.getItem(`litellm.console.team.${gateway.org_admin.user_id}`);
+    expect(JSON.parse(kept ?? 'null')).toEqual({ id, name });
+    for (const call of model.completions()) {
+      expect(JSON.stringify({ ...window.localStorage })).not.toContain((call.authorization ?? '').slice('Bearer '.length));
+    }
+  });
+
+  it('chat::a_caller_with_two_teams_changes_between_them', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    const own = gateway.member.team_id;
+    await addTo(id, gateway.member.user_id, 'team_admin');
+    try {
+      await signIn(gateway.member);
+      const writes = watchWrites();
+      renderApp('/chat');
+      await modelsCome();
+      const user = userEvent.setup();
+      // The gateway lists the team it administers only.
+      await user.click(await teamButton(own));
+      await waitFor(() => expect(teamsListed()).toEqual([own, name]));
+      expect(screen.queryByText(say('team.joins'))).toBeNull();
+      await user.click(await teamListed(name));
+      await user.click(await teamButton(name));
+      await user.click(await teamListed(own));
+      await user.click(await teamButton(own));
+      await user.click(await teamListed(name));
+      await teamButton(name);
+      await modelsCome();
+      expect(writes.map(({ path, body }) => [path, body])).toEqual(
+        [own, id, own, id].map((team_id) => ['/admin/v1/me/playground-keys', { team_id }]),
+      );
+    } finally {
+      cleanup();
+      await takeOut(gateway, id, gateway.member.user_id);
+    }
+    // Out of the team that was used last, the caller is back in its own.
+    await signIn(gateway.member);
+    const writes = watchWrites();
+    renderApp('/chat');
+    await modelsCome();
+    expect(writes.map(({ body }) => body)).toEqual([{ team_id: own }]);
+  });
+
+  it('chat::a_caller_no_team_is_open_to_is_told_whom_to_ask', async () => {
+    const gateway = wire();
+    await signIn(gateway.bare);
+    const { user_id } = await whoAmI();
+    renderApp('/chat');
+    const notice = (await screen.findByText(say('team.none'))).closest<HTMLElement>('.notice');
+    expect(notice).toHaveAttribute('data-level', 'neutral');
+    expect(notice).toHaveTextContent(say('team.ask'));
+    expect(notice).toHaveTextContent(user_id ?? 'no user');
+    expect(screen.queryByRole('combobox', { name: say('fields.team_id') })).toBeNull();
+    expect(screen.queryByRole('form', { name: say('actions.send') })).toBeNull();
   });
 
   it('chat::denied', async () => {

@@ -89,7 +89,7 @@ interface Page<T> {
 }
 
 /** Every row of the list at `path`: a sum of some of them would be none. */
-async function readAll<T>(path: string, query: Readonly<Record<string, string>>, signal: AbortSignal): Promise<T[]> {
+export async function readAll<T>(path: string, query: Readonly<Record<string, string>>, signal: AbortSignal): Promise<T[]> {
   const rows: T[] = [];
   let more: Readonly<Record<string, string>> | undefined = {};
   while (more !== undefined) {
