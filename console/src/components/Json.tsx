@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isComposing } from '../pages/kit/ObjectPicker';
 import { checkJson, formatJson, newLine, placeOf, tokensOf, whereIs } from './jsonCheck';
 import { Text } from './Text';
 
@@ -10,6 +11,8 @@ import { Text } from './Text';
 const PAUSE_MS = 500;
 /** A longer text is shown as it is: a page with this many colored parts is slow. */
 const COLORED_CHARS = 100_000;
+/** The browser types a text line by line, each slower than the last: from here on it takes most of a second. */
+const TYPED_LINES = 1000;
 /** A value longer than this gets lines of its own. */
 const LINE_CHARS = 60;
 
@@ -84,7 +87,7 @@ function typeOver(box: HTMLTextAreaElement, from: number, to: number, text: stri
 
 /** A box to write JSON in. Its text stands in color behind a text area that shows none of its own, so that it
  * is typed in, read out and undone like any other. It says what is wrong with the text, and where: when the
- * reader pauses, or at once when its page says that it is `wrong`. */
+ * reader pauses, or at once when its page finds it `wrong`. */
 export function JsonEditor({
   id,
   value,
@@ -143,35 +146,51 @@ export function JsonEditor({
   }
 
   const found = find();
-  const any = found !== undefined;
-  const [paused, setPaused] = useState(any);
+  // What a try to go on found is said at once. What is typed after that is judged like any other text.
+  const [last, setLast] = useState({ wrong, value, tried: wrong !== undefined });
+  if (last.wrong !== wrong || last.value !== value) {
+    setLast({ wrong, value, tried: wrong !== undefined && last.value === value });
+  }
+  const tone = found?.tone;
+  /** The tone of what was found when nothing was typed for a while. */
+  const [paused, setPaused] = useState(tone);
   useEffect(() => {
-    if (!any) setPaused(false);
-    if (!any || paused) return undefined;
-    const timer = setTimeout(() => setPaused(true), PAUSE_MS);
+    if (tone === undefined) setPaused(undefined);
+    if (tone === undefined || tone === paused) return undefined;
+    const timer = setTimeout(() => setPaused(tone), PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [any, paused, value]);
+  }, [tone, paused, value]);
 
-  const shown = wrong !== undefined || (open && paused) ? found : undefined;
+  const shown = last.tried || (paused === tone && (open || wrong !== undefined)) ? found : undefined;
   const place = shown?.at === undefined ? undefined : placeOf(value, shown.at);
 
-  function goTo(at: number, line: number) {
-    box.current?.focus({ preventScroll: true });
+  // The browser follows the caret to a line that is typed, not to one that is put there.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!started.current || box.current === null) return;
+    started.current = false;
+    drawn.current?.children[placeOf(value, box.current.selectionStart).line - 1]?.scrollIntoView({ block: 'nearest' });
+  }, [value]);
+
+  /** The focus takes the box along to the caret. */
+  function goTo(at: number) {
     box.current?.setSelectionRange(at, at);
-    (drawn.current?.children[line - 1] ?? box.current)?.scrollIntoView({ block: 'nearest' });
+    box.current?.focus();
   }
 
   function format() {
     const laid = formatJson(value);
-    if (box.current === null || !typeOver(box.current, 0, value.length, laid)) onChange(laid);
+    const few = laid.split('\n').length <= TYPED_LINES;
+    if (!few || box.current === null || !typeOver(box.current, 0, value.length, laid)) onChange(laid);
   }
 
   /** The next line starts below this one. Enter that ends a word of an input method is left to it. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    const { key, shiftKey, ctrlKey, altKey, metaKey, nativeEvent, currentTarget } = event;
-    if (key !== 'Enter' || shiftKey || ctrlKey || altKey || metaKey || nativeEvent.isComposing || !open) return;
+    const { key, shiftKey, ctrlKey, altKey, metaKey, currentTarget } = event;
+    if (key !== 'Enter' || shiftKey || ctrlKey || altKey || metaKey || isComposing(event) || !open) return;
     const { selectionStart, selectionEnd } = currentTarget;
-    if (typeOver(currentTarget, selectionStart, selectionEnd, newLine(value, selectionStart))) event.preventDefault();
+    started.current = typeOver(currentTarget, selectionStart, selectionEnd, newLine(value, selectionStart));
+    if (started.current) event.preventDefault();
   }
 
   const plain = value.length > COLORED_CHARS;
@@ -210,16 +229,16 @@ export function JsonEditor({
       </div>
       {shown === undefined ? null : (
         <p
-          key={wrong === undefined ? 'said' : 'alert'}
+          key={last.tried ? 'alert' : 'said'}
           id={`${id}-wrong`}
-          role={wrong === undefined ? undefined : 'alert'}
+          role={last.tried ? 'alert' : undefined}
           className="json-said"
           data-tone={shown.tone}
         >
           {shown.at === undefined || place === undefined ? (
             <Text>{shown.said}</Text>
           ) : (
-            <button type="button" className="link-button" onClick={() => goTo(shown.at ?? 0, place.line)}>
+            <button type="button" className="link-button" onClick={() => goTo(shown.at ?? 0)}>
               <Text>{t('json.at', { ...place, what: shown.said })}</Text>
             </button>
           )}

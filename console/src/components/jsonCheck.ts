@@ -123,6 +123,8 @@ export function checkJson(text: string): Checked {
     const closes = char === '}' || char === ']';
     const paired = closes && inside?.mark === (char === '}' ? '{' : '[');
     const found = () => ({ found: foundAt(text, at) });
+    /** Whether something that JSON has starts here, so that what is wrong is what is missing before it. */
+    const starts = () => '"{['.includes(char) || wordAt(text, at) !== '';
 
     if (COMMENT.test(rest)) return stop(problemAt(at, 'comment'));
     if (want === 'end') return stop(problemAt(at, 'extra', found()));
@@ -136,13 +138,15 @@ export function checkJson(text: string): Checked {
     } else if (paired && read === comma + 1 && want !== 'colon') {
       return stop(problemAt(comma, 'trailing', found()));
     } else if (want === 'colon') {
-      if (char !== ':') return stop(problemAt(at, 'colon', { name: short(text.slice(named, read)) }));
+      if (char !== ':') {
+        const missing = closes || char === ',' || starts();
+        return stop(missing ? problemAt(at, 'colon', { name: short(text.slice(named, read)) }) : problemAt(at, 'unknown', found()));
+      }
       want = 'value';
       at += 1;
     } else if (want === 'next') {
       if (char !== ',') {
-        const starts = char === '"' || char === '{' || char === '[' || wordAt(text, at) !== '';
-        return stop(problemAt(at, starts ? 'comma' : QUOTE.test(char) ? 'quotes' : 'unknown', found()));
+        return stop(problemAt(at, starts() ? 'comma' : QUOTE.test(char) ? 'quotes' : 'unknown', found()));
       }
       comma = at;
       want = inside?.mark === '{' ? 'name' : 'value';

@@ -61,8 +61,76 @@ describe('JsonEditor', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(SAID);
     expect(screen.queryByText('No good.')).toBeNull();
     expect(box().getAttribute('aria-describedby')).toBe('hint doc-wrong');
-    write('');
+    cleanup();
+    render(<Held start="" wrong="No good." />);
     expect(screen.getByRole('alert')).toHaveTextContent('No good.');
+  });
+
+  it('waits for a pause again once the text is changed, whatever its page still says of it', () => {
+    const { unmount } = render(<Held start={NO_COMMA} wrong="No good." />);
+    expect(screen.getByRole('alert')).toHaveTextContent(SAID);
+    pause();
+    write(`\n${NO_COMMA}`);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(SAID.replace('4', '5'))).toBeInTheDocument();
+    unmount();
+
+    // A form that was tried once calls a field wrong with the very letter that makes it no JSON.
+    function Tried() {
+      const [text, setText] = useState('');
+      return <JsonEditor id="doc" value={text} onChange={setText} wrong={text === '{' ? 'No good.' : undefined} />;
+    }
+    render(<Tried />);
+    fireEvent.change(document.querySelector('textarea') as HTMLElement, { target: { value: '{' } });
+    expect(document.querySelector('#doc-wrong')).toBeNull();
+    pause();
+    expect(screen.getByText('Line 1, column 2: the { on line 1 is never closed.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('waits for a pause before an error takes the place of a warning', () => {
+    render(<Held start={'{"a": 1, "a": 2}'} />);
+    expect(document.querySelector('[data-tone="warning"]')).not.toBeNull();
+    write('{"a": 1, "a": 2,}');
+    expect(document.querySelector('[data-tone]')).toBeNull();
+    pause();
+    expect(screen.getByText('Line 1, column 16: remove the comma before }.')).toBeInTheDocument();
+  });
+
+  it('starts the next line below this one, and leaves the other keys and the input method alone', () => {
+    const typed = vi.fn(() => true);
+    document.execCommand = typed;
+    try {
+      render(<Held start="{" />);
+      box().setSelectionRange(1, 1);
+      // Safari tells only by its code of the Enter that ends what an input method composes.
+      expect(fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 })).toBe(true);
+      expect(fireEvent.keyDown(box(), { key: 'Enter', isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(box(), { key: 'Tab' })).toBe(true);
+      expect(typed).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(box(), { key: 'Enter' })).toBe(false);
+      expect(typed).toHaveBeenCalledExactlyOnceWith('insertText', false, '\n  ');
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand');
+    }
+  });
+
+  it('has the browser type what it lays out, but not so many lines that the page would stand still', () => {
+    const typed = vi.fn(() => true);
+    document.execCommand = typed;
+    try {
+      render(<Held key="few" start="[1]" />);
+      fireEvent.click(format() as HTMLElement);
+      expect(typed).toHaveBeenCalledExactlyOnceWith('insertText', false, '[\n  1\n]');
+      cleanup();
+      const many = Array.from({ length: 1000 }, (_, at) => at);
+      render(<Held key="many" start={JSON.stringify(many)} />);
+      fireEvent.click(format() as HTMLElement);
+      expect(typed).toHaveBeenCalledOnce();
+      expect(box()).toHaveValue(JSON.stringify(many, null, 2));
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand');
+    }
   });
 
   it('says nothing of an empty text of its own accord', () => {

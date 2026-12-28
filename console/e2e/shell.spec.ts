@@ -110,17 +110,19 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await page.getByRole('button', { name: 'JSON', exact: true }).click();
   const text = page.getByLabel('Document (JSON)');
   expect((await text.boundingBox())?.width ?? 0).toBeGreaterThan(700);
-  // It is written in like any text: what is in color stands exactly behind it, wrapped lines included; the next
+  // It is written in like any text: what is in color stands exactly behind it, wrapped lines included, and both
+  // scroll as one when they are higher than the box; the next
   // line starts below the last one; and laying it out can be undone.
   const document = await text.inputValue();
   const format = page.getByRole('button', { name: 'Format', exact: true });
-  await text.fill(`{"note": "${'some words '.repeat(60)}", "list": [1, true, null]}`);
+  await text.fill(`{"note": "${'some words '.repeat(600)}", "list": [1, true, null]}`);
   const heights = await text.evaluate((box: HTMLTextAreaElement) => {
     const drawn = box.previousElementSibling as HTMLElement;
-    return { box: box.offsetHeight, drawn: drawn.offsetHeight, text: box.scrollHeight, line: parseFloat(getComputedStyle(box).lineHeight) };
+    const frame = box.parentElement as HTMLElement;
+    return { box: box.offsetHeight, drawn: drawn.offsetHeight, text: box.scrollHeight, lines: drawn.scrollHeight, scrolls: frame.scrollHeight - frame.clientHeight };
   });
-  expect(heights.drawn).toBeGreaterThan(heights.line * 5);
-  expect(heights).toMatchObject({ box: heights.drawn, text: heights.drawn });
+  expect(heights.scrolls).toBeGreaterThan(200);
+  expect(heights).toMatchObject({ box: heights.drawn, text: heights.drawn, lines: heights.drawn });
   await text.fill('');
   await text.pressSequentially('{');
   await text.press('Enter');
@@ -144,6 +146,28 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     await page.mouse.click(spot.x + (word === '{' ? 1 : spot.width / 2), spot.y + spot.height / 2);
     await expect(text).toBeFocused();
     expect(Math.abs((await text.evaluate((box: HTMLTextAreaElement) => box.selectionStart)) - caret)).toBeLessThanOrEqual(1);
+  }
+  // The box follows the caret: to the lines that are started below its last one, and to what is wrong far down, also
+  // in a text that is too long to be in color.
+  const seen = () =>
+    text.evaluate((box: HTMLTextAreaElement) => {
+      const frame = box.parentElement as HTMLElement;
+      const at = 12 + 18 * (box.value.slice(0, box.selectionStart).split('\n').length - 1) - frame.scrollTop;
+      return at >= 0 && at + 18 <= frame.clientHeight;
+    });
+  await text.fill('[');
+  for (let line = 0; line < 30; line += 1) await text.press('Enter');
+  await expect.poll(seen).toBe(true);
+  for (const count of [300, 10000]) {
+    const rows = Array.from({ length: count }, (_, at) => (at === count - 50 ? '{"id" 1}' : '{"id": 1}'));
+    // At once, as a paste does it: a browser that types so many lines takes far too long.
+    await text.evaluate((box: HTMLTextAreaElement, long) => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, long);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.parentElement?.scrollTo(0, 0);
+    }, `[\n${rows.join(',\n')}\n]`);
+    await page.getByRole('button', { name: `Line ${String(count - 48)}, column 7: a colon is missing after "id".` }).click();
+    await expect.poll(seen).toBe(true);
   }
   await text.fill(document);
 

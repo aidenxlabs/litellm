@@ -1269,7 +1269,7 @@ pre.json:has(> .json-line) {
 
 .json-scroll {
   display: grid;
-  grid-template: minmax(100%, auto) / minmax(0, 1fr);
+  grid-template: minmax(max-content, 1fr) / minmax(0, 1fr);
   height: 8rem;
   min-height: 5rem;
   overflow: auto;
