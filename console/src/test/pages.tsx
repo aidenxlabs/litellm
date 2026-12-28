@@ -291,9 +291,12 @@ export function changeUsage(change: (entry: Row) => readonly Row[]): { asked: st
   return { asked };
 }
 
-/** The headings of the table of `section`. */
+/** The headings of the table of `section`; the one of the boxes that select a row has no words. */
 export const headings = (section: HTMLElement): (string | null)[] =>
-  within(section).getAllByRole('columnheader').map((head) => head.textContent);
+  within(section)
+    .getAllByRole('columnheader')
+    .map((head) => head.textContent)
+    .filter((words) => words !== '');
 
 const made = async (path: string, body: Row, method = 'POST'): Promise<string> =>
   (

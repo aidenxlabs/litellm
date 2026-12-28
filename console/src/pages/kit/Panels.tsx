@@ -9,13 +9,14 @@ import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { TableCaption, TableScroll, useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
+import type { IconName } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import type { MenuItem } from '../../components/RowMenu';
 import { SidePanel, useSidePanel } from '../../components/SidePanel';
 import { Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
-import { Failure, Notice } from './Failure';
+import { Failure, Notice, Reason } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { keyRow, relativeTime } from './cells';
 import { ListBar, PAGE_SIZES, PageBar, useHiddenColumns } from './ListBar';
@@ -497,6 +498,7 @@ function RowsTable({
   shownAs = (row) => row,
   names,
   below = [],
+  pick,
 }: {
   caption: string;
   rows: readonly Row[];
@@ -516,8 +518,11 @@ function RowsTable({
   names?: { columns: readonly string[]; of: ReadonlyMap<string, string> };
   /** The columns whose values stand below the first one instead of beside it. */
   below?: readonly string[] | undefined;
+  /** The rows that are selected, and what to do when that changes: a box before each row. */
+  pick?: { ids: ReadonlySet<string>; onPick: (ids: ReadonlySet<string>) => void; nameOf: (row: Row) => string } | undefined;
 }) {
   const { t } = useTranslation();
+  const picked = rows.filter((row) => pick?.ids.has(idOf(row, idFields)) === true).length;
   const valueOf = (row: Row, name: string): string => {
     const held = scalar(shownAs(row)[name]);
     return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
@@ -567,6 +572,22 @@ function RowsTable({
         <TableCaption>{caption}</TableCaption>
         <thead>
           <tr>
+            {pick === undefined ? null : (
+              <th scope="col" className="row-pick">
+                <input
+                  type="checkbox"
+                  aria-label={t('kit.selectAll')}
+                  disabled={rows.length === 0}
+                  checked={picked > 0 && picked === rows.length}
+                  ref={(box) => {
+                    if (box !== null) box.indeterminate = picked > 0 && picked < rows.length;
+                  }}
+                  onChange={({ target }) =>
+                    pick.onPick(new Set(target.checked ? rows.map((row) => idOf(row, idFields)) : []))
+                  }
+                />
+              </th>
+            )}
             {columns.map((name) => (
               <th key={name} scope="col" className={kindOf(name)}>
                 <Text>{headingOf(name, columns)}</Text>
@@ -582,13 +603,31 @@ function RowsTable({
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={Math.max(1, columns.length + (menuOf === undefined ? 0 : 1))}>
+              <td colSpan={Math.max(1, columns.length + (menuOf === undefined ? 0 : 1) + (pick === undefined ? 0 : 1))}>
                 {empty ?? t('table.empty')}
               </td>
             </tr>
           ) : (
             rows.map((row, at) => (
-              <tr key={labelOf(row, idFields) || String(at)} data-open={open === idOf(row, idFields) ? 'true' : undefined}>
+              <tr
+                key={labelOf(row, idFields) || String(at)}
+                data-open={open === idOf(row, idFields) || pick?.ids.has(idOf(row, idFields)) === true ? 'true' : undefined}
+              >
+                {pick === undefined ? null : (
+                  <td className="row-pick">
+                    <input
+                      type="checkbox"
+                      aria-label={t('kit.selectRow', { name: pick.nameOf(row) })}
+                      checked={pick.ids.has(idOf(row, idFields))}
+                      onChange={({ target }) => {
+                        const ids = new Set(pick.ids);
+                        if (target.checked) ids.add(idOf(row, idFields));
+                        else ids.delete(idOf(row, idFields));
+                        pick.onPick(ids);
+                      }}
+                    />
+                  </td>
+                )}
                 {columns.map((name) => (
                   <td key={name} className={kindOf(name)}>
                     {cell(row, at, name)}
@@ -1092,6 +1131,37 @@ type Beside =
       opener: HTMLElement | null;
     };
 
+/** How many requests the key `id` answered this day (UTC): said once it is known, to who may know it. */
+function AnsweredToday({ id }: { id: string }) {
+  const { t, i18n } = useTranslation();
+  const { can } = useMe();
+  const may = can('spend:read');
+  const { state } = useLoad(
+    async (signal) => {
+      if (!may) return undefined;
+      const now = Date.now();
+      const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+      const query = { scope_type: 'key', scope_id: id, from: day(now), to: day(now + 86_400_000), limit: '200' };
+      const { data } = await request<{ items: { requests: number }[]; next_cursor?: string | null }>(
+        'GET',
+        withQuery('/admin/v1/spend', query),
+        { signal },
+      );
+      // A key that used more models than one page holds: a part of the number is not the number.
+      return typeof data.next_cursor === 'string' ? undefined : data.items.reduce((sum, { requests }) => sum + requests, 0);
+    },
+    `${String(may)} ${id}`,
+  );
+  if (state.status !== 'ready' || state.data === undefined) return null;
+  return <p>{t('kit.answeredToday', { n: new Intl.NumberFormat(i18n.language).format(state.data) })}</p>;
+}
+
+/** How many writes an action on several rows makes at once. */
+const AT_ONCE = 4;
+/** How many rows a sentence names before it only counts them. */
+const NAMED = 5;
+const ACTION_ICONS: Readonly<Record<string, IconName>> = { block: 'block', revoke: 'trash' };
+
 /** What a second read says of the rows of a page, by their ids: nothing yet of an id it was not asked for,
  * and no entry for one it does not know. When the page is read again, what was said stays until it is said
  * anew. */
@@ -1172,7 +1242,23 @@ function ListData({
   // The secrets row actions returned, and whether the form beside the list shows one.
   const [secrets, setSecrets] = useState<readonly string[]>([]);
   const [formHolds, setFormHolds] = useState(false);
-  const [asking, setAsking] = useState<{ action: RowAction; row: Row; filters: Values } | undefined>(undefined);
+  // The action that waits for a yes: of the menu of one row, or of all that are selected.
+  const [asking, setAsking] = useState<
+    { action: RowAction; rows: readonly Row[]; filters: Values; together: boolean } | undefined
+  >(undefined);
+  // What is selected is on the page that is shown: another page starts without.
+  const place = withQuery(query, { cursor });
+  const [picks, setPicks] = useState<{ of: string; ids: ReadonlySet<string> }>({ of: place, ids: new Set() });
+  if (picks.of !== place) setPicks({ of: place, ids: new Set() });
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<
+    { action: string; done: number; failed: readonly { name: string; error: unknown }[] } | undefined
+  >(undefined);
+  const said = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The button that was used is off by now, and the focus with it.
+    if (document.activeElement === document.body) said.current?.focus();
+  }, [result]);
   const [failure, setFailure] = useState<unknown>(undefined);
   const titles = useObjectNames([...new Set(panel.names?.map(({ kind }) => kind))]);
   const idField = panel.idField ?? 'id';
@@ -1219,6 +1305,7 @@ function ListData({
   async function run(action: RowAction, row: Row, filters: Values) {
     setAsking(undefined);
     setFailure(undefined);
+    setResult(undefined);
     try {
       const { secret } = await perform(action, {}, { ...filters, ...context, ...row });
       if (secret !== undefined) setSecrets((held) => [...held, secret]);
@@ -1233,6 +1320,37 @@ function ListData({
     }
   }
 
+  /** One write for each row, a few at a time; what failed stays selected. */
+  async function runTogether(action: RowAction, chosenRows: readonly Row[], filters: Values) {
+    setAsking(undefined);
+    setFailure(undefined);
+    setResult(undefined);
+    setBusy(true);
+    const errors = new Map<Row, unknown>();
+    const waiting = [...chosenRows];
+    const work = async () => {
+      for (let row = waiting.shift(); row !== undefined; row = waiting.shift()) {
+        try {
+          await perform(action, {}, { ...filters, ...context, ...row });
+        } catch (error) {
+          errors.set(row, error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: AT_ONCE }, work));
+    const failed = chosenRows.filter((row) => errors.has(row));
+    setBusy(false);
+    setPicks((held) => (held.of === place ? { of: place, ids: new Set(failed.map((row) => idOf(row, idFields))) } : held));
+    setResult({
+      action: action.key,
+      done: chosenRows.length - failed.length,
+      failed: failed.map((row) => ({ name: nameOf(row), error: errors.get(row) })),
+    });
+    const open = latest.current;
+    if (open?.kind === 'row' && chosenRows.some((row) => idOf(row, idFields) === open.id)) setWritten((n) => n + 1);
+    reload();
+  }
+
   const actions = (panel.rowActions ?? []).filter(offered);
   const itemsOf = (row: Row, filters: Values): (MenuItem & { name: string })[] =>
     actions
@@ -1245,7 +1363,9 @@ function ListData({
           name: `${label} ${labelOf(row, idFields)}`,
           danger: action.confirm === true,
           onSelect: () =>
-            action.confirm === true ? setAsking({ action, row, filters }) : void run(action, row, filters),
+            action.confirm === true
+              ? setAsking({ action, rows: [row], filters, together: false })
+              : void run(action, row, filters),
         };
       });
   // The filters a row's forms depend on: under others the same id is another row.
@@ -1273,6 +1393,7 @@ function ListData({
   }
 
   const narrow = useNarrow();
+  const hints = useId();
   const [hidden, setHidden] = useHiddenColumns(panel.path);
   const joined = panel.joined !== undefined && can(panel.joined.needs) ? panel.joined : undefined;
   const rows = useMemo(() => (read === undefined ? undefined : rowsOf(read.reply, panel.items)), [read, panel.items]);
@@ -1286,6 +1407,20 @@ function ListData({
     if (joined === undefined || !entries.has(id) || entries.get(id) !== undefined) return told;
     return { ...told, ...Object.fromEntries(joined.columns.map((name) => [name, '—'])) };
   };
+  const nameOf = (row: Row): string => scalar(shownAs(row)['name']) || labelOf(row, idFields);
+  const namesOf = (of: readonly Row[]): string => {
+    const names = of.slice(0, NAMED).map(nameOf).join(', ');
+    return of.length > NAMED ? t('kit.andMore', { names, n: of.length - NAMED }) : names;
+  };
+  const picked = (rows ?? []).filter((row) => picks.ids.has(idOf(row, idFields)));
+  const together = narrow
+    ? []
+    : (panel.select ?? []).flatMap((key) => {
+        const action = actions.find((one) => one.key === key);
+        if (action === undefined) return [];
+        const unfit = picked.filter((row) => !applies(action.when, row, read?.filters ?? {}));
+        return [{ action, unfit, label: t(`actions.${key}`), hint: `${hints}-${key}` }];
+      });
   const all = columnsOf(rows ?? [], panel.columns).filter(
     (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
   );
@@ -1342,6 +1477,7 @@ function ListData({
             }
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
             shownAs={shownAs}
+            pick={together.length === 0 ? undefined : { ids: picks.ids, onPick: (ids) => setPicks({ of: place, ids }), nameOf }}
             names={{ columns: (panel.names ?? []).map(({ column }) => column), of: titles }}
             below={narrow ? panel.secondary : undefined}
           />
@@ -1420,15 +1556,63 @@ function ListData({
         <Icon name="refresh" />
         {t('actions.reload')}
       </button>
+      {together.map(({ action, unfit, label, hint }) => (
+        <button
+          key={action.key}
+          type="button"
+          className="text"
+          disabled={busy || picked.length === 0 || unfit.length > 0}
+          aria-describedby={unfit.length === 0 ? undefined : hint}
+          onClick={() => setAsking({ action, rows: picked, filters: read?.filters ?? {}, together: true })}
+        >
+          <Icon name={ACTION_ICONS[action.key] ?? 'more'} />
+          {label}
+        </button>
+      ))}
+      {together.length === 0 || picked.length === 0 ? null : (
+        <span className="hint">{t('kit.selected', { n: picked.length })}</span>
+      )}
     </>
   );
   const items = shown?.kind === 'row' && shown.read ? itemsOf(shown.row, shown.filters) : [];
   const told = shown?.kind === 'row' ? shownAs(shown.row) : undefined;
+  const one = asking?.rows[0];
+  // An action that several rows can share says what it does; the others only ask.
+  const explained = asking !== undefined && panel.select?.includes(asking.action.key) === true;
+  let message = '';
+  if (asking !== undefined && asking.rows.length > 1) {
+    message = t('kit.confirmMany', { n: asking.rows.length, names: namesOf(asking.rows) });
+  } else if (one !== undefined) {
+    message = t('kit.confirmRow', { id: explained ? nameOf(one) : labelOf(one, idFields) });
+  }
   const stateField = told === undefined ? undefined : ['status', 'state'].find((name) => scalar(told[name]) !== '');
   return (
     <>
       {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
       {shown?.kind === 'row' ? null : outcome}
+      {result === undefined ? null : (
+        <Notice level={result.failed.length === 0 ? 'ok' : 'warning'} role="status" tabIndex={-1} ref={said}>
+          <p>
+            {[
+              ...(result.done === 0 ? [] : [t(`done.${result.action}`, { n: result.done })]),
+              ...(result.failed.length === 0 ? [] : [t('kit.failedCount', { n: result.failed.length })]),
+            ].join(', ')}
+          </p>
+          {result.failed.length === 0 ? null : (
+            <ul>
+              {result.failed.map(({ name, error }, at) => (
+                <li key={`${String(at)} ${name}`}>
+                  <Text>{`${name}: `}</Text>
+                  <Reason error={error} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <button type="button" className="icon-button" aria-label={t('actions.close')} onClick={() => setResult(undefined)}>
+            <Icon name="close" />
+          </button>
+        </Notice>
+      )}
       <div className="list" aria-busy={turning}>
         <ListBar
           panel={panel}
@@ -1437,6 +1621,13 @@ function ListData({
           columns={optional.map((name) => ({ name, label: headingOf(name, all), shown: !hidden.includes(name) }))}
           onToggle={(name) => setHidden(hidden.includes(name) ? hidden.filter((other) => other !== name) : [...hidden, name])}
         />
+        {together.map(({ action, unfit, hint }) =>
+          unfit.length === 0 ? null : (
+            <p key={hint} id={hint} className="hint">
+              {t(`unfit.${action.key}`, { names: namesOf(unfit) })}
+            </p>
+          ),
+        )}
         {body}
       </div>
       {shown?.kind === 'form' ? (
@@ -1460,7 +1651,7 @@ function ListData({
       {shown?.kind === 'row' ? (
         <SidePanel
           key={shown.id}
-          title={t('kit.detailOf', { name: scalar(told?.['name']) || labelOf(shown.row, idFields) })}
+          title={t('kit.detailOf', { name: nameOf(shown.row) })}
           mark={stateField === undefined ? null : <Cell name={stateField} value={scalar(told?.[stateField])} />}
           opener={shown.opener}
           hold={secrets.length > 0}
@@ -1495,12 +1686,23 @@ function ListData({
       <ConfirmDialog
         open={asking !== undefined}
         title={asking === undefined ? '' : t(`actions.${asking.action.key}`)}
-        message={asking === undefined ? '' : t('kit.confirmRow', { id: labelOf(asking.row, idFields) })}
+        message={message}
         confirmLabel={t('dialog.confirm')}
         cancelLabel={t('dialog.cancel')}
-        onConfirm={() => asking !== undefined && void run(asking.action, asking.row, asking.filters)}
+        onConfirm={() => {
+          if (asking === undefined || one === undefined) return;
+          if (asking.together) void runTogether(asking.action, asking.rows, asking.filters);
+          else void run(asking.action, one, asking.filters);
+        }}
         onCancel={() => setAsking(undefined)}
-      />
+      >
+        {explained ? (
+          <>
+            <p>{t(`consequences.${asking.action.key}`)}</p>
+            {panel.shows === 'key' && asking.rows.length === 1 ? <AnsweredToday id={scalar(one?.[idField])} /> : null}
+          </>
+        ) : null}
+      </ConfirmDialog>
     </>
   );
 }

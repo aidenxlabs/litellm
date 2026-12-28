@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 
 import { Text } from './Text';
 
@@ -6,6 +7,8 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   message: string;
+  /** What else there is to know before confirming, below the message. */
+  children?: ReactNode;
   confirmLabel: string;
   cancelLabel: string;
   onConfirm: () => void;
@@ -15,7 +18,7 @@ interface ConfirmDialogProps {
 /** A modal confirmation: focus moves in on open (to the safe choice) and returns to whatever
  * had it when the dialog closes; Escape cancels. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
-  const { open, title, message, confirmLabel, cancelLabel, onConfirm, onCancel } = props;
+  const { open, title, message, children, confirmLabel, cancelLabel, onConfirm, onCancel } = props;
   const cancelRef = useRef<HTMLButtonElement>(null);
   const trigger = useRef<Element | null>(null);
 
@@ -51,6 +54,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         <p>
           <Text>{message}</Text>
         </p>
+        {children}
         <div className="dialog-actions">
           <button type="button" ref={cancelRef} onClick={onCancel}>
             <Text>{cancelLabel}</Text>

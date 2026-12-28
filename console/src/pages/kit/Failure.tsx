@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ApiError, NoTeamError } from '../../api/errors';
@@ -16,7 +16,7 @@ export function Notice({
   level,
   children,
   ...held
-}: { level: NoticeLevel; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+}: { level: NoticeLevel; children: ReactNode } & ComponentProps<'div'>) {
   return (
     <div className="notice" data-level={level} {...held}>
       <Icon name={ICONS[level]} />
@@ -34,13 +34,49 @@ export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
   return error.status === 409 || error.status === 412 || error.status === 429 ? 'warning' : 'error';
 }
 
-/** A failed call, said in the console's words: refused, changed meanwhile, rate limited, not made
- * for want of a team, or whatever the gateway's own message is, with the fields it names.
- * `refusals` leaves out those that are said beside their field. `onRetry` makes the call again; it is
- * not offered to a caller who may not make it at all. */
-export function Failure({
+/** Why a call failed, in the console's words: refused, changed meanwhile, rate limited, not made for
+ * want of a team, or whatever the gateway's own message is, with the fields it names. `refusals` leaves
+ * out those that are said beside their field. */
+export function Reason({
   error,
   refusals = error instanceof ApiError ? error.refusals : [],
+}: {
+  error: unknown;
+  refusals?: readonly Refusal[] | undefined;
+}) {
+  const { t } = useTranslation();
+  if (!(error instanceof ApiError)) return error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
+  if (error.status === 403 && error.licenseFeature === undefined) return t('shell.forbidden');
+  if (error.status === 409 || error.status === 412) return t('shell.conflict');
+  if (error.status === 429) {
+    return error.retryAfterSeconds === undefined
+      ? t('shell.rateLimitedNow')
+      : t('shell.rateLimited', { seconds: error.retryAfterSeconds });
+  }
+  return (
+    <>
+      <Text>{`${error.code}: ${error.message}`}</Text>
+      {refusals.length === 0 ? null : (
+        <ul>
+          {refusals.map(({ path, reason }) => (
+            <li key={`${path} ${reason}`}>
+              <code>
+                <Text>{path}</Text>
+              </code>
+              <Text>{reason === error.message ? '' : ` ${reason}`}</Text>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** A failed call and its `Reason`, in a box. `onRetry` makes the call again; it is not offered to a
+ * caller who may not make it at all. */
+export function Failure({
+  error,
+  refusals,
   onRetry,
 }: {
   error: unknown;
@@ -48,35 +84,7 @@ export function Failure({
   onRetry?: () => void;
 }) {
   const { t } = useTranslation();
-  let said: ReactNode;
-  if (error instanceof ApiError) {
-    if (error.status === 403 && error.licenseFeature === undefined) said = t('shell.forbidden');
-    else if (error.status === 409 || error.status === 412) said = t('shell.conflict');
-    else if (error.status === 429) {
-      said =
-        error.retryAfterSeconds === undefined
-          ? t('shell.rateLimitedNow')
-          : t('shell.rateLimited', { seconds: error.retryAfterSeconds });
-    } else {
-      said = (
-        <>
-          <Text>{`${error.code}: ${error.message}`}</Text>
-          {refusals.length === 0 ? null : (
-            <ul>
-              {refusals.map(({ path, reason }) => (
-                <li key={`${path} ${reason}`}>
-                  <code>
-                    <Text>{path}</Text>
-                  </code>
-                  <Text>{reason === error.message ? '' : ` ${reason}`}</Text>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      );
-    }
-  } else said = error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
+  const said = <Reason error={error} refusals={refusals} />;
   const refused = error instanceof NoTeamError || (error instanceof ApiError && error.status === 403);
   return (
     <Notice level={failureLevel(error)} role="alert">

@@ -48,6 +48,7 @@ export function mergedKeys(spec: PageSpec): ListPanel {
   return {
     ...keys,
     shows: 'key',
+    select: ['block', 'revoke'],
     joined: USE,
     names: named,
     secondary: named.map(({ column }) => column),
@@ -140,7 +141,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'keys:claim',
         }),
         // A block of a rotating key would revoke it: that key can be revoked, and says so.
-        row('block', 'POST', `${KEYS}/{id}/block`, { when: { state: ['active'] }, needs: 'keys:write' }),
+        row('block', 'POST', `${KEYS}/{id}/block`, { confirm: true, when: { state: ['active'] }, needs: 'keys:write' }),
         row('unblock', 'POST', `${KEYS}/{id}/unblock`, { when: { state: ['blocked'] }, needs: 'keys:write' }),
         revokeKey,
       ],

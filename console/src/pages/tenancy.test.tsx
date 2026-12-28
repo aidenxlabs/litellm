@@ -520,6 +520,7 @@ describe('tenancy', () => {
     await within(section).findByText(say('kit.emptyFiltered'));
     // It is a row like any other: what can be done with it, and what that made of it.
     await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.block')} ${id}` }));
+    await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
     await within(panel).findByRole('button', { name: `${say('actions.unblock')} ${id}` });
     await closePanel(panel);
     expect(address()).toEqual({ q: 'no-such-key' });
@@ -561,9 +562,9 @@ describe('tenancy', () => {
     });
     const section = await keyList();
     await within(section).findByText('with-a-name');
-    const [head, first, second] = within(section).getAllByRole('row') as [HTMLElement, HTMLElement, HTMLElement];
-    expect(within(head).getAllByRole('columnheader')[0]).toHaveTextContent(/^Name$/);
-    const nameOf = (row: HTMLElement) => within(within(row).getAllByRole('cell')[0] as HTMLElement).getByRole('button');
+    const [, first, second] = within(section).getAllByRole('row') as [HTMLElement, HTMLElement, HTMLElement];
+    expect(headings(section)[0]).toBe('Name');
+    const nameOf = (row: HTMLElement) => within(row).getByRole('button', { name: new RegExp(`^${say('actions.details')} `) });
     expect(nameOf(first)).toHaveTextContent(/^with-a-name$/);
     expect(nameOf(second)).toHaveTextContent(/^key-2$/);
     // A state is a sign and words, never a color alone.
@@ -674,7 +675,7 @@ describe('tenancy', () => {
     const left = all.filter((name) => name !== 'Team');
     expect(headings(section)).toEqual(left);
     await userEvent.keyboard('{Escape}');
-    expect(within(section).queryByRole('checkbox')).toBeNull();
+    expect(within(section).queryByRole('checkbox', { name: 'Team' })).toBeNull();
     expect(within(section).getByRole('button', { name: say('kit.columns') })).toHaveFocus();
 
     // It lasts in this browser, for this caller.
@@ -697,7 +698,8 @@ describe('tenancy', () => {
   const cellsOf = (section: HTMLElement, id: string): Record<string, string | null> => {
     const row = within(section).getByRole('button', { name: new RegExp(`^${say('actions.details')} .*${id}$`) }).closest('tr');
     const cells = within(row as HTMLElement).getAllByRole('cell').map((cell) => cell.textContent);
-    return Object.fromEntries(headings(section).map((name, at) => [name, cells[at] ?? null]));
+    const before = cells.length - headings(section).length;
+    return Object.fromEntries(headings(section).map((name, at) => [name, cells[at + before] ?? null]));
   };
 
   it('pages_tenancy::keys_show_when_they_were_used_and_what_they_cost', async () => {
@@ -793,6 +795,168 @@ describe('tenancy', () => {
     await userEvent.click(await within(section).findByRole('button', { name: `${say('actions.details')} sk-1a2b3c4d… key-1` }));
     expect(cellsOf(section, 'key-1')).toMatchObject({ Name: 'sk-1a2b3c4d…', Owner: 'Service account' });
     await within(section).findByRole('group', details('sk-1a2b3c4d…'));
+  });
+
+  /** The list of `count` new keys of one name, numbered from 1 and as many as there are. */
+  const showKeys = async (count: number, before: (ids: readonly string[]) => Promise<unknown> = async () => undefined) => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const word = `many-${crypto.randomUUID()}`;
+    const names = Array.from({ length: count }, (_, at) => `${word}-${String(at + 1)}`);
+    const ids: string[] = [];
+    for (const name of names) ids.push(await createKey(gateway.member.team_id, name, gateway.member.user_id));
+    await before(ids);
+    renderApp(`/api-keys?q=${word}`);
+    const section = await keyList();
+    await within(section).findByText(names.at(-1) ?? '');
+    return { section, names, ids };
+  };
+  const box = (section: HTMLElement, name: string) =>
+    within(section).getByRole('checkbox', { name: say('kit.selectRow').replace('{{name}}', name) });
+  /** The button of an action for all that are selected, beside the title of the page. */
+  const together = (action: string) => screen.getByRole('button', { name: say(`actions.${action}`) });
+  const selected = (n: number) => screen.queryByText(say('kit.selected').replace('{{n}}', String(n)));
+  const confirm = () => userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+
+  it('pages_tenancy::keys_are_blocked_together', async () => {
+    const { section, names } = await showKeys(6);
+    expect(together('block')).toBeDisabled();
+    expect(together('revoke')).toBeDisabled();
+    const all = within(section).getByRole('checkbox', { name: say('kit.selectAll') });
+    await userEvent.click(box(section, names[0] ?? ''));
+    expect(selected(1)).toBeInTheDocument();
+    expect(all).toBePartiallyChecked();
+    await userEvent.click(all);
+    expect(selected(6)).toBeInTheDocument();
+    let [under, most] = [0, 0];
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      if (init?.method !== 'POST') return live(input, init);
+      under += 1;
+      most = Math.max(most, under);
+      return live(input, init).finally(() => {
+        under -= 1;
+      });
+    };
+    await userEvent.click(together('block'));
+    const dialog = screen.getByRole('dialog', { name: say('actions.block') });
+    expect(dialog).toHaveTextContent(`6 selected: ${names.slice(0, 5).join(', ')} and 1 more`);
+    expect(dialog).toHaveTextContent(say('consequences.block'));
+    expect(dialog).not.toHaveTextContent(names[5] ?? '');
+    await confirm();
+    const said = (await within(section).findByText('6 blocked')).closest<HTMLElement>('[role="status"]');
+    expect(most).toBe(4);
+    // The button that was used is off now: the focus is at what came of it.
+    expect(said).toHaveFocus();
+    await waitFor(() => expect(within(section).getAllByText(words('blocked'))).toHaveLength(6));
+    expect(all).not.toBeChecked();
+    expect(together('block')).toBeDisabled();
+    // What came of it stays until the reader closes it.
+    await userEvent.click(within(said as HTMLElement).getByRole('button', { name: say('actions.close') }));
+    expect(within(section).queryByText('6 blocked')).toBeNull();
+  });
+
+  it('pages_tenancy::a_part_that_failed_stays_selected', async () => {
+    const { section, names, ids } = await showKeys(3);
+    const [first, second, third] = names as [string, string, string];
+    await userEvent.click(within(section).getByRole('checkbox', { name: say('kit.selectAll') }));
+    await userEvent.click(together('block'));
+    // Someone else revokes one of them before the reader confirms.
+    await request('POST', `/admin/v1/keys/${ids[1] ?? ''}/revoke`, { body: {} });
+    await confirm();
+    const said = (await within(section).findByText('2 blocked, 1 failed')).closest<HTMLElement>('[role="status"]') as HTMLElement;
+    const [failed, ...others] = within(said).getAllByRole('listitem');
+    expect(others).toEqual([]);
+    expect(failed?.textContent).toMatch(new RegExp(`^${second}: .+`));
+    await within(section).findByText(words('revoked'));
+    expect(box(section, second)).toBeChecked();
+    expect(box(section, first)).not.toBeChecked();
+    expect(box(section, third)).not.toBeChecked();
+    // The next action takes its place.
+    await userEvent.click(box(section, second));
+    await userEvent.click(box(section, first));
+    await userEvent.click(together('revoke'));
+    expect(screen.getByRole('dialog')).toHaveTextContent(say('consequences.revoke'));
+    await confirm();
+    await within(section).findByText('1 revoked');
+    expect(within(section).queryByText('2 blocked, 1 failed')).toBeNull();
+  });
+
+  it('pages_tenancy::an_action_that_does_not_fit_is_off', async () => {
+    const { section, names } = await showKeys(2, (ids) => request('POST', `/admin/v1/keys/${ids[0] ?? ''}/block`, { body: {} }));
+    const [blocked, active] = names as [string, string];
+    const why = say('unfit.block').replace('{{names}}', blocked);
+    await userEvent.click(box(section, blocked));
+    await userEvent.click(box(section, active));
+    expect(together('block')).toBeDisabled();
+    expect(together('block')).toHaveAccessibleDescription(why);
+    expect(within(section).getByText(why)).toBeVisible();
+    expect(together('revoke')).toBeEnabled();
+    expect(together('revoke')).not.toHaveAccessibleDescription();
+    await userEvent.click(box(section, blocked));
+    expect(together('block')).toBeEnabled();
+    expect(within(section).queryByText(why)).toBeNull();
+    // Nothing that is out of sight stays selected.
+    await searchList(section, blocked);
+    await waitFor(() => expect(within(section).queryByText(active)).toBeNull());
+    expect(together('revoke')).toBeDisabled();
+    await searchList(section, active);
+    await within(section).findByText(active);
+    expect(box(section, active)).not.toBeChecked();
+  });
+
+  it('pages_tenancy::one_key_says_what_it_answered_today', async () => {
+    const asked: URLSearchParams[] = [];
+    let broken = false;
+    const { section, names, ids } = await showKeys(2, () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/admin/v1/spend') return live(input, init);
+        asked.push(url.searchParams);
+        const items = [{ requests: 1200 }, { requests: 4 }];
+        return Promise.resolve(
+          new Response(JSON.stringify({ items, next_cursor: null }), {
+            status: broken ? 503 : 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      };
+      return Promise.resolve();
+    });
+    const [first, second] = names as [string, string];
+    const answered = say('kit.answeredToday').replace('{{n}}', '1,204');
+    const cancel = () => userEvent.click(screen.getByRole('button', { name: say('dialog.cancel') }));
+    await userEvent.click(box(section, first));
+    await userEvent.click(together('block'));
+    await screen.findByText(answered);
+    const day = (ahead: number) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10);
+    expect(Object.fromEntries(asked[0] ?? [])).toEqual({
+      scope_type: 'key',
+      scope_id: ids[0],
+      from: day(0),
+      to: day(1),
+      limit: '200',
+    });
+    await cancel();
+    // Of one row's menu it is the same; of several keys nothing is asked.
+    await userEvent.click(await rowAction(section, 'block', ids[1] ?? ''));
+    await screen.findByText(answered);
+    expect(screen.getByRole('dialog')).toHaveTextContent(second);
+    expect(asked.at(-1)?.get('scope_id')).toBe(ids[1]);
+    await cancel();
+    expect(asked).toHaveLength(2);
+    await userEvent.click(box(section, second));
+    await userEvent.click(together('block'));
+    await cancel();
+    expect(asked).toHaveLength(2);
+    // It is only said when it is known, and stands in the way of nothing.
+    broken = true;
+    await userEvent.click(await rowAction(section, 'block', ids[0] ?? ''));
+    await waitFor(() => expect(asked).toHaveLength(3));
+    expect(screen.queryByText(answered)).toBeNull();
+    await confirm();
+    await within(section).findByText(words('blocked'));
   });
 
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {

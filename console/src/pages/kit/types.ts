@@ -121,6 +121,10 @@ export interface ListPanel {
   joined?: { path: string; needs: string; key: string; columns: readonly string[] };
   /** The rows are keys: shown by the fields a reader knows a key by. */
   shows?: 'key';
+  /** The row actions, by their keys, that can be taken on several rows at once. Each has its words: what
+   * it does (`consequences.<key>`), said before, of a single row too; which rows it is not for
+   * (`unfit.<key>`); and what came of it (`done.<key>`). */
+  select?: readonly string[];
   /** The columns that stand below the name where the window is too narrow for them. */
   secondary?: readonly string[];
 }
