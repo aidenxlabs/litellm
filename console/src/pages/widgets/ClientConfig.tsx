@@ -25,7 +25,7 @@ export function clientConfig(dataPlaneBase: string, names: readonly string[]): s
 export function ClientConfig() {
   const { t } = useTranslation();
   const [copied, setCopied] = useState<'done' | 'refused' | undefined>(undefined);
-  const { state } = useLoad(async (signal) => {
+  const { state, reload } = useLoad(async (signal) => {
     const base = (await getUiConfig()).data.data_plane_base_url;
     const listed = await request<{ items: { name: string }[] }>('GET', '/admin/v1/me/mcp-servers', { signal });
     return clientConfig(
@@ -35,7 +35,7 @@ export function ClientConfig() {
   }, 'client-config');
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const text = state.data;
   const copy = () =>
     navigator.clipboard.writeText(text).then(

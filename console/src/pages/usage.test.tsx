@@ -6,7 +6,7 @@ import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, openCreate, openRow, plantSecrets, rowAction, say, sectionOf, settled, wire } from '../test/pages';
+import { definePageCases, entryOf, offeredIn, openAs, openCreate, openRow, plantSecrets, rowAction, say, sectionOf, settled, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { defaultWindow, windowFault } from './kit/window';
 import { specs } from './registry';
@@ -361,6 +361,56 @@ describe('usage', () => {
     return { id: made.data.id, name };
   }
 
+  it('pages_usage::a_failed_read_is_read_again_on_request', async () => {
+    const answers = [503];
+    const show = async () => {
+      await signIn(wire().admin);
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        if (new URL(String(input)).pathname !== '/admin/v1/request-logs') return live(input, init);
+        const status = answers.shift() ?? 200;
+        const body = status === 200 ? { items: [logRow('req_back', false)], next_cursor: null } : { error: { code: 'unavailable', message: 'not now' } };
+        return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+      };
+      renderApp(entryOf('logs').path);
+      return sectionOf('logs', LOGS);
+    };
+    const section = await show();
+    expect(await within(section).findByRole('alert')).toHaveTextContent('not now');
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.retry') }));
+    await within(section).findByText('req_back');
+    expect(within(section).queryByRole('alert')).toBeNull();
+    // Whoever may not read it is not asked to try again.
+    cleanup();
+    clearBrowserCookies();
+    answers.push(403);
+    const closed = await show();
+    expect(await within(closed).findByRole('alert')).toHaveTextContent(say('shell.forbidden'));
+    expect(within(closed).queryByRole('button', { name: say('actions.retry') })).toBeNull();
+  });
+
+  it('pages_usage::refresh_reads_the_list_again', async () => {
+    await openAs('admin', 'teams');
+    const section = await sectionOf('teams', 'crud');
+    const user = userEvent.setup();
+    await user.type(within(section).getByLabelText(say('fields.q')), 'console');
+    await user.click(within(section).getByRole('button', { name: say('actions.filter') }));
+    await settled(section);
+    // What the leading list of a section offers stands beside the title of the page.
+    const bar = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
+    const again = within(bar).getByRole('button', { name: say('actions.reload') });
+    expect(within(bar).getByRole('button', { name: say('actions.create') })).toBeInTheDocument();
+    const urls = spy();
+    await user.click(again);
+    await waitFor(() => expect(urls).toHaveLength(1));
+    const read = new URL(urls[0] ?? '');
+    expect([read.pathname, read.searchParams.get('q')]).toEqual(['/admin/v1/teams', 'console']);
+    expect(within(section).getByLabelText(say('fields.q'))).toHaveValue('console');
+    // Another section has its own: nothing of the first one is left there.
+    await sectionOf('teams', 'deleted_teams_view');
+    expect(within(bar).queryByRole('button', { name: say('actions.create') })).toBeNull();
+  });
+
   it('lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows', async () => {
     await openAs('admin', 'admin-panel', Object.fromEntries(entryOf('admin-panel').gated.map((name) => [name, true])));
     const tokens = '/admin/v1/identity-providers/idp-1/scim-tokens';
@@ -394,7 +444,7 @@ describe('usage', () => {
     expect(document.body.textContent).not.toContain('scim-9f1c2b7e4a5d41c8a0b3');
     await user.keyboard('{Escape}');
     expect(panel).not.toBeInTheDocument();
-    expect(within(section).getByRole('button', { name: say('actions.create') })).toHaveFocus();
+    expect(offeredIn(section, 'create')[0]).toHaveFocus();
   });
 
   it('lists::a_row_opens_its_details_and_the_panel_follows_the_row_after_a_refresh', async () => {

@@ -60,7 +60,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
   const [message, setMessage] = useState('');
   const [reply, setReply] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
-  const { state: servers } = useLoad(
+  const { state: servers, reload } = useLoad(
     async (signal) =>
       (await request<{ items: VisibleServer[] }>('GET', '/admin/v1/me/mcp-servers', { signal })).data.items,
     'agent-builder-mcp-servers',
@@ -128,7 +128,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
         <label htmlFor={promptId}>{t('fields.system_prompt')}</label>
         <textarea id={promptId} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
         {servers.status === 'loading' ? <p role="status">{t('shell.loading')}</p> : null}
-        {servers.status === 'error' ? <Failure error={servers.error} /> : null}
+        {servers.status === 'error' ? <Failure error={servers.error} onRetry={reload} /> : null}
         {servers.status === 'ready' && servers.data.length > 0 ? (
           <fieldset aria-labelledby={serversId}>
             <legend id={serversId}>{t('pages.chat.mcp_servers')}</legend>

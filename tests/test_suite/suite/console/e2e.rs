@@ -96,6 +96,7 @@ async fn shell() {
             "navigation_sets_the_pages_apart_from_their_groups",
             "controls_have_the_sizes_of_the_design",
             "controls_tabs_and_cards_have_the_form_of_the_design",
+            "sections_of_a_page_are_tabs",
             "narrow_navigation_opens_closes_and_returns_focus",
             "assistant_takes_its_own_room_and_covers_nothing",
         ],

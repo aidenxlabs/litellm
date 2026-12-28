@@ -9,7 +9,7 @@ import { usePlayground } from './playgroundState';
  * context window: `GET /v1/models` does not return one. */
 export function ModelList() {
   const { t } = useTranslation();
-  const { state } = usePlayground();
+  const { state, reload } = usePlayground();
   return (
     <>
       <PageTitle id="chat-models" />
@@ -18,7 +18,7 @@ export function ModelList() {
           {t('pages.chat-models.models_with_price_and_context')}
         </h2>
         {state.status === 'loading' ? <p role="status">{t('shell.loading')}</p> : null}
-        {state.status === 'error' ? <Failure error={state.error} /> : null}
+        {state.status === 'error' ? <Failure error={state.error} onRetry={reload} /> : null}
         {state.status === 'ready' ? (
           state.data.models.length === 0 ? (
             <p>{t('table.empty')}</p>

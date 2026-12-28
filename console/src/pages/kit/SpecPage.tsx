@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -6,7 +6,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMe } from '../../auth/AuthProvider';
 import { Icon } from '../../components/Icon';
 import { SidePanelScope } from '../../components/SidePanel';
-import { PageTitle } from '../../shell/Layout';
+import { PageTitle, TitleSlot } from '../../shell/Layout';
 import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
@@ -26,7 +26,7 @@ export interface SectionItem {
 /** The sections of a page, one at a time, with a directory of them. The address names the one shown
  * (`?section=`); without one, or with one the page does not have, it is the first. A section is
  * rendered when it is first opened and only hidden after that: it keeps what was typed and reads
- * its data once. */
+ * its data once. Its title is not repeated below the tab that says it. */
 export function Sections({
   pageId,
   items,
@@ -49,6 +49,7 @@ export function Sections({
   const mark = (key: string, on: boolean) =>
     setUnsaved((held) => new Set([...held].filter((other) => other !== key).concat(on ? [key] : [])));
 
+  const slot = useContext(TitleSlot);
   const heading = useRef<HTMLHeadingElement>(null);
   const last = useRef(shown);
   useEffect(() => {
@@ -117,11 +118,18 @@ export function Sections({
             .filter((item) => opened.has(item.key))
             .map((item) => (
               <section key={item.key} aria-labelledby={`${pageId}-${item.key}`} hidden={item.key !== shown}>
-                <h2 ref={item.key === shown ? heading : undefined} id={`${pageId}-${item.key}`} tabIndex={-1}>
+                <h2
+                  ref={item.key === shown ? heading : undefined}
+                  id={`${pageId}-${item.key}`}
+                  className={groups === undefined ? 'visually-hidden' : undefined}
+                  tabIndex={-1}
+                >
                   {item.title}
                 </h2>
                 <SectionScope onUnsaved={(on) => mark(item.key, on)}>
-                  <SidePanelScope>{item.body}</SidePanelScope>
+                  <TitleSlot value={item.key === shown ? slot : null}>
+                    <SidePanelScope>{item.body}</SidePanelScope>
+                  </TitleSlot>
                 </SectionScope>
               </section>
             ))}
@@ -148,6 +156,7 @@ export function SpecPage({
 }) {
   const { t } = useTranslation();
   const { licensed } = useMe();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const items = entry.functions.map((name): SectionItem => {
     const panels = panelsOf(spec[name]);
     return {
@@ -160,8 +169,8 @@ export function SpecPage({
     };
   });
   const content = (
-    <>
-      <PageTitle id={entry.id} />
+    <TitleSlot value={publicPageIds.has(entry.id) ? null : slot}>
+      <PageTitle id={entry.id} slot={setSlot} />
       {list !== undefined ? (
         <SidePanelScope>
           <section aria-labelledby={`${entry.id}-title`}>
@@ -180,7 +189,7 @@ export function SpecPage({
           ))}
         </SidePanelScope>
       )}
-    </>
+    </TitleSlot>
   );
   return entry.requires.reduceRight(
     (inner, name) => <RequirePermission name={name}>{inner}</RequirePermission>,

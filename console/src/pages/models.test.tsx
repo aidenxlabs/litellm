@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { definePageCases, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, offeredIn, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -122,7 +122,7 @@ describe('models', () => {
     await openAs('org_admin', 'models-and-endpoints');
     const section = await sectionOf('models-and-endpoints', 'smart_router_config_test_validate');
     await settled(section);
-    expect(within(section).getAllByRole('button', { name: say('actions.create') }).length).toBeGreaterThan(0);
+    expect(offeredIn(section, 'create').length).toBeGreaterThan(0);
     const refused = await request('POST', '/admin/v1/router-profiles', {
       body: { name: 'global-router', kind: 'adaptive', config: {} },
       idempotencyKey: crypto.randomUUID(),

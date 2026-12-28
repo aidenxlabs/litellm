@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router-dom';
 
@@ -61,8 +62,20 @@ export function Layout({ assistant }: { assistant: ReactNode }) {
   );
 }
 
-/** The title of page `id`, after the name of the group the navigation lists it in. */
-export function PageTitle({ id }: { id: string }) {
+/** Where a page keeps what its title offers; null for what has no title of its own to stand beside: a
+ * section that is not shown, or a panel. */
+export const TitleSlot = createContext<HTMLElement | null>(null);
+
+/** What the leading list of a section offers, beside the title of the page; where it stands when there
+ * is no such place. */
+export function TitleActions({ children }: { children: ReactNode }) {
+  const slot = useContext(TitleSlot);
+  return slot === null ? children : createPortal(children, slot);
+}
+
+/** The title of page `id`, after the name of the group the navigation lists it in. `slot` is given the
+ * element for the `TitleActions` of the page. */
+export function PageTitle({ id, slot }: { id: string; slot?: (element: HTMLElement | null) => void }) {
   const { t } = useTranslation();
   const group = navGroups.find(({ pages }) => id in pages);
   return (
@@ -74,6 +87,7 @@ export function PageTitle({ id }: { id: string }) {
         </p>
       )}
       <h1 id={`${id}-title`}>{t(`nav.${id}`)}</h1>
+      {slot === undefined ? null : <div ref={slot} className="title-actions" />}
     </div>
   );
 }

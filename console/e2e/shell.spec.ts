@@ -293,22 +293,23 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
 /** One faint line around tables and cards, sections as tabs, what saves always in view. */
 test('controls_tabs_and_cards_have_the_form_of_the_design', async ({ page }) => {
   await signIn(page, seed().admin);
-  const styleOf = (one: Locator, name: string) => one.evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), name);
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
-    await page.goto(consoleUrl('/usage'));
-    const main = page.getByRole('main');
-    const card = main.getByRole('region').first();
-    await expect(card).toHaveCSS('border-top-left-radius', '12px');
-    await expect(card).toHaveCSS('box-shadow', 'none');
-
-    // The sections are side by side above the card; the open one is raised from the track.
-    const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('link');
-    const boxes = await tabs.evaluateAll((all) => all.map((one) => one.getBoundingClientRect().toJSON() as { top: number; bottom: number }));
-    expect(boxes[1]?.top).toBe(boxes[0]?.top);
-    expect(boxes.at(-1)?.bottom ?? Infinity).toBeLessThan((await card.boundingBox())?.y ?? 0);
-    const ground = (at: number) => styleOf(tabs.nth(at), 'background-color');
-    expect(await ground(0)).not.toBe(await ground(1));
+    await page.goto(consoleUrl('/teams'));
+    const table = page.getByRole('main').getByRole('table').first();
+    await expect(table).toBeVisible();
+    const box = page.locator('.table-scroll').first();
+    await expect(box).toHaveCSS('border-top-left-radius', '12px');
+    await expect(box).toHaveCSS('border-top-width', '1px');
+    await expect(box).toHaveCSS('box-shadow', 'none');
+    expect((await table.locator('thead tr').boundingBox())?.height).toBeGreaterThanOrEqual(40);
+    expect((await table.locator('tbody tr').first().boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    // What floats has the shadow and the stronger line.
+    await table.locator('tbody tr').first().getByRole('button', { name: /^Actions / }).click();
+    const menu = page.getByRole('menu');
+    await expect(menu).toHaveCSS('border-top-left-radius', '12px');
+    await expect(menu).not.toHaveCSS('box-shadow', 'none');
+    await page.keyboard.press('Escape');
   }
 
   // A page with groups of sections keeps them at the side.
@@ -331,6 +332,43 @@ test('controls_tabs_and_cards_have_the_form_of_the_design', async ({ page }) => 
   // Nothing of the form shows below what the button stands on.
   const foot = await panel.locator('.form-foot').first().evaluate((element) => element.getBoundingClientRect().bottom);
   expect(Math.round(foot)).toBe(500);
+});
+
+/** The sections of a page, side by side above the one that is shown (design 5.3). */
+test('sections_of_a_page_are_tabs', async ({ page }) => {
+  await signIn(page, seed().admin);
+  const link = async () =>
+    page.evaluate(() => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(--link)';
+      document.body.append(probe);
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    });
+  await page.goto(consoleUrl('/usage'));
+  const directory = page.getByRole('navigation', { name: 'Sections' });
+  const tabs = directory.getByRole('link');
+  await expect(tabs).toHaveCount(5);
+  const boxes = await tabs.evaluateAll((all) => all.map((one) => one.getBoundingClientRect().toJSON() as { top: number; height: number }));
+  expect(boxes.map(({ height }) => height)).toEqual([44, 44, 44, 44, 44]);
+  expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
+  await expect(tabs.nth(0)).toHaveAttribute('aria-current', 'true');
+  await expect(tabs.nth(0)).toHaveCSS('border-bottom-width', '2px');
+  await expect(tabs.nth(0)).toHaveCSS('border-bottom-color', await link());
+  await expect(tabs.nth(1)).not.toHaveCSS('border-bottom-color', await link());
+
+  // However many there are, all of them are in sight, and the page is no wider for it.
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.goto(consoleUrl('/teams'));
+  const last = await tabs.last().boundingBox();
+  expect((last?.x ?? Infinity) + (last?.width ?? 0)).toBeLessThanOrEqual(1024);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1024);
+
+  // Where there is no room for tabs, one control lists them.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(directory.getByRole('combobox')).toBeVisible();
+  await expect(tabs.first()).toBeHidden();
 });
 
 test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {

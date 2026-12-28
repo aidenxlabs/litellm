@@ -73,12 +73,12 @@ export function UiPlugins() {
   const { t } = useTranslation();
   const pick = useId();
   const [chosen, setChosen] = useState<string | undefined>(undefined);
-  const { state } = useLoad(
+  const { state, reload } = useLoad(
     async (signal) => (await request<PublicPlugin[]>('GET', '/api/plugins', { signal })).data,
     'ui-plugins',
   );
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   if (state.data.length === 0) return <p>{t('widgets.ui_plugins_none')}</p>;
   const plugin = state.data.find((candidate) => candidate.name === chosen);
   return (

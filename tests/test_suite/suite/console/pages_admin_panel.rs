@@ -49,6 +49,7 @@ async fn settings_vitest_suite_passes_against_a_real_gateway() {
             "settings::a_conflict_keeps_the_draft_until_the_latest_version_is_asked_for",
             "settings::a_lockout_warning_is_not_shown_as_a_conflict",
             "settings::a_section_with_unsaved_changes_is_marked_in_the_directory",
+            "settings::a_number_says_its_unit_and_range",
         ],
     )
     .await;

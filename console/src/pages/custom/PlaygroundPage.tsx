@@ -182,11 +182,11 @@ function RealtimeRunner({ pg }: { pg: Session }) {
  * retrieval test, and the policy and guardrail tests. */
 export function Playground() {
   const { t } = useTranslation();
-  const { state } = usePlayground();
+  const { state, reload } = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
   const withSession = (render: (pg: Session) => ReactNode): ReactNode => {
     if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-    if (state.status === 'error') return <Failure error={state.error} />;
+    if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
     return render(state.data);
   };
   const items: { key: string; body: ReactNode }[] = [

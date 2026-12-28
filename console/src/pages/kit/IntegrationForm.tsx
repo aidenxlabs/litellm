@@ -144,7 +144,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
   const scopeId = useId();
   const scopeValueId = useId();
   const credentialId = useId();
-  const { state } = useLoad(
+  const { state, reload } = useLoad(
     async (signal) => (await request<{ data: Kind[] }>('GET', '/admin/v1/integration-kinds', { signal })).data.data,
     'integration-kinds',
   );
@@ -159,7 +159,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
 
   if (panel.needs !== undefined && !can(panel.needs)) return null;
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
 
   const offered = state.data.filter(
     (candidate) => candidate.license_feature === null || candidate.license_feature === undefined || licensed(candidate.license_feature),

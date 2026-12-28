@@ -185,9 +185,9 @@ export function SettingForm({
   lead: boolean;
 }) {
   const { t } = useTranslation();
-  const { state } = useLoad((signal) => readSetting(panel, path, signal), path);
+  const { state, reload } = useLoad((signal) => readSetting(panel, path, signal), path);
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   return <Editor panel={panel} path={path} loaded={state.data} writable={writable} lead={lead} />;
 }
 

@@ -271,7 +271,9 @@ fn build_output_has_no_inline_script_and_no_absolute_external_url() {
     assert!(!index.contains("javascript:"));
     for entry in std::fs::read_dir(dist.join("assets")).unwrap() {
         let path = entry.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap();
+        // The fonts are not text; an address in one would be found all the same.
+        let bytes = std::fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
         for (at, _) in text.match_indices("://") {
             let start = text[..at]
                 .rfind(|c: char| !c.is_ascii_alphabetic())

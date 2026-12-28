@@ -21,7 +21,7 @@ export function traceUrl(template: string, traceId: string): string | undefined 
 export function TraceLink() {
   const { t } = useTranslation();
   const id = useId();
-  const { state } = useLoad(
+  const { state, reload } = useLoad(
     async (signal) => (await request<Observability>('GET', '/admin/v1/settings/observability', { signal })).data,
     'observability',
   );
@@ -30,7 +30,7 @@ export function TraceLink() {
   const [refused, setRefused] = useState(false);
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const template = state.data.value.trace_url_template;
   if (template === null || template === '') return <p>{t('widgets.trace_link_unset')}</p>;
 

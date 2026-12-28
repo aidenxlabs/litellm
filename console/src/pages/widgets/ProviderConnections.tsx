@@ -150,7 +150,7 @@ export function ProviderConnections() {
   }
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   return (
     <>
       <TableScroll label={ROUTE}>

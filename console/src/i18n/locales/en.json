@@ -589,6 +589,8 @@
   "actions.replace_payload": "Replace payload",
   "actions.rename": "Rename",
   "actions.refresh": "Refresh from source",
+  "actions.reload": "Refresh",
+  "actions.retry": "Try again",
   "actions.activate": "Activate",
   "actions.rollback": "Roll back",
   "actions.enable": "Enable",

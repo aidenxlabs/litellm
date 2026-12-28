@@ -24,13 +24,13 @@ interface VisibleServer {
 export function McpAttach({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
   const { t } = useTranslation();
   const groupId = useId();
-  const { state } = useLoad(
+  const { state, reload } = useLoad(
     async (signal) =>
       (await request<{ items: VisibleServer[] }>('GET', '/admin/v1/me/mcp-servers', { signal })).data.items,
     'me-mcp-servers',
   );
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const servers = state.data;
   if (servers.length === 0) return <p>{t('pages.chat.mcp_none')}</p>;
   const toggle = (name: string, on: boolean) =>
@@ -143,12 +143,12 @@ function NoTeam() {
  * in memory only. */
 export function Chat() {
   const { t } = useTranslation();
-  const { state } = usePlayground();
+  const { state, reload } = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
   let pane: ReactNode;
   if (state.status === 'loading') pane = <p role="status">{t('shell.loading')}</p>;
   else if (state.status === 'error') {
-    pane = state.error instanceof NoTeamError ? <NoTeam /> : <Failure error={state.error} />;
+    pane = state.error instanceof NoTeamError ? <NoTeam /> : <Failure error={state.error} onRetry={reload} />;
   } else {
     pane = (
       <>

@@ -221,6 +221,12 @@ button:hover,
   background: var(--hover);
 }
 
+button.text {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 /* A link that is the step to take looks like the button it would be. */
 .button {
   display: inline-grid;
@@ -381,7 +387,6 @@ label:has(+ :is(input, select, textarea)[aria-invalid='true']) {
 
 /* What has a ground of its own gives it to its fields. */
 .auth,
-.sections section,
 .composer,
 .aria-panel,
 .side-panel > [role='group'],
@@ -527,35 +532,34 @@ fieldset {
   outline-offset: -2px;
 }
 
-/* Choices side by side on one ground, the chosen one set off from it. */
+/* The sections of a page as tabs, on a line as wide as the page. However many there are, all of them
+ * are in sight: they take a second line rather than scroll away. */
 .sections:not(.grouped) > .directory ul {
-  display: inline-flex;
-  gap: 0.125rem;
-  padding: 0.1875rem;
-  border-radius: var(--radius);
-  background: var(--head);
+  display: flex;
+  gap: 0 0.25rem;
+  margin: 0 -2rem;
+  padding: 0 2rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .sections:not(.grouped) > .directory a {
-  min-height: 1.875rem;
+  min-height: 2.75rem;
+  margin-bottom: -1px;
   padding: 0 0.75rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: none;
-  box-shadow: none;
+  border-bottom: 2px solid transparent;
   color: var(--muted);
   font-size: 0.875rem;
   font-weight: 500;
 }
 
 .sections:not(.grouped) > .directory a:hover {
+  background: var(--hover);
   color: var(--text);
 }
 
 .sections:not(.grouped) > .directory a[aria-current='true'] {
-  background: var(--surface);
-  box-shadow: 0 0 0 1px var(--line);
-  color: var(--text);
+  border-bottom-color: var(--link);
+  color: var(--link);
 }
 
 /* ---- Settings: one document as a form or as JSON ------------------------------------------- */
@@ -698,9 +702,8 @@ textarea.document {
   gap: 0.5rem;
   justify-items: start;
   max-width: 48rem;
-  padding: 0.5rem 1rem 0.5rem 2.25rem;
-  border-left: 0.25rem solid var(--tone);
-  border-radius: 0.25rem;
+  padding: 0.75rem 1rem 0.75rem 3rem;
+  border-radius: 0.75rem;
   background: var(--hover);
   color: var(--text);
   font-size: 0.875rem;
@@ -709,8 +712,8 @@ textarea.document {
 
 .notice > .icon {
   position: absolute;
-  top: 0.5625rem;
-  left: 0.625rem;
+  top: 0.8125rem;
+  left: 1rem;
   color: var(--tone);
 }
 
@@ -772,8 +775,8 @@ output code {
   max-height: 70vh;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border-radius: 0.75rem;
+  background: var(--ground);
 }
 
 /* As wide as its text asks for: a cell wraps at its own limit, not to squeeze the table in. */
@@ -794,7 +797,8 @@ caption {
 th,
 td {
   max-width: 24rem;
-  padding: 0.5rem 1rem;
+  height: 2.75rem;
+  padding: 0.6875rem 1rem;
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
@@ -805,6 +809,8 @@ thead th {
   position: sticky;
   z-index: 1;
   top: 0;
+  height: 2.5rem;
+  padding-block: 0.5rem;
   background: var(--head);
   color: var(--muted);
   font-size: 0.8125rem;
@@ -831,14 +837,14 @@ tbody tr:hover {
   right: 0;
   max-width: none;
   border-left: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--ground);
   text-align: right;
   white-space: nowrap;
 }
 
 /* The button of the menu is as tall as the row, not taller. */
 .row-menu {
-  margin-block: -0.5rem;
+  margin-block: -0.6875rem;
 }
 
 thead .row-actions {
@@ -894,18 +900,6 @@ main:not(.auth) > section,
 main:not(.auth) > section + section {
   padding-top: 1.5rem;
   border-top: 1px solid var(--line);
-}
-
-/* A section among others is a card; on a page that is one list, the table is. */
-.sections section,
-main:not(.auth) > section .table-scroll {
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  background: var(--surface);
-}
-
-.sections section {
-  padding: 1.5rem;
 }
 
 main:not(.auth) section > button {
@@ -1183,12 +1177,24 @@ main.auth {
 .shell > main > .page-title {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0 0.5rem;
   min-height: 3.5rem;
-  margin: 0 -2rem;
+  margin: 0 -2rem -1rem;
   padding: 0 12rem 0 2rem;
-  border-bottom: 1px solid var(--line);
+}
+
+/* The tabs are right under the title. */
+.shell > main > .page-title:has(~ .sections:not(.grouped)) {
+  margin-bottom: -1.5rem;
+}
+
+/* What the leading list of the page offers. */
+.title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: 0.5rem;
 }
 
 .page-title > p {
@@ -1200,7 +1206,7 @@ main.auth {
   white-space: nowrap;
 }
 
-.page-title .icon {
+.page-title > p .icon {
   width: 0.875rem;
   height: 0.875rem;
 }
@@ -1522,8 +1528,8 @@ main.auth {
   gap: 1rem;
   width: min(100%, 28rem);
   padding: 1.5rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
   background: var(--surface);
   box-shadow: var(--shadow-float);
   overflow-wrap: anywhere;
@@ -1665,14 +1671,14 @@ tr[data-open='true'] > td {
 
 [role='tablist'] {
   display: flex;
-  gap: 1.25rem;
+  gap: 0.25rem;
   border-bottom: 1px solid var(--line);
 }
 
 [role='tab'] {
-  min-height: 2.25rem;
+  min-height: 2.75rem;
   margin-bottom: -1px;
-  padding: 0;
+  padding: 0 0.75rem;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -1682,8 +1688,8 @@ tr[data-open='true'] > td {
 }
 
 [role='tab'][aria-selected='true'] {
-  border-bottom-color: var(--accent);
-  color: var(--text);
+  border-bottom-color: var(--link);
+  color: var(--link);
 }
 
 [role='tabpanel']:not([hidden]) {
@@ -1733,7 +1739,7 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   min-height: min(100%, 100vh - 3.5rem);
   overflow-y: auto;
   padding: 1rem 1.5rem 1.5rem;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--line-strong);
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
@@ -1786,15 +1792,17 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   z-index: 45;
   display: grid;
   min-width: 10rem;
-  padding: 0.25rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  padding: 0.5rem 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
 
 button[role='menuitem'] {
+  padding: 0 1rem;
   border-color: transparent;
+  border-radius: 0;
   background: none;
   box-shadow: none;
   font-weight: 400;
@@ -1822,9 +1830,18 @@ button[role='menuitem'] {
     right: auto;
   }
 
-  /* The button in the first cell is higher than a line of text: the row lines up at its middle. */
+  /* The button in the first cell is higher than a line of text: the row lines up at its middle, and is
+   * no higher for it. */
   td {
     vertical-align: middle;
+  }
+
+  td > .link-button {
+    margin-block: -0.6875rem;
+  }
+
+  .title-actions {
+    margin-left: -1rem;
   }
 
   .shell {
@@ -1841,7 +1858,7 @@ button[role='menuitem'] {
 
   .shell > main > .page-title {
     min-height: 3rem;
-    margin: 0 -1rem;
+    margin: 0 -1rem -1rem;
     padding: 0 1rem;
   }
 
@@ -1921,10 +1938,6 @@ button[role='menuitem'] {
     gap: 1rem;
   }
 
-  .sections section {
-    padding: 1rem;
-  }
-
   .grouped > .directory {
     position: static;
     max-height: none;
@@ -1932,6 +1945,10 @@ button[role='menuitem'] {
 
   .directory > select {
     display: block;
+  }
+
+  .sections:not(.grouped) > .directory {
+    padding-top: 1rem;
   }
 
   .setting-row {

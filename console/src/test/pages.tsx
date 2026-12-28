@@ -169,10 +169,24 @@ function offered(
   );
 }
 
+/** The buttons of `action` that the section `scope` offers: its own, and beside the title of the page
+ * those of its leading list. */
+export function offeredIn(scope: HTMLElement, action: string): HTMLElement[] {
+  const title = document.querySelector<HTMLElement>('.title-actions');
+  return [scope, ...(title === null ? [] : [title])].flatMap((place) =>
+    within(place).queryAllByRole('button', { name: say(`actions.${action}`) }),
+  );
+}
+
 /** Opens the form of a new entry of the list in `scope`; its panel. */
 export async function openCreate(scope: HTMLElement, action = 'create'): Promise<HTMLElement> {
   const name = say(`actions.${action}`);
-  await userEvent.click(await within(scope).findByRole('button', { name }));
+  const button = await waitFor(() => {
+    const [found] = offeredIn(scope, action);
+    if (found === undefined) throw new Error(`nothing offers ${action}`);
+    return found;
+  });
+  await userEvent.click(button);
   return within(scope).findByRole('group', { name });
 }
 
@@ -379,7 +393,7 @@ async function expectInList(
   if (place.kind === 'button' && panel.kind === 'form') {
     const shown = offered(panel.submit, can, licensed);
     await settled(scope);
-    expect(within(scope).queryAllByRole('button', { name: say(`actions.${place.action}`) }).length > 0).toBe(shown);
+    expect(offeredIn(scope, place.action).length > 0).toBe(shown);
     if (!shown) return;
     const beside = await openPlace(scope, place);
     for (const { name, label } of panel.submit.fields ?? []) {
@@ -416,7 +430,7 @@ export async function expectPanel(
   can: (permission: string) => boolean,
   licensed: (feature: string) => boolean,
 ): Promise<void> {
-  const button = (action: string) => within(scope).queryAllByRole('button', { name: say(`actions.${action}`) });
+  const button = (action: string) => offeredIn(scope, action);
   switch (panel.kind) {
     case 'note':
       expect(within(scope).getAllByText(say(panel.text)).length).toBeGreaterThan(0);
@@ -509,8 +523,7 @@ export function wideningsOf(spec: PageSpec): Widening[] {
 
 /** The control a widening panel offers is in `scope`. */
 function controlPresent(scope: HTMLElement, panel: Panel): boolean {
-  const button = (action: string) =>
-    within(scope).queryAllByRole('button', { name: say(`actions.${action}`) }).length > 0;
+  const button = (action: string) => offeredIn(scope, action).length > 0;
   switch (panel.kind) {
     case 'list':
       return button('create');

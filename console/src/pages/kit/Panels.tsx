@@ -7,11 +7,13 @@ import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { TableCaption, TableScroll } from '../../components/DataTable';
+import { Icon } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import type { MenuItem } from '../../components/RowMenu';
 import { SidePanel, useSidePanel } from '../../components/SidePanel';
 import { Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
+import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { SecretOnce } from './SecretOnce';
@@ -878,7 +880,7 @@ function RowDetailView({
   });
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const mine = forms.filter((form) => applies(form.when, read.doc, filters));
   const viewOf = (form: RowForm) => (
     <RowFormView
@@ -977,13 +979,14 @@ function RowTabs({
             : tab.panels === undefined
               ? details(tab.forms ?? [])
               : tab.panels.map((panel, index) => (
-                  <PanelView
-                    key={panel.kind === 'form' ? String(index) : `${String(index)}-${String(written)}`}
-                    panel={panel}
-                    lead={index === leadPanel(tab.panels ?? [])}
-                    given={tab.scope === undefined ? {} : { scope_type: tab.scope, scope_id: id }}
-                    onDone={() => setWritten((n) => n + 1)}
-                  />
+                  <TitleSlot key={panel.kind === 'form' ? String(index) : `${String(index)}-${String(written)}`} value={null}>
+                    <PanelView
+                      panel={panel}
+                      lead={index === leadPanel(tab.panels ?? [])}
+                      given={tab.scope === undefined ? {} : { scope_type: tab.scope, scope_id: id }}
+                      onDone={() => setWritten((n) => n + 1)}
+                    />
+                  </TitleSlot>
                 ))}
         </div>
       ))}
@@ -1144,7 +1147,7 @@ function ListData({
   if (state.status === 'loading') {
     body = <p role="status">{t('shell.loading')}</p>;
   } else if (state.status === 'error') {
-    body = <Failure error={state.error} />;
+    body = <Failure error={state.error} onRetry={reload} />;
   } else {
     const { reply, filters } = state.data;
     const first = rowsOf(reply, panel.items);
@@ -1184,7 +1187,9 @@ function ListData({
               )}
             </div>
           )}
-          {moreFailure === undefined ? null : <Failure error={moreFailure} />}
+          {moreFailure === undefined || next === undefined ? null : (
+            <Failure error={moreFailure} onRetry={() => void loadMore(next)} />
+          )}
         </>
       );
     }
@@ -1221,6 +1226,28 @@ function ListData({
       }}
     />
   );
+  const offers = (
+    <>
+      {forms.map((form) => (
+        <button
+          key={form.action}
+          type="button"
+          className="text"
+          onClick={(event) => {
+            const opener = event.currentTarget;
+            beside(() => setShown({ kind: 'form', form, opener }));
+          }}
+        >
+          {form.submit === panel.create ? <Icon name="plus" /> : null}
+          {t(`actions.${form.action}`)}
+        </button>
+      ))}
+      <button type="button" className="text" aria-busy={rereading} onClick={reload}>
+        <Icon name="refresh" />
+        {t('actions.reload')}
+      </button>
+    </>
+  );
   const items = shown?.kind === 'row' ? itemsOf(shown.row, shown.filters) : [];
   const stateField = shown?.kind === 'row' ? ['state', 'status'].find((name) => scalar(shown.row[name]) !== '') : undefined;
   return (
@@ -1230,19 +1257,7 @@ function ListData({
           <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
         )}
         <FilterBar key={cleared} names={panel.filters ?? []} onApply={setApplied} />
-        {forms.map((form, at) => (
-          <button
-            key={form.action}
-            type="button"
-            className={lead && at === 0 ? 'primary' : undefined}
-            onClick={(event) => {
-              const opener = event.currentTarget;
-              beside(() => setShown({ kind: 'form', form, opener }));
-            }}
-          >
-            {t(`actions.${form.action}`)}
-          </button>
-        ))}
+        {lead ? <TitleActions>{offers}</TitleActions> : offers}
       </div>
       {shown?.kind === 'row' ? null : outcome}
       {body}
@@ -1324,10 +1339,10 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
     panel.window === undefined ? {} : defaultWindow(panel.window),
   );
   const path = withQuery(base, { ...span, ...applied });
-  const { state } = useLoad(async (signal) => (await request<unknown>('GET', path, { signal })).data, path);
+  const { state, reload } = useLoad(async (signal) => (await request<unknown>('GET', path, { signal })).data, path);
   let body: ReactNode;
   if (state.status === 'loading') body = <p role="status">{t('shell.loading')}</p>;
-  else if (state.status === 'error') body = <Failure error={state.error} />;
+  else if (state.status === 'error') body = <Failure error={state.error} onRetry={reload} />;
   else body = <ReplyTables data={state.data} caption={path} />;
   return (
     <>

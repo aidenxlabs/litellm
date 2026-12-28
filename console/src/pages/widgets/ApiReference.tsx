@@ -39,10 +39,10 @@ const DOCUMENTS = {
 
 function Document({ name }: { name: keyof typeof DOCUMENTS }) {
   const { t } = useTranslation();
-  const { state } = useLoad(async () => (await DOCUMENTS[name]()).default, name);
+  const { state, reload } = useLoad(async () => (await DOCUMENTS[name]()).default, name);
   const [raw, setRaw] = useState(false);
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} />;
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const operations = operationsOf(state.data);
   return (
     <div role="group" aria-label={t(`widgets.api_reference_${name}`)}>

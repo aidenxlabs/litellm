@@ -27,6 +27,8 @@ async fn usage_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_usage::sampled_rows_show_the_sampled_data_notice",
             "pages_usage::state_columns_colour_the_values_they_know",
             "pages_usage::request_logs_follow_the_cursor",
+            "pages_usage::a_failed_read_is_read_again_on_request",
+            "pages_usage::refresh_reads_the_list_again",
             "pages_usage::spend_export_shows_its_progress",
             "pages_usage::window_caps_of_each_list_match_its_route",
             "pages_usage::evaluation_settings_saved_by_one_user_are_not_read_by_another_user_of_the_browser",

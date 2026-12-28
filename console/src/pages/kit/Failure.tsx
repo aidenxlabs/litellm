@@ -36,13 +36,16 @@ export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
 
 /** A failed call, said in the console's words: refused, changed meanwhile, rate limited, not made
  * for want of a team, or whatever the gateway's own message is, with the fields it names.
- * `refusals` leaves out those that are said beside their field. */
+ * `refusals` leaves out those that are said beside their field. `onRetry` makes the call again; it is
+ * not offered to a caller who may not make it at all. */
 export function Failure({
   error,
   refusals = error instanceof ApiError ? error.refusals : [],
+  onRetry,
 }: {
   error: unknown;
   refusals?: readonly Refusal[];
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation();
   let said: ReactNode;
@@ -74,9 +77,19 @@ export function Failure({
       );
     }
   } else said = error instanceof NoTeamError ? t('shell.noTeam') : t('shell.failed');
+  const refused = error instanceof NoTeamError || (error instanceof ApiError && error.status === 403);
   return (
     <Notice level={failureLevel(error)} role="alert">
-      {said}
+      {onRetry === undefined || refused ? (
+        said
+      ) : (
+        <div>
+          {said}{' '}
+          <button type="button" className="link-button" onClick={onRetry}>
+            {t('actions.retry')}
+          </button>
+        </div>
+      )}
     </Notice>
   );
 }
