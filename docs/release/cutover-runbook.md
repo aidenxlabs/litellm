@@ -82,6 +82,28 @@ Version rollback. Roll back to the previous Rust version. A binary can run again
 
 Rolling restarts drain by connection type. Plain streams finish within `shutdown_grace` (default 30 seconds). Realtime and Responses WebSocket connections are settled on disconnect and clients reconnect. MCP sessions resume with `Last-Event-ID`. Background Responses keep running within `shutdown_grace` and are then cancelled and settled as partial evidence with the failure reason `gateway_shutdown`. Asynchronous job polling continues on another instance. Use `GET /health/drain` (operator or drain token) before stopping an instance and expect `status` `drained`. A `timeout` status with remaining requests means wait or investigate before the stop.
 
+## Schema upgrade that removes the license tables
+
+The version that no longer has a license system (`adr_056`) ships in two steps. The first step runs on the old schema and needs no window. The second step starts only on the upgraded schema and is a maintenance event of its own. This upgrade changes the database in place, in one transaction, instead of the backup, rebuild and restore flow of design section 9, because it only drops tables and narrows allowed values.
+
+Before the window, with the gateways running:
+
+1. Confirm that every instance runs the first step. Action is `litellm-server openapi admin` with the program of every instance. Expected result is no path that starts with `/admin/v1/license`. The schema hash cannot tell: the version before the first step has the same one.
+2. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `3091d1f830931c8bf611fccbd21bb6b254af54855f81bd002e78cf96f80e55f6`.
+3. Confirm the program of the second step. Action is `litellm-server schema-hash`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
+4. Check the configuration of every instance with that program. Action is `litellm-server check-config <file>`. Expected result is exit code 0.
+5. Look for destinations that subscribe to license events only. Action is `SELECT id, name FROM integrations WHERE event_kinds <> '{}' AND event_kinds <@ ARRAY['license']`. Expected result is no row. Delete the listed destinations or give them other events in the console now: the upgrade stops while there is one.
+
+In the window:
+
+6. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+7. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row count and the sum of `cost` of `spend_events` and `spend_rollups`, and the row count of `audit_log`.
+8. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-28-remove-license.sql`, with `psql` and as this one command only: another tool may commit each statement by itself. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version, when a table stays locked for 10 seconds, and when item 5 would list a destination.
+9. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 3, and the counts and sums of item 7 unchanged.
+10. Start the second step on one instance, then on the others. Expected result is `GET /health/ready` 200 on every instance.
+
+The first step does not start on the upgraded database, and the second step does not start on the old one. After item 8 the only way back is to restore the backup of item 7 and start the first step again.
+
 ## After the cut-over
 
 1. On-call mode runs for 14 calendar days. Thresholds in `docs/parity/alert_baseline.toml` switch from `threshold_normal` to `threshold_on_call`, which is half of the normal value, and the implementation team stays on call. Expected result is the on-call handbook in `docs/release/oncall-handbook.md` in use and a dated entry for the start and the end of the period.

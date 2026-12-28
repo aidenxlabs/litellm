@@ -654,6 +654,13 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
 3. 退出码为 0：按第 9.2 节逐个实例滚动（第 4 步的命令会用新镜像重建容器）。回滚是把 `litellm-server:rollback` 重新标回原 tag 后再滚动一遍。
 4. 退出码非 0：新版本改了 schema。本项目不做在线迁移，schema 变更走"备份、重建、恢复"的维护流程（`docs/release/cutover-runbook.md` 的 "Rollback inside the Rust system" 与设计文档第 9 节），是单独的维护事件，不能滚动完成。把镜像标回 `litellm-server:rollback`，另行安排窗口。
 
+   例外：取消许可证系统的那次升级在原库上执行一个脚本，不重建。步骤以 `docs/release/cutover-runbook.md` 的 "Schema upgrade that removes the license tables" 为准，其中执行脚本的命令在本部署里写成：
+
+   ```sh
+   docker compose exec -T -u postgres pg-primary psql --no-psqlrc --dbname=litellm \
+     < /opt/litellm/scripts/upgrades/2026-12-28-remove-license.sql; echo "exit=$?"
+   ```
+
 升级 PostgreSQL、Redis、Prometheus 的小版本或打基础层补丁：改对应 Dockerfile 里的版本号与 SHA-256（只打基础层补丁时删除 `digests.yaml`），执行 `./bootstrap.sh build`，然后对该服务执行 `docker compose up -d --no-deps --force-recreate <服务>`。删除 `digests.yaml` 后四个镜像都会基于新的基础层重建，包括网关，网关按第 9.2 节滚动。PostgreSQL 先换备库再换主库，主库重启期间网关未就绪，属于维护窗口操作；Redis 重启期间网关的 Redis 检查为 `degraded`。PostgreSQL 的大版本升级需要 `pg_upgrade` 或导出导入，不在本文范围内。
 
 ### 9.4 重建备库
