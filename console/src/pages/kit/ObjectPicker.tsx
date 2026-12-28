@@ -8,26 +8,47 @@ import { Text } from '../../components/Text';
 import { keySearch, keyStart, withoutKeys } from './cells';
 import { useLoad } from './useLoad';
 
-/** What a field of one id stands for. A key is chosen only where a list is narrowed by it. */
-export type ObjectKind = 'team' | 'user' | 'org' | 'project' | 'credential' | 'model_group' | 'key';
-
 interface Source {
   path: string;
   /** The permission its list needs. */
   needs: string;
   /** The gateway searches the list; the others are read once and searched here. */
-  searched: boolean;
+  searched?: true;
 }
 
-const SOURCES: Readonly<Record<ObjectKind, Source>> = {
+/** What can be chosen by its name: where the gateway lists it. */
+const SOURCES = {
   team: { path: '/admin/v1/teams', needs: 'teams:read', searched: true },
   user: { path: '/admin/v1/users', needs: 'users:read', searched: true },
-  org: { path: '/admin/v1/organizations', needs: 'organizations:read', searched: false },
-  project: { path: '/admin/v1/projects', needs: 'projects:read', searched: false },
-  credential: { path: '/admin/v1/credentials', needs: 'credentials:read', searched: false },
-  model_group: { path: '/admin/v1/model-groups', needs: 'models:read', searched: false },
+  org: { path: '/admin/v1/organizations', needs: 'organizations:read' },
+  project: { path: '/admin/v1/projects', needs: 'projects:read' },
+  credential: { path: '/admin/v1/credentials', needs: 'credentials:read' },
+  model_group: { path: '/admin/v1/model-groups', needs: 'models:read' },
+  deployment: { path: '/admin/v1/deployments', needs: 'models:read' },
   key: { path: '/admin/v1/keys', needs: 'keys:read', searched: true },
-};
+  access_group: { path: '/admin/v1/access-groups', needs: 'access_groups:read' },
+  limit_policy_template: { path: '/admin/v1/limit-policy-templates', needs: 'limits:read' },
+  tag: { path: '/admin/v1/tags', needs: 'tags:read' },
+  identity_provider: { path: '/admin/v1/identity-providers', needs: 'identity_providers:read' },
+  alert_channel: { path: '/admin/v1/alert-channels', needs: 'alerts:read' },
+  guardrail: { path: '/admin/v1/guardrails', needs: 'guardrails:read' },
+  policy: { path: '/admin/v1/policies', needs: 'policies:read' },
+  prompt: { path: '/admin/v1/prompts', needs: 'prompts:read' },
+  tool: { path: '/admin/v1/tools', needs: 'tools:read' },
+  mcp_server: { path: '/admin/v1/mcp-servers', needs: 'mcp_servers:read' },
+  mcp_openapi_spec: { path: '/admin/v1/mcp-openapi-specs', needs: 'mcp_openapi_specs:read' },
+  mcp_stdio_spec: { path: '/admin/v1/mcp-stdio-specs', needs: 'mcp_stdio_specs:read' },
+  router_profile: { path: '/admin/v1/router-profiles', needs: 'router_profiles:read' },
+  search_tool: { path: '/admin/v1/search-tools', needs: 'search_tools:read' },
+  vector_store: { path: '/admin/v1/vector-stores', needs: 'vector_stores:read' },
+  agent: { path: '/admin/v1/agents', needs: 'agents:read' },
+  workflow_run: { path: '/admin/v1/workflows/runs', needs: 'workflows:read' },
+} satisfies Readonly<Record<string, Source>>;
+
+/** What a field of one id stands for. */
+export type ObjectKind = keyof typeof SOURCES;
+
+const sourceOf = (kind: ObjectKind): Source => SOURCES[kind];
 
 const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
   ['team_id', 'team'],
@@ -37,13 +58,84 @@ const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
   ['project_id', 'project'],
   ['credential_id', 'credential'],
   ['model_group_id', 'model_group'],
+  ['owner_org', 'org'],
+  ['grantee_org_id', 'org'],
+  ['grantee_team_id', 'team'],
+  ['grantee_project_id', 'project'],
+  ['group_id', 'model_group'],
+  ['key_id', 'key'],
+  ['api_key_id', 'key'],
+  ['agent_id', 'agent'],
+  ['guardrail_id', 'guardrail'],
+  ['idp_id', 'identity_provider'],
+  ['policy_id', 'policy'],
+  ['prompt_id', 'prompt'],
+  ['server_id', 'mcp_server'],
+  ['spec_id', 'mcp_openapi_spec'],
+  ['openapi_spec_id', 'mcp_openapi_spec'],
+  ['stdio_spec_id', 'mcp_stdio_spec'],
+  ['tool_id', 'tool'],
 ]);
 
-/** What the field `name` holds the id of, when it can be chosen by its name. */
-export const objectKindOf = (name: string): ObjectKind | undefined => FIELDS.get(name);
+/** What a scope of each type is; the types that are not here have no list to choose from. */
+const SCOPES: ReadonlyMap<string, ObjectKind> = new Map([
+  ['key', 'key'],
+  ['project', 'project'],
+  ['team', 'team'],
+  ['org', 'org'],
+  ['user', 'user'],
+  ['tag', 'tag'],
+  ['model_group', 'model_group'],
+  ['mcp_server', 'mcp_server'],
+  ['agent', 'agent'],
+]);
+
+/** The field that says what the id beside it is of. */
+const TYPED_BY: ReadonlyMap<string, string> = new Map([
+  ['scope_id', 'scope_type'],
+  ['grantee_id', 'grantee_kind'],
+]);
+
+/** `values` with the field `name` set to `value`: an id is of the type it was chosen for, and goes with it. */
+export function withValue(values: Readonly<Record<string, string>>, name: string, value: string): Record<string, string> {
+  const stale = [...TYPED_BY].filter(([id, type]) => type === name && id in values).map(([id]) => [id, '']);
+  return { ...values, ...Object.fromEntries(stale), [name]: value };
+}
+
+const LISTS: ReadonlyMap<string, ObjectKind> = new Map([
+  ...(Object.keys(SOURCES) as ObjectKind[]).map((kind) => [SOURCES[kind].path, kind] as const),
+  // What is reported of a guardrail is under another address than the guardrail itself.
+  ['/admin/v1/analytics/guardrails', 'guardrail'],
+]);
+
+/** What the field `name` holds the id of, when it can be chosen by its name. A field that is only called
+ * `id` is one of the list it stands below in `path`, or of the filter it is the value of; what a scope is
+ * follows the type that is chosen beside it, in `values`, or is written in `path`, and so does who is granted
+ * something. */
+export function objectKindOf(
+  name: string,
+  path = '',
+  values: Readonly<Record<string, string>> = {},
+): ObjectKind | undefined {
+  const type = TYPED_BY.get(name);
+  if (type !== undefined) return SCOPES.get(values[type] ?? new RegExp(`[?&]${type}=(\\w+)`).exec(path)?.[1] ?? '');
+  const [list, rest] = path.split(`/{${name}}`);
+  return (
+    FIELDS.get(name) ??
+    (rest === undefined ? undefined : LISTS.get(list ?? '')) ??
+    FIELDS.get(new RegExp(`[?&](\\w+)=\\{${name}\\}`).exec(path)?.[1] ?? '')
+  );
+}
+
+/** The key of what the field `name` is called: one that is only an `id` is called what it is the id of. */
+export const fieldText = (name: string, kind: ObjectKind | undefined): string =>
+  kind !== undefined && ['id', 'scope_id', 'grantee_id'].includes(name) ? `objects.${kind}` : `fields.${name}`;
+
+/** Where the gateway lists the objects of `kind`. */
+export const listPathOf = (kind: ObjectKind): string => sourceOf(kind).path;
 
 /** The permission that the list of the objects of `kind` needs. */
-export const listNeeds = (kind: ObjectKind): string => SOURCES[kind].needs;
+export const listNeeds = (kind: ObjectKind): string => sourceOf(kind).needs;
 
 /** The most one read of a list returns. */
 const LISTED = 200;
@@ -77,22 +169,26 @@ const NOTHING: Found = { items: [], more: false, search: undefined };
 
 function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named {
   const text = (field: string) => (typeof row[field] === 'string' ? row[field] : '');
-  const id = text('id');
+  const id = text('id') || text('run_id');
   const email = text('email');
   const start = kind === 'key' && text('prefix') !== '' ? keyStart(text('prefix')) : '';
-  const name = text('display_name') || text('name') || email || start || id;
+  // What has no name of its own is known by what it is: a deployment by its model, a channel by its kind.
+  const said = text('upstream_model') || text('workflow_type') || (kind === 'alert_channel' ? text('kind') : '');
+  const name = text('display_name') || text('name') || email || start || said || id;
   return { id, name, detail: email === '' || email === name ? id : email, start };
 }
 
 async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
   const query = new URLSearchParams({ limit: String(LISTED) });
   if (search !== '') query.set('q', search);
-  const { data } = await request<{ items: Readonly<Record<string, unknown>>[]; next_cursor?: string | null }>(
+  type Rows = Readonly<Record<string, unknown>>[];
+  const { data } = await request<{ items?: Rows; data?: Rows; next_cursor?: string | null }>(
     'GET',
-    `${SOURCES[kind].path}?${query.toString()}`,
+    `${listPathOf(kind)}?${query.toString()}`,
     { signal },
   );
-  return { items: data.items.map((row) => named(kind, row)), more: typeof data.next_cursor === 'string', search };
+  const rows = data.items ?? data.data ?? [];
+  return { items: rows.map((row) => named(kind, row)), more: typeof data.next_cursor === 'string', search };
 }
 
 /** The names of the objects of `kinds` by their ids, which no two objects share, as far as the first page
@@ -100,7 +196,7 @@ async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal
  * names nothing: an id without a name is shown as it is. */
 export function useObjectNames(kinds: readonly ObjectKind[]): ReadonlyMap<string, string> {
   const { can } = useMe();
-  const wanted = kinds.filter((kind) => can(SOURCES[kind].needs));
+  const wanted = kinds.filter((kind) => can(listNeeds(kind)));
   const { state } = useLoad(
     async (signal) => {
       const lists = await Promise.all(wanted.map((kind) => readObjects(kind, '', signal).catch(() => NOTHING)));
@@ -158,6 +254,7 @@ export function ObjectPicker({
   required,
   invalid,
   describedBy,
+  placeholder,
 }: {
   kind: ObjectKind;
   id: string;
@@ -168,10 +265,11 @@ export function ObjectPicker({
   required: boolean;
   invalid: boolean;
   describedBy?: string | undefined;
+  placeholder?: string | undefined;
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
-  const { needs, searched } = SOURCES[kind];
+  const { needs, searched = false } = sourceOf(kind);
   const [open, setOpen] = useState(onChoose !== undefined);
   // The list is read when it is first opened, not with the form.
   const [opened, setOpened] = useState(open);
@@ -288,6 +386,7 @@ export function ObjectPicker({
         type="text"
         autoComplete="off"
         spellCheck={false}
+        placeholder={listed ? placeholder : undefined}
         value={name ?? value}
         onChange={(event) => {
           const text = event.target.value;
@@ -346,7 +445,7 @@ export function ObjectPicker({
               : found.more
                 ? t('pickers.first', { n: LISTED })
                 : items.length === 0
-                  ? t('pickers.none')
+                  ? t(all.length === 0 && typed === '' ? 'pickers.empty' : 'pickers.none')
                   : null}
           </p>
         </div>

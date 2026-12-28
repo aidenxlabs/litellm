@@ -317,7 +317,9 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     log_drilldown: logs(`${REQUEST_LOGS}?guardrail_id={guardrail_id}`, { window: { ...INSTANTS, maxDays: NARROWED.narrowBeyond.days } }),
     // Frontend only, kept in this browser (user ruling 2026-12-04).
     evaluation_settings: widget('evaluation_settings'),
-    compliance_checks: report('/admin/v1/compliance/{regulation}?request_id={request_id}'),
+    compliance_checks: report('/admin/v1/compliance/{regulation}?request_id={request_id}', {
+      params: { regulation: ['eu-ai-act', 'gdpr'] },
+    }),
   },
   'tool-policies': {
     registry_and_default_policy: [

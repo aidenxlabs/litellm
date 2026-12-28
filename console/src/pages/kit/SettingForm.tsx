@@ -39,7 +39,18 @@ export function SettingsPage({ children }: { children: ReactNode }) {
 
 const Section = createContext<(id: string, unsaved: boolean) => void>(() => undefined);
 
-/** Says whether any settings panel of a section has changes that are not saved. */
+/** Marks the section, while `held`, as one with something that is lost when it goes: changes that are not
+ * saved, or a secret that is shown once. */
+export function useUnsaved(held: boolean): void {
+  const id = useId();
+  const mark = useContext(Section);
+  useEffect(() => {
+    mark(id, held);
+    return () => mark(id, false);
+  }, [mark, id, held]);
+}
+
+/** Says whether anything below it has something that is not saved, to `onUnsaved` and to the scope it is in. */
 export function SectionScope({
   onUnsaved,
   children,
@@ -48,6 +59,8 @@ export function SectionScope({
   children: ReactNode;
 }) {
   const marked = useRef(new Set<string>());
+  const [any, setAny] = useState(false);
+  useUnsaved(any);
   const report = useRef(onUnsaved);
   useEffect(() => {
     report.current = onUnsaved;
@@ -55,6 +68,7 @@ export function SectionScope({
   const mark = useCallback((id: string, unsaved: boolean) => {
     if (unsaved) marked.current.add(id);
     else marked.current.delete(id);
+    setAny(marked.current.size > 0);
     report.current(marked.current.size > 0);
   }, []);
   return <Section value={mark}>{children}</Section>;
@@ -254,11 +268,7 @@ function Editor({
   const wrong = new Map(beside);
   if (tried) for (const at of invalid) wrong.set(at, t('kit.invalidValue'));
 
-  const mark = useContext(Section);
-  useEffect(() => {
-    mark(id, unsaved);
-    return () => mark(id, false);
-  }, [mark, id, unsaved]);
+  useUnsaved(unsaved);
 
   const neighbours = useContext(Page);
   useEffect(() => {

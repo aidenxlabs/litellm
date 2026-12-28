@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
 import { filterName } from './kit/listAddress';
-import { objectKindOf } from './kit/ObjectPicker';
+import { listPathOf, objectKindOf } from './kit/ObjectPicker';
+import type { ObjectKind } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
@@ -154,7 +155,9 @@ describe('page registry', () => {
       role: ['platform_admin platform_viewer org_admin team_admin project_admin member viewer billing_admin'],
       platform_role: [PLATFORM_ROLES],
     },
+    'logging-and-alerts.alert_settings_thresholds_dedup_silence': { name: ['outage slow hanging budget_alerts'] },
     'logging-and-alerts.email_event_settings': { event: ['user_invited key_created budget_alerts key_rotated'] },
+    'guardrails-monitor.compliance_checks': { regulation: ['eu-ai-act gdpr'] },
     'guardrails.cel_rule_test': {
       mode: ['pre_call post_call during_call logging_only pre_mcp_call during_mcp_call post_mcp_call realtime_input_transcription'],
     },
@@ -246,6 +249,79 @@ describe('page registry', () => {
         expect(messages[key], `${section}: ${key}`).toBeDefined();
       }
     }
+  });
+
+  it('every id a page asks for that the gateway lists is chosen by its name', () => {
+    const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as { paths: Record<string, { get?: unknown }> };
+    const lists = new Set(Object.entries(api.paths).flatMap(([path, { get }]) => (get === undefined ? [] : [path])));
+    // What the gateway has no list of to choose from: a trace, a session and a request of the logs.
+    const unlisted = new Set(['trace_id', 'session_id', 'request_id', 'tool']);
+    const typed = new Set<string>();
+    const kinds = new Set<ObjectKind>();
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) {
+        for (const panel of panelsOf(entry)) {
+          const asked =
+            panel.kind === 'list'
+              ? [panel, ...(panel.create === undefined ? [] : [panel.create]), ...(panel.listForms ?? []).map(({ submit }) => submit)]
+              : panel.kind === 'form'
+                ? [panel.submit]
+                : panel.kind === 'report' || panel.kind === 'setting'
+                  ? [panel]
+                  : [];
+          for (const { path, ...held } of asked) {
+            const fields = 'fields' in held ? ((held.fields ?? []) as readonly Field[]) : [];
+            const choices = fields.filter((field) => field.type === 'choice').map((field) => [field.name, field.options]);
+            const options = { ...('params' in held ? held.params : {}), ...Object.fromEntries(choices) } as Record<string, unknown>;
+            for (const name of pathParams(path)) {
+              // What a scope is of depends on the type that is chosen beside it.
+              if (name in options || unlisted.has(name) || (name === 'scope_id' && 'scope_type' in options)) continue;
+              const kind = objectKindOf(name, path);
+              if (kind === undefined) typed.add(`${id}.${fn}: ${path} ${name}`);
+              else kinds.add(kind);
+            }
+          }
+        }
+      }
+    }
+    expect([...typed]).toEqual([]);
+    for (const kind of kinds) {
+      expect(lists.has(listPathOf(kind)), kind).toBe(true);
+      for (const key of [`objects.${kind}`, `pickers.${kind}`]) expect(messages[key], key).toBeDefined();
+    }
+  });
+
+  it('what a scope is of follows its type', () => {
+    const path = '/admin/v1/spend?scope_type={scope_type}&scope_id={scope_id}';
+    expect(objectKindOf('scope_id', path, { scope_type: 'team' })).toBe('team');
+    expect(objectKindOf('scope_id', path, { scope_type: 'agent' })).toBe('agent');
+    // A membership is in no list, and before a type is chosen there is nothing to list.
+    expect(objectKindOf('scope_id', path, { scope_type: 'membership' })).toBeUndefined();
+    expect(objectKindOf('scope_id', path)).toBeUndefined();
+    expect(objectKindOf('scope_id', '/admin/v1/spend?scope_type=agent&scope_id={scope_id}')).toBe('agent');
+    // So does who is granted something.
+    expect(objectKindOf('grantee_id', '', { grantee_kind: 'project' })).toBe('project');
+  });
+
+  it('no form or filter leaves the id of what the gateway lists to be typed', () => {
+    // Ids the gateway has no list of, or that are not of its own making.
+    const unlisted = new Set(['id', 'scope_id', 'grantee_id', 'session_id', 'trace_id', 'file_id', 'account_id', 'actor_id', 'target_id']);
+    const typed = new Set<string>();
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      const held = value as { kind?: unknown; fields?: unknown; filters?: unknown };
+      if (held.kind === 'setting') return;
+      const fields = (Array.isArray(held.fields) ? (held.fields as Field[]) : []).filter((field) => (field.type ?? 'text') === 'text');
+      const filters = (Array.isArray(held.filters) ? (held.filters as Filter[]) : []).filter((filter) => typeof filter === 'string');
+      for (const name of [...fields.map((field) => field.name), ...filters]) {
+        if (/(_id|_org)$/.test(name) && !unlisted.has(name) && objectKindOf(name) === undefined) typed.add(`${at}: ${name}`);
+      }
+      for (const one of Object.values(value)) walk(one, at);
+    };
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
+    }
+    expect([...typed]).toEqual([]);
   });
 
   it('every section that can write the sign-in allowlist asks before it locks the caller out', () => {

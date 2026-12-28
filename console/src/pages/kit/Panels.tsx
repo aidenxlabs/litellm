@@ -28,9 +28,10 @@ import { ListBar, PAGE_SIZES, PageBar, Shortcuts, useHiddenColumns } from './Lis
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, objectKindOf, useObjectNames } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, fieldText, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
+import type { ObjectKind } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
-import { SettingForm, isConflict } from './SettingForm';
+import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
 import { useLoad } from './useLoad';
 import { leadPanel } from './types';
@@ -146,6 +147,7 @@ function FieldInput({
   invalid,
   perLine = false,
   note,
+  kind = objectKindOf(field.name),
 }: {
   field: Field;
   value: string;
@@ -155,10 +157,13 @@ function FieldInput({
   perLine?: boolean;
   /** Said of the field, under it. */
   note?: string | undefined;
+  /** What it holds the id of, where more than its name says so. */
+  kind?: ObjectKind | undefined;
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const label = t(`fields.${field.label ?? field.name}`);
+  const chosen = (field.type ?? 'text') === 'text' ? kind : undefined;
+  const label = t(fieldText(field.label ?? field.name, chosen));
   const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : note;
   const common = {
     'aria-invalid': invalid,
@@ -167,7 +172,6 @@ function FieldInput({
   };
   let input: ReactNode;
   const lines = field.type === 'list' && perLine;
-  const kind = (field.type ?? 'text') === 'text' ? objectKindOf(field.name) : undefined;
   switch (lines ? 'lines' : (field.type ?? 'text')) {
     case 'bool':
       input = (
@@ -234,17 +238,19 @@ function FieldInput({
     }
     default:
       input =
-        kind === undefined ? (
+        chosen === undefined ? (
           <input id={id} type="text" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
         ) : (
           <ObjectPicker
-            kind={kind}
+            key={chosen}
+            kind={chosen}
             id={id}
             value={value}
             onChange={onChange}
             required={common.required}
             invalid={invalid}
             describedBy={common['aria-describedby']}
+            placeholder={t(field.required === true ? 'kit.chooseOne' : 'kit.notSet')}
           />
         );
   }
@@ -291,6 +297,7 @@ export function WriteForm({
   const [secret, setShown] = useState<string | undefined>(undefined);
   const [done, setDone] = useState<unknown>(undefined);
   const [busy, setBusy] = useState(false);
+  useUnsaved(secret !== undefined);
 
   function setSecret(next: string | undefined) {
     setShown(next);
@@ -325,9 +332,10 @@ export function WriteForm({
           value={values[field.name] ?? ''}
           onChange={(value) => {
             setInvalid((held) => (held === field.name ? undefined : held));
-            setValues((held) => ({ ...held, [field.name]: value }));
+            setValues((held) => withValue(held, field.name, value));
           }}
           invalid={invalid === field.name}
+          kind={objectKindOf(field.name, submit.path, values)}
         />
       ))}
       <footer className="form-foot">
@@ -344,8 +352,9 @@ export function WriteForm({
   );
 }
 
-/** Asks for the `{name}` segments of `path` before showing what is read or written there, unless they
- * are all `given`. */
+/** Asks for the `{name}` segments of `path`, unless they are all `given`, and shows below them what is read
+ * or written there. An object or an option is taken as soon as it is chosen, and another can take its place;
+ * a text is taken when the reader says so. While something below would be lost with it, what is chosen stays. */
 function ParamGate({
   path,
   params = {},
@@ -358,29 +367,83 @@ function ParamGate({
   children: (context: Values) => ReactNode;
 }) {
   const { t } = useTranslation();
+  const beside = useSidePanel();
   const names = pathParams(path);
   const [typed, setTyped] = useState<Values>({});
-  const [chosen, setChosen] = useState<Values | undefined>(names.every((name) => name in given) ? given : undefined);
-  if (chosen !== undefined) return <>{children(chosen)}</>;
+  const [chosen, setChosen] = useState<Values | undefined>(undefined);
+  const [wrong, setWrong] = useState<string | undefined>(undefined);
+  const [unsaved, setUnsaved] = useState(false);
+  if (names.every((name) => name in given)) return <>{children(given)}</>;
+
+  const kindOf = (name: string, values: Values) =>
+    params[name] === undefined ? objectKindOf(name, path, values) : undefined;
+  /** Whether a value of `name` is there: of an object no less than its whole id. */
+  const isSet = (name: string, values: Values) => {
+    const value = (values[name] ?? '').trim();
+    return kindOf(name, values) === undefined ? value !== '' : WHOLE_ID.test(value);
+  };
+  /** The values that can be asked for by now: which scope it is comes after its type. */
+  const askedFor = (values: Values) =>
+    names.filter((name) => name !== 'scope_id' || !('scope_type' in params) || isSet('scope_type', values));
+  /** Whether one of them is a text, of which only the reader knows when it is whole. */
+  const isTyped = (values: Values) =>
+    askedFor(values).some((name) => params[name] === undefined && kindOf(name, values) === undefined);
+
+  function take(values: Values) {
+    // A panel that is open is of what was chosen before; one that shows a secret stays, and so does that.
+    beside(() => {
+      setTyped(values);
+      setChosen(values);
+    });
+  }
+
+  function change(name: string, value: string) {
+    setWrong(undefined);
+    const next = withValue(typed, name, value);
+    if (!isTyped(next) && names.every((one) => isSet(one, next))) take(next);
+    else setTyped(next);
+  }
+
   return (
-    <form
-      aria-label={t('actions.load')}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (names.every((name) => (typed[name] ?? '').trim() !== '')) setChosen(typed);
-      }}
-    >
-      {names.map((name) => (
-        <FieldInput
-          key={name}
-          field={{ name, required: true, ...(params[name] === undefined ? {} : { type: 'choice', options: params[name] }) }}
-          value={typed[name] ?? ''}
-          onChange={(value) => setTyped((held) => ({ ...held, [name]: value }))}
-          invalid={false}
-        />
-      ))}
-      <button type="submit">{t('actions.load')}</button>
-    </form>
+    <>
+      <form
+        className="chooser"
+        aria-label={t('kit.chooser')}
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          const missing = names.find((name) => !isSet(name, typed));
+          setWrong(missing);
+          if (missing === undefined) take(typed);
+        }}
+        onBlur={({ currentTarget, relatedTarget }) => {
+          // The row says what is shown below it: a name that is left half typed gives way to it.
+          if (chosen === undefined || currentTarget.contains(relatedTarget)) return;
+          setTyped((held) => (isTyped(held) || names.every((name) => isSet(name, held)) ? held : chosen));
+        }}
+      >
+        <fieldset disabled={unsaved}>
+          {askedFor(typed).map((name) => (
+            <FieldInput
+              key={name}
+              field={{ name, required: true, ...(params[name] === undefined ? {} : { type: 'choice', options: params[name] }) }}
+              value={typed[name] ?? ''}
+              onChange={(value) => change(name, value)}
+              invalid={wrong === name}
+              kind={kindOf(name, typed)}
+            />
+          ))}
+          {isTyped(typed) ? <button type="submit">{t('actions.load')}</button> : null}
+        </fieldset>
+        {unsaved ? <p className="hint">{t('kit.chooserHeld')}</p> : null}
+        {chosen === undefined ? <p className="hint">{t('kit.chooserEmpty')}</p> : null}
+      </form>
+      {chosen === undefined ? null : (
+        <SectionScope onUnsaved={setUnsaved}>
+          <Fragment key={JSON.stringify(chosen)}>{children(chosen)}</Fragment>
+        </SectionScope>
+      )}
+    </>
   );
 }
 
@@ -1920,10 +1983,10 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
   );
 }
 
-function SettingView({ panel, lead }: { panel: SettingPanel; lead: boolean }) {
+function SettingView({ panel, lead, given }: { panel: SettingPanel; lead: boolean; given: Values | undefined }) {
   const writable = useOffered()(panel);
   return (
-    <ParamGate path={panel.path}>
+    <ParamGate path={panel.path} given={given}>
       {(context) => <SettingForm panel={panel} path={fillPath(panel.path, context)} writable={writable} lead={lead} />}
     </ParamGate>
   );
@@ -1983,18 +2046,21 @@ function UploadView({ panel }: { panel: UploadPanel }) {
 
 /** One panel of a section. `lead` gives its button the solid look; a page has one at most. A list that is
  * `addressed` keeps in the address what was chosen of it. The path values in `given` are not asked for,
- * and a form starts with them. */
+ * and a form starts with them; those in `context` were chosen above the panel, and a form has no field of
+ * them. */
 export function PanelView({
   panel,
   lead,
   addressed = false,
-  given,
+  context,
+  given = context,
   onDone = () => undefined,
 }: {
   panel: Panel;
   lead: boolean;
   addressed?: boolean;
-  given?: Values;
+  context?: Values | undefined;
+  given?: Values | undefined;
   /** Told that the form was sent. */
   onDone?: () => void;
 }) {
@@ -2004,10 +2070,17 @@ export function PanelView({
     case 'list':
       return <ListView panel={panel} lead={lead} addressed={addressed} given={given} />;
     case 'setting':
-      return <SettingView panel={panel} lead={lead} />;
+      return <SettingView panel={panel} lead={lead} given={context} />;
     case 'form':
       return offered(panel.submit) ? (
-        <WriteForm actionKey={panel.action} submit={panel.submit} onDone={onDone} lead={lead} given={given ?? {}} />
+        <WriteForm
+          actionKey={panel.action}
+          submit={panel.submit}
+          onDone={onDone}
+          lead={lead}
+          given={given ?? {}}
+          context={context ?? {}}
+        />
       ) : null;
     case 'upload':
       return <UploadView panel={panel} />;
@@ -2024,3 +2097,37 @@ export function PanelView({
   }
 }
 
+/** What a panel asks for before it can be shown, as the kinds of objects or the names; '' when it is nothing. */
+function askedBy(panel: Panel): string {
+  const path =
+    panel.kind === 'form' ? panel.submit.path : 'path' in panel && panel.kind !== 'upload' ? panel.path : '';
+  return pathParams(path)
+    .map((name) => `${name}:${objectKindOf(name, path) ?? ''}`)
+    .join(' ');
+}
+
+/** The panels of a section. What several of them are of is asked for once, above the first of them. */
+export function SectionPanels({ panels, addressed }: { panels: readonly Panel[]; addressed: boolean }) {
+  const lead = leadPanel(panels);
+  const firstList = panels.findIndex((panel) => panel.kind === 'list');
+  const view = (at: number, context?: Values) => {
+    const panel = panels[at];
+    if (panel === undefined) return null;
+    return <PanelView key={at} panel={panel} lead={at === lead} addressed={addressed && at === firstList} context={context} />;
+  };
+  const asked = panels.map(askedBy);
+  return panels.map((panel, at) => {
+    const together = asked.flatMap((what, other) => (what !== '' && what === asked[at] ? [other] : []));
+    if (together.length < 2) return view(at);
+    if (together[0] !== at) return null;
+    return (
+      <ParamGate
+        key={at}
+        path={panel.kind === 'form' ? panel.submit.path : 'path' in panel ? panel.path : ''}
+        params={'params' in panel ? panel.params : undefined}
+      >
+        {(context) => together.map((one) => view(one, context))}
+      </ParamGate>
+    );
+  });
+}

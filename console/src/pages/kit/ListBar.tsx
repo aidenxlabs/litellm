@@ -18,20 +18,9 @@ import type { Filter, ListPanel } from './types';
 import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
 import type { Values } from './write';
 
-/** What a filter holds the id of where a field of its name is no choice elsewhere. */
-const KINDS: ReadonlyMap<string, ObjectKind> = new Map([
-  ['key_id', 'key'],
-  ['api_key_id', 'key'],
-  ['grantee_org_id', 'org'],
-  ['grantee_team_id', 'team'],
-  ['grantee_project_id', 'project'],
-]);
-
-const kindOf = (name: string): ObjectKind | undefined => KINDS.get(name) ?? objectKindOf(name);
-
 /** Whether `value` can be asked for: an object only by its whole id. */
 const isWhole = (name: string, value: string): boolean =>
-  value === '' || kindOf(name) === undefined || WHOLE_ID.test(value);
+  value === '' || objectKindOf(name) === undefined || WHOLE_ID.test(value);
 
 /** The name of a filter, which can be shorter than that of the field it is sent as. */
 const filterLabel = (t: TFunction, name: string): string => t([`filters.${name}`, `fields.${name}`]);
@@ -90,7 +79,7 @@ function FilterField({
   const { t } = useTranslation();
   const id = useId();
   const name = filterName(filter);
-  const kind = kindOf(name);
+  const kind = objectKindOf(name);
   return (
     <div>
       <label htmlFor={id}>{filterLabel(t, name)}</label>
@@ -182,7 +171,7 @@ function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; on
   const [draft, setDraft] = useState(value);
   const [wrong, setWrong] = useState(false);
   const name = filterName(filter);
-  const kind = kindOf(name);
+  const kind = objectKindOf(name);
   const names = useObjectNames(kind === undefined || value === '' ? [] : [kind]);
   const label = filterLabel(t, name);
   const shown = () => (typeof filter === 'string' ? (names.get(value) ?? value) : t(`options.${name}.${value}`));

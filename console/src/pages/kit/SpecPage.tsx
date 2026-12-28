@@ -13,9 +13,9 @@ import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds, sectionsOf } from '../../routes';
 import type { PageEntry } from '../../routes';
 import { sectionAddress } from './listAddress';
-import { PanelView, SectionShown } from './Panels';
+import { PanelView, SectionPanels, SectionShown } from './Panels';
 import { SectionScope, SettingsPage } from './SettingForm';
-import { leadPanel, panelsOf } from './types';
+import { panelsOf } from './types';
 import type { ListPanel, PageSpec, SectionGroup } from './types';
 
 export interface SectionItem {
@@ -163,19 +163,11 @@ export function SpecPage({
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const items = entry.functions.map((name): SectionItem => {
     const panels = panelsOf(spec[name]);
-    const firstList = panels.findIndex((panel) => panel.kind === 'list');
     return {
       key: name,
       title: t(`pages.${entry.id}.${name}`),
       about: groups === undefined ? undefined : t(`pages.${entry.id}.${name}.about`),
-      body: panels.map((panel, at) => (
-        <PanelView
-          key={`${name}-${at}`}
-          panel={panel}
-          lead={at === leadPanel(panels)}
-          addressed={at === firstList && !publicPageIds.has(entry.id)}
-        />
-      )),
+      body: <SectionPanels panels={panels} addressed={!publicPageIds.has(entry.id)} />,
     };
   });
   const content = (

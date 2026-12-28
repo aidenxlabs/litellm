@@ -7,6 +7,8 @@ import { clearBrowserCookies, connectGateway, seed } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  SOME_ID,
+  chooseFor,
   definePageCases,
   entryOf,
   newTeam,
@@ -318,14 +320,21 @@ describe('platform', () => {
     const section = await sectionOf('workflows', 'runs_list_detail_events_messages');
     await settled(section);
     expect(within(section).queryAllByRole('table').length).toBeGreaterThan(0);
-    // Events and messages of a run are read once the run id is given.
-    expect(within(section).getAllByRole('button', { name: say('actions.load') }).length).toBeGreaterThan(0);
+    // The run whose events and messages are read is chosen once, for both.
+    expect(within(section).getAllByRole('combobox', { name: say('objects.workflow_run') })).toHaveLength(1);
+    const before = within(section).getAllByRole('table').length;
+    await chooseFor(section, { 'objects.workflow_run': SOME_ID });
+    await settled(section);
+    expect(within(section).queryAllByRole('table').length + within(section).queryAllByRole('alert').length).toBe(before + 2);
   });
 
   it('pages_platform::guardrails_monitor_compliance_check_is_read_from_the_management_route', async () => {
     await openAs('admin', 'guardrails-monitor');
     const section = await sectionOf('guardrails-monitor', 'compliance_checks');
-    expect(within(section).getAllByRole('button', { name: say('actions.load') }).length).toBeGreaterThan(0);
+    // One of the regulations the gateway knows, and the id of a request, which it has no list of.
+    const regulation = within(section).getByRole('combobox', { name: say('fields.regulation') });
+    expect(within(regulation).getAllByRole('option').map((option) => option.textContent)).toEqual([say('kit.chooseOne'), 'EU AI Act', 'GDPR']);
+    expect(within(section).getByRole('button', { name: say('actions.load') })).toBeInTheDocument();
   });
 
   it('pages_platform::telemetry_and_moyai_nav_hidden_unless_flags_are_on', async () => {

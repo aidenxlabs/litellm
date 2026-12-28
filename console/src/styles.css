@@ -325,6 +325,36 @@ form > button,
   justify-self: start;
 }
 
+/* What a section is of: a row above what it shows. */
+form.chooser {
+  gap: 0.5rem;
+  max-width: none;
+  margin-block-end: 1.5rem;
+}
+
+.chooser > fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.chooser > fieldset > div {
+  flex: 1 1 14rem;
+}
+
+@media (min-width: 40rem) {
+  .chooser > fieldset > div {
+    flex: 0 1 20rem;
+  }
+}
+
+.chooser > .hint {
+  margin: 0;
+}
+
 /* The button that sends a form, and what came of it. */
 .form-foot {
   display: grid;
@@ -406,8 +436,10 @@ label:has(+ .json-box textarea[aria-invalid='true']) {
   --ground: var(--surface);
 }
 
-/* The browser's own arrow comes with the browser's own frame. */
-select {
+/* The browser's own arrow comes with the browser's own frame. A field that takes an object by its name opens
+ * a list too. */
+select,
+label + input[role='combobox'] {
   appearance: none;
   padding-right: 2.25rem;
   background: var(--ground)

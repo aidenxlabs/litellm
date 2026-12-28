@@ -98,6 +98,16 @@ describe('a field where one object is chosen and nothing else', () => {
     expect(chosen).toHaveBeenCalledExactlyOnceWith(SALES);
   });
 
+  it('says that there is none yet where the gateway has none, and that none matches where it has others', async () => {
+    render(<Chooser kind="agent" onChoose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('There are none yet.'));
+    cleanup();
+    render(<Chooser kind="team" onChoose={vi.fn()} />);
+    await waitFor(() => expect(options()).toEqual(['support', 'sales']));
+    await userEvent.type(field(), 'nobody');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Nothing matches.'));
+  });
+
   /** Types `text` and Enter while the answer to the search is still on its way; what lets it come. */
   async function early(text: string) {
     let answer = () => undefined as void;

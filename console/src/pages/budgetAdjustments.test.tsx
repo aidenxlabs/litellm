@@ -56,8 +56,7 @@ describe('budget adjustments', () => {
     const user = userEvent.setup();
     // The form starts at the key; the credit is the team's.
     await user.selectOptions(within(tab).getByLabelText(say('fields.scope_type')), 'team');
-    await user.clear(within(tab).getByLabelText(say('fields.scope_id')));
-    await user.type(within(tab).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
+    await user.type(within(tab).getByRole('combobox', { name: say('objects.team') }), gateway.org_admin.team_id);
     await user.selectOptions(within(tab).getByLabelText(say('fields.period')), 'total');
     await user.type(within(tab).getByLabelText(say('fields.amount')), '1.50');
     await user.type(within(tab).getByLabelText(say('fields.reason')), 'console reset test');

@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { expect, it } from 'vitest';
@@ -12,6 +12,7 @@ import { specs } from '../pages/registry';
 import { panelsOf } from '../pages/kit/types';
 import type { ListPanel, PageSpec, Panel, SettingPanel } from '../pages/kit/types';
 import { defaultWindow } from '../pages/kit/window';
+import { fieldText, objectKindOf } from '../pages/kit/ObjectPicker';
 import { fillPath, pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
 import type { Seed } from './gateway';
@@ -473,7 +474,7 @@ async function expectInList(
     const tab = await openPlace(scope, place);
     await settled(tab);
     // The row says what is read: nothing is asked for first.
-    expect(within(tab).queryAllByRole('button', { name: say('actions.load') })).toEqual([]);
+    expect(within(tab).queryAllByRole('form', { name: say('kit.chooser') })).toEqual([]);
     if (panel.kind === 'form') {
       const buttons = within(tab).queryAllByRole('button', { name: say(`actions.${panel.action}`) });
       expect(buttons.length > 0).toBe(offered(panel.submit, can));
@@ -481,6 +482,21 @@ async function expectInList(
       expect(within(tab).queryAllByRole('table').length + within(tab).queryAllByRole('alert').length).toBeGreaterThan(0);
     }
   } else await expectPanel(scope, panel, can);
+}
+
+/** An id of the shape the gateway gives out, and of nothing. */
+export const SOME_ID = '01HZZZZZZZZZZZZZZZZZZZZZZZ';
+
+/** Says in `scope` what its panels are of. `values` are ids and options by the key of the text of their field:
+ * `fields.team_id`, or `objects.agent` where the field is named after what is chosen there. */
+export async function chooseFor(scope: HTMLElement, values: Readonly<Record<string, string>>): Promise<void> {
+  const chooser = within(scope).getByRole('form', { name: say('kit.chooser') });
+  for (const [key, value] of Object.entries(values)) {
+    fireEvent.change(within(chooser).getByLabelText(say(key)), { target: { value } });
+  }
+  // What the gateway has no list of is typed, and read when the reader says so.
+  const load = within(chooser).queryByRole('button', { name: say('actions.load') });
+  if (load !== null) await userEvent.click(load);
 }
 
 /** What one panel shows a caller who holds `can`. */
@@ -496,7 +512,7 @@ export async function expectPanel(
       return;
     case 'list': {
       if (pathParams(panel.path).length > 0) {
-        expect(button('load').length).toBeGreaterThan(0);
+        expect(within(scope).getAllByRole('form', { name: say('kit.chooser') }).length).toBeGreaterThan(0);
         return;
       }
       await settled(scope);
@@ -518,12 +534,18 @@ export async function expectPanel(
     }
     case 'form': {
       const shown = offered(panel.submit, can);
+      const { path } = panel.submit;
+      if (shown && button(panel.action).length === 0) {
+        // What the form is of is chosen above it, together with the other panels of the same.
+        const asked = pathParams(path).map((name) => [fieldText(name, objectKindOf(name, path)), SOME_ID]);
+        await chooseFor(scope, Object.fromEntries(asked) as Record<string, string>);
+      }
       expect(button(panel.action).length > 0).toBe(shown);
       return;
     }
     case 'setting': {
       if (pathParams(panel.path).length > 0) {
-        expect(button('load').length).toBeGreaterThan(0);
+        expect(within(scope).getAllByRole('form', { name: say('kit.chooser') }).length).toBeGreaterThan(0);
         return;
       }
       await settled(scope);
@@ -541,7 +563,7 @@ export async function expectPanel(
       return;
     case 'report': {
       if (pathParams(panel.path).length > 0) {
-        expect(button('load').length).toBeGreaterThan(0);
+        expect(within(scope).getAllByRole('form', { name: say('kit.chooser') }).length).toBeGreaterThan(0);
         return;
       }
       await settled(scope);

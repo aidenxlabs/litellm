@@ -7,8 +7,9 @@ import { ApiError, request, runtime } from '../api/request';
 import type { Reply } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { entryOf, openAs, say, sectionOf, settingPanels, settled } from '../test/pages';
+import { chooseFor, entryOf, openAs, say, sectionOf, settingPanels, settled } from '../test/pages';
 import type { Who } from '../test/pages';
+import { fieldText, objectKindOf } from './kit/ObjectPicker';
 import { flatten, readAt, undeclared, writeAt } from './kit/settingDraft';
 import type { SettingField, SettingPanel } from './kit/types';
 import { fillPath } from './kit/write';
@@ -105,15 +106,14 @@ describe('settings', () => {
     for (const [section, panels] of sections) {
       const { scope } = await openSettings(section);
       for (const [name, value] of Object.entries(params)) {
-        const asked = panels.some((panel) => panel.path.includes(`{${name}}`));
-        for (const loader of asked ? within(scope).getAllByRole('form', { name: say('actions.load') }) : []) {
-          const field = within(loader).queryByLabelText(say(`fields.${name}`));
-          if (field === null) continue;
-          put(field, value);
-          fireEvent.submit(loader);
+        const asked = panels.find((panel) => panel.path.includes(`{${name}}`));
+        if (asked === undefined) continue;
+        const text = fieldText(name, objectKindOf(name, asked.path));
+        for (const chooser of within(scope).getAllByRole('form', { name: say('kit.chooser') })) {
+          const field = within(chooser).queryByLabelText(say(text));
+          if (field !== null) put(field, value);
         }
       }
-      await waitFor(() => expect(within(scope).queryByRole('form', { name: say('actions.load') })).toBeNull());
       await settled(scope);
       const forms = within(scope).getAllByRole('form', { name: say('actions.save') });
       expect(forms, section).toHaveLength(panels.length);
@@ -212,8 +212,7 @@ describe('settings', () => {
     await signIn(gateway.admin);
     const id = await newGroup();
     const { scope: cache } = await openSettings('caching.per_group_ttl_and_switch');
-    put(within(cache).getByLabelText(say('fields.id')), id);
-    await press(cache, 'actions.load');
+    await chooseFor(cache, { 'objects.model_group': id });
     await settled(cache);
     // A field that takes JSON says where it is none, and says it once.
     const marks = input(cache, 'cache_policy.cache_control_injection_points');
@@ -303,8 +302,7 @@ describe('settings', () => {
   it('settings::a_logging_policy_switched_off_is_stored_as_null', async () => {
     const { gateway, scope } = await openSettings('teams.team_callbacks');
     const path = `/admin/v1/teams/${gateway.org_admin.team_id}/logging-policy`;
-    put(within(scope).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
-    await press(scope, 'actions.load');
+    await chooseFor(scope, { 'fields.team_id': gateway.org_admin.team_id });
     await settled(scope);
     const stored = async () => (await request<{ policy: unknown }>('GET', path)).data.policy;
     const policy = () => within(scope).getByRole('checkbox', { name: say('kit.setPolicy') });
@@ -438,15 +436,37 @@ describe('settings', () => {
     expect(data.settings).toMatchObject({ session: { idle_s: 1900 }, login_ip_allowlist: null });
   });
 
+  it('settings::what_a_document_is_of_stays_while_it_has_changes', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const [id, other] = [await newGroup(), await newGroup()];
+    const { scope } = await openSettings('caching.per_group_ttl_and_switch');
+    await chooseFor(scope, { 'objects.model_group': id });
+    await settled(scope);
+    const group = () => within(scope).getByLabelText(say('objects.model_group'));
+    put(input(scope, 'cache_policy.cache_control_injection_points'), '[{"location": "message"}]');
+    expect(group()).toBeDisabled();
+    expect(within(scope).getByText(say('kit.chooserHeld'))).toBeInTheDocument();
+    await press(scope, 'actions.discard');
+    expect(group()).toBeEnabled();
+    const reads: string[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (url, init) => {
+      reads.push(new URL(String(url)).pathname);
+      return live(url, init);
+    };
+    await chooseFor(scope, { 'objects.model_group': other });
+    await waitFor(() => expect(reads.some((path) => path.includes(other))).toBe(true));
+  });
+
   it('settings::routing_policy_and_fallbacks_save_one_after_the_other', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     const [id, other] = [await newGroup(), await newGroup()];
     const { scope } = await openSettings('models-and-endpoints.per_group_routing_policy_and_fallbacks');
-    for (const loader of within(scope).getAllByRole('form', { name: say('actions.load') })) {
-      put(within(loader).getByLabelText(say('fields.id')), id);
-      fireEvent.submit(loader);
-    }
+    // Both documents are of one group, which is asked for once.
+    expect(within(scope).getAllByRole('combobox', { name: say('objects.model_group') })).toHaveLength(1);
+    await chooseFor(scope, { 'objects.model_group': id });
     await waitFor(() => expect(within(scope).getAllByRole('form', { name: say('actions.save') })).toHaveLength(2));
     const [policy, chains] = within(scope).getAllByRole('form', { name: say('actions.save') }) as [
       HTMLElement,

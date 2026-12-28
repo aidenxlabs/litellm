@@ -9,7 +9,9 @@ import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import type { Seed } from '../test/gateway';
 import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  SOME_ID,
   changeUsage,
+  chooseFor,
   closePanel,
   createKey,
   definePageCases,
@@ -33,6 +35,7 @@ import {
 } from '../test/pages';
 import type { Who } from '../test/pages';
 import { specs } from './registry';
+import { fieldText, objectKindOf } from './kit/ObjectPicker';
 import { panelsOf } from './kit/types';
 import type { FormPanel, ListPanel, RowForm, Submit } from './kit/types';
 import { pathParams } from './kit/write';
@@ -239,10 +242,18 @@ describe('tenancy', () => {
 
     // The adjustment starts at this key, and may be of something else.
     const field = (key: string) => within(tab).getByLabelText(say(`fields.${key}`));
+    const of = (kind: string) => within(tab).getByRole('combobox', { name: say(`objects.${kind}`) });
     expect(field('scope_type')).toHaveValue('key');
-    expect(field('scope_id')).toHaveValue(id);
+    expect(of('key')).toHaveValue('console-spend');
+    await userEvent.click(of('key'));
+    await within(tab).findByRole('option', { name: new RegExp(id) });
+    // The id of a key is of no team, and no key is offered as one.
     await userEvent.selectOptions(field('scope_type'), 'team');
-    await retype(field('scope_id'), gateway.org_admin.team_id);
+    expect(of('team')).toHaveValue('');
+    expect(of('team')).toHaveAttribute('placeholder', say('kit.chooseOne'));
+    await userEvent.click(of('team'));
+    expect(within(tab).queryByRole('option', { name: new RegExp(id) })).toBeNull();
+    await retype(of('team'), gateway.org_admin.team_id);
     await userEvent.selectOptions(field('period'), 'total');
     await retype(field('amount'), '1.50');
     await retype(field('reason'), 'spend tab');
@@ -252,7 +263,7 @@ describe('tenancy', () => {
       { scope_type: 'team', scope_id: gateway.org_admin.team_id, period: 'total', amount: '1.50', reason: 'spend tab' },
     ]);
     expect(field('scope_type')).toHaveValue('key');
-    expect(field('scope_id')).toHaveValue(id);
+    await waitFor(() => expect(of('key')).toHaveValue('console-spend'));
 
     // The arrow keys move between the tabs, and what was typed in the other one is still there.
     within(panel).getByRole('tab', { name: say('tabs.spend') }).focus();
@@ -299,17 +310,11 @@ describe('tenancy', () => {
     return { org: org.data.id, team: team.data.id };
   }
 
-  async function loadFor(section: HTMLElement, field: string, value: string): Promise<void> {
-    const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say(`fields.${field}`)), value);
-    await user.click(within(section).getByRole('button', { name: say('actions.load') }));
-  }
-
   it('pages_tenancy::teams_under_org_lists_the_typed_organizations_teams_and_nothing_of_a_foreign_one', async () => {
     const foreign = await foreignOrganization();
     const { gateway } = await openAs('org_admin', 'organizations');
     const section = await sectionOf('organizations', 'teams_under_org');
-    await loadFor(section, 'org_id', gateway.org_admin.org_id);
+    await chooseFor(section, { 'fields.org_id': gateway.org_admin.org_id });
     const table = await within(section).findByRole('table');
     const own = await organizationName(gateway.org_admin.org_id);
     expect((await within(table).findAllByText(own)).length).toBeGreaterThan(0);
@@ -317,7 +322,7 @@ describe('tenancy', () => {
     cleanup();
     await openAs('org_admin', 'organizations');
     const again = await sectionOf('organizations', 'teams_under_org');
-    await loadFor(again, 'org_id', foreign.org);
+    await chooseFor(again, { 'fields.org_id': foreign.org });
     await within(again).findByText(say('table.empty'));
     expect(within(again).queryByText('foreign-team')).toBeNull();
   });
@@ -329,12 +334,12 @@ describe('tenancy', () => {
     cleanup();
     await openAs('org_admin', 'teams');
     const section = await sectionOf('teams', 'team_keys');
-    await loadFor(section, 'team_id', gateway.org_admin.team_id);
+    await chooseFor(section, { 'fields.team_id': gateway.org_admin.team_id });
     await within(section).findByText('console-team-key');
     cleanup();
     await openAs('org_admin', 'teams');
     const again = await sectionOf('teams', 'team_keys');
-    await loadFor(again, 'team_id', foreign.team);
+    await chooseFor(again, { 'fields.team_id': foreign.team });
     await within(again).findByText(say('table.empty'));
     expect(within(again).queryByText('console-team-key')).toBeNull();
   });
@@ -411,13 +416,44 @@ describe('tenancy', () => {
     await openAs('org_admin', 'teams');
     const section = await sectionOf('teams', 'team_keys');
     const field = within(section).getByRole('combobox', { name: say('fields.team_id') });
+    const asked = watchReads('/admin/v1/keys');
     await userEvent.click(field);
     await userEvent.paste(` ${foreign.team}\n`);
     expect(field).toHaveValue(foreign.team);
     expect(within(section).queryByRole('listbox')).toBeNull();
-    const asked = watchReads('/admin/v1/keys');
-    await userEvent.click(within(section).getByRole('button', { name: say('actions.load') }));
     await waitFor(() => expect(asked.map((query) => query.get('team_id'))).toEqual([foreign.team]));
+  });
+
+  it('pages_tenancy::a_team_that_is_chosen_is_read_at_once_and_another_can_be_chosen', async () => {
+    const teams = [0, 1].map((nth) => ({ id: '', name: `chosen-${String(nth)}-${crypto.randomUUID()}` }));
+    await openAs('admin', 'teams', async (gateway) => {
+      for (const team of teams) {
+        const body = { org_id: gateway.org_admin.org_id, name: team.name };
+        team.id = (await request<{ id: string }>('POST', '/admin/v1/teams', { body })).data.id;
+      }
+    });
+    const section = await sectionOf('teams', 'team_keys');
+    const asked = watchReads('/admin/v1/keys');
+    const field = within(section).getByRole('combobox', { name: say('fields.team_id') });
+    // Nothing is read before a team is chosen, and there is no button to press after it is.
+    expect(within(section).queryByRole('table')).toBeNull();
+    expect(within(section).queryByRole('button', { name: say('actions.load') })).toBeNull();
+    for (const [nth, team] of teams.entries()) {
+      await userEvent.clear(field);
+      await userEvent.type(field, team.name);
+      // What is typed is no team yet: the one before it stays until another is chosen.
+      expect(asked).toHaveLength(nth);
+      await userEvent.click(await within(section).findByRole('option', { name: (text) => text.startsWith(team.name) }));
+      expect(field).toHaveValue(team.name);
+      await waitFor(() => expect(asked.map((query) => query.get('team_id'))).toEqual(teams.slice(0, nth + 1).map(({ id }) => id)));
+      await within(section).findByRole('table');
+    }
+    // A name nobody has is said to be none, and what is shown stays.
+    await userEvent.clear(field);
+    await userEvent.type(field, 'no-team-has-this-name{Enter}');
+    expect(within(section).getByRole('alert')).toHaveTextContent(say('kit.invalidField').replace('{{field}}', say('fields.team_id')));
+    expect(asked).toHaveLength(2);
+    expect(within(section).getByRole('table')).toBeInTheDocument();
   });
 
   it('pages_tenancy::a_role_is_chosen_not_typed', async () => {
@@ -428,8 +464,7 @@ describe('tenancy', () => {
       init?.method === 'POST' ? Promise.resolve(new Response('{}', { status: 201 })) : live(input, init);
     const sent = watchWrites();
     const members = await sectionOf('teams', 'members_incl_bulk');
-    await userEvent.type(within(members).getByLabelText(say('fields.team_id')), gateway.member.team_id);
-    await userEvent.click(within(members).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(members, { 'fields.team_id': gateway.member.team_id });
     const add = await openCreate(members);
     const role = within(add).getByRole('combobox', { name: say('fields.role') });
     // Nothing is chosen for the reader, and a role that has to be chosen has no way to be left out.
@@ -888,20 +923,16 @@ describe('tenancy', () => {
     // It is known by the same words in every other list of keys.
     const { team_id: team } = connectGateway().org_admin;
     for (const [page, fn, given] of [
-      ['projects', 'project_keys', { project_id: team }],
-      ['teams', 'team_keys', { team_id: team }],
-      ['agents', 'agent_keys', { id: team }],
-      ['logs', 'deleted_keys', {}],
+      ['projects', 'project_keys', { 'fields.project_id': team }],
+      ['teams', 'team_keys', { 'fields.team_id': team }],
+      ['agents', 'agent_keys', { 'objects.agent': team }],
+      ['logs', 'deleted_keys', undefined],
     ] as const) {
       await openAs('admin', page, async () =>
         stubRows('/admin/v1/keys', [{ id: 'key-1', name: null, state: 'active', prefix: '1a2b3c4d', team_id: null }]),
       );
       const list = await sectionOf(page, fn);
-      for (const [name, value] of Object.entries(given)) {
-        // A form of the section may ask for the same below the list.
-        await userEvent.type(within(list).getAllByLabelText(say(`fields.${name}`))[0] as HTMLElement, value);
-        await userEvent.click(within(list).getByRole('button', { name: say('actions.load') }));
-      }
+      if (given !== undefined) await chooseFor(list, given);
       const first = await within(list).findByRole('button', { name: new RegExp(`^${say('actions.details')} .*key-1$`) });
       expect(first, page).toHaveTextContent(/^sk-1a2b3c4d…$/);
       cleanup();
@@ -1073,10 +1104,7 @@ describe('tenancy', () => {
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {
     const { gateway } = await openAs('org_admin', 'access-groups');
     const section = await sectionOf('access-groups', 'group_budget');
-    const user = userEvent.setup();
-    await user.selectOptions(within(section).getByLabelText(say('fields.scope_type')), 'team');
-    await user.type(within(section).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
-    await user.click(within(section).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(section, { 'fields.scope_type': 'team', 'objects.team': gateway.org_admin.team_id });
     await waitFor(() => expect(within(section).queryAllByText(say('shell.loading'))).toEqual([]));
     expect(within(section).queryByRole('form', { name: say('actions.create') })).toBeNull();
     const reply = await request<{ items: { resource_kind: string }[] }>(
@@ -1094,7 +1122,7 @@ describe('tenancy', () => {
     cleanup();
     await openAs('admin', 'budgets');
     const section = await sectionOf('budgets', 'referrers_update_together');
-    await loadFor(section, 'id', made.data.id);
+    await chooseFor(section, { 'objects.limit_policy_template': made.data.id });
     // Nothing refers to the new template: the three kinds the route names are empty lists.
     await waitFor(() => expect(within(section).queryAllByText(say('shell.loading'))).toEqual([]));
     const reply = await request<{ teams: unknown[]; keys: unknown[]; end_users: unknown[]; truncated: boolean }>(
@@ -1148,18 +1176,22 @@ describe('tenancy', () => {
       });
       const user = userEvent.setup();
       const section = await sectionOf(page, fn);
-      if (list !== undefined) {
-        for (const name of pathParams(list.path)) await loadFor(section, name, 'x');
+      // What the panel is of is chosen above it, unless it asks in a field of its own.
+      const of = list?.path ?? edit.submit.path;
+      const asked = pathParams(of).map((name) => [fieldText(name, objectKindOf(name, of)), SOME_ID]);
+      const above = asked.length > 0 && within(section).queryByRole('form', { name: say('kit.chooser') }) !== null;
+      if (above) {
+        await chooseFor(section, Object.fromEntries(asked) as Record<string, string>);
       }
       const scope = list === undefined ? section : await openRow(section, 'stale-row');
       const form = await within(scope).findByRole('form', { name: say(`actions.${edit.action}`) });
-      const fields = edit.submit.fields ?? [];
+      const fields = (edit.submit.fields ?? []).filter(({ name }) => !above || !pathParams(of).includes(name));
       const required = fields.filter((field) => field.required === true);
       // A row's form sends what was changed, so one without a required field is given a change.
       const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
       for (const field of typedIn) {
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : 'x';
-        const control = within(form).getByLabelText(say(`fields.${field.label ?? field.name}`));
+        const control = within(form).getByLabelText(say(fieldText(field.label ?? field.name, objectKindOf(field.name, edit.submit.path))));
         if (field.type === 'choice') await user.selectOptions(control, field.options?.[0] ?? '');
         else await user.type(control, value);
       }

@@ -51,6 +51,7 @@ async fn settings_vitest_suite_passes_against_a_real_gateway() {
             "settings::a_lockout_warning_is_not_shown_as_a_conflict",
             "settings::the_sections_of_the_admin_panel_are_listed_once",
             "settings::a_section_with_unsaved_changes_is_marked_in_the_directory",
+            "settings::what_a_document_is_of_stays_while_it_has_changes",
             "settings::the_save_bar_counts_what_changed",
             "settings::a_changed_setting_says_what_it_was",
             "settings::two_policies_have_a_save_bar_each",

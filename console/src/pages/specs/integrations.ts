@@ -22,6 +22,9 @@ const GUARDRAIL_MODES = [
   'realtime_input_transcription',
 ];
 
+/** What looks for something to alert about and has settings of its own (`detector_valid` of the gateway). */
+const DETECTORS = ['outage', 'slow', 'hanging', 'budget_alerts'];
+
 /** What defines an MCP server: its auth and static headers may hold credentials, so they are typed
  * into masked fields and sent once. */
 const SERVER_FIELDS: readonly Field[] = [
@@ -82,7 +85,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'PATCH',
           path: '/admin/v1/alert-detectors/{name}',
           needs: 'alerts:write',
-          fields: [text('name', true), json('settings', true), text('org_id')],
+          fields: [{ ...choice('name', DETECTORS, true), label: 'detector' }, json('settings', true), text('org_id')],
         },
         rowForms: [
           {

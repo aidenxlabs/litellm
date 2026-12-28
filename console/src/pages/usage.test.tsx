@@ -7,6 +7,8 @@ import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  SOME_ID,
+  chooseFor,
   closePanel,
   definePageCases,
   entryOf,
@@ -382,9 +384,7 @@ describe('usage', () => {
     await openAs('admin', 'usage');
     const usage = await sectionOf('usage', 'cost_models_keys_users_mcp_endpoints_errors_tabs');
     const user = userEvent.setup();
-    await user.selectOptions(within(usage).getByLabelText(say('fields.scope_type')), 'team');
-    await user.type(within(usage).getByLabelText(say('fields.scope_id')), gateway.member.team_id);
-    await user.click(within(usage).getAllByRole('button', { name: say('actions.load') })[0] as HTMLElement);
+    await chooseFor(usage, { 'fields.scope_type': 'team', 'objects.team': gateway.member.team_id });
     await within(usage).findByRole('columnheader', { name: 'Cost' });
     expect(within(usage).getByRole('columnheader', { name: 'Metered only cost' })).toBeInTheDocument();
     // The path a list was read from is no name to show; a screen reader has it still.
@@ -394,7 +394,7 @@ describe('usage', () => {
     await openAs('admin', 'cost-optimization', async () => {
       const live = runtime.fetch;
       runtime.fetch = async (input, init) =>
-        new URL(String(input)).pathname === '/admin/v1/router-profiles/profile/benchmarks'
+        new URL(String(input)).pathname === `/admin/v1/router-profiles/${SOME_ID}/benchmarks`
           ? new Response(JSON.stringify({ by_status: [{ run: 'a', run_id: 'b', ended_at: 'c' }] }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
@@ -402,8 +402,7 @@ describe('usage', () => {
           : live(input, init);
     });
     const benchmarks = await sectionOf('cost-optimization', 'router_benchmarks');
-    await user.type(within(benchmarks).getByLabelText(say('fields.id')), 'profile');
-    await user.click(within(benchmarks).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(benchmarks, { 'objects.router_profile': SOME_ID });
     const series = await within(benchmarks).findByRole('table', { name: 'By status' });
     expect(within(series).getByText('By status', { selector: 'caption' })).not.toHaveClass('visually-hidden');
     expect(within(series).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Run', 'Run ID', 'Ended']);
@@ -1074,7 +1073,7 @@ describe('usage', () => {
 
   it('lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows', async () => {
     await openAs('admin', 'admin-panel');
-    const tokens = '/admin/v1/identity-providers/idp-1/scim-tokens';
+    const tokens = `/admin/v1/identity-providers/${SOME_ID}/scim-tokens`;
     const items = [{ id: 'tok-0', prefix: 'scim-old' }];
     stub(tokens, (method) => {
       if (method !== 'POST') return { items };
@@ -1083,8 +1082,7 @@ describe('usage', () => {
     });
     const section = await sectionOf('admin-panel', 'scim_tokens_shown_once');
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.idp_id')), 'idp-1');
-    await user.click(within(section).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(section, { 'fields.idp_id': SOME_ID });
     // The form is not on the page until it is asked for.
     await within(section).findByText('scim-old');
     expect(within(section).queryByRole('form', { name: say('actions.create') })).toBeNull();
@@ -1099,8 +1097,11 @@ describe('usage', () => {
     await user.click(within(section).getByRole('button', { name: `${say('actions.details')} tok-0` }));
     expect(within(panel).getByText('scim-9f1c2b7e4a5d41c8a0b3')).toBeInTheDocument();
     expect(within(panel).getByRole('alert')).toHaveTextContent(say('kit.secretHeld'));
-    // A second one would take the place of the first.
+    // A second one would take the place of the first, and another provider that of the whole list.
     expect(submit).toBeDisabled();
+    await chooseFor(section, { 'fields.idp_id': SOME_ID.replace('01', '02') });
+    expect(within(section).getByLabelText(say('fields.idp_id'))).toHaveValue(SOME_ID);
+    expect(within(panel).getByText('scim-9f1c2b7e4a5d41c8a0b3')).toBeInTheDocument();
     await user.click(within(panel).getByRole('button', { name: say('kit.secretDone') }));
     expect(document.body.textContent).not.toContain('scim-9f1c2b7e4a5d41c8a0b3');
     await user.keyboard('{Escape}');

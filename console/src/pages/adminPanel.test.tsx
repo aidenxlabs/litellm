@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runtime } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, offeredIn, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies } from '../test/pages';
+import { SOME_ID, chooseFor, definePageCases, entryOf, offeredIn, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies } from '../test/pages';
 import { signIn } from '../test/harness';
 import { adminPanelGroups } from './specs/adminPanel';
 
@@ -42,7 +42,7 @@ describe('admin-panel', () => {
     // http_identity::admin_scim; here the page's handling of such a reply is checked with that one
     // POST answered in the gateway's own shape.
     const token = 'scim-9f1c2b7e4a5d41c8a0b3';
-    const provider = 'idp-under-test';
+    const provider = SOME_ID;
     const tokens = `/admin/v1/identity-providers/${provider}/scim-tokens`;
     const issue = async () => {
       await openAs('admin', 'admin-panel');
@@ -61,8 +61,7 @@ describe('admin-panel', () => {
     };
     const section = await issue();
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.idp_id')), provider);
-    await user.click(within(section).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(section, { 'fields.idp_id': provider });
     const panel = await openCreate(section);
     await user.type(within(panel).getByLabelText(say('fields.body')), '{{}');
     await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
@@ -72,8 +71,7 @@ describe('admin-panel', () => {
     expect(document.body.textContent).not.toContain(token);
     cleanup();
     const again = await issue();
-    await user.type(within(again).getByLabelText(say('fields.idp_id')), provider);
-    await user.click(within(again).getByRole('button', { name: say('actions.load') }));
+    await chooseFor(again, { 'fields.idp_id': provider });
     await within(again).findByText('scim-9f1c');
     expect(document.body.textContent).not.toContain(token);
   });
