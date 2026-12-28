@@ -12,7 +12,7 @@ import { Text } from '../components/Text';
 import type { UiConfigState } from '../pages/custom/uiConfig';
 import { keySearch, keyStart } from '../pages/kit/cells';
 import { openAddress, sectionAddress } from '../pages/kit/listAddress';
-import { keepInView, usePaused } from '../pages/kit/ObjectPicker';
+import { isComposing, keepInView, usePaused } from '../pages/kit/ObjectPicker';
 import { useLoad } from '../pages/kit/useLoad';
 import { accountPages, navGroups, sectionsOf } from '../routes';
 import type { PageEntry } from '../routes';
@@ -167,6 +167,7 @@ export function GlobalSearch({ config }: { config: UiConfigState }) {
   }
 
   function onKeyDown(event: KeyPress) {
+    if (isComposing(event)) return;
     if (event.key === 'Escape') {
       event.stopPropagation();
       event.preventDefault();

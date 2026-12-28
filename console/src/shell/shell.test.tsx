@@ -450,6 +450,9 @@ describe('shell', () => {
     const key = await screen.findByRole('option', { name: new RegExp(`^${word}-key`) });
     await userEvent.keyboard('{ArrowDown}');
     expect(key).toHaveAttribute('aria-selected', 'true');
+    // The key that ends what an input method composes opens nothing.
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) fireEvent.keyDown(search, { key: 'Enter', ...composing });
+    expect(search).toHaveValue(word);
     // The teams come late, and stand before the keys.
     answer();
     const team = await screen.findByRole('option', { name: new RegExp(`^${word}-team`) });

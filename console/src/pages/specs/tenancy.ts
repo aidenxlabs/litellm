@@ -375,6 +375,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
     project_keys: list(`${KEYS}?project_id={project_id}`, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'project_id', 'id'],
+      shows: 'key',
     }),
     model_quota: note('projects.model_quota_note'),
   },
@@ -547,6 +548,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
     team_keys: list(`${KEYS}?team_id={team_id}`, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'team_id', 'id'],
+      shows: 'key',
     }),
     spend_by_member: spend(`/admin/v1/spend?scope_type=team&scope_id={team_id}&group_by=user`, []),
     deleted_teams_view: list('/admin/v1/teams?state=deleted', {

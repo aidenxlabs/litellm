@@ -14,11 +14,15 @@ export function Text({ children }: { children: string | number | null | undefine
 export function Copy({ text, label, bare = false }: { text: string; label: string; bare?: boolean }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState<'copied' | 'copy_refused' | undefined>(undefined);
-  const copy = () =>
-    navigator.clipboard.writeText(text).then(
-      () => setCopied('copied'),
-      () => setCopied('copy_refused'),
-    );
+  const copy = async () => {
+    try {
+      // Over plain HTTP a browser has no clipboard at all, which throws here too.
+      await navigator.clipboard.writeText(text);
+      setCopied('copied');
+    } catch {
+      setCopied('copy_refused');
+    }
+  };
   const Place = bare ? 'span' : 'p';
   return (
     <Place>

@@ -310,7 +310,10 @@ export function ListBar({
   function apply(event: FormEvent) {
     event.preventDefault();
     const search = panel.search === 'key' ? keySearch(text) : text.trim();
-    const next = { ...filters, q: search, ...(adding === undefined ? {} : { [filterName(adding.filter)]: adding.value }) };
+    const name = adding === undefined ? undefined : filterName(adding.filter);
+    // A whole key in the place of its id finds nothing, and does not belong in an address.
+    const value = name === 'key_id' ? keySearch(adding?.value ?? '') : (adding?.value ?? '');
+    const next = { ...filters, q: search, ...(name === undefined ? {} : { [name]: value }) };
     const found = spec === undefined || draft === undefined ? undefined : windowFault(spec, draft, next);
     setFault(found);
     if (found !== undefined) return;

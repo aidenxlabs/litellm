@@ -40,8 +40,9 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     agent_keys: [
       list('/admin/v1/keys?agent_id={id}', {
         detail: { path: '/admin/v1/keys/{id}' },
-        columns: ['name', 'state', 'team_id', 'prefix', 'agent_id', 'expires_at', 'id', 'version'],
-        secondary: ['prefix'],
+        columns: ['name', 'state', 'team_id', 'key', 'agent_id', 'expires_at', 'id', 'version'],
+        shows: 'key',
+        secondary: ['key'],
       }),
       form('create_agent_key', {
         method: 'POST',

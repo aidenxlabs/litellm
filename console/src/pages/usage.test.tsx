@@ -196,7 +196,8 @@ function logRow(requestId: string, sampled: boolean): Record<string, unknown> {
     provider: 'openai',
     route_family: 'chat',
     duration_ms: 12,
-    key_prefix: 'abcdefgh',
+    key_id: null,
+    key_prefix: null,
     session_id: null,
     trace_id: null,
     sample_weight: sampled ? 4 : 1,
@@ -632,6 +633,28 @@ describe('usage', () => {
       expect(within(panel).queryAllByRole('link')).toHaveLength(links);
       await closePanel(panel);
     }
+    cleanup();
+
+    // Of a request that got through the log has the id of the key alone: its name is in the list of keys, or
+    // its start when it has no name. A key that list does not have is still told from the others.
+    const [nameless, unlisted] = ['01MAXCFFT8G21E2843WDGV08AR', '01MAXCFFT8G21E2843WDGV08AS'];
+    const through = (id: string, key: string) => ({ ...logRow(id, false), request_id: id, key_id: key });
+    const answered = [through('req_nameless', nameless), through('req_unlisted', unlisted)];
+    stub('/admin/v1/keys', () => ({ items: [{ id: nameless, name: null, prefix: '1a2b3c4d' }], next_cursor: null }));
+    stubRequestLogs({ '': { items: answered, next_cursor: null } });
+    for (const row of answered) stub(`/admin/v1/request-logs/${row.request_id}`, () => row);
+    renderApp(entryOf('logs').path);
+    const again = await sectionOf('logs', LOGS);
+    for (const [id, key, links] of [['req_nameless', 'sk-1a2b3c4d…', [`Open sk-1a2b3c4d…`]], ['req_unlisted', unlisted, []]] as const) {
+      const button = await loggedRow(again, id);
+      await waitFor(() => expect(button.closest('tr')?.cells[3]).toHaveTextContent(key));
+      await userEvent.click(button);
+      const panel = await within(again).findByRole('group', { name: /^Request at / });
+      await settled(panel);
+      expect(factsOf(panel)['Key']).toBe(key);
+      expect(within(panel).queryAllByRole('link').map((link) => link.textContent)).toEqual(links);
+      await closePanel(panel);
+    }
   });
 
   it('pages_usage::shortcuts_and_the_result_filter_are_one', async () => {
@@ -798,14 +821,15 @@ describe('usage', () => {
 
   it('pages_usage::the_spend_of_teams_adds_up_to_the_total', async () => {
     const names = ['ant', 'bee', 'cat', 'dog', 'eel', 'fox'];
+    const later: Spent[] = [];
     const { asked, busiest, scope } = await openSpending({
       teams: { Acme: names },
       spent: (of) => {
         const spending: Record<string, Spent[]> = {
-          [`team:${idOf('ant')}`]: [{ provider: 'a', cost: '10.10', requests: 3 }],
+          [`team:${idOf('ant')}`]: [{ provider: 'a', cost: '10.10', requests: 3 }, ...later],
           [`team:${idOf('bee')}`]: [{ provider: 'a', cost: '20.2', requests: 4 }, { provider: 'b', cost: '0.1' }],
           [`team:${idOf('cat')}`]: [{ provider: 'a', cost: '5', requests: 2 }],
-          [`org:${idOf('Acme')}`]: [{ provider: 'a', cost: '40.3', requests: 11 }, { provider: 'b', cost: '0.1' }],
+          [`org:${idOf('Acme')}`]: [{ provider: 'a', cost: '40.3', requests: 11 }, { provider: 'b', cost: '0.1' }, ...later],
         };
         return spending[of] ?? [];
       },
@@ -830,6 +854,13 @@ describe('usage', () => {
     expect(asked.filter((url) => url.pathname.endsWith('/spend')).map((url) => url.searchParams.get('from'))).toEqual(
       Array.from({ length: 7 }, () => month),
     );
+    // What a team spends while the page is open is never said to be of a team that is not listed.
+    later.push({ provider: 'a', cost: '1' });
+    await userEvent.selectOptions(within(scope).getByLabelText('Split by'), 'Provider');
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$41.40'));
+    const rows = cellsOf(within(scope).getByRole('table', { name: 'Spend by team' }));
+    expect(rows.find(([name]) => name === 'ant')?.[1]).toBe('$11.10');
+    expect(rows.find(([name]) => name === 'Teams not listed')?.[1]).toBe('$5.00');
   });
 
   it('pages_usage::other_resources_are_not_called_models', async () => {
@@ -1094,9 +1125,31 @@ describe('usage', () => {
     await waitFor(() => expect(within(section).queryByText(other.name)).toBeNull());
     expect(panel).toBeInTheDocument();
     // The same actions are in the panel; once its own row is gone, so is the panel.
-    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.delete')} ${kept.id}` }));
+    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.delete')} ${kept.name} ${kept.id}` }));
     await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
     await waitFor(() => expect(panel).not.toBeInTheDocument());
+    cleanup();
+
+    // A list with more pages may only have moved its row: the panel stays, and shows the row as it is now.
+    let state = 'active';
+    const key = (name: string, now: string) => ({ id: `key-${name}`, name, state: now, prefix: 'p', team_id: null, expires_at: null });
+    await openAs('admin', 'api-keys', undefined, async () => {
+      stub('/admin/v1/keys', () => ({ items: [state === 'active' ? key('one', state) : key('two', 'active')], next_cursor: 'more' }));
+      stub('/admin/v1/keys/key-one', () => key('one', state));
+      stub('/admin/v1/keys/key-one/block', () => {
+        state = 'blocked';
+        return key('one', state);
+      });
+    });
+    const keys = await sectionOf('api-keys', 'list_filter_search');
+    const beside = await openRow(keys, 'key-one');
+    await userEvent.click(within(beside).getByRole('button', { name: `${say('actions.block')} one key-one` }));
+    await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+    await within(keys).findByText('two');
+    expect(await within(beside).findByRole('button', { name: `${say('actions.unblock')} one key-one` })).toBeVisible();
+    expect(within(beside).queryByRole('button', { name: `${say('actions.block')} one key-one` })).toBeNull();
+    const title = within(beside).getByRole('heading', { level: 2 }).parentElement as HTMLElement;
+    expect(within(title).getByText(words('blocked'))).toHaveClass('status');
   });
 
   it('lists::a_list_without_a_single_read_shows_the_row_and_sends_nothing', async () => {

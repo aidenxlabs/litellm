@@ -236,7 +236,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       secondary: ['at', 'action'],
       window: { days: 7, maxDays: 31, timestamps: true },
     }),
-    deleted_keys: list('/admin/v1/keys?state=deleted', { columns: ['name', 'state', 'team_id', 'prefix', 'expires_at', 'id'], secondary: ['prefix'] }),
+    deleted_keys: list('/admin/v1/keys?state=deleted', { columns: ['name', 'state', 'team_id', 'key', 'expires_at', 'id'], shows: 'key', secondary: ['key'] }),
     deleted_teams: list('/admin/v1/teams?state=deleted'),
     sampled_data_notice: note('logs.sampled_notice'),
   },

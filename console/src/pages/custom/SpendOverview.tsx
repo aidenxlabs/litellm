@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -261,15 +261,13 @@ function SpendOf({
   const { t, i18n } = useTranslation();
   const { me } = useMe();
   const names = useObjectNames(wanted === 'model' ? ['model_group'] : wanted === 'member' ? ['user'] : []);
-  // The teams are not read again for another split.
-  const held = useRef<readonly TeamSpend[] | undefined>(undefined);
   const { state, reload, rereading } = useLoad(async (signal): Promise<Spending> => {
-    held.current ??= await forEach(teams, async (team): Promise<TeamSpend> => {
+    // For another split too: beside a newer total, older teams would leave a rest that no one spent.
+    const compared = await forEach(teams, async (team): Promise<TeamSpend> => {
       const of: Scope = { type: 'team', id: team.id };
       const rows = await readSpend(of, period, GROUPS.provider, signal);
       return { ...team, rows, budget: teamBudget(await readBalances(of, signal)) };
     });
-    const compared = held.current;
     const budgets = scope.type === 'user' ? [] : await readBalances(scope, signal);
     const own = wanted === 'model' || wanted === 'member' ? await readSpend(scope, period, GROUPS[wanted], signal) : [];
     // Last: what is spent while the parts are read is then in the total, never only in them.
@@ -285,15 +283,7 @@ function SpendOf({
 
   const refresh = (
     <TitleActions>
-      <button
-        type="button"
-        className="text"
-        disabled={rereading}
-        onClick={() => {
-          held.current = undefined;
-          reload();
-        }}
-      >
+      <button type="button" className="text" disabled={rereading} onClick={reload}>
         <Icon name="refresh" />
         {t('actions.reload')}
       </button>

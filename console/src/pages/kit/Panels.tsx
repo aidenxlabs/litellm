@@ -481,6 +481,10 @@ const labelOf = (row: Row, idFields: readonly string[]): string =>
 /** What tells a row from the others; a row without a name is told by all it holds. */
 const idOf = (row: Row, idFields: readonly string[]): string => labelOf(row, idFields) || JSON.stringify(row);
 
+/** What a button of a row is called: what it does, then the name of the row, if it has one beside its id,
+ * and its id. */
+const calledOf = (does: string, name: string, id: string): string => [does, name, id].filter((part) => part !== '').join(' ');
+
 /** Whether the section a panel is in is the one that is shown: the address speaks of no other. */
 export const SectionShown = createContext(true);
 
@@ -584,16 +588,17 @@ function RowsTable({
     const held = scalar(shownAs(row)[name]);
     return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
   };
+  const called = (does: string, row: Row): string =>
+    calledOf(does, opens === undefined || opens === idFields[0] ? '' : valueOf(row, opens), labelOf(row, idFields));
   const opener = (row: Row, at: number, name: string): ReactNode => {
     const value = valueOf(row, name);
     if (onOpen === undefined) return <Cell name={name} value={value} />;
     const label = labelOf(row, idFields);
-    const named = [t('actions.details'), name === idFields[0] ? '' : value, label];
     return (
       <button
         type="button"
         className="link-button"
-        aria-label={named.filter((part) => part !== '').join(' ')}
+        aria-label={called(t('actions.details'), row)}
         onClick={(event) => onOpen(row, at, event.currentTarget)}
       >
         {value === '' ? label || t('actions.details') : <Cell name={name} value={value} />}
@@ -697,7 +702,7 @@ function RowsTable({
                 ))}
                 {menuOf === undefined ? null : (
                   <td className="row-actions">
-                    <RowMenu label={`${t('kit.actions')} ${labelOf(row, idFields)}`} items={menuOf(row)} />
+                    <RowMenu label={called(t('kit.actions'), row)} items={menuOf(row)} />
                   </td>
                 )}
               </tr>
@@ -1441,6 +1446,10 @@ function ListData({
     } else if (same.at !== undefined && nextCursor(reply) === undefined && before.length === 0) {
       // The panel follows its row; once the whole list is there without it, the row is gone.
       close();
+    } else if (same.at !== undefined && single) {
+      // It is on another page, if on any: what it is now, its own read says.
+      setShown({ ...same, at: undefined });
+      setWritten((n) => n + 1);
     }
   }, [state, open, panel.items, idFields]);
 
@@ -1502,7 +1511,7 @@ function ListData({
         return {
           key: action.key,
           label,
-          name: `${label} ${labelOf(row, idFields)}`,
+          name: calledOf(label, idField === 'name' ? '' : scalar(shownAs(row)['name']), labelOf(row, idFields)),
           danger: action.confirm === true,
           onSelect: () =>
             action.confirm === true
@@ -1541,8 +1550,8 @@ function ListData({
   const joined = panel.joined !== undefined && can(panel.joined.needs) ? panel.joined : undefined;
   const rows = useMemo(() => (read === undefined ? undefined : rowsOf(read.reply, panel.items)), [read, panel.items]);
   const { of: entries, failed: unjoined, retry } = useJoined(joined, rows, idField);
-  /** A request in the fields a reader knows it by. The gateway names the key it refused; the others are
-   * named by the list of keys, as far as that has them. */
+  /** A request in the fields a reader knows it by. The gateway names the key it refused, or has its start;
+   * the others are named by the list of keys, and one that list does not have by its id. */
   const requestRow = (row: Row): Row => {
     const log = row as LogRow;
     const said = outcomeText(log);
@@ -1551,7 +1560,7 @@ function ListData({
       result: outcomeTone(log),
       time: row['started_at'],
       what_happened: t(said.key, said.values),
-      key: log.rejected_key?.name || titles.get(scalar(row['key_id'])) || keyStart(log.key_prefix ?? null),
+      key: log.rejected_key?.name || titles.get(scalar(row['key_id'])) || keyStart(log.key_prefix ?? null) || row['key_id'],
       model: row['requested_model'],
       status: row['http_status'],
       took: row['duration_ms'],
@@ -1751,7 +1760,7 @@ function ListData({
   if (asking !== undefined && asking.rows.length > 1) {
     message = t('kit.confirmMany', { n: asking.rows.length, names: namesOf(asking.rows) });
   } else if (one !== undefined) {
-    message = t('kit.confirmRow', { id: explained ? nameOf(one) : labelOf(one, idFields) });
+    message = t('kit.confirmRow', { id: explained || panel.shows === 'key' ? nameOf(one) : labelOf(one, idFields) });
   }
   // The time a request came in names it; one that is only known by its id has none yet.
   const came = panel.shows === 'request' ? scalar(told?.['time']) : '';

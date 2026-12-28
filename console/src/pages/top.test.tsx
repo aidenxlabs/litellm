@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { request, runtime } from '../api/request';
 import type { Me } from '../api/client';
@@ -615,6 +615,12 @@ describe('top', () => {
     const user = userEvent.setup();
     await user.click(within(section).getByRole('button', { name: say('actions.copy') }));
     expect(await navigator.clipboard.readText()).toBe(shown.textContent);
+    expect(within(section).getByText(say('widgets.client_config_copied'))).toBeVisible();
+    // Over plain HTTP a browser has no clipboard: that nothing was copied is said.
+    const none = vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as unknown as Clipboard);
+    await user.click(within(section).getByRole('button', { name: say('actions.copy') }));
+    expect(await within(section).findByText(say('widgets.client_config_copy_refused'))).toBeVisible();
+    none.mockRestore();
   });
 
   it('chat::mcp_attach_says_when_no_server_is_visible', async () => {

@@ -1,9 +1,9 @@
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig } from '../../api/client';
 import { request } from '../../api/request';
-import { Failure, Notice } from '../kit/Failure';
+import { Copy } from '../../components/Text';
+import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
 
 /** What stands where the caller's own key goes. The console never fetches or shows a key here. */
@@ -24,7 +24,6 @@ export function clientConfig(dataPlaneBase: string, names: readonly string[]): s
 
 export function ClientConfig() {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState<'done' | 'refused' | undefined>(undefined);
   const { state, reload } = useLoad(async (signal) => {
     const base = (await getUiConfig()).data.data_plane_base_url;
     const listed = await request<{ items: { name: string }[] }>('GET', '/admin/v1/me/mcp-servers', { signal });
@@ -37,28 +36,11 @@ export function ClientConfig() {
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
   if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const text = state.data;
-  const copy = () =>
-    navigator.clipboard.writeText(text).then(
-      () => setCopied('done'),
-      () => setCopied('refused'),
-    );
   return (
     <div>
       <p>{t('widgets.client_config_hint')}</p>
       <pre aria-label={t('widgets.client_config')}>{text}</pre>
-      <button type="button" onClick={() => void copy()}>
-        {t('actions.copy')}
-      </button>
-      {copied === 'done' ? (
-        <Notice level="ok" role="status">
-          {t('widgets.client_config_copied')}
-        </Notice>
-      ) : null}
-      {copied === 'refused' ? (
-        <Notice level="error" role="alert">
-          {t('widgets.client_config_copy_refused')}
-        </Notice>
-      ) : null}
+      <Copy text={text} label={t('actions.copy')} />
     </div>
   );
 }

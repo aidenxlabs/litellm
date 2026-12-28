@@ -227,8 +227,9 @@ export async function openRow(scope: HTMLElement, id?: string): Promise<HTMLElem
 
 /** The entry of action `key` in the menu of row `id`, opened. */
 export async function rowAction(scope: HTMLElement, key: string, id: string): Promise<HTMLElement> {
-  await userEvent.click(await within(scope).findByRole('button', { name: `${say('kit.actions')} ${id}` }));
-  return within(scope).findByRole('menuitem', { name: `${say(`actions.${key}`)} ${id}` });
+  const of = (words: string) => (name: string) => name.startsWith(`${words} `) && name.endsWith(` ${id}`);
+  await userEvent.click(await within(scope).findByRole('button', { name: of(say('kit.actions')) }));
+  return within(scope).findByRole('menuitem', { name: of(say(`actions.${key}`)) });
 }
 
 /** The tab `key` in the details of a row, opened. */

@@ -1,4 +1,4 @@
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -149,8 +149,8 @@ describe('tenancy', () => {
       await within(section).findByRole('button', { name: `${say('actions.details')} active key-active` });
       for (const [state, taken] of states) {
         const id = `key-${state}`;
-        const wanted = taken.filter((key) => keys.some((one) => one === key)).map((key) => `${say(`actions.${key}`)} ${id}`);
-        const menu = within(section).queryByRole('button', { name: `${say('kit.actions')} ${id}` });
+        const wanted = taken.filter((key) => keys.some((one) => one === key)).map((key) => `${say(`actions.${key}`)} ${state} ${id}`);
+        const menu = within(section).queryByRole('button', { name: `${say('kit.actions')} ${state} ${id}` });
         expect(menu !== null, `${page}: ${state}`).toBe(wanted.length > 0);
         if (menu !== null) {
           await userEvent.click(menu);
@@ -397,6 +397,9 @@ describe('tenancy', () => {
       'id',
       field.getAttribute('aria-activedescendant'),
     );
+    // The key that ends what an input method composes is none for the list.
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) fireEvent.keyDown(field, { key: 'Enter', ...composing });
+    expect(within(form).getByRole('listbox')).toBeVisible();
     await userEvent.keyboard('{Enter}');
     expect(field).toHaveValue(team.name);
     expect(sent).toEqual([]);
@@ -563,6 +566,13 @@ describe('tenancy', () => {
     await userEvent.paste(`sk-1a2b3c4d-${rest}`);
     await userEvent.keyboard('{Enter}');
     expect(field).toHaveValue('1a2b3c4d');
+    cleanup();
+
+    // Nor where the logs ask for the id of a key: it stays out of the address too.
+    renderApp('/logs');
+    const logs = await sectionOf('logs', 'request_logs_filter_detail_session_body_permission');
+    await (await addFilter(logs, 'key_id', `sk-1a2b3c4d-${rest}`)).apply();
+    await waitFor(() => expect(address()['key_id']).toBe('1a2b3c4d'));
     expect(sent.join()).not.toContain(rest);
   });
 
@@ -587,9 +597,9 @@ describe('tenancy', () => {
     const panel = await within(section).findByRole('group', details(name));
     await within(section).findByText(say('kit.emptyFiltered'));
     // It is a row like any other: what can be done with it, and what that made of it.
-    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.block')} ${id}` }));
+    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.block')} ${name} ${id}` }));
     await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
-    await within(panel).findByRole('button', { name: `${say('actions.unblock')} ${id}` });
+    await within(panel).findByRole('button', { name: `${say('actions.unblock')} ${name} ${id}` });
     await closePanel(panel);
     expect(address()).toEqual({ q: 'no-such-key' });
     cleanup();
@@ -600,7 +610,7 @@ describe('tenancy', () => {
     const again = await keyList();
     const empty = await within(again).findByRole('group', details(gone));
     await within(empty).findByRole('alert');
-    expect(within(empty).queryByRole('button', { name: `${say('actions.block')} ${gone}` })).toBeNull();
+    expect(within(empty).queryByRole('button', { name: new RegExp(`^${say('actions.block')} `) })).toBeNull();
     await within(again).findByText(name);
   });
 
@@ -863,6 +873,33 @@ describe('tenancy', () => {
     await userEvent.click(await within(section).findByRole('button', { name: `${say('actions.details')} sk-1a2b3c4d… key-1` }));
     expect(cellsOf(section, 'key-1')).toMatchObject({ Name: 'sk-1a2b3c4d…', Owner: 'Service account' });
     await within(section).findByRole('group', details('sk-1a2b3c4d…'));
+    // What can be done with it says of which key, and so does the question before it is done.
+    await userEvent.click(within(section).getByRole('button', { name: `${say('kit.actions')} sk-1a2b3c4d… key-1` }));
+    await userEvent.click(within(section).getByRole('menuitem', { name: `${say('actions.rotate')} sk-1a2b3c4d… key-1` }));
+    expect(screen.getByRole('dialog', { name: say('actions.rotate') })).toHaveTextContent('sk-1a2b3c4d…');
+    cleanup();
+
+    // It is known by the same words in every other list of keys.
+    const { team_id: team } = wire().org_admin;
+    for (const [page, fn, given] of [
+      ['projects', 'project_keys', { project_id: team }],
+      ['teams', 'team_keys', { team_id: team }],
+      ['agents', 'agent_keys', { id: team }],
+      ['logs', 'deleted_keys', {}],
+    ] as const) {
+      await openAs('admin', page, Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true])), async () =>
+        stubRows('/admin/v1/keys', [{ id: 'key-1', name: null, state: 'active', prefix: '1a2b3c4d', team_id: null }]),
+      );
+      const list = await sectionOf(page, fn);
+      for (const [name, value] of Object.entries(given)) {
+        // A form of the section may ask for the same below the list.
+        await userEvent.type(within(list).getAllByLabelText(say(`fields.${name}`))[0] as HTMLElement, value);
+        await userEvent.click(within(list).getByRole('button', { name: say('actions.load') }));
+      }
+      const first = await within(list).findByRole('button', { name: new RegExp(`^${say('actions.details')} .*key-1$`) });
+      expect(first, page).toHaveTextContent(/^sk-1a2b3c4d…$/);
+      cleanup();
+    }
   });
 
   /** The list of `count` new keys of one name, numbered from 1 and as many as there are. */

@@ -266,7 +266,7 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await details.getByRole('tab', { name: text('tabs.spend') }).click();
   await look('a key, spend');
   await details.getByRole('button', { name: text('actions.close') }).click();
-  await keys.getByRole('button', { name: `${text('kit.actions')} ${key}`, exact: true }).click();
+  await keys.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${key}$`) }).click();
   await look('the menu of a key');
   await page.keyboard.press('Escape');
   await open('/api-keys?new=1');

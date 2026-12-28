@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
+import { keyStart } from './cells';
 import { useLoad } from './useLoad';
 
 /** What a field of one id stands for. A key is only named, never chosen. */
@@ -63,11 +64,12 @@ interface Found {
 
 const NOTHING: Found = { items: [], more: false };
 
-function named(row: Readonly<Record<string, unknown>>): Named {
+function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named {
   const text = (field: string) => (typeof row[field] === 'string' ? row[field] : '');
   const id = text('id');
   const email = text('email');
-  const name = text('display_name') || text('name') || email || id;
+  const start = kind === 'key' && text('prefix') !== '' ? keyStart(text('prefix')) : '';
+  const name = text('display_name') || text('name') || email || start || id;
   return { id, name, detail: email === '' || email === name ? id : email };
 }
 
@@ -79,7 +81,7 @@ async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal
     `${SOURCES[kind].path}?${query.toString()}`,
     { signal },
   );
-  return { items: data.items.map(named), more: typeof data.next_cursor === 'string' };
+  return { items: data.items.map((row) => named(kind, row)), more: typeof data.next_cursor === 'string' };
 }
 
 /** The names of the objects of `kinds` by their ids, which no two objects share, as far as the first page
@@ -100,6 +102,11 @@ export function useObjectNames(kinds: readonly ObjectKind[]): ReadonlyMap<string
     [state],
   );
 }
+
+/** Whether a key is one for the input method that composes what is typed, and none for the field. Safari
+ * says so of the key that ends it by its code alone. */
+export const isComposing = ({ nativeEvent }: KeyboardEvent): boolean =>
+  nativeEvent.isComposing || nativeEvent.keyCode === 229;
 
 /** `value` once it has stayed the same for a moment; it is not followed while `on` is false. */
 export function usePaused(value: string, on: boolean): string {
@@ -203,7 +210,7 @@ export function ObjectPicker({
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (!listed) return;
+    if (!listed || isComposing(event)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;

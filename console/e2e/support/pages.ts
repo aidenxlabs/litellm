@@ -160,8 +160,9 @@ export async function openRow(section: Locator, id: string): Promise<Locator> {
 
 /** The entry of action `key` in the menu of row `id`, opened. */
 export async function rowAction(section: Locator, key: string, id: string): Promise<Locator> {
-  await section.getByRole('button', { name: `${text('kit.actions')} ${id}`, exact: true }).click();
-  return section.getByRole('menuitem', { name: `${text(`actions.${key}`)} ${id}`, exact: true });
+  const of = (words: string) => new RegExp(`^${words} (.* )?${id}$`);
+  await section.getByRole('button', { name: of(text('kit.actions')) }).click();
+  return section.getByRole('menuitem', { name: of(text(`actions.${key}`)) });
 }
 
 /** The signed-in principals of the seeded gateway that have somewhere to land: the platform
