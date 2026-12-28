@@ -6,7 +6,6 @@ import { App } from './App';
 import { AuthProvider } from './auth/AuthProvider';
 import { initI18n } from './i18n';
 import { applyBrand, getFullUiConfig } from './pages/custom/uiConfig';
-import { LicenseProvider } from './shell/LicenseBanner';
 import './styles.css';
 
 async function start() {
@@ -19,11 +18,9 @@ async function start() {
   if (root === null) throw new Error('index.html has no #root');
   // One route: `App` has the pages. A router of this kind can hold up a step back (`useBlocker`).
   const element = (
-    <LicenseProvider>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
-    </LicenseProvider>
+    <AuthProvider>
+      <App />
+    </AuthProvider>
   );
   const router = createBrowserRouter([{ path: '*', element: element }], { basename: '/ui' });
   createRoot(root).render(

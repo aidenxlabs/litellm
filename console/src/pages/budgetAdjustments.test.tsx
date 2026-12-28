@@ -46,7 +46,7 @@ function recordAdjustments(): Sent[] {
 describe('budget adjustments', () => {
   it('api-keys::reset_spend_sends_one_credit_with_a_reason_and_an_idempotency_key_and_no_zeroing_call', async () => {
     let key = '';
-    const { gateway, me } = await openAs('org_admin', 'api-keys', undefined, async ({ org_admin }) => {
+    const { gateway, me } = await openAs('org_admin', 'api-keys', async ({ org_admin }) => {
       key = await createKey(org_admin.team_id, 'console-adjust');
     });
     expect(holds(me)('billing:adjust')).toBe(true);
@@ -77,7 +77,7 @@ describe('budget adjustments', () => {
 
   it('api-keys::reset_spend_is_not_offered_to_a_caller_without_billing_adjust', async () => {
     let key = '';
-    const { me } = await openAs('member', 'api-keys', undefined, async ({ member }) => {
+    const { me } = await openAs('member', 'api-keys', async ({ member }) => {
       key = await createKey(member.team_id, 'console-no-adjust', member.user_id);
     });
     expect(holds(me)('billing:adjust')).toBe(false);

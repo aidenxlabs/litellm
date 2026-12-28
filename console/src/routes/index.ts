@@ -7,7 +7,6 @@ export interface PageEntry {
   path: string;
   group: 'top' | 'dashboard';
   requires: string[];
-  gated: string[];
   functions: string[];
   api: string[];
   depends: string[];

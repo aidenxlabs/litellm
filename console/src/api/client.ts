@@ -22,8 +22,6 @@ export interface Me {
   teams: string[];
   /** Permission names (`<resource>:<action>`) the caller holds; absent means none are known. */
   permissions?: string[];
-  /** Licensed feature ids; absent means none are known. */
-  features?: Record<string, boolean>;
   /** The page lists that bind this caller (`ui-settings`, user rulings 82 and 83): the pages the
    * navigation lists and the pages the console opens; an empty list sets no limit. `null` (could not
    * be read) or absent: no page opens. */

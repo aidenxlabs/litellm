@@ -88,9 +88,8 @@ let gateway: Seed;
 let minted: string[];
 let adminCalls: { method: string; path: string; headers: Headers }[];
 
-/** Points the console at the real gateway, but names the fake model as the data plane. The
- * `/me` reply gains the license feature the gateway does not report yet. */
-function wire(licensed: boolean): void {
+/** Points the console at the real gateway, but names the fake model as the data plane. */
+function wire(): void {
   const live = runtime.fetch;
   runtime.fetch = async (input, init) => {
     const url = String(input);
@@ -106,13 +105,6 @@ function wire(licensed: boolean): void {
     }
     if (url.startsWith(model.url)) return globalThis.fetch(input, init);
     const resp = await live(input, init);
-    if (path === '/admin/v1/me' && resp.ok) {
-      const me = (await resp.json()) as object;
-      return new Response(
-        JSON.stringify({ ...me, features: { console_admin_assistant: licensed } }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    }
     if (path === '/admin/v1/me/playground-keys' && resp.ok) {
       const body = (await resp.clone().json()) as { secret: string };
       minted.push(body.secret);
@@ -141,9 +133,9 @@ const invitation = (seed: Seed) => ({
   role: 'member',
 });
 
-async function start(who: 'member' | 'org_admin', licensed: boolean) {
+async function start(who: 'member' | 'org_admin') {
   gateway = connectGateway();
-  wire(licensed);
+  wire();
   await signIn(gateway[who]);
   renderApp('/change-password');
   const user = userEvent.setup();
@@ -171,7 +163,7 @@ const invitationPosts = () =>
 describe('aria', () => {
   it('read_only_questions_work_for_every_console_role', async () => {
     for (const who of ['member', 'org_admin'] as const) {
-      const user = await start(who, false);
+      const user = await start(who);
       model.call('get_spend', { group_by: 'model' });
       model.say('Here is the answer.');
       await ask(user, 'what did we spend');
@@ -186,7 +178,7 @@ describe('aria', () => {
   });
 
   it('mutation_requires_a_confirm_card_and_cancel_executes_nothing', async () => {
-    const user = await start('org_admin', true);
+    const user = await start('org_admin');
     model.call('create_invitation', invitation(gateway));
     model.say('Understood, nothing changed.');
     await ask(user, 'invite someone');
@@ -203,7 +195,7 @@ describe('aria', () => {
   it('confirm_executes_exactly_one_admin_call_with_session_and_csrf', async () => {
     // The gateway under test has no invitation mail transport: the call is authorized and audited
     // once, then answers 503 because the link cannot be delivered. The one call is what is checked.
-    const user = await start('org_admin', true);
+    const user = await start('org_admin');
     model.call('create_invitation', invitation(gateway));
     model.say('Invited.');
     await ask(user, 'invite someone');
@@ -216,9 +208,8 @@ describe('aria', () => {
     expect(posts[0]?.headers.get('idempotency-key')).toMatch(/\S+/);
   });
 
-  it('unlicensed_console_admin_assistant_falls_back_to_read_only', async () => {
-    const user = await start('org_admin', false);
-    expect(screen.getByText(/Read-only/)).toBeInTheDocument();
+  it('a_change_the_caller_may_not_make_is_never_offered_to_the_model', async () => {
+    const user = await start('member');
     model.call('create_invitation', invitation(gateway));
     model.say('I cannot change things.');
     await ask(user, 'invite someone');
@@ -228,13 +219,15 @@ describe('aria', () => {
     const offered = model.completions()[0]?.body?.tools?.map((tool) => tool.function.name) ?? [];
     expect(offered).toContain('get_spend');
     expect(offered).not.toContain('create_invitation');
+    // The model asked for it all the same: it is told no, and no card is shown.
     const refusal = model.completions()[1]?.body as { messages?: { content: string }[] };
     expect(JSON.stringify(refusal.messages)).toContain('refused');
   });
 
-  it('mutation_without_write_permission_is_rejected_by_the_server_and_the_card_shows_the_error', async () => {
-    const user = await start('member', true);
-    model.call('create_invitation', invitation(gateway));
+  it('a_change_the_server_refuses_shows_why_it_was_refused', async () => {
+    const user = await start('org_admin');
+    // The permission is held in the caller's own organization, and this is another one.
+    model.call('create_invitation', { ...invitation(gateway), org_id: '01ZZZZZZZZZZZZZZZZZZZZZZZZ' });
     model.say('It was refused.');
     await ask(user, 'invite someone');
     const card = await screen.findByRole('group', { name: 'Confirm this change' });
@@ -244,7 +237,7 @@ describe('aria', () => {
   });
 
   it('inference_request_carries_the_playground_key_and_no_cookie', async () => {
-    const user = await start('member', false);
+    const user = await start('member');
     model.say('hello');
     await ask(user, 'hi');
     await screen.findByText('hello');
@@ -258,7 +251,7 @@ describe('aria', () => {
   });
 
   it('playground_key_stays_in_memory_only', async () => {
-    const user = await start('member', false);
+    const user = await start('member');
     model.say('hello');
     await ask(user, 'hi');
     await screen.findByText('hello');
@@ -276,7 +269,7 @@ describe('aria', () => {
   });
 
   it('tool_results_and_model_text_render_as_text_not_markup', async () => {
-    const user = await start('member', false);
+    const user = await start('member');
     const hostile = '<img src=x onerror=alert(1)>';
     model.say(hostile);
     await ask(user, 'hi');
@@ -285,7 +278,7 @@ describe('aria', () => {
   });
 
   it('default_model_comes_from_visible_models_and_can_be_switched', async () => {
-    const user = await start('member', false);
+    const user = await start('member');
     const select = screen.getByLabelText('Model');
     expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['model-a', 'model-b']);
     await user.selectOptions(select, 'model-b');
@@ -296,7 +289,7 @@ describe('aria', () => {
   });
 
   it('shortcut_opens_and_local_disable_is_per_user', async () => {
-    const user = await start('member', false);
+    const user = await start('member');
     expect(screen.getByRole('complementary', { name: 'Assistant' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'j', metaKey: true });
     expect(screen.queryByRole('complementary', { name: 'Assistant' })).toBeNull();
@@ -310,7 +303,7 @@ describe('aria', () => {
 
   it('the_assistant_is_opened_from_the_top_bar', async () => {
     gateway = connectGateway();
-    wire(false);
+    wire();
     await signIn(gateway.member);
     renderApp('/change-password');
     const user = userEvent.setup();
@@ -334,7 +327,7 @@ describe('aria', () => {
 
   it('a_caller_in_no_team_is_told_so_in_a_neutral_notice', async () => {
     gateway = connectGateway();
-    wire(true);
+    wire();
     // The seeded platform administrator is a member of no team.
     await signIn(gateway.admin);
     renderApp('/change-password');
@@ -344,7 +337,7 @@ describe('aria', () => {
   });
 
   it('axe_has_no_serious_or_critical_violations', async () => {
-    await start('member', true);
+    await start('member');
     const panel = screen.getByRole('complementary', { name: 'Assistant' });
     const result = await act(() =>
       axe.run(panel, { rules: { 'color-contrast': { enabled: false } } }),

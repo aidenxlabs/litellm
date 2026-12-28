@@ -3,9 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { request } from '../api/request';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { definePageCases, offeredIn, openAs, openCreate, openFilter, openRow, say, sectionOf, setFilter, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, offeredIn, openAs, openCreate, openFilter, openRow, say, sectionOf, setFilter, settled, watchReplies } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -43,7 +43,7 @@ describe('models', () => {
   for (const id of PAGES) describe(id, () => definePageCases(id));
 
   it('pages_models::credential_payload_never_renders', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     await request('POST', '/admin/v1/credentials', {
       body: { name: 'planted-credential', kind: 'api_key', payload: { api_key: CANARY } },
@@ -76,7 +76,7 @@ describe('models', () => {
   });
 
   it('pages_models::org_admin_sees_only_private_groups_and_global_read_only', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const made = async (name: string, owner?: string) =>
       (
@@ -100,14 +100,14 @@ describe('models', () => {
     expect([403, 404]).toContain((refused as { status?: number }).status);
     cleanup();
     clearBrowserCookies();
-    const again = wire();
+    const again = connectGateway();
     await signIn(again.admin);
     expect((await items('/admin/v1/model-groups')).some((item) => item.id === globalGroup)).toBe(true);
   });
 
 
   it('pages_models::router_profile_validate_itemizes_every_rule_and_an_org_admin_cannot_write_a_global_profile', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const report = await request<{ valid: boolean; issues: { path: string; code: string }[] }>(
       'POST',
@@ -133,7 +133,7 @@ describe('models', () => {
   it('price_overrides::an_edit_under_an_organization_filter_changes_that_organization_only', async () => {
     const key = `priced-${crypto.randomUUID()}`;
     const common = { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 };
-    const { gateway } = await openAs('admin', 'cost-tracking', undefined, async ({ org_admin: { org_id } }) => {
+    const { gateway } = await openAs('admin', 'cost-tracking', async ({ org_admin: { org_id } }) => {
       const make = (path: string, body: object) =>
         request<{ id: string }>('POST', path, { body, idempotencyKey: crypto.randomUUID() });
       // An organization prices only a model it has a deployment of its own of.

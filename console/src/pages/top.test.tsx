@@ -9,7 +9,7 @@ import type { Me } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { FullUiConfig } from './custom/uiConfig';
 import { browser, rememberPending } from './kit/oauthPending';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import type { Seed } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { renderApp, signIn, strictI18n } from '../test/harness';
@@ -31,7 +31,6 @@ import {
   teamListed,
   watchReplies,
   watchWrites,
-  wire,
 } from '../test/pages';
 
 let model: FakeModel;
@@ -53,7 +52,7 @@ afterEach(async () => {
 });
 
 async function openChat(who: 'member' | 'org_admin' = 'member') {
-  const gateway = wire();
+  const gateway = connectGateway();
   wireModel(model, gateway);
   await signIn(gateway[who]);
   renderApp('/chat');
@@ -97,7 +96,7 @@ function withSignInConfig(patch: Partial<Pick<FullUiConfig, 'login' | 'bootstrap
 /** The sign-in page once it has read the public config: the wizard is shown while there is no
  * administrator, so its heading says the config arrived. */
 async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
-  wire();
+  connectGateway();
   withSignInConfig({ ...patch, bootstrap: { initialized: false } });
   const view = renderApp('/login');
   await sectionOf('login', 'bootstrap_wizard');
@@ -199,7 +198,7 @@ describe('top', () => {
 
   it('pages_top::a_caller_without_a_team_chooses_one_on_every_inference_page', async () => {
     // The seeded platform administrator is a member of no team.
-    await signIn(wire().admin);
+    await signIn(connectGateway().admin);
     for (const id of ['chat', 'chat-models', 'playground']) {
       renderApp(entryOf(id).path);
       expect(await screen.findByRole('heading', { level: 2, name: say('team.choose') })).toBeInTheDocument();
@@ -216,7 +215,7 @@ describe('top', () => {
 
   it('pages_top::my_keys_show_no_owner', async () => {
     const name = `mine-${crypto.randomUUID()}`;
-    await openAs('member', 'chat-api-keys', undefined, async ({ member }) => {
+    await openAs('member', 'chat-api-keys', async ({ member }) => {
       await createKey(member.team_id, name);
     });
     const section = await sectionOf('chat-api-keys', 'list');
@@ -260,7 +259,7 @@ describe('top', () => {
       ...{ resource_id: null, resource_kind: null, scope_id: 'team-of-the-row', scope_type: 'team', settled: '12.5' },
       soft_limit: null,
     };
-    await openAs('admin', 'chat-usage', {}, () => {
+    await openAs('admin', 'chat-usage', () => {
       stubRows('/admin/v1/budget-balances', [budget]);
       return Promise.resolve();
     });
@@ -300,7 +299,7 @@ describe('top', () => {
     const hubs = ['/public/model_hub', '/public/agent_hub', '/public/mcp_hub', '/public/skill_hub'];
     const answered = new Map<string, number>();
     const urls: string[] = [];
-    wire();
+    connectGateway();
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
       const resp = await live(input, init);
@@ -326,17 +325,17 @@ describe('top', () => {
   // The `dashboard` page of the old console is the root of its `(dashboard)` route group: it sends
   // a caller without a session to sign in, coming back to the root, and a signed-in caller on.
   it('pages_top::dashboard_root_sends_an_anonymous_caller_to_sign_in_and_a_signed_in_caller_to_its_landing_page', async () => {
-    wire();
+    connectGateway();
     renderApp('/');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login\?return_to=%2F$/));
     cleanup();
     // The administrator holds analytics:read and lands on home; a member does not and lands on chat.
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/home$/));
     cleanup();
-    await signIn(wire().member);
+    await signIn(connectGateway().member);
     renderApp('/');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat$/));
   });
@@ -351,7 +350,7 @@ describe('top', () => {
   });
 
   it('login::local_login', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     renderApp('/login');
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText(say('login.email')), gateway.member.email);
@@ -388,7 +387,7 @@ describe('top', () => {
     cleanup();
     // The seeded gateway has its administrator: the page offers no wizard. The provider's link says
     // that the config, which reports the administrator, was read.
-    wire();
+    connectGateway();
     withSignInConfig({ login: { local: true, providers: [{ id: 'corp', name: 'Corp', kind: 'oidc' }] } });
     renderApp('/login');
     await sectionOf('login', 'sso_redirect');
@@ -397,7 +396,7 @@ describe('top', () => {
   });
 
   it('login::login_error_codes', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     renderApp('/login');
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText(say('login.email')), gateway.member.email);
@@ -410,16 +409,9 @@ describe('top', () => {
   });
 
   it('login::denied', async () => {
-    wire();
+    connectGateway();
     const refused = await request('GET', '/admin/v1/me').catch((error: unknown) => error);
     expect((refused as ApiError).status).toBe(401);
-  });
-
-  it('login::no_license_controls', async () => {
-    // The gateway lists only the providers its license allows: the page has no control of its own to withhold.
-    const { container } = await openSignIn({});
-    expect(container.querySelectorAll('[data-gated]')).toHaveLength(0);
-    expect(entryOf('login').gated).toEqual([]);
   });
 
   it('login::axe_has_no_serious_or_critical_violations', async () => {
@@ -431,7 +423,7 @@ describe('top', () => {
   });
 
   it('onboarding::allowed', async () => {
-    wire();
+    connectGateway();
     renderApp('/onboarding');
     await screen.findByRole('heading', { level: 1, name: say('nav.onboarding') });
     for (const fn of entryOf('onboarding').functions) await sectionOf('onboarding', fn);
@@ -439,7 +431,7 @@ describe('top', () => {
   });
 
   it('onboarding::get_token_and_set_password', async () => {
-    wire();
+    connectGateway();
     renderApp('/onboarding?invite_link=not-an-invitation');
     const section = await sectionOf('onboarding', 'get_token_and_set_password');
     // A link the gateway does not know is refused by the gateway, and no password form appears.
@@ -448,7 +440,7 @@ describe('top', () => {
   });
 
   it('onboarding::existing_account_accept', async () => {
-    wire();
+    connectGateway();
     renderApp('/onboarding');
     const section = await sectionOf('onboarding', 'existing_account_accept');
     // The invitation link is a secret: a masked field, and the form is there without a session.
@@ -457,7 +449,7 @@ describe('top', () => {
   });
 
   it('pages_top::accepting_an_invitation_without_a_session_is_refused_and_the_link_stays_out_of_the_page', async () => {
-    wire();
+    connectGateway();
     renderApp('/onboarding');
     const section = await sectionOf('onboarding', 'existing_account_accept');
     const link = 'https://example.invalid/onboarding?invite_link=never-shown-0123456789';
@@ -470,30 +462,22 @@ describe('top', () => {
   });
 
   it('onboarding::sso_link_for_enforced_org', async () => {
-    wire();
+    connectGateway();
     renderApp('/onboarding');
     const section = await sectionOf('onboarding', 'sso_link_for_enforced_org');
     await within(section).findByText(say('pages.onboarding.no_sso'));
   });
 
   it('onboarding::denied', async () => {
-    wire();
+    connectGateway();
     const refused = await request('POST', '/onboarding/claim_token', {
       body: { invitation_link: 'x', password: 'x' },
     }).catch((error: unknown) => error);
     expect((refused as ApiError).status).toBeGreaterThanOrEqual(400);
   });
 
-  it('onboarding::no_license_controls', async () => {
-    wire();
-    const { container } = renderApp('/onboarding');
-    await screen.findByRole('heading', { level: 1, name: say('nav.onboarding') });
-    expect(container.querySelectorAll('[data-gated]')).toHaveLength(0);
-    expect(entryOf('onboarding').gated).toEqual([]);
-  });
-
   it('onboarding::axe_has_no_serious_or_critical_violations', async () => {
-    wire();
+    connectGateway();
     const { container } = renderApp('/onboarding?invite_link=x');
     await screen.findByRole('heading', { level: 1, name: say('nav.onboarding') });
     const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
@@ -501,7 +485,7 @@ describe('top', () => {
   });
 
   it('pages_top::onboarding_uses_the_p6_routes_not_a_second_set', async () => {
-    wire();
+    connectGateway();
     const seen: string[] = [];
     const live = runtime.fetch;
     runtime.fetch = (input, init) => {
@@ -544,7 +528,7 @@ describe('top', () => {
     // are answered in the gateway's own shapes; the page's handling of the flow handle is checked.
     const handle = 'sealed-flow-handle-0123456789abcdef';
     const route = '/admin/v1/me/provider-connections';
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.member);
     const polls: unknown[] = [];
     const live = runtime.fetch;
@@ -594,7 +578,7 @@ describe('top', () => {
   });
 
   it('pages_top::provider_connections_list_reads_without_a_secret_in_the_reply', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.member);
     const replies = watchReplies();
     renderApp('/chat/credentials');
@@ -604,7 +588,7 @@ describe('top', () => {
   });
 
   it('pages_top::mcp_keys_and_variables_are_typed_into_masked_fields_and_never_shown', async () => {
-    await openAs('member', 'connect', undefined, () => {
+    await openAs('member', 'connect', () => {
       stubVisibleServers(['no-such-server']);
       return Promise.resolve();
     });
@@ -622,7 +606,7 @@ describe('top', () => {
   });
 
   it('connect::client_config_is_built_from_the_server_list_with_a_key_placeholder_and_never_a_secret', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.member);
     stubVisibleServers(['docs', 'my server']);
     const asked: string[] = [];
@@ -835,7 +819,7 @@ describe('top', () => {
   });
 
   it('chat::an_administrator_in_no_team_chooses_one_and_becomes_a_member_of_it', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -870,7 +854,7 @@ describe('top', () => {
   });
 
   it('chat::a_refused_team_says_why_and_another_can_be_chosen', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -903,7 +887,7 @@ describe('top', () => {
   });
 
   it('chat::a_member_joins_a_team_that_is_open_to_them', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -949,7 +933,7 @@ describe('top', () => {
   });
 
   it('chat::an_organization_administrator_uses_a_team_without_joining_it', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -971,7 +955,7 @@ describe('top', () => {
   });
 
   it('chat::another_team_starts_another_conversation', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -1032,7 +1016,7 @@ describe('top', () => {
   });
 
   it('chat::a_caller_with_two_teams_changes_between_them', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -1071,7 +1055,7 @@ describe('top', () => {
   });
 
   it('chat::the_choice_stays_open_until_the_caller_is_in_the_team', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const base = await newTeam(gateway.org_admin.org_id);
@@ -1122,7 +1106,7 @@ describe('top', () => {
   });
 
   it('chat::a_key_that_was_replaced_meanwhile_is_made_anew', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.org_admin);
     const { team_id } = gateway.org_admin;
     const own = await nameOfTeam(team_id);
@@ -1146,7 +1130,7 @@ describe('top', () => {
   });
 
   it('chat::the_assistant_and_the_conversation_of_one_team_both_go_on', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.admin);
     const { id, name } = await newTeam(gateway.org_admin.org_id);
@@ -1203,7 +1187,7 @@ describe('top', () => {
   });
 
   it('chat::a_caller_no_team_is_open_to_is_told_whom_to_ask', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.bare);
     const { user_id } = await whoAmI();
     renderApp('/chat');
@@ -1216,15 +1200,9 @@ describe('top', () => {
   });
 
   it('chat::denied', async () => {
-    wire();
+    connectGateway();
     renderApp('/chat');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
-  });
-
-  it('chat::no_license_controls', async () => {
-    await openChat();
-    expect(document.querySelectorAll('[data-gated]')).toHaveLength(0);
-    expect(entryOf('chat').gated).toEqual([]);
   });
 
   it('chat::axe_has_no_serious_or_critical_violations', async () => {
@@ -1234,7 +1212,7 @@ describe('top', () => {
   });
 
   it('chat-models::models_with_price_and_context', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.member);
     renderApp('/chat/models');
@@ -1244,7 +1222,7 @@ describe('top', () => {
   });
 
   it('chat-models::allowed', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.member);
     renderApp('/chat/models');
@@ -1252,22 +1230,13 @@ describe('top', () => {
   });
 
   it('chat-models::denied', async () => {
-    wire();
+    connectGateway();
     renderApp('/chat/models');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
   });
 
-  it('chat-models::no_license_controls', async () => {
-    const gateway = wire();
-    wireModel(model, gateway);
-    await signIn(gateway.member);
-    renderApp('/chat/models');
-    await sectionOf('chat-models', 'models_with_price_and_context');
-    expect(document.querySelectorAll('[data-gated]')).toHaveLength(0);
-  });
-
   it('chat-models::axe_has_no_serious_or_critical_violations', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     wireModel(model, gateway);
     await signIn(gateway.member);
     const { container } = renderApp('/chat/models');
@@ -1277,7 +1246,7 @@ describe('top', () => {
   });
 
   it('moyai::not_applicable_notice', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.member);
     const asked: string[] = [];
     const live = runtime.fetch;
@@ -1298,15 +1267,9 @@ describe('top', () => {
   });
 
   it('moyai::denied', async () => {
-    wire();
+    connectGateway();
     renderApp('/moyai');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
-  });
-
-  it('moyai::no_license_controls', async () => {
-    await openAs('member', 'moyai');
-    await sectionOf('moyai', 'not_applicable_notice');
-    expect(document.querySelectorAll('[data-gated]')).toHaveLength(0);
   });
 
   it('moyai::axe_has_no_serious_or_critical_violations', async () => {
@@ -1322,15 +1285,9 @@ describe('top', () => {
   });
 
   it('change-password::denied', async () => {
-    wire();
+    connectGateway();
     renderApp('/change-password');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
-  });
-
-  it('change-password::no_license_controls', async () => {
-    const { view } = await openAs('member', 'change-password');
-    await sectionOf('change-password', 'change_password');
-    expect(view.container.querySelectorAll('[data-gated]')).toHaveLength(0);
   });
 
   it('change-password::axe_has_no_serious_or_critical_violations', async () => {
@@ -1408,7 +1365,7 @@ function storedValues(): string[] {
 const CALLBACK = entryOf('mcp').path;
 
 async function openCallback(query: string) {
-  const gateway = wire();
+  const gateway = connectGateway();
   renderApp(`${CALLBACK}?${query}`);
   await screen.findByRole('heading', { level: 1, name: say('nav.mcp') });
   return gateway;
@@ -1432,18 +1389,10 @@ describe('mcp oauth callback', () => {
     expect(went).toEqual([]);
   });
 
-  it('mcp::no_license_controls', async () => {
-    wire();
-    const { container } = renderApp(CALLBACK);
-    await screen.findByRole('heading', { level: 1, name: say('nav.mcp') });
-    expect(container.querySelectorAll('[data-gated]')).toHaveLength(0);
-    expect(entryOf('mcp').gated).toEqual([]);
-  });
-
   it('mcp::axe_has_no_serious_or_critical_violations', async () => {
     rememberPending('state-axe', '/mcp-servers');
     recordLeaving();
-    wire();
+    connectGateway();
     const { container } = renderApp(`${CALLBACK}?error=access_denied&state=state-axe`);
     await screen.findByText(say('pages.mcp.provider_error'));
     const result = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });

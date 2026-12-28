@@ -90,12 +90,6 @@ describe('platform', () => {
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
   });
 
-  it('playground::no_license_controls', async () => {
-    await openPlayground();
-    await sectionOf('playground', entryOf('playground').functions[0] ?? '');
-    expect(document.querySelectorAll('[data-gated]')).toHaveLength(0);
-  });
-
   it('playground::axe_has_no_serious_or_critical_violations', async () => {
     await openPlayground();
     const { default: axe } = await import('axe-core');
@@ -132,12 +126,6 @@ describe('platform', () => {
       connectGateway();
       renderApp(entryOf(flagged.id).path);
       await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
-    });
-
-    it(`${flagged.id}::no_license_controls`, async () => {
-      await openAs('admin', flagged.id);
-      await sectionOf(flagged.id, flagged.fn);
-      expect(document.querySelectorAll('[data-gated]')).toHaveLength(0);
     });
   }
 
@@ -368,7 +356,7 @@ describe('platform', () => {
   });
 
   it('pages_platform::ui_theme_upload_rejects_svg_and_oversize_with_the_server_error_shown', async () => {
-    await openAs('admin', 'ui-theme', { ui_customization: true });
+    await openAs('admin', 'ui-theme');
     const section = await sectionOf('ui-theme', 'theme_color_logo_favicon');
     const user = userEvent.setup({ applyAccept: false });
     const input = await within(section).findByLabelText(say('uploads.logo'));

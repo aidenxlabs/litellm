@@ -5,7 +5,6 @@
       "path": "/login",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "local_login",
         "sso_redirect",
@@ -26,7 +25,6 @@
       "path": "/onboarding",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "get_token_and_set_password",
         "existing_account_accept",
@@ -47,7 +45,6 @@
       "path": "/chat",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "model_select",
         "multi_turn_stream",
@@ -71,7 +68,6 @@
       "requires": [
         "keys:read"
       ],
-      "gated": [],
       "functions": [
         "list",
         "create",
@@ -88,7 +84,6 @@
       "path": "/chat/usage",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "my_usage",
         "budget_remaining"
@@ -104,7 +99,6 @@
       "path": "/chat/models",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "models_with_price_and_context"
       ],
@@ -121,7 +115,6 @@
       "requires": [
         "keys:write"
       ],
-      "gated": [],
       "functions": [
         "setup_instructions",
         "one_click_key_with_integration_prefix"
@@ -138,7 +131,6 @@
       "requires": [
         "request_logs:read"
       ],
-      "gated": [],
       "functions": [
         "my_request_logs"
       ],
@@ -152,7 +144,6 @@
       "path": "/chat/credentials",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "list_connections"
       ],
@@ -171,7 +162,6 @@
       "path": "/connect",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "pick_server",
         "per_server_oauth_or_byok",
@@ -192,7 +182,6 @@
       "path": "/mcp/oauth/callback",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "state_checked_relay_to_gateway_callback",
         "provider_error_shown",
@@ -210,7 +199,6 @@
       "path": "/model_hub",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "public_catalog_cards",
         "table_view",
@@ -227,7 +215,6 @@
       "path": "/model_hub_table",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "public_catalog_cards",
         "table_view",
@@ -244,7 +231,6 @@
       "path": "/moyai",
       "group": "top",
       "requires": [],
-      "gated": [],
       "functions": [
         "not_applicable_notice"
       ],
@@ -258,7 +244,6 @@
       "path": "/change-password",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "change_password"
       ],
@@ -276,7 +261,6 @@
       "requires": [
         "keys:read"
       ],
-      "gated": [],
       "functions": [
         "list_filter_search",
         "create_incl_service_account_and_agent_key",
@@ -307,7 +291,6 @@
       "requires": [
         "access_groups:read"
       ],
-      "gated": [],
       "functions": [
         "crud",
         "grant_to_org_team_key",
@@ -330,7 +313,6 @@
       "requires": [
         "limits:read"
       ],
-      "gated": [],
       "functions": [
         "template_crud",
         "referrers_update_together"
@@ -349,7 +331,6 @@
       "requires": [
         "organizations:read"
       ],
-      "gated": [],
       "functions": [
         "crud",
         "members_add_remove_role",
@@ -374,9 +355,6 @@
       "requires": [
         "projects:read"
       ],
-      "gated": [
-        "projects"
-      ],
       "functions": [
         "crud",
         "project_keys",
@@ -397,7 +375,6 @@
       "requires": [
         "tags:read"
       ],
-      "gated": [],
       "functions": [
         "crud",
         "tag_usage"
@@ -415,9 +392,6 @@
       "group": "dashboard",
       "requires": [
         "teams:read"
-      ],
-      "gated": [
-        "key_duration_policy"
       ],
       "functions": [
         "crud",
@@ -460,15 +434,13 @@
       "requires": [
         "users:read"
       ],
-      "gated": [],
       "functions": [
         "crud",
         "bulk_create_and_update",
         "roles",
         "invite_and_resend",
         "default_user_settings",
-        "user_detail",
-        "max_users_limit_message"
+        "user_detail"
       ],
       "api": [
         "/admin/v1/invitations",
@@ -482,8 +454,7 @@
         "/admin/v1/users/bulk-update",
         "/admin/v1/invitations/{id}/resend",
         "/admin/v1/meta/roles",
-        "/admin/v1/tenant-defaults/user",
-        "/admin/v1/license/entitlements"
+        "/admin/v1/tenant-defaults/user"
       ],
       "depends": []
     },
@@ -493,12 +464,6 @@
       "group": "dashboard",
       "requires": [
         "identity_providers:read"
-      ],
-      "gated": [
-        "org_idp",
-        "scoped_ip_allowlist",
-        "scim",
-        "ui_customization"
       ],
       "functions": [
         "idp_crud_and_test",
@@ -555,9 +520,6 @@
       "group": "dashboard",
       "requires": [
         "models:read"
-      ],
-      "gated": [
-        "passthrough_route_acl"
       ],
       "functions": [
         "group_and_deployment_crud_enable_disable",
@@ -617,7 +579,6 @@
       "requires": [
         "routing:read"
       ],
-      "gated": [],
       "functions": [
         "global_defaults",
         "fields_schema"
@@ -635,7 +596,6 @@
       "requires": [
         "pricing:read"
       ],
-      "gated": [],
       "functions": [
         "margin_and_discount",
         "cost_estimator",
@@ -662,7 +622,6 @@
       "requires": [
         "models:read"
       ],
-      "gated": [],
       "functions": [
         "per_group_ttl_and_switch",
         "hit_rate",
@@ -683,7 +642,6 @@
       "path": "/api-reference",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "admin_and_data_plane_documents"
       ],
@@ -695,7 +653,6 @@
       "path": "/transform-request",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "preview_transformed_request_with_redacted_credentials"
       ],
@@ -714,7 +671,6 @@
       "requires": [
         "analytics:read"
       ],
-      "gated": [],
       "functions": [
         "overview_cards",
         "recent_requests",
@@ -733,7 +689,6 @@
       "requires": [
         "spend:read"
       ],
-      "gated": [],
       "functions": [
         "cost_models_keys_users_mcp_endpoints_errors_tabs",
         "entity_views_team_org_tag_customer_agent",
@@ -766,7 +721,6 @@
       "requires": [
         "analytics:read"
       ],
-      "gated": [],
       "functions": [
         "daily_weekly_share_and_change"
       ],
@@ -782,7 +736,6 @@
       "requires": [
         "request_logs:read"
       ],
-      "gated": [],
       "functions": [
         "request_logs_filter_detail_session_body_permission",
         "audit_logs",
@@ -808,7 +761,6 @@
       "requires": [
         "analytics:read"
       ],
-      "gated": [],
       "functions": [
         "usage_tab",
         "prompt_caching_leaks",
@@ -834,7 +786,6 @@
       "requires": [
         "analytics:read"
       ],
-      "gated": [],
       "functions": [
         "overview",
         "detail_and_distribution",
@@ -860,7 +811,6 @@
       "requires": [
         "tools:read"
       ],
-      "gated": [],
       "functions": [
         "registry_and_default_policy",
         "per_key_team_overrides",
@@ -886,7 +836,6 @@
       "requires": [
         "request_logs:read"
       ],
-      "gated": [],
       "functions": [
         "basic_trace_browser_by_trace_id_and_session",
         "jump_to_own_otel_backend_via_template"
@@ -904,10 +853,6 @@
       "group": "dashboard",
       "requires": [
         "integrations:read"
-      ],
-      "gated": [
-        "scoped_callbacks",
-        "email_branding"
       ],
       "functions": [
         "callback_instances_crud_and_test",
@@ -949,9 +894,6 @@
       "requires": [
         "guardrails:read"
       ],
-      "gated": [
-        "scoped_guardrails"
-      ],
       "functions": [
         "instance_crud",
         "provider_param_schema",
@@ -982,7 +924,6 @@
       "requires": [
         "policies:read"
       ],
-      "gated": [],
       "functions": [
         "policy_versions_draft_publish_archive",
         "attachments_and_impact_estimate",
@@ -1015,7 +956,6 @@
       "requires": [
         "prompts:read"
       ],
-      "gated": [],
       "functions": [
         "crud_versions_environments",
         "dotprompt_convert",
@@ -1039,7 +979,6 @@
       "requires": [
         "mcp_servers:read"
       ],
-      "gated": [],
       "functions": [
         "server_crud_import_discover_openapi",
         "health_status",
@@ -1084,7 +1023,6 @@
       "requires": [
         "vector_stores:read"
       ],
-      "gated": [],
       "functions": [
         "register_create_edit_delete",
         "rag_ingest",
@@ -1106,7 +1044,6 @@
       "requires": [
         "agents:read"
       ],
-      "gated": [],
       "functions": [
         "registry_crud",
         "agent_card_discovery",
@@ -1137,7 +1074,6 @@
       "requires": [
         "memories:read"
       ],
-      "gated": [],
       "functions": [
         "list_edit_delete_by_user_and_team"
       ],
@@ -1156,7 +1092,6 @@
       "requires": [
         "skills:read"
       ],
-      "gated": [],
       "functions": [
         "plugin_marketplace_register_toggle_delete",
         "hosted_skills"
@@ -1179,7 +1114,6 @@
       "path": "/workflows",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "runs_list_detail_events_messages"
       ],
@@ -1200,7 +1134,6 @@
       "requires": [
         "search_tools:read"
       ],
-      "gated": [],
       "functions": [
         "crud",
         "providers_list",
@@ -1223,7 +1156,6 @@
       "requires": [
         "settings:read"
       ],
-      "gated": [],
       "functions": [
         "visibility_toggles_for_groups_agents_servers",
         "useful_links_and_intro",
@@ -1246,7 +1178,6 @@
       "path": "/telemetry",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "not_applicable_notice"
       ],
@@ -1261,9 +1192,6 @@
       "group": "dashboard",
       "requires": [
         "ui_settings:read"
-      ],
-      "gated": [
-        "ui_customization"
       ],
       "functions": [
         "theme_color_logo_favicon"
@@ -1280,7 +1208,6 @@
       "path": "/playground",
       "group": "dashboard",
       "requires": [],
-      "gated": [],
       "functions": [
         "chat_compare_agent_builder_compliance_systemone",
         "endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime",

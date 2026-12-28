@@ -2506,12 +2506,6 @@ main.auth {
   outline-offset: -2px;
 }
 
-.directory [role='img'],
-.group-nav [role='img'] {
-  display: inline-flex;
-  color: var(--muted);
-}
-
 .unsaved {
   color: var(--muted);
   font-size: 0.75rem;

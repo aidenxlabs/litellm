@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import type { Seed } from '../test/gateway';
 import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import {
@@ -29,7 +29,6 @@ import {
   settled,
   stubRows,
   watchWrites,
-  wire,
   words,
 } from '../test/pages';
 import type { Who } from '../test/pages';
@@ -51,7 +50,7 @@ afterEach(() => {
 
 /** The page where a key is made, as `who` sees it, with a Back button of the browser beside it. */
 async function newKey(who: Who, prepare?: (gateway: Seed) => Promise<unknown>, query = '?new=1') {
-  const gateway = wire();
+  const gateway = connectGateway();
   await signIn(gateway[who as 'admin']);
   await prepare?.(gateway);
   renderApp(`/api-keys${query}`, <Back />);
@@ -139,7 +138,7 @@ describe('tenancy', () => {
       ['api-keys', 'rotate_claim_block_unblock_revoke', 'admin', ['rotate', 'claim', 'block', 'unblock', 'revoke']],
       ['chat-api-keys', 'revoke', 'member', ['revoke']],
     ] as const) {
-      const { me } = await openAs(who, page, undefined, async () =>
+      const { me } = await openAs(who, page, async () =>
         stubRows(
           '/admin/v1/keys',
           states.map(([state]) => ({ id: `key-${state}`, name: state, state, team_id: 'team', prefix: 'p', expires_at: null })),
@@ -178,7 +177,7 @@ describe('tenancy', () => {
     for (const reads of [true, false]) {
       let asked = 0;
       let team = { id: '', name: '' };
-      await openAs('org_admin', 'api-keys', undefined, async (gateway) => {
+      await openAs('org_admin', 'api-keys', async (gateway) => {
         team = (await request<typeof team>('GET', `/admin/v1/teams/${gateway.org_admin.team_id}`)).data;
         // One key of a team on the first page of teams, one of a team that is not.
         stubRows(
@@ -216,7 +215,7 @@ describe('tenancy', () => {
     let id = '';
     const asked: string[] = [];
     const sent: unknown[] = [];
-    const { gateway } = await openAs('org_admin', 'api-keys', undefined, async (seeded) => {
+    const { gateway } = await openAs('org_admin', 'api-keys', async (seeded) => {
       id = await createKey(seeded.org_admin.team_id, 'console-spend');
       const live = runtime.fetch;
       runtime.fetch = (input, init) => {
@@ -355,7 +354,7 @@ describe('tenancy', () => {
   /** The form of a new project, which asks for a team, and a new team; the reader is on the page. */
   async function newProject(): Promise<{ form: HTMLElement; field: HTMLElement; team: { id: string; name: string } }> {
     const team = { id: '', name: `chosen-${crypto.randomUUID()}` };
-    await openAs('admin', 'projects', { projects: true }, async (gateway) => {
+    await openAs('admin', 'projects', async (gateway) => {
       const body = { org_id: gateway.org_admin.org_id, name: team.name };
       team.id = (await request<{ id: string }>('POST', '/admin/v1/teams', { body })).data.id;
     });
@@ -500,7 +499,7 @@ describe('tenancy', () => {
 
   /** Shows the administrator what is at `path`, and a new key of the member's team there is. */
   async function showWithKey(path: (key: { id: string; name: string; team: string }) => string) {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const { team_id: team, user_id: owner } = gateway.member;
     const name = `listed-${crypto.randomUUID()}`;
@@ -622,7 +621,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::another_section_starts_without_filters', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/teams?section=crud&q=console&open=01ARZ3NDEKTSV4RRFFQ69G5FAV', <Back />);
     const section = await screen.findByRole('region', { name: say('pages.teams.crud') });
@@ -639,7 +638,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::the_name_of_a_row_opens_it', async () => {
-    await openAs('org_admin', 'api-keys', undefined, async () => {
+    await openAs('org_admin', 'api-keys', async () => {
       stubRows('/admin/v1/keys', [
         { id: 'key-1', name: 'with-a-name', state: 'active', team_id: null },
         { id: 'key-2', name: '', state: 'pending_claim', team_id: null },
@@ -661,7 +660,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::pages_go_forward_and_back', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const word = `paged-${crypto.randomUUID()}`;
     for (const n of [1, 2, 3]) {
@@ -788,7 +787,7 @@ describe('tenancy', () => {
   };
 
   it('pages_tenancy::keys_show_when_they_were_used_and_what_they_cost', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const { team_id: team, user_id: owner } = gateway.member;
     const word = `used-${crypto.randomUUID()}`;
@@ -852,7 +851,7 @@ describe('tenancy', () => {
     cleanup();
     clearBrowserCookies();
     const asked: string[] = [];
-    await openAs('admin', 'api-keys', undefined, async () => {
+    await openAs('admin', 'api-keys', async () => {
       const live = runtime.fetch;
       runtime.fetch = async (input, init) => {
         const { pathname } = new URL(String(input));
@@ -871,7 +870,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::a_key_without_a_name_shows_its_start', async () => {
-    await openAs('org_admin', 'api-keys', undefined, async () => {
+    await openAs('org_admin', 'api-keys', async () => {
       stubRows('/admin/v1/keys', [
         { id: 'key-1', name: null, state: 'active', prefix: '1a2b3c4d', team_id: null, owner_service_account_id: 'account-1' },
       ]);
@@ -887,14 +886,14 @@ describe('tenancy', () => {
     cleanup();
 
     // It is known by the same words in every other list of keys.
-    const { team_id: team } = wire().org_admin;
+    const { team_id: team } = connectGateway().org_admin;
     for (const [page, fn, given] of [
       ['projects', 'project_keys', { project_id: team }],
       ['teams', 'team_keys', { team_id: team }],
       ['agents', 'agent_keys', { id: team }],
       ['logs', 'deleted_keys', {}],
     ] as const) {
-      await openAs('admin', page, Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true])), async () =>
+      await openAs('admin', page, async () =>
         stubRows('/admin/v1/keys', [{ id: 'key-1', name: null, state: 'active', prefix: '1a2b3c4d', team_id: null }]),
       );
       const list = await sectionOf(page, fn);
@@ -911,7 +910,7 @@ describe('tenancy', () => {
 
   /** The list of `count` new keys of one name, numbered from 1 and as many as there are. */
   const showKeys = async (count: number, before: (ids: readonly string[]) => Promise<unknown> = async () => undefined) => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const word = `many-${crypto.randomUUID()}`;
     const names = Array.from({ length: count }, (_, at) => `${word}-${String(at + 1)}`);
@@ -1130,8 +1129,7 @@ describe('tenancy', () => {
       new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', etag: '"1"' } });
     const like = (path: string) => new RegExp(`^${path.replace(/\{\w+\}/g, '[^/]+')}$`);
     for (const { page, fn, form: edit, list } of edits) {
-      // A form a license widens is only there when the license holds its feature.
-      await openAs('admin', page, Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true])), () => {
+      await openAs('admin', page, () => {
         const live = runtime.fetch;
         const submit: Submit = edit.submit;
         const one = list === undefined ? submit.etagFrom : list.detail?.path;
@@ -1394,7 +1392,7 @@ describe('tenancy', () => {
   };
 
   it('pages_tenancy::a_key_is_made_on_its_own_page', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.org_admin);
     const team = { id: '', name: `chosen-${crypto.randomUUID()}` };
     team.id = await newTeam(gateway.org_admin.org_id, { name: team.name });
@@ -1478,7 +1476,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::leaving_asks_while_something_is_unsaved', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.org_admin);
     renderApp('/api-keys', <Back />);
     const begin = async () => {
@@ -1531,7 +1529,7 @@ describe('tenancy', () => {
   });
 
   it('pages_tenancy::the_page_of_a_new_key_needs_the_permission', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.org_admin);
     const id = await createKey(gateway.org_admin.team_id, 'beside-a-new-one');
     renderApp(`/api-keys?open=${id}&new=1`);

@@ -10,10 +10,10 @@ import { useMe } from '../auth/AuthProvider';
 import { Notice } from '../pages/kit/Failure';
 import { AgentSession } from './agent';
 import type { PendingChange } from './agent';
+import { offersChanges } from './operations';
 import { resultText } from './toolResults';
 import { useDisableAria } from './useDisableAria';
 
-const FEATURE = 'console_admin_assistant';
 const RENEW_BEFORE_MS = 60_000;
 const SYSTEM_PROMPT =
   'You are the administration assistant of an LLM gateway console. Answer from the tools; never invent figures.';
@@ -92,7 +92,7 @@ export function useAssistant(): Assistant {
 
 export function Aria({ assistant }: { assistant: Assistant }) {
   const { t } = useTranslation();
-  const { me, licensed } = useMe();
+  const { me, can } = useMe();
   const { open, setOpen, disabled, setDisabled } = assistant;
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState('');
@@ -107,7 +107,6 @@ export function Aria({ assistant }: { assistant: Assistant }) {
   const modelId = useId();
   const inputId = useId();
   const team = me === undefined ? undefined : firstTeam(me.grants);
-  const allowWrites = licensed(FEATURE);
 
   const note = useCallback((who: Line['who'], text: string) => {
     nextId.current += 1;
@@ -135,7 +134,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
 
   useEffect(() => {
     session.current = undefined;
-  }, [model, allowWrites]);
+  }, [model, can]);
 
   async function handle(step: Promise<Awaited<ReturnType<AgentSession['send']>>>) {
     setBusy(true);
@@ -163,7 +162,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
       dataPlaneBase: dataPlane.current,
       withKey: (send) => keys.call(send),
       model,
-      allowWrites,
+      can,
       systemPrompt: SYSTEM_PROMPT,
       onOutcome: (outcome) =>
         note('note', outcome.ok ? t('aria.done') : t('aria.failed', { message: outcome.message })),
@@ -185,7 +184,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
   return (
     <aside className="aria-panel" aria-label={t('aria.title')}>
       <h2>{t('aria.title')}</h2>
-      {allowWrites ? null : <p>{t('aria.readOnly')}</p>}
+      {offersChanges(can) ? null : <p>{t('aria.readOnly')}</p>}
       {team === undefined ? (
         <Notice level="neutral" role="alert">
           {t('aria.noTeam')}

@@ -30,13 +30,6 @@ export class ApiError extends Error {
     this.field = field;
   }
 
-  /** The licensed feature a 403 `license_required` names. */
-  get licenseFeature(): string | undefined {
-    if (this.status !== 403 || this.code !== 'license_required') return undefined;
-    const details = this.details as { feature_id?: unknown } | null;
-    return typeof details?.feature_id === 'string' ? details.feature_id : undefined;
-  }
-
   /** The fields the refusal names, wherever it names them: the list of its details, with a reason each
    * or by name only, the one field of its details, or the field beside its message. */
   get refusals(): readonly Refusal[] {

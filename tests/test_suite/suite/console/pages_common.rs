@@ -18,19 +18,13 @@ fn pages() -> Vec<Value> {
     registry["pages"].as_array().unwrap().clone()
 }
 
-/// The case names the conventions require for `page`: allowed, denied, the license case, one per
-/// function key, and the accessibility case.
+/// The case names the conventions require for `page`: allowed, denied, one per function key,
+/// and the accessibility case.
 fn declared_cases(page: &Value) -> Vec<String> {
     let id = page["id"].as_str().unwrap();
-    let license = if page["gated"].as_array().unwrap().is_empty() {
-        "no_license_controls"
-    } else {
-        "license_required"
-    };
     let mut cases: Vec<String> = [
         "allowed",
         "denied",
-        license,
         "axe_has_no_serious_or_critical_violations",
     ]
     .iter()

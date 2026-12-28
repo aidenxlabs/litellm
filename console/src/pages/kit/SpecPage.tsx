@@ -15,14 +15,12 @@ import type { PageEntry } from '../../routes';
 import { sectionAddress } from './listAddress';
 import { PanelView, SectionShown } from './Panels';
 import { SectionScope, SettingsPage } from './SettingForm';
-import { leadPanel, panelsOf, widenedBy } from './types';
+import { leadPanel, panelsOf } from './types';
 import type { ListPanel, PageSpec, SectionGroup } from './types';
 
 export interface SectionItem {
   key: string;
   title: string;
-  /** The licensed feature the section lacks, if any. */
-  locked?: string | undefined;
   /** What the section is for, in a sentence. */
   about?: string | undefined;
   body: ReactNode;
@@ -74,7 +72,6 @@ export function Sections({
             key,
             title: item.title,
             group: group.title === undefined ? undefined : t(group.title),
-            locked: item.locked,
             unsaved: unsaved.has(key),
             shown: key === shown,
           }),
@@ -163,7 +160,6 @@ export function SpecPage({
   list?: ListPanel | undefined;
 }) {
   const { t } = useTranslation();
-  const { licensed } = useMe();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const items = entry.functions.map((name): SectionItem => {
     const panels = panelsOf(spec[name]);
@@ -172,7 +168,6 @@ export function SpecPage({
       key: name,
       title: t(`pages.${entry.id}.${name}`),
       about: groups === undefined ? undefined : t(`pages.${entry.id}.${name}.about`),
-      locked: panels.map(widenedBy).find((feature) => feature !== undefined && !licensed(feature)),
       body: panels.map((panel, at) => (
         <PanelView
           key={`${name}-${at}`}

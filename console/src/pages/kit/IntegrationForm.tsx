@@ -9,7 +9,6 @@ import { JsonEditor } from '../../components/Json';
 import { checkJson } from '../../components/jsonCheck';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
-import { SCOPED_FEATURE } from './types';
 import type { IntegrationFormPanel } from './types';
 import { useLoad } from './useLoad';
 
@@ -27,7 +26,6 @@ interface Schema {
 interface Kind {
   id: string;
   family?: string;
-  license_feature?: string | null;
   schema?: Schema;
 }
 
@@ -139,11 +137,11 @@ function SchemaField({
 }
 
 /** Creates a destination of a kind the gateway lists: the form's fields are the kind's own
- * schema, so the page never names a field the gateway did not declare. Kinds and scopes the
- * license does not grant are not offered; a 422 shows the path of the field it refused. */
+ * schema, so the page never names a field the gateway did not declare. A 422 shows the path of the
+ * field it refused. */
 export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; lead: boolean }) {
   const { t } = useTranslation();
-  const { can, licensed } = useMe();
+  const { can } = useMe();
   const kindsId = useId();
   const nameId = useId();
   const scopeId = useId();
@@ -168,16 +166,12 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
   if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
 
-  const offered = state.data.filter(
-    (candidate) => candidate.license_feature === null || candidate.license_feature === undefined || licensed(candidate.license_feature),
-  );
-  const chosen = offered.find((candidate) => candidate.id === kind);
-  const scopeAllowed = scope === 'global' || licensed(SCOPED_FEATURE);
+  const chosen = state.data.find((candidate) => candidate.id === kind);
   const fieldPath = failure instanceof ApiError ? failure.field : undefined;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (chosen === undefined || !scopeAllowed) return;
+    if (chosen === undefined) return;
     setFailure(undefined);
     setCreated(false);
     const stuck = Object.entries(chosen.schema?.properties ?? {}).some(([property, definition]) =>
@@ -210,7 +204,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
         <label htmlFor={kindsId}>{t('fields.kind')}</label>
         <select id={kindsId} value={kind} onChange={(event) => { setKind(event.target.value); setValues({}); }} required>
           <option value="" />
-          {offered.map((candidate) => (
+          {state.data.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.id}
             </option>
@@ -224,7 +218,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
       <div>
         <label htmlFor={scopeId}>{t('fields.scope_type')}</label>
         <select id={scopeId} value={scope} onChange={(event) => setScope(event.target.value as (typeof SCOPES)[number])}>
-          {SCOPES.filter((choice) => choice === 'global' || licensed(SCOPED_FEATURE)).map((choice) => (
+          {SCOPES.map((choice) => (
             <option key={choice} value={choice}>
               {choice}
             </option>
@@ -236,11 +230,6 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
           <label htmlFor={scopeValueId}>{t('fields.scope_id')}</label>
           <input id={scopeValueId} value={scopeValue} onChange={(event) => setScopeValue(event.target.value)} required />
         </div>
-      )}
-      {licensed(SCOPED_FEATURE) ? null : (
-        <Notice level="warning" data-gated={SCOPED_FEATURE}>
-          {t('kit.licenseLocked', { feature: SCOPED_FEATURE })}
-        </Notice>
       )}
       <div>
         <label htmlFor={credentialId}>{t('fields.credential_id')}</label>

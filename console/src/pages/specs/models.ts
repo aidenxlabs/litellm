@@ -338,7 +338,6 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         path: `${KEYS}/{id}`,
         etagFrom: `${KEYS}/{id}`,
         needs: 'keys:write',
-        widens: 'passthrough_route_acl',
         fields: [id, { name: 'allowed_passthrough_routes', type: 'list', required: true }],
       }),
       form('deny_routes', {

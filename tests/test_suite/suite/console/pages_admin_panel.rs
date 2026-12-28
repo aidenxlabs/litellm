@@ -16,7 +16,7 @@ async fn admin_panel_vitest_suite_passes_against_a_real_gateway() {
             "pages_admin_panel::scim_token_plaintext_is_shown_once_and_not_after_reload",
             "pages_admin_panel::sections_open_by_address_keep_drafts_and_read_once",
             "pages_admin_panel::every_section_says_what_it_is_for",
-            "pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory",
+            "pages_admin_panel::whoever_may_write_identity_providers_is_offered_to_create_one",
         ],
     )
     .await;

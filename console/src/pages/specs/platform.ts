@@ -180,11 +180,10 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       setting('/admin/v1/ui-settings', {
         value: 'value',
         needs: 'ui_settings:write',
-        widens: 'ui_customization',
         ...settingFields('ui', 'ui-theme.theme_color_logo_favicon'),
       }),
-      upload('/admin/v1/ui-settings/logo', { needs: 'ui_settings:write', widens: 'ui_customization' }),
-      upload('/admin/v1/ui-settings/favicon', { needs: 'ui_settings:write', widens: 'ui_customization' }),
+      upload('/admin/v1/ui-settings/logo', { needs: 'ui_settings:write' }),
+      upload('/admin/v1/ui-settings/favicon', { needs: 'ui_settings:write' }),
     ],
   },
 };

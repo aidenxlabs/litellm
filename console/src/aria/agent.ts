@@ -1,5 +1,5 @@
 import { dataPlaneRequest } from '../api/request';
-import { OperationError, execute, prepare, toolsFor } from './operations';
+import { OperationError, execute, mayUse, prepare, toolsFor } from './operations';
 import type { Prepared } from './operations';
 import { errorText, resultText } from './toolResults';
 
@@ -33,8 +33,8 @@ export interface AgentConfig {
   /** Makes a model request with the current playground key; one that has expired or was replaced is renewed. */
   withKey: <T>(send: (key: string) => Promise<T>) => Promise<T>;
   model: string;
-  /** Whether the license allows changes; without it the model is not even offered the writes. */
-  allowWrites: boolean;
+  /** Whether the caller holds a permission: a change that needs another one is not even offered to the model. */
+  can: (permission: string) => boolean;
   systemPrompt: string;
   /** Told once per confirmed change whether the server accepted it. */
   onOutcome?: (outcome: { ok: boolean; message: string }) => void;
@@ -119,8 +119,8 @@ export class AgentSession {
         continue;
       }
       if (prepared.operation.kind === 'write') {
-        if (!this.config.allowWrites) {
-          this.pushTool(call.id, 'refused: changes are not available, the assistant is read-only');
+        if (!mayUse(prepared.operation, this.config.can)) {
+          this.pushTool(call.id, 'refused: the caller has no permission to make this change');
           continue;
         }
         this.pending = { callId: call.id, name: call.function.name, args, prepared };
@@ -141,7 +141,7 @@ export class AgentSession {
         body: {
           model: this.config.model,
           messages: this.messages,
-          tools: toolsFor(this.config.allowWrites),
+          tools: toolsFor(this.config.can),
         },
         ...(signal === undefined ? {} : { signal }),
       }),

@@ -334,7 +334,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: PROJECTS,
           needs: 'projects:write',
-          widens: 'projects',
           fields: [text('team_id', true), text('name', true)],
         },
         rowActions: [remove(`${PROJECTS}/{id}`, 'projects:write')],
@@ -521,13 +520,12 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       fields: [id, names('allowed_models'), json('model_aliases')],
     }),
     // The longest lifetime a member's key of the team may have (ruling 262): a team admin governs
-    // it with `keys:write`; setting or raising it is the licensed `key_duration_policy`.
+    // it with `keys:write`.
     member_key_lifetime: form('save', {
       method: 'PATCH',
       path: `${TEAMS}/{id}`,
       etagFrom: `${TEAMS}/{id}`,
       needs: 'keys:write',
-      widens: 'key_duration_policy',
       fields: [id, num('member_key_max_duration_seconds')],
     }),
     // A team's callbacks are its logging policy: the destinations and body mode of its own logs.
@@ -611,7 +609,5 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       ...settingFields('user_defaults', 'internal-users.default_user_settings'),
     }),
     user_detail: list(`${USERS}/{user_id}`),
-    // The user cap of the license, read from the entitlements: a create refused for it says so.
-    max_users_limit_message: list('/admin/v1/license/entitlements'),
   },
 };

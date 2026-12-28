@@ -42,7 +42,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
   'admin-panel': {
     idp_crud_and_test: list(IDP, {
       detail: { path: `${IDP}/{id}` },
-      create: { method: 'POST', path: IDP, needs: 'identity_providers:write', widens: 'org_idp', fields: [body] },
+      create: { method: 'POST', path: IDP, needs: 'identity_providers:write', fields: [body] },
       rowActions: [
         row('test', 'POST', `${IDP}/{id}/test`, { needs: 'identity_providers:write' }),
         remove(`${IDP}/{id}`, 'identity_providers:write'),
@@ -71,7 +71,6 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       version: 'version',
       confirmLockout: true,
       needs: 'auth_settings:write',
-      widens: 'scoped_ip_allowlist',
       ...settingFields('auth', 'admin-panel.platform_ip_allowlist_with_lockout_confirmation'),
     }),
     login_throttle_and_password_policy: setting(AUTH, {
@@ -95,7 +94,6 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: `${IDP}/{idp_id}/scim-tokens`,
         needs: 'scim_tokens:write',
-        widens: 'scim',
         secret: 'token',
         fields: [body],
       },
@@ -117,19 +115,16 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
     nav_visibility_and_page_access: setting('/admin/v1/ui-settings', {
       value: 'value',
       needs: 'ui_settings:write',
-      widens: 'ui_customization',
       ...settingFields('ui', 'admin-panel.nav_visibility_and_page_access'),
     }),
     user_banner: setting('/admin/v1/ui-settings', {
       value: 'value',
       needs: 'ui_settings:write',
-      widens: 'ui_customization',
       ...settingFields('ui', 'admin-panel.user_banner'),
     }),
     default_language: setting('/admin/v1/ui-settings', {
       value: 'value',
       needs: 'ui_settings:write',
-      widens: 'ui_customization',
       ...settingFields('ui', 'admin-panel.default_language'),
     }),
     body_mode_retention_redaction: setting('/admin/v1/settings/request-logging', {

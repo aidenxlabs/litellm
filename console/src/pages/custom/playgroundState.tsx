@@ -271,7 +271,7 @@ export function usePlayground() {
 /** Why a team cannot be used. A refusal is about the team, not about the page. */
 function TeamFailure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const { t } = useTranslation();
-  if (error instanceof ApiError && error.status === 403 && error.licenseFeature === undefined) {
+  if (error instanceof ApiError && error.status === 403) {
     return (
       <Notice level="neutral" role="alert">
         {t('team.refused')}

@@ -95,18 +95,16 @@ export function useAuth(): AuthState {
 }
 
 /** The caller and what it may do. The server decides every request; the console only hides what
- * it already knows would be refused. Permissions and features it was not told are denied. */
+ * it already knows would be refused. Permissions it was not told are denied. */
 export function useMe(): {
   me: Me | undefined;
   can: (permission: string) => boolean;
-  licensed: (feature: string) => boolean;
 } {
   const { me } = useAuth();
   return useMemo(
     () => ({
       me,
       can: (permission: string) => me?.permissions?.includes(permission) ?? false,
-      licensed: (feature: string) => me?.features?.[feature] === true,
     }),
     [me],
   );

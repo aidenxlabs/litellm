@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { request, runtime } from '../api/request';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
   definePageCases,
@@ -17,7 +17,6 @@ import {
   stubRows,
   watchReplies,
   watchWrites,
-  wire,
 } from '../test/pages';
 
 beforeEach(async () => {
@@ -33,30 +32,27 @@ const PAGES = ['logging-and-alerts', 'guardrails', 'policies', 'prompts', 'mcp-s
 
 interface Kind {
   id: string;
-  license_feature?: string | null;
   schema?: { properties?: Record<string, { type?: string }>; required?: string[] };
 }
-
-const everyFeature = () => Object.fromEntries(entryOf('logging-and-alerts').gated.map((feature) => [feature, true]));
 
 describe('integrations', () => {
   for (const id of PAGES) describe(id, () => definePageCases(id));
 
-  it('pages_integrations::unlicensed_sinks_offer_only_narrow_disable_delete', async () => {
-    const gateway = wire({});
+  it('pages_integrations::every_kind_and_every_scope_is_offered', async () => {
+    const gateway = connectGateway();
     await signIn(gateway.admin);
+    const kinds = (await request<{ data: Kind[] }>('GET', '/admin/v1/integration-kinds')).data.data.map(({ id }) => id);
     renderApp('/logging-and-alerts');
     const section = await sectionOf('logging-and-alerts', 'callback_instances_crud_and_test');
+    const offers = (label: string) =>
+      within(within(section).getByLabelText(say(label))).getAllByRole('option').map((option) => (option as HTMLOptionElement).value);
     await within(section).findByLabelText(say('fields.kind'));
-    // Scopes below the platform widen what is licensed: only the global scope is offered, with the notice.
-    expect(within(section).queryByRole('option', { name: 'team' })).toBeNull();
-    expect(section.querySelector('[data-gated="scoped_callbacks"]')).not.toBeNull();
-    // The narrowing actions of a destination (pause, delete) stay offered on its row.
-    await settled(section);
+    expect(offers('fields.kind').filter((kind) => kind !== '')).toEqual(kinds);
+    expect(offers('fields.scope_type')).toEqual(['global', 'org', 'team', 'key']);
   });
 
   it('pages_integrations::destination_and_vendor_secrets_never_render_or_reload', async () => {
-    const gateway = wire(everyFeature());
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const planted = await plantSecrets(gateway);
     const replies = watchReplies();
@@ -67,10 +63,10 @@ describe('integrations', () => {
   });
 
   it('pages_integrations::forms_are_generated_from_the_integration_kinds_schema_and_show_field_paths_on_422', async () => {
-    const gateway = wire(everyFeature());
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const kinds = (await request<{ data: Kind[] }>('GET', '/admin/v1/integration-kinds')).data.data;
-    // The generic API destination: no license feature, and the gateway needs an `endpoint` of it. The
+    // The generic API destination: the gateway needs an `endpoint` of it. The
     // kinds' schemas declare properties and no `required` list, so the field the gateway refuses
     // a request for is named by its own validation.
     const kind = kinds.find((candidate) => candidate.id === 'generic_api');
@@ -104,7 +100,7 @@ describe('integrations', () => {
   });
 
   it('pages_integrations::store_ingest_search_and_guardrail_dry_runs_are_forms_of_their_management_routes', async () => {
-    const gateway = wire({});
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/vector-stores');
     const ingest = await sectionOf('vector-stores', 'rag_ingest');
@@ -126,7 +122,7 @@ describe('integrations', () => {
 
   it('mcp_servers::saving_without_static_headers_asks_first_and_names_them', async () => {
     const name = `headers_${crypto.randomUUID().replaceAll('-', '_')}`;
-    await openAs('admin', 'mcp-servers', undefined, async () => {
+    await openAs('admin', 'mcp-servers', async () => {
       await request('POST', '/admin/v1/mcp-servers', {
         body: {
           name,
@@ -197,7 +193,7 @@ describe('integrations', () => {
     const name = `fixed_${crypto.randomUUID().replaceAll('-', '_')}`;
     const made = { name, transport: 'http', url: 'https://mcp.example.com/mcp', auth: { kind: 'none' }, default_cost_per_query: '0' };
     let id = '';
-    await openAs('admin', 'mcp-servers', undefined, async () => {
+    await openAs('admin', 'mcp-servers', async () => {
       const path = '/admin/v1/mcp-servers';
       id = (await request<{ id: string }>('POST', path, { body: made, idempotencyKey: crypto.randomUUID() })).data.id;
       // The gateway takes another name and keeps the one there is.
@@ -220,7 +216,7 @@ describe('integrations', () => {
 
   it('tool_policies::a_tool_offers_set_or_replace_by_what_it_has', async () => {
     const tool = { name: 'row', kind: 'mcp', server_id: null, owner_org: null };
-    await openAs('admin', 'tool-policies', undefined, () => {
+    await openAs('admin', 'tool-policies', () => {
       const live = runtime.fetch;
       runtime.fetch = (input, init) =>
         init?.method === 'PUT' ? Promise.resolve(new Response(null, { status: 204 })) : live(input, init);
@@ -269,7 +265,7 @@ describe('integrations', () => {
     // The gateway's own settings of a detector and an organization's share its name.
     const own = { detector: 'hanging', org_id: null, settings: { every_s: 60, after_s: 300 } };
     const theirs = { detector: 'hanging', org_id: 'org-of-the-row', settings: { every_s: 60, after_s: 900 } };
-    await openAs('admin', 'logging-and-alerts', everyFeature(), () => {
+    await openAs('admin', 'logging-and-alerts', () => {
       const live = runtime.fetch;
       runtime.fetch = (input, init) =>
         init?.method === 'PATCH' ? Promise.resolve(new Response('{}', { status: 200 })) : live(input, init);

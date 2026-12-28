@@ -71,7 +71,6 @@ export function connectGateway(): Seed {
   runtime.base = gateway.base_url;
   runtime.fetch = jarFetch(new CookieJar());
   runtime.onUnauthorized = undefined;
-  runtime.onLicenseRequired = undefined;
   return gateway;
 }
 

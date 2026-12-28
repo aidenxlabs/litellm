@@ -26,10 +26,10 @@ export function Notice({
 }
 
 /** How bad a failed call is: `neutral` when the caller may not do it at all, `warning` when something
- * can be done about it (a license, a newer version, a wait), `error` for the rest. */
+ * can be done about it (a newer version, a wait), `error` for the rest. */
 export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
   if (!(error instanceof ApiError)) return 'error';
-  if (error.status === 403) return error.licenseFeature === undefined ? 'neutral' : 'warning';
+  if (error.status === 403) return 'neutral';
   return error.status === 409 || error.status === 412 || error.status === 429 ? 'warning' : 'error';
 }
 
@@ -45,7 +45,7 @@ export function Reason({
 }) {
   const { t } = useTranslation();
   if (!(error instanceof ApiError)) return t('shell.failed');
-  if (error.status === 403 && error.licenseFeature === undefined) return t('shell.forbidden');
+  if (error.status === 403) return t('shell.forbidden');
   if (error.status === 409 || error.status === 412) return t('shell.conflict');
   if (error.status === 429) {
     return error.retryAfterSeconds === undefined

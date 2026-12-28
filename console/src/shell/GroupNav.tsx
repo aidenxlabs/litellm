@@ -16,8 +16,6 @@ export interface SectionMark {
   title: string;
   /** The heading it is listed under, if any. */
   group: string | undefined;
-  /** The licensed feature it lacks, if any. */
-  locked: string | undefined;
   /** It has changes that were not saved. */
   unsaved: boolean;
   shown: boolean;
@@ -66,11 +64,6 @@ export function SectionLinks({ sections }: { sections: readonly SectionMark[] })
             {section.title}
           </Link>
           {section.unsaved ? <span className="unsaved">{t('kit.unsaved')}</span> : null}
-          {section.locked === undefined ? null : (
-            <span role="img" aria-label={t('kit.licenseLocked', { feature: section.locked })}>
-              <Icon name="lock" />
-            </span>
-          )}
         </li>
       ))}
     </ul>

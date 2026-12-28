@@ -14,7 +14,6 @@ export interface PageEntry {
   path: string;
   group: 'top' | 'dashboard';
   requires: string[];
-  gated: string[];
   functions: string[];
 }
 
@@ -97,14 +96,13 @@ export const batchedEntries: readonly PageEntry[] = entriesOf(Object.values(batc
 /** What the gateway says the signed-in caller may do: the console shows exactly this. */
 export interface Caller {
   permissions: ReadonlySet<string>;
-  features: Readonly<Record<string, boolean>>;
 }
 
 export async function callerOf(page: Page): Promise<Caller> {
   const reply = await page.request.get(`${seed().base_url}/admin/v1/me`);
   expect(reply.status()).toBe(200);
-  const me = (await reply.json()) as { permissions?: string[]; features?: Record<string, boolean> };
-  return { permissions: new Set(me.permissions ?? []), features: me.features ?? {} };
+  const me = (await reply.json()) as { permissions?: string[] };
+  return { permissions: new Set(me.permissions ?? []) };
 }
 
 export const mayOpen = (entry: PageEntry, caller: Caller): boolean =>
@@ -176,10 +174,8 @@ export function callers(): { name: string; credentials: Credentials }[] {
   ];
 }
 
-/** The three states of a page for one caller (OD-9): permitted (its heading and every declared
- * function), refused (the permission notice, no heading, no navigation entry) and, for a feature
- * the license lacks, the locked notice the page shows instead of the control: never one for a
- * feature the license grants. */
+/** The two states of a page for one caller (OD-9): permitted (its heading and every declared
+ * function) and refused (the permission notice, no heading, no navigation entry). */
 export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller): Promise<void> {
   await open(page, entry);
   const label = text(`nav.${entry.id}`);
@@ -210,15 +206,6 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
     await expect(menu.getByRole('link').first()).toBeVisible();
     await expect(menu.getByRole('link', { name: label, exact: true })).toHaveCount(permitted ? 1 : 0);
     await menu.getByRole('button', { name: text('shell.closeMenu') }).click();
-  }
-  for (const feature of entry.gated) {
-    const locked = page.locator(`[data-gated="${feature}"]`);
-    if (caller.features[feature] === true) {
-      await expect(locked, `${entry.id}: ${feature} is licensed`).toHaveCount(0);
-    } else if (permitted) {
-      const expected = text('kit.licenseLocked').replace('{{feature}}', feature);
-      for (const note of await locked.allTextContents()) expect(note).toBe(expected);
-    }
   }
 }
 

@@ -57,25 +57,10 @@ import { WidgetView } from '../widgets/WidgetView';
 
 type Row = Record<string, unknown>;
 
-/** Whether the caller is offered a write: it holds the permission it needs, and the licensed
- * feature it would widen is licensed. Narrowing writes (delete, disable) carry no `widens`. */
+/** Whether the caller is offered a write: it holds the permission it needs. */
 function useOffered() {
-  const { can, licensed } = useMe();
-  return (submit: { needs?: string | undefined; widens?: string | undefined }) =>
-    (submit.needs === undefined || can(submit.needs)) &&
-    (submit.widens === undefined || licensed(submit.widens));
-}
-
-/** The notice that a control is withheld for want of a licensed feature. It depends on the license
- * only, so it is shown before the page asks for the path values and whatever the read answers. */
-function LicenseNotice({ feature }: { feature: string | undefined }) {
-  const { t } = useTranslation();
-  const { licensed } = useMe();
-  return feature === undefined || licensed(feature) ? null : (
-    <Notice level="warning" data-gated={feature}>
-      {t('kit.licenseLocked', { feature })}
-    </Notice>
-  );
+  const { can } = useMe();
+  return (submit: { needs?: string | undefined }) => submit.needs === undefined || can(submit.needs);
 }
 
 /** The way to the page where something new is made. */
@@ -1247,12 +1232,9 @@ function ListView({
   given: Values | undefined;
 }) {
   return (
-    <>
-      <LicenseNotice feature={panel.create?.widens} />
-      <ParamGate path={panel.path} params={panel.params} given={given}>
-        {(context) => <ListData panel={panel} lead={lead} addressed={addressed} context={context} />}
-      </ParamGate>
-    </>
+    <ParamGate path={panel.path} params={panel.params} given={given}>
+      {(context) => <ListData panel={panel} lead={lead} addressed={addressed} context={context} />}
+    </ParamGate>
   );
 }
 
@@ -1941,12 +1923,9 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
 function SettingView({ panel, lead }: { panel: SettingPanel; lead: boolean }) {
   const writable = useOffered()(panel);
   return (
-    <>
-      <LicenseNotice feature={panel.widens} />
-      <ParamGate path={panel.path}>
-        {(context) => <SettingForm panel={panel} path={fillPath(panel.path, context)} writable={writable} lead={lead} />}
-      </ParamGate>
-    </>
+    <ParamGate path={panel.path}>
+      {(context) => <SettingForm panel={panel} path={fillPath(panel.path, context)} writable={writable} lead={lead} />}
+    </ParamGate>
   );
 }
 
@@ -1958,9 +1937,7 @@ function UploadView({ panel }: { panel: UploadPanel }) {
   const id = useId();
   const [failure, setFailure] = useState<unknown>(undefined);
   const [stored, setStored] = useState(false);
-  if (!offered(panel)) {
-    return <LicenseNotice feature={panel.widens} />;
-  }
+  if (!offered(panel)) return null;
 
   async function send(file: File) {
     setFailure(undefined);
@@ -2029,10 +2006,9 @@ export function PanelView({
     case 'setting':
       return <SettingView panel={panel} lead={lead} />;
     case 'form':
-      if (offered(panel.submit)) {
-        return <WriteForm actionKey={panel.action} submit={panel.submit} onDone={onDone} lead={lead} given={given ?? {}} />;
-      }
-      return <LicenseNotice feature={panel.submit.widens} />;
+      return offered(panel.submit) ? (
+        <WriteForm actionKey={panel.action} submit={panel.submit} onDone={onDone} lead={lead} given={given ?? {}} />
+      ) : null;
     case 'upload':
       return <UploadView panel={panel} />;
     case 'integration_form':

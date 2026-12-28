@@ -23,6 +23,8 @@ export interface Operation {
   args: Record<string, ArgSpec>;
   /** Writes that create or act must carry an idempotency key. */
   idempotent: boolean;
+  /** The permission a change needs. A read has none: the server answers with what the caller may see. */
+  needs?: string;
 }
 
 const str = (description: string, where: ArgSpec['in'], required = false): ArgSpec => ({
@@ -117,6 +119,7 @@ export const OPERATIONS: readonly Operation[] = [
       name: str('Key name.', 'body', true),
     },
     idempotent: true,
+    needs: 'keys:write',
   },
   {
     name: 'revoke_key',
@@ -126,6 +129,7 @@ export const OPERATIONS: readonly Operation[] = [
     description: 'Revoke an API key.',
     args: { key_id: str('Key id.', 'path', true) },
     idempotent: true,
+    needs: 'keys:write',
   },
   {
     name: 'create_budget_adjustment',
@@ -140,6 +144,7 @@ export const OPERATIONS: readonly Operation[] = [
       reason: str('Why, 1 to 1000 characters.', 'body', true),
     },
     idempotent: true,
+    needs: 'billing:adjust',
   },
   {
     name: 'create_invitation',
@@ -154,6 +159,7 @@ export const OPERATIONS: readonly Operation[] = [
       role: str('Role to grant.', 'body', true),
     },
     idempotent: true,
+    needs: 'invitations:write',
   },
 ];
 
@@ -229,9 +235,17 @@ export async function execute(prepared: Prepared): Promise<unknown> {
   return data;
 }
 
-/** The function-calling tool list for the model. Without the license only reads are offered. */
-export function toolsFor(allowWrites: boolean) {
-  return OPERATIONS.filter((operation) => allowWrites || operation.kind === 'read').map(
+/** Whether a caller who holds `can` may use `operation`. */
+export const mayUse = (operation: Operation, can: (permission: string) => boolean): boolean =>
+  operation.needs === undefined || can(operation.needs);
+
+/** Whether there is a change the caller may make. */
+export const offersChanges = (can: (permission: string) => boolean): boolean =>
+  OPERATIONS.some((operation) => operation.kind === 'write' && mayUse(operation, can));
+
+/** The function-calling tool list for the model: the operations the caller may use. */
+export function toolsFor(can: (permission: string) => boolean) {
+  return OPERATIONS.filter((operation) => mayUse(operation, can)).map(
     (operation) => ({
       type: 'function' as const,
       function: {

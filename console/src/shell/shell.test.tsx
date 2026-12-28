@@ -68,7 +68,7 @@ function spyOnFetch() {
 }
 
 /** Makes `GET /ui/v1/config` answer what the live gateway answers with `patch` laid over it: the
- * gateway under test stores no branding (its license lacks `ui_customization`). */
+ * gateway under test stores no branding. */
 function withUiConfig(patch: Partial<Pick<FullUiConfig, 'brand'>>) {
   const live = runtime.fetch;
   runtime.fetch = async (input, init) => {
@@ -85,8 +85,7 @@ function withUiConfig(patch: Partial<Pick<FullUiConfig, 'brand'>>) {
 }
 
 /** Makes `GET /admin/v1/me` answer the live caller with `navigation` in place of its own lists: the
- * gateway under test stores none (its license lacks `ui_customization`); which lists bind which
- * caller is the server's rule, covered by `http_identity::admin_settings`. */
+ * gateway under test stores none; which lists bind which caller is the server's rule, covered by `http_identity::admin_settings`. */
 function withNavigation(navigation: Navigation | null) {
   const live = runtime.fetch;
   runtime.fetch = async (input, init) => {
@@ -111,7 +110,7 @@ describe('shell', () => {
     expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'View all pages' }));
     expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
-    const refused = await request('GET', '/admin/v1/license').catch((error: unknown) => error);
+    const refused = await request('GET', '/admin/v1/job-runs').catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(ApiError);
     expect((refused as ApiError).status).toBe(403);
   });
@@ -725,7 +724,7 @@ describe('shell', () => {
     expect(within(await openMenu()).queryByRole('link', { name: 'Create API key' })).toBeNull();
   });
 
-  it('the_gateway_banner_and_the_license_notice_are_inside_main', async () => {
+  it('the_gateway_banner_is_inside_main', async () => {
     const gateway = connectGateway();
     withUiConfig({ brand: { theme: null, banner: 'Maintenance at noon', logo_url: null, favicon_url: null } });
     await signIn(gateway.member);
@@ -791,32 +790,8 @@ describe('shell', () => {
     // Closing a page is display only: the server authorizes each call on the caller's permission.
     const { data: minted } = await issuePlaygroundKey(gateway.member.team_id);
     expect(minted.secret).toMatch(/\S+/);
-    const refused = await request('GET', '/admin/v1/license').catch((error: unknown) => error);
+    const refused = await request('GET', '/admin/v1/job-runs').catch((error: unknown) => error);
     expect((refused as ApiError).status).toBe(403);
-  });
-
-  it('license_required_403_shows_the_banner_and_only_narrowing_actions', async () => {
-    const gateway = connectGateway();
-    await signIn(gateway.member);
-    renderApp('/change-password');
-    await shellShown();
-    const live = runtime.fetch;
-    runtime.fetch = (input, init) =>
-      String(input).endsWith('/admin/v1/gated')
-        ? Promise.resolve(
-            new Response(
-              JSON.stringify({
-                error: { code: 'license_required', message: 'x', details: { feature_id: 'projects' } },
-              }),
-              { status: 403, headers: { 'content-type': 'application/json' } },
-            ),
-          )
-        : live(input, init);
-    await act(async () => {
-      await request('POST', '/admin/v1/gated', { body: {} }).catch(() => undefined);
-    });
-    const banner = await screen.findByText(/needs a license: projects/);
-    expect(banner).toHaveTextContent('narrow, disable or delete');
   });
 
   it('tenant_text_renders_as_text_not_markup', () => {
@@ -1142,10 +1117,8 @@ describe('shell', () => {
   });
 
   it('refusals_show_at_the_level_of_what_went_wrong', () => {
-    const license = new ApiError(403, 'license_required', 'x', { feature_id: 'sso' });
     const cases: [unknown, string][] = [
       [new ApiError(403, 'forbidden', 'x'), 'neutral'],
-      [license, 'warning'],
       [new ApiError(409, 'conflict', 'x'), 'warning'],
       [new ApiError(412, 'version_mismatch', 'x'), 'warning'],
       [new ApiError(429, 'rate_limited', 'x', null, 3), 'warning'],

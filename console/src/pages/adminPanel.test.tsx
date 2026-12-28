@@ -4,9 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runtime } from '../api/request';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, entryOf, offeredIn, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies } from '../test/pages';
 import { signIn } from '../test/harness';
 import { adminPanelGroups } from './specs/adminPanel';
 
@@ -19,13 +19,11 @@ afterEach(() => {
   clearBrowserCookies();
 });
 
-const everyFeature = () => Object.fromEntries(entryOf('admin-panel').gated.map((feature) => [feature, true]));
-
 describe('admin-panel', () => {
   definePageCases('admin-panel');
 
   it('pages_admin_panel::secret_values_never_render_in_any_tab', async () => {
-    const gateway = wire(everyFeature());
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const planted = await plantSecrets(gateway);
     const replies = watchReplies();
@@ -41,14 +39,13 @@ describe('admin-panel', () => {
 
   it('pages_admin_panel::scim_token_plaintext_is_shown_once_and_not_after_reload', async () => {
     // The gateway's one-time issue of the plaintext is covered against the real use cases by
-    // http_identity::admin_scim (the server binary trusts only production license keys, so a
-    // licensed SCIM provider cannot exist in this process); here the page's handling of such a
-    // reply is checked with that one POST answered in the gateway's own shape.
+    // http_identity::admin_scim; here the page's handling of such a reply is checked with that one
+    // POST answered in the gateway's own shape.
     const token = 'scim-9f1c2b7e4a5d41c8a0b3';
     const provider = 'idp-under-test';
     const tokens = `/admin/v1/identity-providers/${provider}/scim-tokens`;
     const issue = async () => {
-      await openAs('admin', 'admin-panel', everyFeature());
+      await openAs('admin', 'admin-panel');
       const live = runtime.fetch;
       runtime.fetch = async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -82,7 +79,7 @@ describe('admin-panel', () => {
   });
 
   it('pages_admin_panel::sections_open_by_address_keep_drafts_and_read_once', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const reads: string[] = [];
     const live = runtime.fetch;
@@ -133,7 +130,7 @@ describe('admin-panel', () => {
   });
 
   it('pages_admin_panel::every_section_says_what_it_is_for', async () => {
-    await openAs('admin', 'admin-panel', Object.fromEntries(entryOf('admin-panel').gated.map((feature) => [feature, true])));
+    await openAs('admin', 'admin-panel');
     const said: string[][] = [];
     for (const fn of adminPanelGroups.flatMap((group) => group.keys)) {
       const section = await sectionOf('admin-panel', fn);
@@ -160,29 +157,22 @@ describe('admin-panel', () => {
     ]);
   });
 
-  it('pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory', async () => {
-    const item = async (fn: string) => {
-      const column = await screen.findByRole('navigation', { name: say('shell.navGroup.settings') });
-      const directory = await within(column).findByRole('navigation', { name: say('kit.sections') });
-      return within(directory).getByRole('link', { name: say(`pages.admin-panel.${fn}`) }).closest('li') as HTMLElement;
-    };
-    const locked = say('kit.licenseLocked').replace('{{feature}}', 'scoped_ip_allowlist');
-    await openAs('admin', 'admin-panel', {});
-    expect(
-      within(await item('platform_ip_allowlist_with_lockout_confirmation')).getByRole('img', { name: locked }),
-    ).toBeInTheDocument();
-    expect(within(await item('session_limits')).queryByRole('img')).toBeNull();
-    cleanup();
-    await openAs('admin', 'admin-panel', everyFeature());
-    expect(
-      within(await item('platform_ip_allowlist_with_lockout_confirmation')).queryByRole('img'),
-    ).toBeNull();
+  it('pages_admin_panel::whoever_may_write_identity_providers_is_offered_to_create_one', async () => {
+    await openAs('admin', 'admin-panel');
+    const section = await sectionOf('admin-panel', 'idp_crud_and_test');
+    await settled(section);
+    expect(offeredIn(section, 'create')).toHaveLength(1);
+    expect(within(section).queryByText(/Not available/)).toBeNull();
+    // No section of the directory carries a mark.
+    const column = await screen.findByRole('navigation', { name: say('shell.navGroup.settings') });
+    const directory = await within(column).findByRole('navigation', { name: say('kit.sections') });
+    expect(within(directory).queryAllByRole('img')).toEqual([]);
   });
 
   it('pages_admin_panel::a_write_that_would_lock_the_caller_out_is_sent_again_only_after_confirmation', async () => {
     // The gateway answers `lockout_warning` with the caller address and the allowlist; the page
     // shows both and repeats the write with `X-Confirm-Lockout: true` only on confirmation.
-    await openAs('admin', 'admin-panel', everyFeature());
+    await openAs('admin', 'admin-panel');
     const sent: { confirm: string | null }[] = [];
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
@@ -211,7 +201,7 @@ describe('admin-panel', () => {
   });
 
   it('admin-panel::plugin_list_and_enable_sends_the_row_version_as_if_match_and_only_the_flag', async () => {
-    await openAs('admin', 'admin-panel', everyFeature());
+    await openAs('admin', 'admin-panel');
     const sent: { method: string; ifMatch: string | null; body: unknown }[] = [];
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
@@ -246,7 +236,7 @@ describe('admin-panel', () => {
   it('admin-panel::plugin_frame_is_sandboxed_and_the_claim_goes_only_to_the_plugin_origin', async () => {
     const claim = 'claim-sealed-0123456789abcdef';
     const asked: string[] = [];
-    await openAs('admin', 'admin-panel', everyFeature());
+    await openAs('admin', 'admin-panel');
     const live = runtime.fetch;
     runtime.fetch = async (input, init) => {
       const url = new URL(String(input));

@@ -290,10 +290,9 @@ describe('page registry', () => {
     expect(shown.filter(({ named }) => !named)).toEqual([]);
   });
 
-  it('a page that opens without a session requires no permission and names no license feature', () => {
+  it('a page that opens without a session requires no permission', () => {
     for (const page of pages.filter((p) => publicPageIds.has(p.id))) {
       expect(page.requires, page.id).toEqual([]);
-      expect(page.gated, page.id).toEqual([]);
     }
   });
 

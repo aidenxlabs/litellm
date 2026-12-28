@@ -517,13 +517,13 @@ test('the_column_of_a_group_stands_beside_the_page', async ({ page }) => {
   const sections = page.getByRole('navigation', { name: 'Sections' });
   await expect(sections.getByRole('link')).toHaveCount(16);
   expect((await sections.boundingBox())?.width).toBeLessThan(256);
-  // The one that is shown is marked over its whole row, a sign beside its name included.
+  // The one that is shown is marked over its whole row, whichever it is.
   const shown = sections.getByRole('listitem').filter({ has: page.locator('[aria-current]') });
   const marked = await shown.evaluate((item) => getComputedStyle(item).backgroundColor);
   expect(marked).not.toBe('rgba(0, 0, 0, 0)');
   const wide = (await shown.boundingBox())?.width;
   await sections.getByRole('link', { name: 'Identity providers' }).click();
-  await expect(shown.getByRole('img')).toBeVisible();
+  await expect(shown).toHaveText('Identity providers');
   await expect(shown).toHaveCSS('background-color', marked);
   expect((await shown.boundingBox())?.width).toBe(wide);
 

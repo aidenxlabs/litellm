@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
-import { clearBrowserCookies } from '../test/gateway';
+import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
   closePanel,
@@ -22,7 +22,6 @@ import {
   sectionOf,
   setFilter,
   settled,
-  wire,
   words,
 } from '../test/pages';
 import { panelsOf } from './kit/types';
@@ -149,7 +148,7 @@ const budget = (hard_limit: string, settled: string, period = 'month') => ({
 /** The overview at the top of the usage page. */
 async function openSpending(stub: Parameters<typeof stubSpending>[0], who: 'admin' | 'member' = 'admin') {
   let watched = { asked: [] as URL[], busiest: () => 0 };
-  await openAs(who, 'usage', undefined, async () => {
+  await openAs(who, 'usage', async () => {
     watched = stubSpending(stub);
   });
   const section = await sectionOf('usage', SPEND_TAB);
@@ -236,7 +235,7 @@ interface Refused {
 
 /** A request the gateway refuses for its key, which `spoil` makes unfit first; the row that tells of it. */
 async function refuseKey(body: Record<string, unknown>, spoil: () => Promise<unknown>): Promise<Refused & { name: string; keyId: string }> {
-  const gateway = wire();
+  const gateway = connectGateway();
   await signIn(gateway.admin);
   const name = `refused-${crypto.randomUUID().slice(0, 8)}`;
   const owner = { user_id: gateway.member.user_id };
@@ -283,7 +282,7 @@ describe('usage', () => {
 
   it('pages_usage::request_body_viewer_requires_the_read_body_permission_and_renders_as_text', async () => {
     const marker = '<script>window.__consolePwned = 1</script>';
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     // A policy never written reads as not found: the first write carries no version.
     const current = await request<{ version: number }>('GET', '/admin/v1/settings/request-logging').catch(
@@ -296,7 +295,7 @@ describe('usage', () => {
     cleanup();
     clearBrowserCookies();
     // A member's request is refused by the gateway (no such model) and its body is kept.
-    const member = wire();
+    const member = connectGateway();
     await signIn(member.member);
     const issued = (
       await request<{ secret: string }>('POST', '/admin/v1/me/playground-keys', {
@@ -367,7 +366,7 @@ describe('usage', () => {
         }
       }
     }
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const urls = spy();
     renderApp(entryOf('logs').path);
@@ -392,7 +391,7 @@ describe('usage', () => {
     expect(within(usage).getByText(/^\/admin\/v1\/spend/, { selector: 'caption' })).toHaveClass('visually-hidden');
     cleanup();
     // The series of a report are named in words, and two columns are never headed the same.
-    await openAs('admin', 'cost-optimization', undefined, async () => {
+    await openAs('admin', 'cost-optimization', async () => {
       const live = runtime.fetch;
       runtime.fetch = async (input, init) =>
         new URL(String(input)).pathname === '/admin/v1/router-profiles/profile/benchmarks'
@@ -515,7 +514,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::sampled_rows_show_the_sampled_data_notice', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const stubbed = (rows: Record<string, unknown>[]) => stubRequestLogs({ '': { items: rows, next_cursor: null } });
     stubbed([logRow('req_sampled', true)]);
@@ -533,7 +532,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::state_columns_colour_the_values_they_know', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const states = { active: 'ok', rotating: 'warning', blocked: 'danger', on_probation: 'neutral' };
     const live = runtime.fetch;
@@ -556,7 +555,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::request_logs_follow_the_cursor', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const seen = stubRequestLogs({
       '': { items: [logRow('req_first', false)], next_cursor: 'cursor-1' },
@@ -611,7 +610,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::a_deleted_key_has_no_link', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const of = (id: string, reason: string) => ({
       ...logRow(id, false),
@@ -659,7 +658,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::shortcuts_and_the_result_filter_are_one', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const team = gateway.member.team_id;
     const seen = stubRequestLogs({ '': { items: [logRow('req_one', false)], next_cursor: null } });
@@ -709,7 +708,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::a_long_range_needs_a_filter', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const seen = stubRequestLogs({ '': { items: [logRow('req_one', false)], next_cursor: null } });
     const days = () => {
@@ -774,7 +773,7 @@ describe('usage', () => {
   it('pages_usage::a_failed_read_is_read_again_on_request', async () => {
     const answers = [503];
     const show = async () => {
-      await signIn(wire().admin);
+      await signIn(connectGateway().admin);
       const live = runtime.fetch;
       runtime.fetch = async (input, init) => {
         if (new URL(String(input)).pathname !== '/admin/v1/request-logs') return live(input, init);
@@ -1074,7 +1073,7 @@ describe('usage', () => {
   });
 
   it('lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows', async () => {
-    await openAs('admin', 'admin-panel', Object.fromEntries(entryOf('admin-panel').gated.map((name) => [name, true])));
+    await openAs('admin', 'admin-panel');
     const tokens = '/admin/v1/identity-providers/idp-1/scim-tokens';
     const items = [{ id: 'tok-0', prefix: 'scim-old' }];
     stub(tokens, (method) => {
@@ -1134,7 +1133,7 @@ describe('usage', () => {
     // A list with more pages may only have moved its row: the panel stays, and shows the row as it is now.
     let state = 'active';
     const key = (name: string, now: string) => ({ id: `key-${name}`, name, state: now, prefix: 'p', team_id: null, expires_at: null });
-    await openAs('admin', 'api-keys', undefined, async () => {
+    await openAs('admin', 'api-keys', async () => {
       stub('/admin/v1/keys', () => ({ items: [state === 'active' ? key('one', state) : key('two', 'active')], next_cursor: 'more' }));
       stub('/admin/v1/keys/key-one', () => key('one', state));
       stub('/admin/v1/keys/key-one/block', () => {
@@ -1190,7 +1189,7 @@ describe('usage', () => {
     for (const [who, text] of [['admin', nothingYet('create')], ['member', say('table.empty')]] as const) {
       cleanup();
       clearBrowserCookies();
-      await signIn(wire()[who]);
+      await signIn(connectGateway()[who]);
       stub('/admin/v1/prompts', () => ({ items: [], next_cursor: null }));
       renderApp(entryOf('prompts').path);
       const prompts = await sectionOf('prompts', 'crud_versions_environments');
@@ -1202,7 +1201,7 @@ describe('usage', () => {
   });
 
   it('lists::the_footer_counts_the_loaded_rows_and_never_a_total', async () => {
-    await signIn(wire().admin);
+    await signIn(connectGateway().admin);
     stubRequestLogs({
       '': { items: [logRow('req_1', false), logRow('req_2', false)], next_cursor: 'more', total: 987654 },
       more: { items: [logRow('req_3', false)], next_cursor: null, total: 987654 },
@@ -1276,7 +1275,7 @@ describe('usage', () => {
   });
 
   it('pages_usage::subscription_accounts_show_their_fixed_cost_and_an_org_admin_cannot_write_a_global_account', async () => {
-    const gateway = wire();
+    const gateway = connectGateway();
     await signIn(gateway.admin);
     const made = await request<{ id: string }>('POST', '/admin/v1/subscription-accounts', {
       body: {

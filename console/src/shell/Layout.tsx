@@ -13,15 +13,13 @@ import { Notice } from '../pages/kit/Failure';
 import { navGroups, pageOpens } from '../routes';
 import { ErrorBoundary } from './ErrorBoundary';
 import { GroupNav, SectionMarksScope } from './GroupNav';
-import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
 import { TopBar } from './TopBar';
 
 /** The frame of every signed-in page: skip link, the bar with the button of the menu, the column with the
  * pages of the group that is open, one `main` landmark.
- * The gateway's banner and the license notice are in `main` before the page; the style sheet shows them
- * below the page's title. The assistant has its place beside `main`. The public UI config it reads once
+ * The gateway's banner is in `main` before the page; the style sheet shows it below the page's title. The assistant has its place beside `main`. The public UI config it reads once
  * gives the brand and the feature flags. */
 export function Layout() {
   const [config, setConfig] = useState<UiConfigState>(undefined);
@@ -66,7 +64,6 @@ export function Layout() {
                   <Text>{banner}</Text>
                 </p>
               ) : null}
-              <LicenseBanner />
             </div>
             <ErrorBoundary>
               <Outlet />

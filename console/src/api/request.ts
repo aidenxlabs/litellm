@@ -3,17 +3,15 @@ import { ApiError, toApiError } from './errors';
 import { etagOf } from './etag';
 
 /** The seams of the API layer: where the gateway is, which `fetch` reaches it, and what the app
- * does on a 401 or a `license_required`. Tests point `base` and `fetch` at a real gateway. */
+ * does on a 401. Tests point `base` and `fetch` at a real gateway. */
 export const runtime: {
   base: string;
   fetch: typeof fetch;
   onUnauthorized: (() => void) | undefined;
-  onLicenseRequired: ((feature: string) => void) | undefined;
 } = {
   base: '',
   fetch: (...args) => globalThis.fetch(...args),
   onUnauthorized: undefined,
-  onLicenseRequired: undefined,
 };
 
 export interface RequestOptions {
@@ -41,12 +39,7 @@ function jsonHeaders(opts: RequestOptions): Headers {
 }
 
 async function parse<T>(resp: Response): Promise<Reply<T>> {
-  if (!resp.ok) {
-    const error = await toApiError(resp);
-    const feature = error.licenseFeature;
-    if (feature !== undefined) runtime.onLicenseRequired?.(feature);
-    throw error;
-  }
+  if (!resp.ok) throw await toApiError(resp);
   const data = resp.status === 204 ? undefined : ((await resp.json()) as unknown);
   return { data: data as T, etag: etagOf(resp) };
 }

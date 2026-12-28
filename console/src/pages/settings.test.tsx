@@ -2,6 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { Me } from '../api/client';
 import { ApiError, request, runtime } from '../api/request';
 import type { Reply } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
@@ -45,12 +46,10 @@ async function newGroup(): Promise<string> {
 const AUTH = '/admin/v1/platform-settings/auth';
 const LOGGING = '/admin/v1/settings/request-logging';
 
-/** Section `<page id>.<function>` with every document of it read, as a caller whose license has all
- * the page may ask for. */
-async function openSettings(section: string, who: Who = 'admin', features?: Record<string, boolean>) {
+/** Section `<page id>.<function>` with every document of it read. */
+async function openSettings(section: string, who: Who = 'admin', prepare?: () => Promise<void>) {
   const [page = '', fn = ''] = section.split('.');
-  const gated = Object.fromEntries(entryOf(page).gated.map((feature) => [feature, true]));
-  const { gateway } = await openAs(who, page, features ?? gated);
+  const { gateway } = await openAs(who, page, prepare);
   const scope = await sectionOf(page, fn);
   await settled(scope);
   return { gateway, scope };
@@ -261,7 +260,7 @@ describe('settings', () => {
 
     const path = '/admin/v1/ui-settings';
     const [page = '', fn = ''] = 'admin-panel.user_banner'.split('.');
-    await openAs('admin', page, { ui_customization: true });
+    await openAs('admin', page);
     neverSaved(path);
     const writes = watchWrites(path, () => json({ version: 1 }));
     const banner = await sectionOf(page, fn);
@@ -358,9 +357,16 @@ describe('settings', () => {
   });
 
   it('settings::a_reader_without_the_permission_sees_both_views_read_only', async () => {
-    const { scope } = await openSettings('admin-panel.user_banner', 'admin', {});
-    // Without the license the caller may read the document and not write it.
-    expect(scope.querySelector('[data-gated="ui_customization"]')).not.toBeNull();
+    // The gateway answers as it does the administrator, but says the caller may not write the document.
+    const { scope } = await openSettings('admin-panel.user_banner', 'admin', async () => {
+      const live = runtime.fetch;
+      runtime.fetch = async (url, init) => {
+        const resp = await live(url, init);
+        if (!String(url).endsWith('/admin/v1/me')) return resp;
+        const me = (await resp.json()) as Me;
+        return json({ ...me, permissions: me.permissions?.filter((permission) => permission !== 'ui_settings:write') });
+      };
+    });
     expect(input(scope, 'ui.banner')).toBeDisabled();
     await press(scope, 'kit.json');
     expect(box(scope)).toHaveAttribute('readonly');

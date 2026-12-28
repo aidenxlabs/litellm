@@ -222,7 +222,7 @@ pub fn check_pages(pages: &Value, locale_keys: &BTreeSet<String>) -> Vec<Finding
                 format!("page `{id}` has group {other:?}"),
             )),
         }
-        for list in ["requires", "gated", "functions", "api", "depends"] {
+        for list in ["requires", "functions", "api", "depends"] {
             if page.get(list).and_then(Value::as_array).is_none() {
                 findings.push(found(
                     Rule::PagesJsonInvalid,

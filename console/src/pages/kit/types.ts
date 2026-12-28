@@ -45,8 +45,6 @@ export interface Submit {
   prefix?: { field: string; value: string };
   /** The permission that shows the control; absent means anyone who may see the page. */
   needs?: string;
-  /** The licensed feature the write widens: without it the control is not offered. */
-  widens?: string;
 }
 
 /** Which rows a form or an action is for. */
@@ -243,7 +241,6 @@ export interface SettingPanel {
    * the reader confirms. */
   confirmLockout?: boolean;
   needs?: string;
-  widens?: string;
   /** What the form of this section shows of the document. */
   fields: readonly SettingField[];
   /** Every path some section of the document has a control or a note for. */
@@ -269,7 +266,6 @@ export interface UploadPanel {
   kind: 'upload';
   path: string;
   needs?: string;
-  widens?: string;
 }
 
 /** The destination form of integrations: generated from the schema each kind publishes. */
@@ -356,24 +352,4 @@ export function leadPanel(panels: readonly Panel[]): number {
 export function panelsOf(entry: Panel | readonly Panel[] | undefined): readonly Panel[] {
   if (entry === undefined) return [];
   return 'kind' in entry ? [entry] : entry;
-}
-
-/** The licensed feature an integration needs to be scoped to an organization or a team. */
-export const SCOPED_FEATURE = 'scoped_callbacks';
-
-/** The licensed feature `panel` has a control for, if any: without it that control is withheld. */
-export function widenedBy(panel: Panel): string | undefined {
-  switch (panel.kind) {
-    case 'list':
-      return panel.create?.widens;
-    case 'form':
-      return panel.submit.widens;
-    case 'setting':
-    case 'upload':
-      return panel.widens;
-    case 'integration_form':
-      return SCOPED_FEATURE;
-    default:
-      return undefined;
-  }
 }
