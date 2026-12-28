@@ -35,7 +35,7 @@ export const flaggedPages: ReadonlyMap<string, string> = new Map([
   ['moyai', 'moyai'],
 ]);
 
-type NavGroupId =
+export type NavGroupId =
   | 'workspace'
   | 'overview'
   | 'monitoring'
@@ -45,11 +45,12 @@ type NavGroupId =
   | 'agents'
   | 'settings';
 
-/** The groups of the navigation and the pages of each, in the order they are shown, with the drawing
- * before the name of a page. */
-export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string, IconName>> }[] = [
+/** The groups of the navigation and the pages of each, in the order they are shown, with the drawings
+ * before the name of a group and of a page. */
+export const navGroups: readonly { id: NavGroupId; icon: IconName; pages: Readonly<Record<string, IconName>> }[] = [
   {
     id: 'workspace',
+    icon: 'chat',
     pages: {
       chat: 'chat',
       'chat-api-keys': 'key',
@@ -64,6 +65,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'overview',
+    icon: 'home',
     pages: {
       home: 'home',
       usage: 'chart',
@@ -73,6 +75,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'monitoring',
+    icon: 'pulse',
     pages: {
       logs: 'document',
       lens: 'eye',
@@ -82,6 +85,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'models',
+    icon: 'cube',
     pages: {
       'models-and-endpoints': 'cube',
       'router-settings': 'route',
@@ -94,6 +98,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'access',
+    icon: 'people',
     pages: {
       'api-keys': 'key',
       teams: 'people',
@@ -107,6 +112,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'protection',
+    icon: 'shieldCheck',
     pages: {
       guardrails: 'shieldCheck',
       policies: 'clipboard',
@@ -115,6 +121,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'agents',
+    icon: 'robot',
     pages: {
       agents: 'robot',
       'mcp-servers': 'server',
@@ -128,6 +135,7 @@ export const navGroups: readonly { id: NavGroupId; pages: Readonly<Record<string
   },
   {
     id: 'settings',
+    icon: 'sliders',
     pages: {
       'admin-panel': 'sliders',
       'ui-theme': 'contrast',
