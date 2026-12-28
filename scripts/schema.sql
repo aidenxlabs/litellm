@@ -38,7 +38,7 @@ CREATE TABLE teams (
   allowed_tags text[] NOT NULL DEFAULT '{}', default_tags text[] NOT NULL DEFAULT '{}',
   end_user_sources text[] NOT NULL DEFAULT '{header,body_user}', priority_class text, is_system boolean NOT NULL DEFAULT false,
   end_user_required boolean NOT NULL DEFAULT false,   -- ruling 152：true = 推理请求必须经 end_user_sources 之一带出 end user，否则准入前 400 end_user_required（旧 enforce_user_param）
-  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 152：推理请求体必须带的参数（`name` 或 `name.field`），缺一个即 400；写入受许可特性 enforced_params 门控（旧 enforced_params）
+  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 152：推理请求体必须带的参数（`name` 或 `name.field`），缺一个即 400（旧 enforced_params）
   ptu_share numeric CHECK (ptu_share > 0 AND ptu_share <= 1),
   joinable boolean NOT NULL DEFAULT false,   -- P10：true = 成员可自助加入（设计 §8.11.2 `?joinable=true`、`join`）
   store_policy jsonb,   -- P4：NULL 等于 honor 加 30 天（§8.15）
@@ -51,7 +51,7 @@ CREATE TABLE teams (
   allowed_agents uuid[],   -- P9 Task 30：NULL = 不限制，空数组 = 一个也不可达；与 key 的 allowed_agents 取交集（§8.23.7）
   allowed_vector_stores text[],   -- ruling 157：vector store 网关 id；NULL = 不限制，空数组 = 一个也不可达；与 key、user 的列取交集（§8.18.7.4）
   body_retention_days integer CHECK (body_retention_days >= 0),   -- P9：NULL 取平台默认，0 为不保留
-  member_key_max_duration bigint CHECK (member_key_max_duration > 0),   -- ruling 262：成员 key 最长有效期（秒）；NULL = 无 team 上限；与 [keys] max_duration 取较小值，签发/轮换/领取超出即拒绝（旧 team_member_key_duration，许可特性 key_duration_policy）
+  member_key_max_duration bigint CHECK (member_key_max_duration > 0),   -- ruling 262：成员 key 最长有效期（秒）；NULL = 无 team 上限；与 [keys] max_duration 取较小值，签发/轮换/领取超出即拒绝（旧 team_member_key_duration）
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), deleted_at timestamptz,
   UNIQUE (id, org_id) -- 复合外键目标（PF10）：账本行的 team 必须属于其 org
@@ -168,7 +168,7 @@ CREATE TABLE api_keys (
   oauth_grant_id uuid,   -- ruling 262：oauth_session key 所属的授权族（族首行 id，§8.10.12），随该族撤销；外键在 oauth_grants 之后补加
   allowed_agents uuid[],   -- P9 Task 30：NULL = 不限制，空数组 = 一个也不可达；与 team 的 allowed_agents 取交集（§8.23.7）
   allowed_vector_stores text[],   -- ruling 157：vector store 网关 id；NULL = 不限制，空数组 = 一个也不可达；与 team、user 的列取交集（§8.18.7.4），轮换时复制
-  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 157 后续（旧 key metadata enforced_params）：推理请求体必须带的参数（`name` 或 `name.field`），与 team 的 enforced_params 取并集，缺一个即 400；非空写入受许可特性 enforced_params 门控；轮换时复制
+  enforced_params text[] NOT NULL DEFAULT '{}',   -- ruling 157 后续（旧 key metadata enforced_params）：推理请求体必须带的参数（`name` 或 `name.field`），与 team 的 enforced_params 取并集，缺一个即 400；轮换时复制
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
   CHECK ((state = 'blocked') = (cardinality(block_reasons) > 0)),
@@ -751,7 +751,7 @@ CREATE TABLE audit_log (
   actor_id text NOT NULL, action text NOT NULL, target_kind text NOT NULL, target_id text NOT NULL, org_id uuid, details jsonb NOT NULL DEFAULT '{}'
 );
 CREATE INDEX audit_log_org_at ON audit_log (org_id, at);
-CREATE INDEX audit_log_at ON audit_log (at);   -- 授权高水位启动校验 max(at)（§8.17.7）
+CREATE INDEX audit_log_at ON audit_log (at);   -- 审计列表按 at 取时间窗口并倒序（admin_audit）
 -- bootstrap 状态（D29）：行不存在 = uninitialized
 CREATE TABLE bootstrap_state (id smallint PRIMARY KEY CHECK (id = 1), initialized_at timestamptz NOT NULL DEFAULT now(), initialized_by_user_id uuid NOT NULL REFERENCES users (id));
 CREATE TABLE team_deks (
@@ -1054,8 +1054,8 @@ CREATE INDEX spend_rollups_org_team_resource ON spend_rollups (resource_id, peri
 CREATE TABLE event_outbox (
   created_seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event_id uuid NOT NULL UNIQUE,
   kind text NOT NULL CHECK (kind IN ('usage','usage_failed','budget_alert','key_lifecycle','admin_audit','uncertain_backlog',
-    'failed_tracking_spend','contract_overage','end_user_capacity','ops','license','identity','guardrail_verdict','alert','mcp','request_end',
-    'external_log')),   -- 与 D21 的清单逐项一致（R10）；license、identity 见 P6 D33，guardrail_verdict、alert、mcp 见 P8 Task 1，request_end 见设计 §8.19.4，external_log 见设计 §8.19.5（裁定 53）
+    'failed_tracking_spend','contract_overage','end_user_capacity','ops','identity','guardrail_verdict','alert','mcp','request_end',
+    'external_log')),   -- 与 D21 的清单逐项一致（R10）；identity 见 P6 D33，guardrail_verdict、alert、mcp 见 P8 Task 1，request_end 见设计 §8.19.4，external_log 见设计 §8.19.5（裁定 53）
   org_id uuid, team_id uuid, metadata jsonb NOT NULL, payload_ref uuid, dedup_key text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -1066,7 +1066,7 @@ CREATE UNIQUE INDEX event_outbox_dedup ON event_outbox (dedup_key) WHERE dedup_k
 CREATE TABLE event_log (
   seq bigint NOT NULL, event_day date NOT NULL, event_id uuid NOT NULL,
   kind text NOT NULL CHECK (kind IN ('usage','usage_failed','budget_alert','key_lifecycle','admin_audit','uncertain_backlog',
-    'failed_tracking_spend','contract_overage','end_user_capacity','ops','license','identity','guardrail_verdict','alert','mcp','request_end',
+    'failed_tracking_spend','contract_overage','end_user_capacity','ops','identity','guardrail_verdict','alert','mcp','request_end',
     'external_log')),   -- 与 event_outbox.kind 逐项一致（ruling 144）
   org_id uuid, team_id uuid, key_id uuid, metadata jsonb NOT NULL, payload_ref uuid,
   sequenced_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -1121,7 +1121,7 @@ CREATE UNIQUE INDEX integrations_global_name ON integrations (name) WHERE scope 
 CREATE TABLE integration_cursors (
   integration_id uuid PRIMARY KEY REFERENCES integrations (id) ON DELETE CASCADE,
   cursor_seq bigint NOT NULL DEFAULT 0 CHECK (cursor_seq >= 0),
-  state text NOT NULL DEFAULT 'active' CHECK (state IN ('active','stalled','misconfigured','deferred_unlicensed')),
+  state text NOT NULL DEFAULT 'active' CHECK (state IN ('active','stalled','misconfigured')),
   lease_owner uuid, lease_epoch bigint NOT NULL DEFAULT 0, lease_until timestamptz,
   consecutive_failures integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
@@ -1129,7 +1129,7 @@ CREATE TABLE integration_cursors (
   breaker_window_start timestamptz, breaker_window_total integer NOT NULL DEFAULT 0 CHECK (breaker_window_total >= 0),
   breaker_window_failed integer NOT NULL DEFAULT 0 CHECK (breaker_window_failed >= 0), last_error text
 );
-CREATE INDEX integration_cursors_claim ON integration_cursors (next_attempt_at) WHERE state IN ('active','deferred_unlicensed');
+CREATE INDEX integration_cursors_claim ON integration_cursors (next_attempt_at) WHERE state = 'active';
 -- DLQ 的 event 是元数据副本、无正文（D24），event_log 过期后 replay 仍可重发
 CREATE TABLE integration_dlq (
   integration_id uuid NOT NULL REFERENCES integrations (id) ON DELETE CASCADE, seq bigint NOT NULL, event_id uuid NOT NULL,
@@ -1139,7 +1139,7 @@ CREATE TABLE integration_dlq (
 );
 CREATE TABLE integration_gaps (
   integration_id uuid NOT NULL REFERENCES integrations (id) ON DELETE CASCADE,
-  from_seq bigint NOT NULL, to_seq bigint NOT NULL, reason text NOT NULL CHECK (reason IN ('retention','deferred_evicted')),
+  from_seq bigint NOT NULL, to_seq bigint NOT NULL, reason text NOT NULL CHECK (reason IN ('retention')),
   recorded_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (integration_id, from_seq),
   CHECK (to_seq >= from_seq)
@@ -1228,7 +1228,7 @@ CREATE TABLE alert_channels (
 );
 CREATE TABLE alert_routes (
   id uuid PRIMARY KEY,
-  alert_type text NOT NULL CHECK (alert_type IN ('*','llm_exceptions','llm_too_slow','llm_requests_hanging','budget_alerts','spend_reports','failed_tracking_spend','user_spend_thresholds','user_spend_anomalies','db_exceptions','daily_reports','cooldown_deployment','new_model_added','model_deprecation_warnings','outage_alerts','region_outage_alerts','fallback_reports','new_virtual_key_created','virtual_key_updated','virtual_key_deleted','new_team_created','team_updated','team_deleted','new_internal_user_created','internal_user_updated','internal_user_deleted','mcp_tool_description_blocked','mcp_pinned_tools_changed','integration_misconfigured','integration_stalled','guardrail_unavailable','license_expiring','license_grace','license_over_limit','license_lapsed','license_clock_rollback','license_feature_blocked','license_feature_skipped','license_usage_drift','scim_change_guard_tripped','request_log_write_failing','break_glass_used','job_failed','kek_rotation_blocked','uncertain_backlog','ops_alert_channel_down','key_rotated','appended_spec_attestation_breached','cel_expression_refused','rate_limit_compensation_failed','ratelimit_degraded','mcp_server_credential_rejected','sandbox_runner_unavailable','contract_overage')),   -- '*' 加 domain AlertType 全部名称（ruling 144）
+  alert_type text NOT NULL CHECK (alert_type IN ('*','llm_exceptions','llm_too_slow','llm_requests_hanging','budget_alerts','spend_reports','failed_tracking_spend','user_spend_thresholds','user_spend_anomalies','db_exceptions','daily_reports','cooldown_deployment','new_model_added','model_deprecation_warnings','outage_alerts','region_outage_alerts','fallback_reports','new_virtual_key_created','virtual_key_updated','virtual_key_deleted','new_team_created','team_updated','team_deleted','new_internal_user_created','internal_user_updated','internal_user_deleted','mcp_tool_description_blocked','mcp_pinned_tools_changed','integration_misconfigured','integration_stalled','guardrail_unavailable','scim_change_guard_tripped','request_log_write_failing','break_glass_used','job_failed','kek_rotation_blocked','uncertain_backlog','ops_alert_channel_down','key_rotated','appended_spec_attestation_breached','cel_expression_refused','rate_limit_compensation_failed','ratelimit_degraded','mcp_server_credential_rejected','sandbox_runner_unavailable','contract_overage')),   -- '*' 加 domain AlertType 全部名称（ruling 144）
   scope_type text NOT NULL CHECK (scope_type IN ('global','org','team')), scope_id uuid,
   min_level text NOT NULL CHECK (min_level IN ('low','medium','high')), channel_id uuid NOT NULL REFERENCES alert_channels (id) ON DELETE CASCADE, filter_cel text,
   digest_interval_s integer CHECK (digest_interval_s > 0), enabled boolean NOT NULL DEFAULT true,
@@ -1254,7 +1254,7 @@ CREATE TABLE alert_deliveries (
   id uuid PRIMARY KEY, alert_type text NOT NULL, dedup_key text NOT NULL, channel_id uuid NOT NULL,
   recipient_sha256 text CHECK (recipient_sha256 ~ '^[0-9a-f]{64}$'), template text,
   result text NOT NULL CHECK (result IN ('delivered','failed','circuit_open','channel_unavailable','no_driver','rate_limited',
-    'rerouted_unlicensed','email_event_disabled','email_events_unlicensed','already_delivered')),   -- app alerting::channels 的结果常量（ruling 144）
+    'email_event_disabled','already_delivered')),   -- app alerting::channels 的结果常量（ruling 144）
   attempted_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE alert_detector_state (
@@ -1381,32 +1381,6 @@ BEGIN
   RETURN dropped;
 END
 $$;
-
--- 授权（§8.17；P6）
-CREATE TABLE deployment_identity (id smallint PRIMARY KEY CHECK (id = 1), install_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
-INSERT INTO deployment_identity (id, install_id) VALUES (1, gen_random_uuid());
-CREATE TABLE licenses (
-  id uuid PRIMARY KEY, envelope bytea NOT NULL, envelope_sha256 bytea NOT NULL UNIQUE CHECK (octet_length(envelope_sha256) = 32),
-  key_id text NOT NULL, licensee_name text NOT NULL, issued_at timestamptz NOT NULL, not_before timestamptz NOT NULL,
-  expires_at timestamptz NOT NULL, features text[] NOT NULL, imported_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  imported_by text NOT NULL, removed_at timestamptz, removed_by text
-);  -- 展示列只用于查询；每个实例自行从 envelope 验签（§8.17.6）
-CREATE TABLE license_revocations (
-  id smallint PRIMARY KEY CHECK (id = 1), envelope bytea NOT NULL, srl_id text NOT NULL,
-  sequence bigint NOT NULL CHECK (sequence >= 0), issued_at timestamptz NOT NULL, imported_at timestamptz NOT NULL DEFAULT clock_timestamp()
-);
-CREATE TABLE license_clock (id smallint PRIMARY KEY CHECK (id = 1), high_water_at timestamptz NOT NULL, rollback_detected_at timestamptz);
-INSERT INTO license_clock (id, high_water_at) VALUES (1, now());
-CREATE TABLE license_state (
-  id smallint PRIMARY KEY CHECK (id = 1),
-  state text NOT NULL CHECK (state IN ('community','pending','valid','expiring','grace','over_limit_grace','lapsed')),
-  effective_license_id uuid, t_eval timestamptz, over_limit_since timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
-);
-INSERT INTO license_state (id, state) VALUES (1, 'community');
-CREATE TABLE license_usage (name text PRIMARY KEY CHECK (name ~ '^(users|orgs|teams|idp_users|auto_router:[a-z0-9_]+)$'), value bigint NOT NULL DEFAULT 0 CHECK (value >= 0));
-INSERT INTO license_usage (name) VALUES ('users'), ('orgs'), ('teams'), ('idp_users'),
-  -- ruling 175：auto router 受许可能力各一行（§8.17.9，名称同 RouterProfileConfig::licensed_capabilities），由 router profile 写事务增减
-  ('auto_router:heuristic_v2'), ('auto_router:capability'), ('auto_router:llm_v2'), ('auto_router:customization');
 
 -- 身份（§8.21、§8.23.23；P6）
 CREATE TABLE identity_providers (

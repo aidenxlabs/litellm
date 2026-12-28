@@ -61,12 +61,6 @@ pub fn dedup_window(t: AlertType) -> DedupWindow {
         | AlertType::DailyReports => DedupWindow::PerPeriod,
         AlertType::ModelDeprecationWarnings
         | AlertType::FallbackReports
-        | AlertType::LicenseExpiring
-        | AlertType::LicenseGrace
-        | AlertType::LicenseOverLimit
-        | AlertType::LicenseLapsed
-        | AlertType::LicenseFeatureBlocked
-        | AlertType::LicenseUsageDrift
         | AlertType::CelExpressionRefused
         | AlertType::McpServerCredentialRejected
         | AlertType::SandboxRunnerUnavailable => DedupWindow::PerDay,
@@ -74,8 +68,6 @@ pub fn dedup_window(t: AlertType) -> DedupWindow {
         | AlertType::IntegrationMisconfigured
         | AlertType::IntegrationStalled
         | AlertType::GuardrailUnavailable
-        | AlertType::LicenseFeatureSkipped
-        | AlertType::LicenseClockRollback
         | AlertType::ScimChangeGuardTripped
         | AlertType::RequestLogWriteFailing
         | AlertType::JobFailed
@@ -279,9 +271,7 @@ pub fn outbox_dedup_window(kind: EventKind, metadata: &Value) -> Duration {
     match kind {
         EventKind::BudgetAlert => budget_period_window(metadata),
         EventKind::Mcp => MCP_DRIFT_WINDOW,
-        EventKind::Alert | EventKind::Ops | EventKind::License | EventKind::Identity => {
-            alert_type_window(metadata)
-        }
+        EventKind::Alert | EventKind::Ops | EventKind::Identity => alert_type_window(metadata),
         EventKind::EndUserCapacity | EventKind::FailedTrackingSpend => HOUR,
         EventKind::Usage
         | EventKind::UsageFailed

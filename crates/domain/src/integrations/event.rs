@@ -22,7 +22,6 @@ pub enum EventKind {
     ContractOverage,
     EndUserCapacity,
     Ops,
-    License,
     Identity,
     Mcp,
     /// The end of a request whose attempts all failed upstream (design §8.19.4): no usage, only
@@ -46,7 +45,6 @@ persisted_names!(EventKind, as_str, {
     ContractOverage => "contract_overage",
     EndUserCapacity => "end_user_capacity",
     Ops => "ops",
-    License => "license",
     Identity => "identity",
     Mcp => "mcp",
     RequestEnd => "request_end",
@@ -54,7 +52,7 @@ persisted_names!(EventKind, as_str, {
 });
 
 impl EventKind {
-    pub const ALL: [EventKind; 17] = [
+    pub const ALL: [EventKind; 16] = [
         EventKind::Usage,
         EventKind::UsageFailed,
         EventKind::BudgetAlert,
@@ -67,7 +65,6 @@ impl EventKind {
         EventKind::ContractOverage,
         EventKind::EndUserCapacity,
         EventKind::Ops,
-        EventKind::License,
         EventKind::Identity,
         EventKind::Mcp,
         EventKind::RequestEnd,

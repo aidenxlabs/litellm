@@ -340,7 +340,6 @@ fn state_machine_and_ledger_columns_are_cross_checked_against_the_domain() {
         ("managed_resources", "state"),
         ("managed_resource_bindings", "state"),
         ("responses", "status"),
-        ("license_state", "state"),
         ("budget_accounts", "scope_kind"),
         ("identity_providers", "created_by_role"),
         ("request_rollups", "client_kind"),

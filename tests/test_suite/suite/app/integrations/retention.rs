@@ -321,14 +321,6 @@ async fn lagging_destination_is_stalled_and_gap_recorded() {
                 Some((11, GapReason::Retention)),
             ),
             (
-                "deferred",
-                20,
-                "deferred_unlicensed",
-                DROPPED_HIGH,
-                "deferred_unlicensed",
-                Some((21, GapReason::DeferredEvicted)),
-            ),
-            (
                 "already_stalled",
                 5,
                 "stalled",

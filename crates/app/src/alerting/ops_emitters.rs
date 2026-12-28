@@ -84,38 +84,6 @@ pub const WRITTEN_HERE: &[(AlertType, &str)] = &[
         "alert router mapping and the spend detectors",
     ),
     (
-        AlertType::LicenseExpiring,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseGrace,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseOverLimit,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseLapsed,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseClockRollback,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseFeatureBlocked,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseFeatureSkipped,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
-        AlertType::LicenseUsageDrift,
-        "alert router mapping of the P6 outbox rows",
-    ),
-    (
         AlertType::ScimChangeGuardTripped,
         "alert router mapping of the P6 outbox rows",
     ),

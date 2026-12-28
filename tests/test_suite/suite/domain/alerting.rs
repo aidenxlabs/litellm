@@ -48,16 +48,10 @@ const A38_DESIGNED: [&str; 27] = [
 
 const DAY_START: i64 = 57_600;
 
-const A38_OPS: [&str; 15] = [
+const A38_OPS: [&str; 9] = [
     "integration_misconfigured",
     "integration_stalled",
     "guardrail_unavailable",
-    "license_expiring",
-    "license_grace",
-    "license_over_limit",
-    "license_lapsed",
-    "license_clock_rollback",
-    "license_feature_blocked",
     "scim_change_guard_tripped",
     "request_log_write_failing",
     "break_glass_used",
@@ -122,19 +116,15 @@ fn reject_all(_: &str, _: &Alert) -> bool {
 #[test]
 fn alert_type_names_match_appendix_a38() {
     let names: Vec<&str> = AlertType::ALL.iter().map(|a| a.name()).collect();
-    assert_eq!(names.len(), 53);
+    assert_eq!(names.len(), 45);
     assert_eq!(names[..27], A38_DESIGNED);
-    assert_eq!(names[27..42], A38_OPS);
-    assert_eq!(names[42], "ops_alert_channel_down");
+    assert_eq!(names[27..36], A38_OPS);
+    assert_eq!(names[36], "ops_alert_channel_down");
+    assert_eq!(names[37], "key_rotated");
+    assert_eq!(names[38], "appended_spec_attestation_breached");
+    assert_eq!(names[39], "cel_expression_refused");
     assert_eq!(
-        names[43..45],
-        ["license_feature_skipped", "license_usage_drift"]
-    );
-    assert_eq!(names[45], "key_rotated");
-    assert_eq!(names[46], "appended_spec_attestation_breached");
-    assert_eq!(names[47], "cel_expression_refused");
-    assert_eq!(
-        names[48..],
+        names[40..],
         [
             "rate_limit_compensation_failed",
             "ratelimit_degraded",
@@ -144,55 +134,22 @@ fn alert_type_names_match_appendix_a38() {
         ]
     );
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
-    assert_eq!(unique.len(), 53);
+    assert_eq!(unique.len(), 45);
     for a in AlertType::ALL {
         assert_eq!(AlertType::from_str(a.name()), Ok(a));
     }
     assert!(AlertType::from_str("slack").is_err());
     let ops: Vec<bool> = AlertType::ALL.iter().map(|a| a.is_ops()).collect();
     assert!(ops[..27].iter().all(|o| !o));
-    assert!(ops[27..45].iter().all(|o| *o));
-    assert!(!ops[45], "key_rotated is a key alert, not an ops alert");
+    assert!(ops[27..37].iter().all(|o| *o));
+    assert!(!ops[37], "key_rotated is a key alert, not an ops alert");
     assert!(
-        ops[46],
+        ops[38],
         "a breached appended spec attestation is an ops alert (ruling 88)"
     );
     assert!(
-        ops[47..].iter().all(|o| *o),
+        ops[39..].iter().all(|o| *o),
         "a refused CEL expression, the rate-limit faults, the MCP upstream faults and a contract overage are ops alerts (rulings 192, 216, 225, 209, 261)"
-    );
-}
-
-#[test]
-fn p6_license_alert_types_mirror_license_feature_blocked_and_differ_only_in_the_dedup_window() {
-    let blocked = AlertType::LicenseFeatureBlocked;
-    for alert_type in [
-        AlertType::LicenseFeatureSkipped,
-        AlertType::LicenseUsageDrift,
-    ] {
-        assert!(alert_type.is_ops(), "{alert_type:?}");
-        assert_eq!(alert_type.category(), blocked.category(), "{alert_type:?}");
-        assert_eq!(
-            alert_type.default_level(),
-            blocked.default_level(),
-            "{alert_type:?}"
-        );
-    }
-    assert_eq!(
-        dedup_window(AlertType::LicenseFeatureSkipped),
-        DedupWindow::PerHour
-    );
-    assert_eq!(
-        dedup_window(AlertType::LicenseUsageDrift),
-        DedupWindow::PerDay
-    );
-    assert_eq!(
-        AlertType::from_str("license_feature_skipped"),
-        Ok(AlertType::LicenseFeatureSkipped)
-    );
-    assert_eq!(
-        AlertType::from_str("license_usage_drift"),
-        Ok(AlertType::LicenseUsageDrift)
     );
 }
 
@@ -407,7 +364,10 @@ fn outbox_dedup_window_follows_kind_and_metadata() {
         Duration::from_secs(3600)
     );
     assert_eq!(
-        w(EventKind::License, json!({"alert_type": "license_grace"})),
+        w(
+            EventKind::Ops,
+            json!({"alert_type": "cel_expression_refused"})
+        ),
         days(1)
     );
     assert_eq!(

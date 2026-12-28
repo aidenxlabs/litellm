@@ -156,7 +156,7 @@ impl PgIntegrations {
                       SELECT c.integration_id FROM integration_cursors c
                         JOIN integrations i ON i.id = c.integration_id
                        CROSS JOIN t
-                       WHERE c.state IN ('active', 'deferred_unlicensed') AND i.status = 'active'
+                       WHERE c.state = 'active' AND i.status = 'active'
                          AND (c.lease_until IS NULL OR c.lease_until < t.at)
                          AND c.next_attempt_at <= t.at
                        ORDER BY c.next_attempt_at
@@ -230,8 +230,7 @@ impl PgIntegrations {
                     breaker_window_start = timestamptz 'epoch' + $6::bigint * interval '1 microsecond',
                     breaker_window_total = $7, breaker_window_failed = $8,
                     next_attempt_at = timestamptz 'epoch' + $9::bigint * interval '1 microsecond',
-                    last_error = NULL,
-                    state = CASE WHEN state = 'deferred_unlicensed' THEN 'active' ELSE state END
+                    last_error = NULL
               WHERE integration_id = $1 AND lease_epoch = $2",
             to_uuid(c.integration_id.ulid()),
             to_i64(c.lease_epoch, "lease_epoch").map_err(cursor_db)?,
@@ -262,9 +261,7 @@ impl PgIntegrations {
                     breaker_window_total = $6, breaker_window_failed = $7,
                     next_attempt_at = timestamptz 'epoch' + $8::bigint * interval '1 microsecond',
                     last_error = $9,
-                    state = CASE WHEN $10::boolean THEN 'misconfigured'
-                                 WHEN state = 'deferred_unlicensed' THEN 'active'
-                                 ELSE state END
+                    state = CASE WHEN $10::boolean THEN 'misconfigured' ELSE state END
               WHERE integration_id = $1 AND lease_epoch = $2",
             to_uuid(c.integration_id.ulid()),
             to_i64(c.lease_epoch, "lease_epoch").map_err(cursor_db)?,
@@ -663,14 +660,12 @@ impl DlqRepo for PgIntegrations {
 fn reason_name(r: GapReason) -> &'static str {
     match r {
         GapReason::Retention => "retention",
-        GapReason::DeferredEvicted => "deferred_evicted",
     }
 }
 
 fn gap_reason(name: &str) -> Result<GapReason, DbError> {
     match name {
         "retention" => Ok(GapReason::Retention),
-        "deferred_evicted" => Ok(GapReason::DeferredEvicted),
         other => Err(DbError::Unreadable {
             column: "reason",
             value: other.to_owned(),

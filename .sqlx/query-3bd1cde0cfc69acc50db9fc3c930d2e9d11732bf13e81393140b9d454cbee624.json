@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO event_outbox (event_id, kind, metadata) VALUES (gen_random_uuid(), 'identity', '{}')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "3bd1cde0cfc69acc50db9fc3c930d2e9d11732bf13e81393140b9d454cbee624"
+}

@@ -531,7 +531,7 @@ async fn integrations_scope_must_match_its_id_columns() {
 async fn integration_status_is_only_the_admin_intent() {
     let db = TestDb::fresh("p8_schema_integration_status").unwrap();
     let pool = db.pool().await.unwrap();
-    for status in ["stalled", "misconfigured", "deferred_unlicensed", "x"] {
+    for status in ["stalled", "misconfigured", "x"] {
         let result = insert_integration(&pool, "global", None, None, None, status, status).await;
         assert_eq!(violation(result).await, CHECK_VIOLATION, "{status}");
     }
@@ -566,7 +566,7 @@ async fn cursor_state_and_breaker_state_are_closed_sets() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for state in ["active", "stalled", "misconfigured", "deferred_unlicensed"] {
+    for state in ["active", "stalled", "misconfigured"] {
         sqlx::query!(
             "INSERT INTO integration_cursors (integration_id, state) VALUES ($1, $2)
              ON CONFLICT (integration_id) DO UPDATE SET state = EXCLUDED.state",
@@ -614,17 +614,13 @@ async fn integration_gap_reasons_are_closed() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for (from, reason) in [(1_i64, "retention"), (10, "deferred_evicted")] {
-        sqlx::query!(
-            "INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason) VALUES ($1, $2::bigint, $2::bigint + 5, $3)",
-            id,
-            from,
-            reason
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
+    sqlx::query!(
+        "INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason) VALUES ($1, 1, 6, 'retention')",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let bad = sqlx::query!(
         "INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason) VALUES ($1, 20, 25, 'lost')",
         id

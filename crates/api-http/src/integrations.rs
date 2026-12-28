@@ -318,7 +318,6 @@ fn state_name(state: CursorState) -> &'static str {
         CursorState::Active => "active",
         CursorState::Stalled => "stalled",
         CursorState::Misconfigured => "misconfigured",
-        CursorState::DeferredUnlicensed => "deferred_unlicensed",
     }
 }
 
@@ -1105,8 +1104,8 @@ pub struct IntegrationTestReply {
     pub body: String,
 }
 
-/// Delivery state of an integration; `state` is `active`, `stalled`, `misconfigured` or
-/// `deferred_unlicensed` and `breaker` is `closed`, `open` or `half_open`.
+/// Delivery state of an integration; `state` is `active`, `stalled` or `misconfigured` and
+/// `breaker` is `closed`, `open` or `half_open`.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct IntegrationStatusView {
     pub enabled: bool,

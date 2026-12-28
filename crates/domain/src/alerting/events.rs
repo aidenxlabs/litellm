@@ -100,7 +100,6 @@ pub fn alert_of(event: &IntegrationEvent) -> Option<AlertEvent> {
         | EventKind::ContractOverage
         | EventKind::EndUserCapacity
         | EventKind::Ops
-        | EventKind::License
         | EventKind::Identity
         | EventKind::Mcp
         | EventKind::UncertainBacklog

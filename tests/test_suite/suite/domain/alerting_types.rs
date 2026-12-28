@@ -22,7 +22,7 @@ const MINUTE: DedupWindow = DedupWindow::Window(Duration::from_secs(60));
 
 /// type, category, default level, dedup window, whether an org admin may route it
 /// (§8.22.2 table, the P8 Task 7 table and the org-routable list under it).
-const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 53] = [
+const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 45] = [
     (T::LlmExceptions, X, H, MINUTE, true),
     (T::LlmTooSlow, D, L, MINUTE, true),
     (T::LlmRequestsHanging, D, M, PerOperation, true),
@@ -53,12 +53,6 @@ const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 53] = [
     (T::IntegrationMisconfigured, X, M, PerHour, false),
     (T::IntegrationStalled, D, M, PerHour, false),
     (T::GuardrailUnavailable, X, H, PerHour, false),
-    (T::LicenseExpiring, D, M, PerDay, false),
-    (T::LicenseGrace, D, H, PerDay, false),
-    (T::LicenseOverLimit, D, H, PerDay, false),
-    (T::LicenseLapsed, D, H, PerDay, false),
-    (T::LicenseClockRollback, X, H, PerHour, false),
-    (T::LicenseFeatureBlocked, X, M, PerDay, false),
     (T::ScimChangeGuardTripped, X, H, PerHour, false),
     (T::RequestLogWriteFailing, S, H, PerHour, false),
     (T::BreakGlassUsed, X, H, Once, false),
@@ -66,8 +60,6 @@ const DESIGN: [(AlertType, Category, Level, DedupWindow, bool); 53] = [
     (T::KekRotationBlocked, X, H, PerHour, false),
     (T::UncertainBacklog, D, H, PerHour, false),
     (T::OpsAlertChannelDown, X, M, PerHour, false),
-    (T::LicenseFeatureSkipped, X, M, PerHour, false),
-    (T::LicenseUsageDrift, X, M, PerDay, false),
     (T::KeyRotated, X, H, Once, true),
     (T::AppendedSpecAttestationBreached, X, H, PerHour, false),
     (T::CelExpressionRefused, D, H, PerDay, false),
@@ -117,10 +109,10 @@ fn type_of(kind: EventKind, metadata: Value) -> Option<AlertType> {
 }
 
 #[test]
-fn the_design_table_covers_each_of_the_53_types_once() {
+fn the_design_table_covers_each_type_once() {
     let listed: Vec<AlertType> = DESIGN.iter().map(|row| row.0).collect();
     let unique: std::collections::BTreeSet<_> = listed.iter().collect();
-    assert_eq!(unique.len(), 53);
+    assert_eq!(unique.len(), 45);
     for t in AlertType::ALL {
         assert!(
             listed.contains(&t),
@@ -140,17 +132,15 @@ fn every_type_has_the_category_default_level_and_dedup_window_the_design_table_g
 }
 
 #[test]
-fn twenty_five_types_are_in_the_ops_group_and_failed_tracking_spend_is_not_one_of_them() {
+fn seventeen_types_are_in_the_ops_group_and_failed_tracking_spend_is_not_one_of_them() {
     let ops: Vec<&str> = AlertType::ALL
         .iter()
         .filter(|t| t.is_ops())
         .map(|t| t.name())
         .collect();
-    assert_eq!(ops.len(), 25);
+    assert_eq!(ops.len(), 17);
     for named in [
         "ops_alert_channel_down",
-        "license_feature_skipped",
-        "license_usage_drift",
         "appended_spec_attestation_breached",
         "cel_expression_refused",
         "rate_limit_compensation_failed",
@@ -210,12 +200,11 @@ fn an_org_admin_route_for_an_org_owned_type_is_refused_globally_and_in_a_foreign
 }
 
 #[test]
-fn a_named_event_row_stands_for_each_of_the_53_types() {
+fn a_named_event_row_stands_for_each_type() {
     for t in AlertType::ALL {
         for kind in [
             EventKind::Alert,
             EventKind::Ops,
-            EventKind::License,
             EventKind::Identity,
             EventKind::Mcp,
         ] {
@@ -404,12 +393,7 @@ fn a_resolved_detail_marks_the_alert_resolved_and_a_budget_row_names_its_account
 
 #[test]
 fn the_outbox_remembers_a_named_alert_for_the_window_of_its_type() {
-    for kind in [
-        EventKind::Alert,
-        EventKind::Ops,
-        EventKind::License,
-        EventKind::Identity,
-    ] {
+    for kind in [EventKind::Alert, EventKind::Ops, EventKind::Identity] {
         for t in AlertType::ALL {
             assert_eq!(
                 outbox_dedup_window(kind, &json!({ "alert_type": t.name() })),

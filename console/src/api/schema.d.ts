@@ -8425,8 +8425,8 @@ export interface components {
             type: string;
         };
         /**
-         * @description Delivery state of an integration; `state` is `active`, `stalled`, `misconfigured` or
-         *     `deferred_unlicensed` and `breaker` is `closed`, `open` or `half_open`.
+         * @description Delivery state of an integration; `state` is `active`, `stalled` or `misconfigured` and
+         *     `breaker` is `closed`, `open` or `half_open`.
          */
         IntegrationStatusView: {
             breaker: string;

@@ -2084,7 +2084,7 @@ pub struct IntegrationScopeView {
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
 }
-#[doc = "Delivery state of an integration; `state` is `active`, `stalled`, `misconfigured` or\n`deferred_unlicensed` and `breaker` is `closed`, `open` or `half_open`."]
+#[doc = "Delivery state of an integration; `state` is `active`, `stalled` or `misconfigured` and\n`breaker` is `closed`, `open` or `half_open`."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct IntegrationStatusView {
     pub breaker: ::std::string::String,

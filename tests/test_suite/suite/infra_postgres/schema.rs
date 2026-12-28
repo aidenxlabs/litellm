@@ -226,76 +226,100 @@ async fn timestamptz_round_trips_via_epoch_micros() {
     assert!(err.to_string().contains(&i64::MAX.to_string()));
 }
 
+/// No table of the removed license system exists and none of its values is accepted.
 #[tokio::test]
-async fn p6_license_singletons_exist() {
-    let db = TestDb::fresh("schema_p6_license").unwrap();
+async fn no_license_table_or_value_is_left() {
+    let db = TestDb::fresh("schema_no_license").unwrap();
     let pool = db.pool().await.unwrap();
-    let singletons = sqlx::query!(
-        r#"SELECT (SELECT count(*) FROM deployment_identity) AS "identity!",
-                  (SELECT count(*) FROM license_clock) AS "clock!",
-                  (SELECT state FROM license_state) AS "state!",
-                  (SELECT count(*) FROM license_state) AS "states!""#
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        (singletons.identity, singletons.clock, singletons.states),
-        (1, 1, 1)
-    );
-    assert_eq!(singletons.state, "community");
-
-    let usage = sqlx::query!(
-        r#"SELECT name AS "name!", value AS "value!" FROM license_usage ORDER BY name"#
+    let left = sqlx::query_scalar!(
+        r#"SELECT table_name::text AS "name!" FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND (table_name LIKE '%license%' OR table_name = 'deployment_identity')"#
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    let usage: Vec<(String, i64)> = usage.into_iter().map(|r| (r.name, r.value)).collect();
-    let seeded: Vec<(String, i64)> = [
-        "auto_router:capability",
-        "auto_router:customization",
-        "auto_router:heuristic_v2",
-        "auto_router:llm_v2",
-        "idp_users",
-        "orgs",
-        "teams",
-        "users",
-    ]
-    .into_iter()
-    .map(|n| (n.to_owned(), 0))
-    .collect();
-    assert_eq!(
-        usage, seeded,
-        "the core counters and one row per licensed router capability"
-    );
+    assert!(left.is_empty(), "{left:?}");
 
-    let upserted = sqlx::query_scalar!(
-        r#"INSERT INTO license_usage (name, value) VALUES ($1, 1)
-           ON CONFLICT (name) DO UPDATE SET value = license_usage.value + 1 RETURNING value AS "value!""#,
-        "auto_router:semantic_v2"
+    let integration = to_uuid(Ulid::new());
+    sqlx::query!(
+        "INSERT INTO integrations (id, scope, kind, name, created_by) VALUES ($1, 'global', 'generic_api', 'dest', 'test')",
+        integration
     )
-    .fetch_one(&pool)
+    .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(upserted, 1);
-    for bad in ["auto_router:", "auto_router:Upper", "seats"] {
-        let err = sqlx::query!("INSERT INTO license_usage (name) VALUES ($1)", bad)
-            .execute(&pool)
-            .await
-            .unwrap_err();
-        assert_eq!(sqlstate(err).as_deref(), Some("23514"), "{bad}");
-    }
+    let channel = to_uuid(Ulid::new());
+    sqlx::query!(
+        "INSERT INTO alert_channels (id, kind) VALUES ($1, 'webhook')",
+        channel
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    for kind in ["license", "identity"] {
-        sqlx::query!(
-            "INSERT INTO event_outbox (event_id, kind, metadata) VALUES (gen_random_uuid(), $1, '{}')",
-            kind
+    let outbox = sqlx::query!(
+        "INSERT INTO event_outbox (event_id, kind, metadata) VALUES (gen_random_uuid(), 'license', '{}')"
+    )
+    .execute(&pool)
+    .await;
+    assert_sqlstate(outbox, "23514", "event_outbox.kind");
+    let log = sqlx::query!(
+        "INSERT INTO event_log (seq, event_day, event_id, kind, metadata) VALUES (1, current_date, gen_random_uuid(), 'license', '{}')"
+    )
+    .execute(&pool)
+    .await;
+    assert_sqlstate(log, "23514", "event_log.kind");
+    let cursor = sqlx::query!(
+        "INSERT INTO integration_cursors (integration_id, state) VALUES ($1, 'deferred_unlicensed')",
+        integration
+    )
+    .execute(&pool)
+    .await;
+    assert_sqlstate(cursor, "23514", "integration_cursors.state");
+    let gap = sqlx::query!(
+        "INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason) VALUES ($1, 1, 6, 'deferred_evicted')",
+        integration
+    )
+    .execute(&pool)
+    .await;
+    assert_sqlstate(gap, "23514", "integration_gaps.reason");
+    for alert_type in [
+        "license_expiring",
+        "license_grace",
+        "license_over_limit",
+        "license_lapsed",
+        "license_clock_rollback",
+        "license_feature_blocked",
+        "license_feature_skipped",
+        "license_usage_drift",
+    ] {
+        let route = sqlx::query!(
+            "INSERT INTO alert_routes (id, alert_type, scope_type, min_level, channel_id) VALUES (gen_random_uuid(), $1, 'global', 'low', $2)",
+            alert_type,
+            channel
         )
         .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        assert_sqlstate(route, "23514", alert_type);
     }
+    for outcome in ["rerouted_unlicensed", "email_events_unlicensed"] {
+        let delivery = sqlx::query!(
+            "INSERT INTO alert_deliveries (id, alert_type, dedup_key, channel_id, result) VALUES (gen_random_uuid(), 'job_failed', 'd', $1, $2)",
+            channel,
+            outcome
+        )
+        .execute(&pool)
+        .await;
+        assert_sqlstate(delivery, "23514", outcome);
+    }
+
+    sqlx::query!(
+        "INSERT INTO event_outbox (event_id, kind, metadata) VALUES (gen_random_uuid(), 'identity', '{}')"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 }
 
 async fn insert_provider(

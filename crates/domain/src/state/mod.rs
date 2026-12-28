@@ -3,7 +3,6 @@
 
 pub mod api_key;
 pub mod async_job;
-pub mod license;
 pub mod managed_resource;
 pub mod mcp_session;
 pub mod plugin;

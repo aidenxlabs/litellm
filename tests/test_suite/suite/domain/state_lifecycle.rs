@@ -2,7 +2,6 @@ use std::fmt::Debug;
 
 use litellm_domain::state::InvalidTransition;
 use litellm_domain::state::async_job::{self, AsyncJobEvent as JE, AsyncJobState as JS};
-use litellm_domain::state::license::LicenseState;
 use litellm_domain::state::managed_resource::{
     self, BindingEvent as BE, BindingState as BS, MinBindings, ResourceEvent as RE,
     ResourceState as RS, binding_retries_exhausted, binding_transition, bindings_satisfied,
@@ -577,30 +576,6 @@ fn names_and_serde_are_stable() {
     assert_eq!(
         [MS::Active.name(), MS::Terminated.name()],
         ["active", "terminated"]
-    );
-    let ls: Vec<_> = [
-        LicenseState::Community,
-        LicenseState::Pending,
-        LicenseState::Valid,
-        LicenseState::Expiring,
-        LicenseState::Grace,
-        LicenseState::OverLimitGrace,
-        LicenseState::Lapsed,
-    ]
-    .iter()
-    .map(LicenseState::name)
-    .collect();
-    assert_eq!(
-        ls,
-        [
-            "community",
-            "pending",
-            "valid",
-            "expiring",
-            "grace",
-            "over_limit_grace",
-            "lapsed"
-        ]
     );
     assert_eq!(
         serde_json::to_string(&JS::FailedToSubmit).expect("serialize"),

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO integration_cursors (integration_id, state) VALUES ($1, 'deferred_unlicensed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c5b9b5bc942065112ca7959a0c29e12c8c17728de5c8874cbbe7492cc3d0c7c"
+}

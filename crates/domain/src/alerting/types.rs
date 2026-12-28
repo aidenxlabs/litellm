@@ -50,14 +50,6 @@ pub enum AlertType {
     IntegrationMisconfigured,
     IntegrationStalled,
     GuardrailUnavailable,
-    LicenseExpiring,
-    LicenseGrace,
-    LicenseOverLimit,
-    LicenseLapsed,
-    LicenseClockRollback,
-    LicenseFeatureBlocked,
-    LicenseFeatureSkipped,
-    LicenseUsageDrift,
     ScimChangeGuardTripped,
     RequestLogWriteFailing,
     BreakGlassUsed,
@@ -124,14 +116,6 @@ persisted_names!(AlertType, name, {
     IntegrationMisconfigured => "integration_misconfigured",
     IntegrationStalled => "integration_stalled",
     GuardrailUnavailable => "guardrail_unavailable",
-    LicenseExpiring => "license_expiring",
-    LicenseGrace => "license_grace",
-    LicenseOverLimit => "license_over_limit",
-    LicenseLapsed => "license_lapsed",
-    LicenseClockRollback => "license_clock_rollback",
-    LicenseFeatureBlocked => "license_feature_blocked",
-    LicenseFeatureSkipped => "license_feature_skipped",
-    LicenseUsageDrift => "license_usage_drift",
     ScimChangeGuardTripped => "scim_change_guard_tripped",
     RequestLogWriteFailing => "request_log_write_failing",
     BreakGlassUsed => "break_glass_used",
@@ -150,7 +134,7 @@ persisted_names!(AlertType, name, {
 });
 
 impl AlertType {
-    pub const ALL: [AlertType; 53] = [
+    pub const ALL: [AlertType; 45] = [
         AlertType::LlmExceptions,
         AlertType::LlmTooSlow,
         AlertType::LlmRequestsHanging,
@@ -181,12 +165,6 @@ impl AlertType {
         AlertType::IntegrationMisconfigured,
         AlertType::IntegrationStalled,
         AlertType::GuardrailUnavailable,
-        AlertType::LicenseExpiring,
-        AlertType::LicenseGrace,
-        AlertType::LicenseOverLimit,
-        AlertType::LicenseLapsed,
-        AlertType::LicenseClockRollback,
-        AlertType::LicenseFeatureBlocked,
         AlertType::ScimChangeGuardTripped,
         AlertType::RequestLogWriteFailing,
         AlertType::BreakGlassUsed,
@@ -194,8 +172,6 @@ impl AlertType {
         AlertType::KekRotationBlocked,
         AlertType::UncertainBacklog,
         AlertType::OpsAlertChannelDown,
-        AlertType::LicenseFeatureSkipped,
-        AlertType::LicenseUsageDrift,
         AlertType::KeyRotated,
         AlertType::AppendedSpecAttestationBreached,
         AlertType::CelExpressionRefused,
@@ -213,14 +189,6 @@ impl AlertType {
             AlertType::IntegrationMisconfigured
                 | AlertType::IntegrationStalled
                 | AlertType::GuardrailUnavailable
-                | AlertType::LicenseExpiring
-                | AlertType::LicenseGrace
-                | AlertType::LicenseOverLimit
-                | AlertType::LicenseLapsed
-                | AlertType::LicenseClockRollback
-                | AlertType::LicenseFeatureBlocked
-                | AlertType::LicenseFeatureSkipped
-                | AlertType::LicenseUsageDrift
                 | AlertType::ScimChangeGuardTripped
                 | AlertType::RequestLogWriteFailing
                 | AlertType::BreakGlassUsed
@@ -253,10 +221,6 @@ impl AlertType {
             | AlertType::RegionOutageAlerts
             | AlertType::FallbackReports
             | AlertType::IntegrationStalled
-            | AlertType::LicenseExpiring
-            | AlertType::LicenseGrace
-            | AlertType::LicenseOverLimit
-            | AlertType::LicenseLapsed
             | AlertType::UncertainBacklog
             | AlertType::CelExpressionRefused
             | AlertType::McpServerCredentialRejected
@@ -279,10 +243,6 @@ impl AlertType {
             | AlertType::McpPinnedToolsChanged
             | AlertType::IntegrationMisconfigured
             | AlertType::GuardrailUnavailable
-            | AlertType::LicenseClockRollback
-            | AlertType::LicenseFeatureBlocked
-            | AlertType::LicenseFeatureSkipped
-            | AlertType::LicenseUsageDrift
             | AlertType::ScimChangeGuardTripped
             | AlertType::BreakGlassUsed
             | AlertType::JobFailed
@@ -315,10 +275,6 @@ impl AlertType {
             | AlertType::McpPinnedToolsChanged
             | AlertType::IntegrationMisconfigured
             | AlertType::IntegrationStalled
-            | AlertType::LicenseExpiring
-            | AlertType::LicenseFeatureBlocked
-            | AlertType::LicenseFeatureSkipped
-            | AlertType::LicenseUsageDrift
             | AlertType::JobFailed
             | AlertType::OpsAlertChannelDown
             | AlertType::RateLimitCompensationFailed
@@ -338,10 +294,6 @@ impl AlertType {
             | AlertType::InternalUserUpdated
             | AlertType::InternalUserDeleted
             | AlertType::GuardrailUnavailable
-            | AlertType::LicenseGrace
-            | AlertType::LicenseOverLimit
-            | AlertType::LicenseLapsed
-            | AlertType::LicenseClockRollback
             | AlertType::ScimChangeGuardTripped
             | AlertType::RequestLogWriteFailing
             | AlertType::BreakGlassUsed

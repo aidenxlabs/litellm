@@ -658,37 +658,6 @@ async fn success_advances_cursor_in_one_transaction() {
     .await;
 }
 
-/// A cursor an earlier gateway parked is claimed like an active one: what waited is delivered in
-/// order and the cursor is active again.
-#[tokio::test]
-async fn a_destination_parked_by_an_older_gateway_resumes() {
-    bounded(async {
-        let env = setup("delivery_parked").await;
-        let fake = FakeDestination::start().await.unwrap();
-        let id = env
-            .add("dest", IntegrationScope::Global, &fake.endpoint())
-            .await;
-        env.log_events(1, 5, None, false, false).await;
-        sqlx::query!(
-            "UPDATE integration_cursors SET cursor_seq = 2, state = 'deferred_unlicensed'
-              WHERE integration_id = $1",
-            to_uuid(id.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
-        let running = start(env.worker(Rig::new(WIDE)));
-        env.wait_cursor(id, 5).await;
-        running.stop().await;
-
-        let waited: Vec<String> = env.event_ids().await.into_values().skip(2).collect();
-        assert_eq!(fake.delivered_ids(), waited);
-        assert_eq!(env.cursor(id).await.state, "active");
-        env.close().await;
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn retryable_backs_off_and_does_not_advance() {
     bounded(async {

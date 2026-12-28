@@ -32447,7 +32447,7 @@
       },
       "IntegrationStatusView": {
         "type": "object",
-        "description": "Delivery state of an integration; `state` is `active`, `stalled`, `misconfigured` or\n`deferred_unlicensed` and `breaker` is `closed`, `open` or `half_open`.",
+        "description": "Delivery state of an integration; `state` is `active`, `stalled` or `misconfigured` and\n`breaker` is `closed`, `open` or `half_open`.",
         "required": [
           "enabled",
           "state",

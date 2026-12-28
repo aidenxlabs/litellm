@@ -62,7 +62,6 @@ use litellm_domain::smart_routing::adaptive::request_type::RequestType;
 use litellm_domain::smart_routing::profile::RouterKind;
 use litellm_domain::state::api_key::ApiKeyStatus;
 use litellm_domain::state::async_job::AsyncJobState;
-use litellm_domain::state::license::LicenseState;
 use litellm_domain::state::managed_resource::{BindingState, ResourceState};
 use litellm_domain::state::response::ResponseState;
 use litellm_ports::alerting::ChannelKind;
@@ -863,23 +862,6 @@ fn state_enum_columns() -> Vec<EnumColumn> {
         ),
         col("responses", "status", Expect::Accepted(is_response_state)),
         col("responses", "protocol", names(ResponseProtocol::NAMES)),
-        col(
-            "license_state",
-            "state",
-            Expect::Exact(variant_names!(
-                LicenseState,
-                name,
-                [
-                    Community,
-                    Pending,
-                    Valid,
-                    Expiring,
-                    Grace,
-                    OverLimitGrace,
-                    Lapsed,
-                ]
-            )),
-        ),
         col(
             "harness_sessions",
             "status",

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO event_log (seq, event_day, event_id, kind, metadata) VALUES (1, current_date, gen_random_uuid(), 'license', '{}')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7715b7dc93b5a3001f07e23028b8e53759fc8eea4cc424b3dc9bfbf17a5ebf4b"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH lagging AS (\n                     SELECT integration_id, cursor_seq, state FROM integration_cursors\n                      WHERE cursor_seq < $1 FOR UPDATE),\n                   gaps AS (\n                     INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason)\n                     SELECT integration_id, cursor_seq + 1, $1,\n                            'retention'\n                       FROM lagging\n                     ON CONFLICT (integration_id, from_seq) DO UPDATE\n                       SET to_seq = GREATEST(integration_gaps.to_seq, EXCLUDED.to_seq)\n                     RETURNING integration_id)\n                   UPDATE integration_cursors c\n                      SET cursor_seq = $1,\n                          state = CASE WHEN c.state = 'active' THEN 'stalled' ELSE c.state END,\n                          lease_epoch = c.lease_epoch + 1, lease_owner = NULL, lease_until = NULL\n                     FROM lagging l\n                    WHERE c.integration_id = l.integration_id\n                RETURNING l.state AS \"was!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "was!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "88878838b3d618196abf7575ed235735a1a0b92a557efa061303c2f2a446daec"
+}

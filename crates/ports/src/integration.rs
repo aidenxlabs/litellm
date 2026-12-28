@@ -195,9 +195,8 @@ pub trait EventLogRetentionRepo: Send + Sync {
     /// In one transaction under the job's fence: drops the `event_log` partitions that end at or
     /// before `cutoff` and, for every destination whose cursor sits before the dropped range,
     /// records the skipped seq range in `integration_gaps` and moves the cursor to the end of
-    /// it. An `active` cursor becomes `stalled`, a `deferred_unlicensed` one keeps its state
-    /// and records `deferred_evicted`. A leased holder is fenced out. Nothing is dropped when
-    /// any partition name is outside the naming rule.
+    /// it. An `active` cursor becomes `stalled`, any other state is kept. A leased holder is
+    /// fenced out. Nothing is dropped when any partition name is outside the naming rule.
     fn enforce<'a>(
         &'a self,
         lease: &'a LeaderLease,
@@ -390,7 +389,6 @@ pub trait DlqRepo: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapReason {
     Retention,
-    DeferredEvicted,
 }
 
 /// The seq range `[from_seq, to_seq]` a destination never consumed.
@@ -525,7 +523,6 @@ pub enum CursorState {
     Active,
     Stalled,
     Misconfigured,
-    DeferredUnlicensed,
 }
 
 /// Where a destination stands: its cursor against the log, its breaker and its dead letters.

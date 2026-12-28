@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_name::text AS \"name!\" FROM information_schema.tables\n            WHERE table_schema = current_schema()\n              AND (table_name LIKE '%license%' OR table_name = 'deployment_identity')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a85c275a5ac1f543d5df6e1d3a684c31fccc0b180601af32c854f0692d5b205f"
+}

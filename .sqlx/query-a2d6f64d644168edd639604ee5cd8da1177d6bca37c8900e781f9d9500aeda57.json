@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_routes (id, alert_type, scope_type, min_level, channel_id) VALUES (gen_random_uuid(), $1, 'global', 'low', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a2d6f64d644168edd639604ee5cd8da1177d6bca37c8900e781f9d9500aeda57"
+}

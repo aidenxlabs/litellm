@@ -32,7 +32,6 @@ const CONSUMED: &[EventKind] = &[
     EventKind::AdminAudit,
     EventKind::Alert,
     EventKind::Ops,
-    EventKind::License,
     EventKind::Identity,
     EventKind::Mcp,
     EventKind::UncertainBacklog,

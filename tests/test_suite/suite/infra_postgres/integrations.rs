@@ -88,17 +88,6 @@ impl Harness {
         .unwrap();
     }
 
-    async fn set_state(&self, id: IntegrationId, state: &str) {
-        sqlx::query!(
-            "UPDATE integration_cursors SET state = $2 WHERE integration_id = $1",
-            to_uuid(id.ulid()),
-            state
-        )
-        .execute(&self.pool)
-        .await
-        .unwrap();
-    }
-
     async fn cursor(&self, id: IntegrationId) -> CursorRow {
         sqlx::query_as!(
             CursorRow,
@@ -588,18 +577,16 @@ async fn paused_and_misconfigured_are_never_claimed() {
         let paused = h.add("paused").await;
         let broken = h.add("broken").await;
         let fine = h.add("fine").await;
-        let deferred = h.add("deferred").await;
         let mut rec = h.repo.by_id(paused).await.unwrap().unwrap();
         rec.enabled = false;
         h.repo.update(&rec).await.unwrap();
-        h.set_state(deferred, "deferred_unlicensed").await;
 
         let at = base();
         let first = h.claim(10, at).await;
         assert_eq!(
             ids_of(&first).into_iter().collect::<BTreeSet<_>>(),
-            BTreeSet::from([broken, fine, deferred]),
-            "paused is skipped, deferred_unlicensed is claimable"
+            BTreeSet::from([broken, fine]),
+            "paused is skipped"
         );
         let held_broken = first.iter().find(|c| c.integration_id == broken).unwrap();
         h.repo
@@ -624,7 +611,7 @@ async fn paused_and_misconfigured_are_never_claimed() {
         let second = h.claim(10, plus(at, 1)).await;
         assert_eq!(
             ids_of(&second).into_iter().collect::<BTreeSet<_>>(),
-            BTreeSet::from([fine, deferred])
+            BTreeSet::from([fine])
         );
 
         h.repo.resume(broken, plus(at, 1)).await.unwrap();
@@ -893,7 +880,7 @@ async fn gap_record_keeps_the_widest_range_per_start_in_order() {
             recorded_at: at,
         };
         h.repo
-            .record(id, gap(20, 29, GapReason::DeferredEvicted))
+            .record(id, gap(20, 29, GapReason::Retention))
             .await
             .unwrap();
         h.repo
@@ -912,7 +899,7 @@ async fn gap_record_keeps_the_widest_range_per_start_in_order() {
             GapRepo::list(&h.repo, id).await.unwrap(),
             vec![
                 gap(5, 12, GapReason::Retention),
-                gap(20, 29, GapReason::DeferredEvicted)
+                gap(20, 29, GapReason::Retention)
             ]
         );
         let inverted = h.repo.record(id, gap(9, 3, GapReason::Retention)).await;

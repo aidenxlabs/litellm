@@ -610,8 +610,7 @@ impl PgEventLogRetention {
                    gaps AS (
                      INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason)
                      SELECT integration_id, cursor_seq + 1, $1,
-                            CASE WHEN state = 'deferred_unlicensed'
-                                 THEN 'deferred_evicted' ELSE 'retention' END
+                            'retention'
                        FROM lagging
                      ON CONFLICT (integration_id, from_seq) DO UPDATE
                        SET to_seq = GREATEST(integration_gaps.to_seq, EXCLUDED.to_seq)

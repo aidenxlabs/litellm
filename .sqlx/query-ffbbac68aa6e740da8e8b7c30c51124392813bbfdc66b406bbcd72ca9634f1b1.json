@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_deliveries (id, alert_type, dedup_key, channel_id, result) VALUES (gen_random_uuid(), 'job_failed', 'd', $1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ffbbac68aa6e740da8e8b7c30c51124392813bbfdc66b406bbcd72ca9634f1b1"
+}

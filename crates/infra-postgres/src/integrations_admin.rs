@@ -160,7 +160,6 @@ pub(crate) fn cursor_state(name: &str) -> Result<CursorState, DbError> {
         "active" => Ok(CursorState::Active),
         "stalled" => Ok(CursorState::Stalled),
         "misconfigured" => Ok(CursorState::Misconfigured),
-        "deferred_unlicensed" => Ok(CursorState::DeferredUnlicensed),
         other => Err(DbError::Unreadable {
             column: "state",
             value: other.to_owned(),

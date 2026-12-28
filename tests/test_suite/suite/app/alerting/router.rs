@@ -464,7 +464,7 @@ async fn dedup_survives_the_sequencer_pass_for_budget_hour_and_day_windows() {
             )
         };
         let hour = |key| typed("failed_tracking_spend", key);
-        let day = |key| typed("license_expiring", key);
+        let day = |key| typed("cel_expression_refused", key);
         let budget = |key| typed("budget_alerts", key);
 
         for router in [&w.router, &w.restarted_router()] {
