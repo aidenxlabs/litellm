@@ -1285,7 +1285,7 @@ describe('top', () => {
     renderApp('/chat/models');
     await screen.findByText('model-a');
     screen.getByText('model-b');
-    screen.getByText(say('pages.chat-models.price_missing'));
+    expect(screen.queryByText(/price|context window/)).toBeNull();
   });
 
   it('chat-models::allowed', async () => {
@@ -1323,7 +1323,7 @@ describe('top', () => {
     };
     renderApp(entryOf('moyai').path);
     const section = await sectionOf('moyai', 'not_applicable_notice');
-    await within(section).findByText(say('kit.notApplicable'));
+    await within(section).findByText(say('pages.moyai.notice'));
     // A fixed notice: only the shell's own reads (the public config and the caller) go out.
     expect(asked.filter((path) => path !== '/ui/v1/config' && path !== '/admin/v1/me')).toEqual([]);
   });

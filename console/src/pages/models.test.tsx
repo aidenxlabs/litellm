@@ -211,6 +211,7 @@ describe('models', () => {
     const section = await sectionOf('api-reference', 'admin_and_data_plane_documents');
     const admin = await within(section).findByRole('group', { name: say('widgets.api_reference_admin') });
     const dataPlane = await within(section).findByRole('group', { name: say('widgets.api_reference_data_plane') });
+    within(admin).getByText('LiteLLM gateway management API, version 1');
     await waitFor(() => expect(within(admin).queryAllByRole('row').length).toBeGreaterThan(1));
     await waitFor(() => expect(within(dataPlane).queryAllByRole('row').length).toBeGreaterThan(1));
     expect(within(admin).getAllByText('/admin/v1/keys').length).toBeGreaterThan(0);

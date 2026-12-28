@@ -34,7 +34,6 @@ export function ModelList() {
             </>
           )}
         </Session>
-        <p>{t('pages.chat-models.price_missing')}</p>
       </section>
     </>
   );

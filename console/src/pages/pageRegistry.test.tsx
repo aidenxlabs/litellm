@@ -15,7 +15,7 @@ import type { Field, Filter } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
-import { pages, publicPageIds, sectionsOf } from '../routes';
+import { navGroups, pages, publicPageIds, sectionsOf } from '../routes';
 import { connectGateway } from '../test/gateway';
 import { signIn } from '../test/harness';
 import { settingPanels } from '../test/pages';
@@ -366,6 +366,28 @@ describe('page registry', () => {
     expect(several.length).toBeGreaterThan(0);
     expect(several.flatMap(({ titles }) => titles.filter((key) => messages[key] === undefined || key.includes(':')))).toEqual([]);
     expect(several.filter(({ titles }) => new Set(titles.map((key) => messages[key])).size < titles.length).map(({ at }) => at)).toEqual([]);
+  });
+
+  it('a text that stands alone in its section names the section it sends one to', () => {
+    const alone = Object.values(specs).flatMap((spec) =>
+      Object.values(spec).flatMap((entry) => {
+        const [first, ...others] = panelsOf(entry);
+        return first?.kind === 'note' && others.length === 0 ? [first.text] : [];
+      }),
+    );
+    expect(alone).not.toEqual([]);
+    // Only what is shown is above or below: the other sections of the page are not.
+    expect(alone.filter((key) => /\b(above|below)\b/.test(messages[key] ?? ''))).toEqual([]);
+    expect(messages['projects.model_quota_note']).toContain(messages['pages.projects.crud']);
+    expect(messages['projects.model_quota_note']).toContain(messages['actions.set_limit_policy']);
+    expect(messages['pages.chat-integrations.setup_text']).toContain(
+      messages['pages.chat-integrations.one_click_key_with_integration_prefix'],
+    );
+  });
+
+  it('the workspace is drawn otherwise than each of its pages', () => {
+    const workspace = navGroups.find(({ id }) => id === 'workspace');
+    expect(Object.values(workspace?.pages ?? {})).not.toContain(workspace?.icon);
   });
 
   it('no list of requests offers a range the gateway refuses', () => {

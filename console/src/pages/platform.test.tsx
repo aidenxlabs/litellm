@@ -141,7 +141,7 @@ describe('platform', () => {
       };
       renderApp(entryOf(flagged.id).path);
       const section = await sectionOf(flagged.id, flagged.fn);
-      await within(section).findByText(say('kit.notApplicable'));
+      await within(section).findByText(say(`pages.${flagged.id}.notice`));
       // A fixed notice: only the shell's own reads (the public config and the caller) go out.
       expect(asked.filter((path) => path !== '/ui/v1/config' && path !== '/admin/v1/me')).toEqual([]);
     });

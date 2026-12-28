@@ -57,7 +57,7 @@ export type NavGroupId =
 export const navGroups: readonly { id: NavGroupId; icon: IconName; pages: Readonly<Record<string, IconName>> }[] = [
   {
     id: 'workspace',
-    icon: 'chat',
+    icon: 'briefcase',
     pages: {
       chat: 'chat',
       'chat-api-keys': 'key',

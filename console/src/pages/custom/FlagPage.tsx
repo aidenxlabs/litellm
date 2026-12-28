@@ -10,7 +10,7 @@ export function FlagPage({ id, fn }: { id: string; fn: string }) {
       <PageTitle id={id} />
       <section aria-labelledby={`${id}-${fn}`}>
         <h2 id={`${id}-${fn}`}>{t(`pages.${id}.${fn}`)}</h2>
-        <p>{t('kit.notApplicable')}</p>
+        <p>{t(`pages.${id}.notice`)}</p>
       </section>
     </>
   );

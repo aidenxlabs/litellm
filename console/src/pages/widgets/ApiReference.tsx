@@ -9,7 +9,7 @@ import { inWords } from '../kit/cells';
 import { useLoad } from '../kit/useLoad';
 
 interface OpenApiDocument {
-  info?: { title?: string; version?: string };
+  info: { title: string; version: string };
   paths?: Record<string, Record<string, { summary?: string; operationId?: string } | undefined>>;
 }
 
@@ -49,7 +49,7 @@ function Document({ name }: { name: keyof typeof DOCUMENTS }) {
   return (
     <div role="group" aria-label={t(`widgets.api_reference_${name}`)}>
       <p>
-        <Text>{`${state.data.info?.title ?? ''} ${state.data.info?.version ?? ''}`.trim()}</Text>
+        <Text>{t('widgets.api_reference_version', state.data.info)}</Text>
       </p>
       <TableScroll label={t('widgets.api_reference_operations')}>
         <table>
