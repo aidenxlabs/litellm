@@ -288,7 +288,9 @@ async fn unblock<Au: AdminAuthority, K: KeyFlows>(
 
 use axum::extract::RawQuery;
 use axum::routing::get;
-use litellm_app::admin::key_views::{KeyListFilter, KeyPatch, KeyRow, KeyViewFlows};
+use litellm_app::admin::key_views::{
+    KeyListFilter, KeyPatch, KeyRow, KeyStateFilter, KeyViewFlows,
+};
 
 use super::etag::with_etag;
 use super::extract::{IfMatch, Page};
@@ -341,7 +343,29 @@ fn key_json(key: &KeyRow) -> Value {
     })
 }
 
-#[utoipa::path(get, path = "/admin/v1/keys", tag = "keys", operation_id = "keys_list", params(("q" = Option<String>, Query), ("state" = Option<String>, Query, description = "deleted"), ("owner" = Option<String>, Query, description = "me"), ("project_id" = Option<String>, Query), ("team_id" = Option<String>, Query, description = "only the keys of this team, within the caller's visible scope"), ("agent_id" = Option<String>, Query, description = "only the keys acting as this agent"), ("cursor" = Option<String>, Query), ("limit" = Option<u32>, Query)), responses((status = 200, body = crate::admin::openapi::KeyPage), (status = 400, body = crate::admin::openapi::ErrorEnvelope)))]
+/// The states a list can be asked for; without one it shows every key that is not deleted.
+fn state_filter(state: Option<&str>) -> Result<KeyStateFilter, AdminError> {
+    let Some(state) = state else {
+        return Ok(KeyStateFilter::default());
+    };
+    [
+        KeyStateFilter::Active,
+        KeyStateFilter::Expired,
+        KeyStateFilter::Rotating,
+        KeyStateFilter::Blocked,
+        KeyStateFilter::Revoked,
+        KeyStateFilter::Deleted,
+    ]
+    .into_iter()
+    .find(|known| known.name() == state)
+    .ok_or_else(|| {
+        AdminError::bad_request(
+            "`state` is one of active, expired, rotating, blocked, revoked, deleted",
+        )
+    })
+}
+
+#[utoipa::path(get, path = "/admin/v1/keys", tag = "keys", operation_id = "keys_list", params(("q" = Option<String>, Query), ("state" = Option<String>, Query, description = "active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted"), ("owner" = Option<String>, Query, description = "me"), ("project_id" = Option<String>, Query), ("team_id" = Option<String>, Query, description = "only the keys of this team, within the caller's visible scope"), ("agent_id" = Option<String>, Query, description = "only the keys acting as this agent"), ("cursor" = Option<String>, Query), ("limit" = Option<u32>, Query)), responses((status = 200, body = crate::admin::openapi::KeyPage), (status = 400, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn list<Au: AdminAuthority, V: KeyViewFlows>(
     State(st): State<Group<Au, V>>,
     caller: AdminCaller,
@@ -352,11 +376,7 @@ async fn list<Au: AdminAuthority, V: KeyViewFlows>(
     let owner: Option<String> = query_param(&query, "owner")?;
     let filter = KeyListFilter {
         q: query_param(&query, "q")?,
-        deleted: match state.as_deref() {
-            None | Some("active") => false,
-            Some("deleted") => true,
-            Some(_) => return Err(AdminError::bad_request("`state` is `deleted` or absent")),
-        },
+        state: state_filter(state.as_deref())?,
         project: query_param::<ProjectId>(&query, "project_id")?,
         team: query_param::<TeamId>(&query, "team_id")?,
         agent: query_param::<AgentId>(&query, "agent_id")?,

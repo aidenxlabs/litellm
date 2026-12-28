@@ -503,13 +503,42 @@ pub struct KeyRow {
     pub deleted: bool,
 }
 
+/// The keys a list shows by their state. A successor that was not claimed yet is in none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeyStateFilter {
+    /// Every key that is not deleted.
+    #[default]
+    Live,
+    Deleted,
+    /// Active, and its expiry has not passed.
+    Active,
+    /// Expired, or active with an expiry that has passed: the job that expires keys runs later.
+    Expired,
+    Rotating,
+    Blocked,
+    Revoked,
+}
+
+impl KeyStateFilter {
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyStateFilter::Live => "live",
+            KeyStateFilter::Deleted => "deleted",
+            KeyStateFilter::Active => "active",
+            KeyStateFilter::Expired => "expired",
+            KeyStateFilter::Rotating => "rotating",
+            KeyStateFilter::Blocked => "blocked",
+            KeyStateFilter::Revoked => "revoked",
+        }
+    }
+}
+
 /// What a key list is narrowed to, beside the caller's visible scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyListFilter {
     /// Matches the start of the key's name or its prefix.
     pub q: Option<String>,
-    /// Shows the deleted keys only.
-    pub deleted: bool,
+    pub state: KeyStateFilter,
     pub project: Option<ProjectId>,
     pub team: Option<TeamId>,
     pub owner: Option<UserId>,
@@ -550,14 +579,15 @@ pub struct KeyPatch {
 pub type PassthroughAcl = (Option<Vec<String>>, Option<Vec<String>>);
 
 pub trait KeyAdminRepo: Send + Sync {
-    /// The keys `scope` can see, narrowed by `filter`, ordered by id after `after`; the
-    /// visibility predicate is part of the query.
+    /// The keys `scope` can see, narrowed by `filter` with their state as it is at `now`, ordered
+    /// by id after `after`; the visibility predicate is part of the query.
     fn list_keys(
         &self,
         scope: &litellm_domain::admin::VisibleScope,
         filter: &KeyListFilter,
         after: Option<ApiKeyId>,
         limit: u32,
+        now: Timestamp,
     ) -> impl Future<Output = Result<Vec<KeyRow>, KeyError>> + Send;
 
     fn get_key(&self, id: ApiKeyId) -> impl Future<Output = Result<KeyRow, KeyError>> + Send;

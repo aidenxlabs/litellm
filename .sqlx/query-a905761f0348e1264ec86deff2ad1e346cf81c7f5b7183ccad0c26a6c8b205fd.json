@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,\n                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,\n                      (extract(epoch from expires_at) * 1000000)::bigint AS \"expires_us\",\n                      origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS \"deleted!\"\n                 FROM api_keys\n                WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3)\n                       OR project_id = ANY($12)\n                       OR (owner_user_id = $4 AND team_id = ANY($5)))\n                  AND (deleted_at IS NOT NULL) = $6\n                  AND ($7::text IS NULL OR name ILIKE $7 OR key_prefix ILIKE $7)\n                  AND ($8::uuid IS NULL OR project_id = $8)\n                  AND ($9::uuid IS NULL OR owner_user_id = $9)\n                  AND ($13::uuid IS NULL OR team_id = $13)\n                  AND ($14::uuid IS NULL OR agent_id = $14)\n                  AND ($10::uuid IS NULL OR id > $10)\n                  AND state <> 'pending_claim'\n                ORDER BY id\n                LIMIT $11",
+  "query": "SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,\n                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,\n                      (extract(epoch from expires_at) * 1000000)::bigint AS \"expires_us\",\n                      origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS \"deleted!\"\n                 FROM api_keys\n                WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3)\n                       OR project_id = ANY($12)\n                       OR (owner_user_id = $4 AND team_id = ANY($5)))\n                  AND (deleted_at IS NOT NULL) = ($6::text = 'deleted')\n                  AND ($6 IN ('live', 'deleted')\n                       OR $6 = CASE WHEN state = 'active'\n                                     AND expires_at <= timestamptz 'epoch' + $15::bigint * interval '1 microsecond'\n                                    THEN 'expired' ELSE state END)\n                  AND ($7::text IS NULL OR name ILIKE $7 OR key_prefix ILIKE $7)\n                  AND ($8::uuid IS NULL OR project_id = $8)\n                  AND ($9::uuid IS NULL OR owner_user_id = $9)\n                  AND ($13::uuid IS NULL OR team_id = $13)\n                  AND ($14::uuid IS NULL OR agent_id = $14)\n                  AND ($10::uuid IS NULL OR id > $10)\n                  AND state <> 'pending_claim'\n                ORDER BY id\n                LIMIT $11",
   "describe": {
     "columns": [
       {
@@ -232,7 +232,7 @@
         "UuidArray",
         "Uuid",
         "UuidArray",
-        "Bool",
+        "Text",
         "Text",
         "Uuid",
         "Uuid",
@@ -240,7 +240,8 @@
         "Int8",
         "UuidArray",
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -267,5 +268,5 @@
       null
     ]
   },
-  "hash": "1fcf99e9136c4a264530e4963fc40f534ee21d4cde02c1b0e2781e66e5914827"
+  "hash": "a905761f0348e1264ec86deff2ad1e346cf81c7f5b7183ccad0c26a6c8b205fd"
 }

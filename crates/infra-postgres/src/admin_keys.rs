@@ -1,5 +1,6 @@
 //! Listing, reading and editing keys for the management API (design §8.11.3; plan P10 Task 13).
 
+use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
 use litellm_domain::ids::{AgentId, ApiKeyId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId};
 use litellm_ports::keys::{KeyAdminRepo, KeyError, KeyListFilter, KeyPatch, KeyRow, KeyWrite};
@@ -118,6 +119,7 @@ impl KeyAdminRepo for PgKeyAdminRepo {
         filter: &KeyListFilter,
         after: Option<ApiKeyId>,
         limit: u32,
+        now: Timestamp,
     ) -> Result<Vec<KeyRow>, KeyError> {
         let (platform, orgs, teams, own_user, own_teams, projects) = match scope {
             VisibleScope::Platform => (true, vec![], vec![], None, vec![], vec![]),
@@ -187,7 +189,11 @@ impl KeyAdminRepo for PgKeyAdminRepo {
                 WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3)
                        OR project_id = ANY($12)
                        OR (owner_user_id = $4 AND team_id = ANY($5)))
-                  AND (deleted_at IS NOT NULL) = $6
+                  AND (deleted_at IS NOT NULL) = ($6::text = 'deleted')
+                  AND ($6 IN ('live', 'deleted')
+                       OR $6 = CASE WHEN state = 'active'
+                                     AND expires_at <= timestamptz 'epoch' + $15::bigint * interval '1 microsecond'
+                                    THEN 'expired' ELSE state END)
                   AND ($7::text IS NULL OR name ILIKE $7 OR key_prefix ILIKE $7)
                   AND ($8::uuid IS NULL OR project_id = $8)
                   AND ($9::uuid IS NULL OR owner_user_id = $9)
@@ -202,7 +208,7 @@ impl KeyAdminRepo for PgKeyAdminRepo {
             &teams,
             own_user,
             &own_teams,
-            filter.deleted,
+            filter.state.name(),
             like,
             filter.project.map(|p| to_uuid(p.ulid())),
             filter.owner.map(|u| to_uuid(u.ulid())),
@@ -210,7 +216,8 @@ impl KeyAdminRepo for PgKeyAdminRepo {
             i64::from(limit),
             &projects,
             filter.team.map(|t| to_uuid(t.ulid())),
-            filter.agent.map(|a| to_uuid(a.ulid()))
+            filter.agent.map(|a| to_uuid(a.ulid())),
+            now.as_microsecond()
         )
         .fetch_all(&self.pool)
         .await

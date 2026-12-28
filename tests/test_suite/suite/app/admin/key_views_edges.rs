@@ -11,7 +11,7 @@ use litellm_domain::ids::{AgentId, ApiKeyId};
 use litellm_domain::keys::KeyNamePattern;
 use litellm_domain::managed::ManagedId;
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_ports::keys::{KeyError, KeyListFilter};
+use litellm_ports::keys::{KeyError, KeyListFilter, KeyStateFilter};
 use litellm_ports::tenancy::{Actor, NewProject, NewServiceAccount};
 use ulid::Ulid;
 
@@ -436,10 +436,10 @@ async fn project_admin_edits_only_project_keys() {
     .await;
 }
 
-/// The ids of the keys `actor` lists in the deleted (`deleted`) or the live view.
-async fn listed(views: &TestKeyViews, actor: &Actor, deleted: bool) -> BTreeSet<String> {
+/// The ids of the keys `actor` lists in the view of `state`.
+async fn listed(views: &TestKeyViews, actor: &Actor, state: KeyStateFilter) -> BTreeSet<String> {
     let filter = KeyListFilter {
-        deleted,
+        state,
         ..KeyListFilter::default()
     };
     views
@@ -524,27 +524,27 @@ async fn state_deleted_view_is_scope_filtered() {
             keys.iter().map(ToString::to_string).collect()
         };
         assert_eq!(
-            listed(&views, &fx.member, true).await,
+            listed(&views, &fx.member, KeyStateFilter::Deleted).await,
             set(&[mine]),
             "member"
         );
         assert_eq!(
-            listed(&views, &fx.admin, true).await,
+            listed(&views, &fx.admin, KeyStateFilter::Deleted).await,
             set(&[mine, theirs]),
             "team admin"
         );
         assert_eq!(
-            listed(&views, &org_admin, true).await,
+            listed(&views, &org_admin, KeyStateFilter::Deleted).await,
             set(&[mine, theirs, side]),
             "organization admin"
         );
         assert_eq!(
-            listed(&views, &fx.h.root, true).await,
+            listed(&views, &fx.h.root, KeyStateFilter::Deleted).await,
             set(&[mine, theirs, side, far]),
             "platform"
         );
         assert_eq!(
-            listed(&views, &fx.h.root, false).await,
+            listed(&views, &fx.h.root, KeyStateFilter::Live).await,
             set(&[live]),
             "the live view shows no deleted key"
         );

@@ -10,6 +10,7 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey, PendingRecords};
 use litellm_ports::tenancy::NewMembership;
 use serde_json::{Value, json};
+use ulid::Ulid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::{PASSWORD, body_json};
@@ -844,4 +845,158 @@ async fn allowed_agents_are_written_read_back_cleared_and_refuse_another_organiz
     .await
     .unwrap();
     assert_eq!(audited, 2);
+}
+
+/// A key of `owner` in `team`, written as the lifecycle jobs leave it: `set` completes the row.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the columns a case sets are only known at run time"
+)]
+async fn key_in(rig: &AdminRig, team: TeamId, owner: UserId, name: &str, set: &str) -> String {
+    let id = Ulid::new();
+    let base = &rig.base;
+    sqlx::query!(
+        "INSERT INTO api_keys (id, lineage_root_id, org_id, team_id, state, owner_user_id, name,
+                               key_hash, key_prefix, issued_at)
+         VALUES ($1, $1, $2, $3, 'active', $4, $5, sha256(convert_to($1::uuid::text, 'UTF8')), $6, now())",
+        to_uuid(id),
+        to_uuid(base.org.ulid()),
+        to_uuid(team.ulid()),
+        to_uuid(owner.ulid()),
+        name,
+        &id.to_string()[18..]
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    if !set.is_empty() {
+        let update = format!("UPDATE api_keys SET {set} WHERE id = $1");
+        sqlx::query(sqlx::AssertSqlSafe(update))
+            .bind(to_uuid(id))
+            .execute(&base.pool)
+            .await
+            .unwrap();
+    }
+    id.to_string()
+}
+
+/// The names a key list answers for `query`.
+async fn names_of(rig: &AdminRig, who: &Browser, query: &str) -> Vec<String> {
+    let (status, listed) = get_json(rig, who, &format!("/admin/v1/keys{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{query}: {listed}");
+    listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn keys_are_listed_by_state() {
+    let rig = AdminRig::new("keys_by_state").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let team = rig.base.team;
+    let first = key_in(
+        &rig,
+        team,
+        alice.user,
+        "active",
+        "expires_at = now() + interval '1 day'",
+    )
+    .await;
+    for (name, set) in [
+        // The job that expires keys has not reached this one yet.
+        ("lapsed", "expires_at = now() - interval '1 minute'"),
+        (
+            "expired",
+            "state = 'expired', expires_at = now() - interval '1 day'",
+        ),
+        (
+            "rotating",
+            "state = 'rotating', grace_until = now() + interval '1 day'",
+        ),
+        ("blocked", "state = 'blocked', block_reasons = '{admin}'"),
+        ("revoked", "state = 'revoked'"),
+        ("deleted", "state = 'revoked', deleted_at = now()"),
+    ] {
+        key_in(&rig, team, alice.user, name, set).await;
+    }
+    // A successor that was never claimed is no key yet: no state shows it.
+    let root = to_uuid(first.parse::<Ulid>().unwrap());
+    let unclaimed = format!(
+        "state = 'pending_claim', lineage_root_id = '{root}', predecessor_key_id = '{root}',
+         claim_expires_at = now() + interval '1 day', issued_at = NULL, key_hash = NULL,
+         key_prefix = NULL"
+    );
+    key_in(&rig, team, alice.user, "unclaimed", &unclaimed).await;
+    for (query, names) in [
+        (
+            "",
+            vec![
+                "active", "lapsed", "expired", "rotating", "blocked", "revoked",
+            ],
+        ),
+        ("?state=active", vec!["active"]),
+        ("?state=expired", vec!["lapsed", "expired"]),
+        ("?state=rotating", vec!["rotating"]),
+        ("?state=blocked", vec!["blocked"]),
+        ("?state=revoked", vec!["revoked"]),
+        ("?state=deleted", vec!["deleted"]),
+    ] {
+        let mut listed = names_of(&rig, &alice.browser, query).await;
+        listed.sort();
+        let mut expected: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        expected.sort();
+        assert_eq!(listed, expected, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_key_state_is_refused() {
+    let rig = AdminRig::new("keys_state_unknown").await;
+    let alice = member(&rig, "alice@example.test").await;
+    for state in ["pending_claim", "x"] {
+        let uri = format!("/admin/v1/keys?state={state}");
+        let (status, refused) = get_json(&rig, &alice.browser, &uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{state}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        for known in [
+            "active", "expired", "rotating", "blocked", "revoked", "deleted",
+        ] {
+            assert!(message.contains(known), "{message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_state_filter_keeps_scope_and_cursor() {
+    let rig = AdminRig::new("keys_state_scope").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let bob = member(&rig, "bob@example.test").await;
+    let team = rig.base.team;
+    let blocked = "state = 'blocked', block_reasons = '{admin}'";
+    let mut mine = vec![
+        key_in(&rig, team, alice.user, "one", blocked).await,
+        key_in(&rig, team, alice.user, "two", blocked).await,
+    ];
+    key_in(&rig, team, alice.user, "open", "").await;
+    key_in(&rig, team, bob.user, "theirs", blocked).await;
+    let mut seen = Vec::new();
+    let mut uri = format!("/admin/v1/keys?state=blocked&team_id={team}&limit=1");
+    loop {
+        let (status, page) = get_json(&rig, &alice.browser, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        for item in page["items"].as_array().unwrap() {
+            seen.push(item["id"].as_str().unwrap().to_owned());
+        }
+        let Some(next) = page["next_cursor"].as_str() else {
+            break;
+        };
+        assert!(seen.len() < 4, "the pages never end: {seen:?}");
+        uri = format!("/admin/v1/keys?state=blocked&team_id={team}&limit=1&cursor={next}");
+    }
+    seen.sort();
+    mine.sort();
+    assert_eq!(seen, mine);
 }

@@ -26,7 +26,7 @@ use litellm_ports::idempotency::{IdempotencyKey, IdempotencyRepo, RequiredPolicy
 use litellm_ports::keys::{
     KeyAdminRepo, KeyCeiling, KeyError, KeyOwner, KeyRepo, KeyWrite, StoredKey,
 };
-pub use litellm_ports::keys::{KeyListFilter, KeyPatch, KeyRow};
+pub use litellm_ports::keys::{KeyListFilter, KeyPatch, KeyRow, KeyStateFilter};
 use litellm_ports::license::LicenseRepo;
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 
@@ -187,7 +187,9 @@ where
         limit: u32,
     ) -> Result<Vec<KeyRow>, KeyError> {
         let scope = visible_scope(&actor.subject, AdminResource::Keys);
-        self.admin.list_keys(&scope, filter, after, limit).await
+        self.admin
+            .list_keys(&scope, filter, after, limit, self.clock.now())
+            .await
     }
 
     /// One key, if the caller may read it; a missing key and one the caller cannot see are the
