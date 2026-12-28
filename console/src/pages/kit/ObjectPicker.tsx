@@ -52,9 +52,13 @@ const PAUSE_MS = 250;
 /** What an id looks like: anything else in a field of one is a name still being typed. */
 export const WHOLE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 
-interface Named {
+/** An object that a page knows of by itself. */
+export interface KnownObject {
   id: string;
   name: string;
+}
+
+interface Named extends KnownObject {
   /** What tells two of the same name apart. */
   detail: string;
   /** How the secret of a key starts, by which it is found too. */
@@ -140,13 +144,17 @@ export function keepInView(box: HTMLElement, entry: HTMLElement): void {
  * who may not read the list, and when it cannot be read, it is a plain text field.
  *
  * With `onChoose` it is there to choose one and be done: the list is open from the start, and `onChoose` is
- * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind. */
+ * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind.
+ *
+ * `known` are objects the page knows of by itself, which the gateway may not list to the caller: they stand
+ * before those it lists or, with `only`, are all there is, and the gateway is not asked. */
 export function ObjectPicker({
   kind,
   id,
   value,
   onChange,
   onChoose,
+  known,
   required,
   invalid,
   describedBy,
@@ -156,6 +164,7 @@ export function ObjectPicker({
   value: string;
   onChange: (value: string) => void;
   onChoose?: ((id: string) => void) | undefined;
+  known?: { items: readonly KnownObject[]; only: boolean } | undefined;
   required: boolean;
   invalid: boolean;
   describedBy?: string | undefined;
@@ -177,14 +186,16 @@ export function ObjectPicker({
 
   const whole = WHOLE_ID.test(value);
   const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
-  const name = chosen?.id === value ? chosen.name : names.get(value);
+  const name =
+    chosen?.id === value ? chosen.name : (known?.items.find(({ id: own }) => own === value)?.name ?? names.get(value));
   // Of a secret that is pasted no more is searched for, here or by the gateway, than its start.
   const typed = whole ? '' : kind === 'key' ? keySearch(value) : withoutKeys(value.trim());
   const search = usePaused(searched ? typed : '', open);
-  const listed = can(needs) && !failed;
+  const asks = known?.only !== true && can(needs) && !failed;
+  const listed = asks || known !== undefined;
   const { state } = useLoad(
     async (signal) => {
-      if (!listed || !opened) return NOTHING;
+      if (!asks || !opened) return NOTHING;
       try {
         return await readObjects(kind, search, signal);
       } catch (error) {
@@ -192,13 +203,15 @@ export function ObjectPicker({
         throw error;
       }
     },
-    listed && opened ? `${kind} ${search}` : '',
+    asks && opened ? `${kind} ${search}` : '',
   );
   // Until the gateway has answered a search, what it listed before is searched here.
   const [found, setFound] = useState(NOTHING);
   if (state.status === 'ready' && state.data !== found) setFound(state.data);
   const wanted = typed.toLowerCase();
-  const items = found.items.filter((item) =>
+  const unlisted = (known?.items ?? []).filter(({ id: own }) => !found.items.some((item) => item.id === own));
+  const all = [...unlisted.map((item) => ({ ...item, detail: item.name === item.id ? '' : item.id, start: '' })), ...found.items];
+  const items = all.filter((item) =>
     `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
   );
   const at = items.findIndex((item) => item.id === marked);
@@ -239,7 +252,7 @@ export function ObjectPicker({
   // the gateway has searched for all of what was typed, and only if it has listed every one there is.
   const settled = found.search === (searched ? typed : '');
   useEffect(() => {
-    if (!entered || (listed && !settled)) return;
+    if (!entered || (asks && !settled)) return;
     setEntered(false);
     const item = listed && !found.more ? (meant() ?? (items.length === 1 ? items[0] : undefined)) : undefined;
     if (item !== undefined) choose(item);
@@ -289,6 +302,7 @@ export function ObjectPicker({
         onClick={show}
         onKeyDown={onKeyDown}
         onBlur={() => {
+          if (alone) return;
           const item = shown ? meant() : undefined;
           if (item !== undefined) choose(item);
           setOpen(false);

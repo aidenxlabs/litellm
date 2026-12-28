@@ -8,7 +8,7 @@ import { strictI18n } from '../../test/harness';
 import { ListBar } from './ListBar';
 import type { ColumnChoice } from './ListBar';
 import { ObjectPicker } from './ObjectPicker';
-import type { ObjectKind } from './ObjectPicker';
+import type { KnownObject, ObjectKind } from './ObjectPicker';
 import type { ListPanel } from './types';
 import type { Values } from './write';
 
@@ -60,12 +60,31 @@ afterEach(() => {
 const options = () => screen.queryAllByRole('option').map((option) => option.firstChild?.textContent);
 
 describe('a field where one object is chosen and nothing else', () => {
-  function Chooser({ kind, start = '', onChoose }: { kind: ObjectKind; start?: string; onChoose: (id: string) => void }) {
+  function Chooser({
+    kind,
+    start = '',
+    known,
+    onChoose,
+  }: {
+    kind: ObjectKind;
+    start?: string;
+    known?: { items: readonly KnownObject[]; only: boolean };
+    onChoose: (id: string) => void;
+  }) {
     const [value, setValue] = useState(start);
     return (
       <>
         <label htmlFor="one">One</label>
-        <ObjectPicker id="one" kind={kind} value={value} onChange={setValue} onChoose={onChoose} required={false} invalid={false} />
+        <ObjectPicker
+          id="one"
+          kind={kind}
+          value={value}
+          onChange={setValue}
+          onChoose={onChoose}
+          known={known}
+          required={false}
+          invalid={false}
+        />
       </>
     );
   }
@@ -163,6 +182,41 @@ describe('a field where one object is chosen and nothing else', () => {
     await userEvent.click(field());
     await userEvent.paste(` ${SUPPORT} `);
     expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT);
+  });
+
+  it('keeps its list when the focus goes elsewhere, and chooses nothing by itself', async () => {
+    const chosen = vi.fn();
+    render(<Chooser kind="team" onChoose={chosen} />);
+    await userEvent.type(field(), 'sales');
+    await waitFor(() => expect(options()).toEqual(['sales']));
+    fireEvent.blur(field());
+    expect(options()).toEqual(['sales']);
+    // It is still what was typed, not the team of that name.
+    await userEvent.type(field(), 'x');
+    expect(field()).toHaveValue('salesx');
+    expect(chosen).not.toHaveBeenCalled();
+  });
+
+  it('lists what the page knows without asking the gateway, where there is nothing else', async () => {
+    granted = () => false;
+    const chosen = vi.fn();
+    const items = [{ id: SUPPORT, name: 'support' }, { id: SALES, name: SALES }];
+    render(<Chooser kind="team" known={{ items, only: true }} onChoose={chosen} />);
+    expect(options()).toEqual(['support', SALES]);
+    // One without a name of its own says its id once.
+    expect(screen.getAllByRole('option')[1]?.textContent.trim()).toBe(SALES);
+    await userEvent.type(field(), 'supp');
+    expect(options()).toEqual(['support']);
+    await userEvent.keyboard('{Enter}');
+    expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT);
+    expect(field()).toHaveValue('support');
+    expect(asked).toEqual([]);
+  });
+
+  it('adds what the page knows to what the gateway lists, each once', async () => {
+    const items = [{ id: PROD, name: 'mine' }, { id: SALES, name: SALES }];
+    render(<Chooser kind="team" known={{ items, only: false }} onChoose={vi.fn()} />);
+    await waitFor(() => expect(options()).toEqual(['mine', 'support', 'sales']));
   });
 
   it('finds a key by a pasted secret and sends no more of it than its start', async () => {
