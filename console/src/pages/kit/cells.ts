@@ -13,6 +13,11 @@ export function keySearch(text: string): string {
   return typed.startsWith('sk-') ? typed.slice('sk-'.length).slice(0, KEPT) : typed;
 }
 
+const WHOLE_KEY = /(sk-[0-9A-Za-z]{8})-[0-9A-Za-z]{32}/g;
+
+/** `text` with every whole key in it cut to its start, which is no secret. */
+export const withoutKeys = (text: string): string => text.replace(WHOLE_KEY, '$1');
+
 /** How long before its end a key is said to expire soon. */
 const SOON_MS = 7 * 86_400_000;
 

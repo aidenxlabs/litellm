@@ -251,6 +251,7 @@
   "kit.document": "Document (JSON)",
   "kit.invalidJson": "This is not valid JSON.",
   "kit.filter": "Filter",
+  "kit.filterBy": "Filter by {{name}}",
   "kit.removeFilter": "Remove filter: {{name}}",
   "kit.clearFilters": "Clear all",
   "kit.moreFilters": "More filters",

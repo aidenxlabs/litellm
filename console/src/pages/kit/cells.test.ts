@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { clock, keySearch, keyStart, keyStatus, relativeTime, spanOf } from './cells';
+import { clock, keySearch, keyStart, keyStatus, relativeTime, spanOf, withoutKeys } from './cells';
 
 describe('a key', () => {
   it('is shown by its start', () => {
@@ -13,6 +13,13 @@ describe('a key', () => {
     expect(keySearch(' sk-1a2b ')).toBe('1a2b');
     expect(keySearch('mobile')).toBe('mobile');
     expect(keySearch('mobile-production')).toBe('mobile-production');
+  });
+
+  it('is cut to its start wherever it stands, and nothing else is', () => {
+    const rest = 'x'.repeat(32);
+    expect(withoutKeys(`sk-1a2b3c4d-${rest}`)).toBe('sk-1a2b3c4d');
+    expect(withoutKeys(`Bearer sk-1a2b3c4d-${rest}, sk-5e6f7a8b-${rest}`)).toBe('Bearer sk-1a2b3c4d, sk-5e6f7a8b');
+    for (const name of ['sk-platform-team', 'mobile', '']) expect(withoutKeys(name)).toBe(name);
   });
 });
 

@@ -215,8 +215,9 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   // place in the row, two dates, and the bar of a setting that was changed.
   await open('/logs');
   const requests = page.getByRole('region', { name: text('pages.logs.request_logs_filter_detail_session_body_permission'), exact: true });
-  const below = requests.locator('.list-bar ~ *').first();
-  const top = async () => (await below.boundingBox())?.y;
+  // The table, once it is there: what is said while it loads stands lower.
+  const table = requests.locator('.list > .table-scroll');
+  const top = async () => (await table.boundingBox())?.y;
   const rest = await top();
   await requests.getByRole('button', { name: text('fields.team_id'), exact: true }).click();
   await expect(page.getByRole('listbox', { name: text('pickers.team') }).getByRole('option').first()).toBeVisible();
@@ -309,6 +310,19 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   for (const wrong of await misfits(page, false)) failing.push(`a filter beside a panel: ${wrong}`);
   await page.keyboard.press('Escape');
   await expect(details).toBeVisible();
+  // Where the panel stands over the page, what a filter opens stands over the panel.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const team = keys.getByRole('button', { name: text('fields.team_id'), exact: true });
+  await team.click();
+  const box = keys.locator('.filter-form');
+  await expect(box.getByRole('option').first()).toBeVisible();
+  const covered = await box.evaluate((form) => {
+    const at = form.getBoundingClientRect();
+    return [at.left + 8, at.right - 8].filter((x) => !form.contains(document.elementFromPoint(x, at.top + 8)));
+  });
+  expect(covered).toEqual([]);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
   await look('a key, access');
   await details.getByRole('tab', { name: text('tabs.spend') }).click();
   await look('a key, spend');
@@ -316,6 +330,16 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await keys.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${key}$`) }).click();
   await look('the menu of a key');
   await page.keyboard.press('Escape');
+  // What is open stays within the row when the window is made narrow, as a tablet that is turned.
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await open(`/api-keys?project_id=${seed().org_admin.team_id}`);
+  await keys.getByRole('button', { name: new RegExp(`^${text('fields.project_id')}: `) }).click();
+  await expect(keys.getByLabel(text('fields.project_id'), { exact: true })).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(keys.getByRole('button', { name: new RegExp(`^${text('kit.allFilters')}`) })).toBeVisible();
+  await expect(keys.locator('.filter-form')).toBeVisible();
+  for (const wrong of await misfits(page, true)) failing.push(`a filter in a window made narrow: ${wrong}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await open('/api-keys?new=1');
   const form = page.getByRole('form', { name: text('create_key.title'), exact: true });
   for (const part of ['scopes.more', 'limits', 'tags']) await form.getByText(text(`create_key.${part}`), { exact: true }).click();

@@ -23,6 +23,10 @@ const REST = 'x'.repeat(32);
 /** The gateway: its lists, and every address it was asked for. `hold` keeps the answers to a search back. */
 let asked: string[] = [];
 let hold: Promise<unknown> | undefined;
+type Row = Readonly<Record<string, string>>;
+let rows: Record<string, readonly Row[]> = {};
+/** How many rows an answer has at most. */
+let most = 200;
 const live = runtime.fetch;
 
 beforeEach(async () => {
@@ -30,19 +34,21 @@ beforeEach(async () => {
   granted = () => true;
   asked = [];
   hold = undefined;
+  most = 200;
+  rows = {
+    '/admin/v1/teams': [{ id: SUPPORT, name: 'support' }, { id: SALES, name: 'sales' }],
+    '/admin/v1/keys': [{ id: PROD, name: 'prod', prefix: '1a2b3c4d' }],
+    '/admin/v1/users': [{ id: SALES, email: 'ann@example.test' }],
+    '/admin/v1/organizations': [{ id: SUPPORT, name: 'acme' }],
+  };
   runtime.fetch = async (input) => {
     const url = new URL(String(input), 'http://gateway.test');
     asked.push(url.pathname + url.search);
     const q = url.searchParams.get('q');
     if (q !== null) await hold;
-    const rows: Record<string, readonly Record<string, string>[]> = {
-      '/admin/v1/teams': [{ id: SUPPORT, name: 'support' }, { id: SALES, name: 'sales' }],
-      '/admin/v1/keys': [{ id: PROD, name: 'prod', prefix: '1a2b3c4d' }],
-      '/admin/v1/users': [{ id: SALES, email: 'ann@example.test' }],
-      '/admin/v1/organizations': [{ id: SUPPORT, name: 'acme' }],
-    };
     const items = (rows[url.pathname] ?? []).filter((row) => q === null || Object.values(row).some((text) => text.includes(q)));
-    return new Response(JSON.stringify({ items, next_cursor: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+    const page = { items: items.slice(0, most), next_cursor: items.length > most ? 'more' : null };
+    return new Response(JSON.stringify(page), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 });
 
@@ -73,25 +79,77 @@ describe('a field where one object is chosen and nothing else', () => {
     expect(chosen).toHaveBeenCalledExactlyOnceWith(SALES);
   });
 
-  it('takes Enter for the only one that is left, once the gateway has said so', async () => {
-    const chosen = vi.fn();
+  /** Types `text` and Enter while the answer to the search is still on its way; what lets it come. */
+  async function early(text: string) {
     let answer = () => undefined as void;
     hold = new Promise<void>((done) => (answer = done));
+    await waitFor(() => expect(options()).not.toEqual([]));
+    await userEvent.type(field(), text);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => expect(asked.some((url) => url.includes(`q=${text}`))).toBe(true));
+    return () => act(async () => answer());
+  }
+
+  it('takes Enter for the only one that is left, once the gateway has said so', async () => {
+    const chosen = vi.fn();
+    render(<Chooser kind="team" onChoose={chosen} />);
+    const answer = await early('supp');
+    expect(options()).toEqual(['support']);
+    expect(chosen).not.toHaveBeenCalled();
+    await answer();
+    await waitFor(() => expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT));
+  });
+
+  it('takes none for Enter while there is another it may be for', async () => {
+    const chosen = vi.fn();
+    rows['/admin/v1/keys'] = [{ id: PROD, name: 'prod', prefix: '1a2b3c4d' }, { id: SALES, name: 'spare' }, { id: SUPPORT, name: 'prod' }];
+    most = 2;
+    render(<Chooser kind="key" onChoose={chosen} />);
+    // The first page has one of that name; the search finds the other.
+    const answer = await early('prod');
+    expect(options()).toEqual(['prod']);
+    expect(chosen).not.toHaveBeenCalled();
+    await answer();
+    await waitFor(() => expect(options()).toEqual(['prod', 'prod']));
+    // What was typed is told as it is: it is no id.
+    expect(chosen).toHaveBeenCalledExactlyOnceWith('prod');
+    cleanup();
+    chosen.mockClear();
+    // The organizations are not searched by the gateway: there may be more than were listed.
+    rows['/admin/v1/organizations'] = [{ id: SUPPORT, name: 'acme' }, { id: SALES, name: 'acme' }];
+    most = 1;
+    render(<Chooser kind="org" onChoose={chosen} />);
+    await waitFor(() => expect(options()).toEqual(['acme']));
+    await userEvent.type(field(), 'acme');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(chosen).toHaveBeenCalledExactlyOnceWith('acme'));
+  });
+
+  it('has nothing to do with the Enter of an input method', async () => {
+    const chosen = vi.fn();
     render(<Chooser kind="team" onChoose={chosen} />);
     await waitFor(() => expect(options()).toHaveLength(2));
-    await userEvent.type(field(), 'supp');
-    expect(options()).toEqual(['support']);
-    // Another team by that name may still come, and Enter may be one of an input method.
-    fireEvent.keyDown(field(), { key: 'Enter' });
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    fireEvent.keyDown(field(), { key: 'Enter', keyCode: 229 });
     expect(chosen).not.toHaveBeenCalled();
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT);
+  });
+
+  it('keeps the entry the arrow keys are at when the answer has others before it', async () => {
+    const chosen = vi.fn();
+    render(<Chooser kind="team" onChoose={chosen} />);
+    let answer = () => undefined as void;
+    hold = new Promise<void>((done) => (answer = done));
+    await waitFor(() => expect(options()).toHaveLength(2));
+    await userEvent.type(field(), 's');
+    await userEvent.keyboard('{ArrowDown}');
+    rows['/admin/v1/teams'] = [{ id: PROD, name: 'spare' }, { id: SUPPORT, name: 'support' }, { id: SALES, name: 'sales' }];
+    await waitFor(() => expect(asked.some((url) => url.includes('q=s'))).toBe(true));
     await act(async () => answer());
-    await waitFor(() => {
-      fireEvent.keyDown(field(), { key: 'Enter', keyCode: 229 });
-      expect(chosen).not.toHaveBeenCalled();
-      fireEvent.keyDown(field(), { key: 'Enter' });
-      expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT);
-    });
-    expect(asked.some((url) => url.includes('q=supp'))).toBe(true);
+    await waitFor(() => expect(options()).toEqual(['spare', 'support', 'sales']));
+    await userEvent.keyboard('{Enter}');
+    expect(chosen).toHaveBeenCalledExactlyOnceWith(SUPPORT);
   });
 
   it('takes a whole id that is pasted, and nothing when the reader leaves', async () => {
@@ -115,10 +173,16 @@ describe('a field where one object is chosen and nothing else', () => {
     await waitFor(() => expect(asked).toContain('/admin/v1/keys?limit=200&q=1a2b3c4d'));
     await waitFor(() => expect(options()).toEqual(['prod']));
     expect(asked.join()).not.toContain(REST);
-    await waitFor(() => {
-      fireEvent.keyDown(field(), { key: 'Enter' });
-      expect(chosen).toHaveBeenCalledWith(PROD);
-    });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => expect(chosen).toHaveBeenCalledExactlyOnceWith(PROD));
+  });
+
+  it('sends no more than the start of a secret where something else is asked for', async () => {
+    render(<Chooser kind="team" onChoose={vi.fn()} />);
+    await userEvent.click(field());
+    await userEvent.paste(`sk-1a2b3c4d-${REST}`);
+    await waitFor(() => expect(asked).toContain('/admin/v1/teams?limit=200&q=sk-1a2b3c4d'));
+    expect(asked.join()).not.toContain(REST);
   });
 });
 
@@ -196,14 +260,14 @@ describe('what a list is narrowed by, in one row', () => {
     expect(field('Team')).toHaveValue('sales');
     expect(changed).toHaveBeenCalledTimes(1);
     await userEvent.keyboard('{Enter}');
-    expect(now()).toEqual({ team_id: SALES });
+    await waitFor(() => expect(now()).toEqual({ team_id: SALES }));
   });
 
   it('sends nothing for a name that is no object, and says so', async () => {
     render(<Bar />);
     await press('Team');
     await userEvent.keyboard('nobody{Enter}');
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose one from the list, or paste a whole ID.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose one from the list, or paste a whole ID.');
     expect(field('Team')).toHaveAttribute('aria-invalid', 'true');
     expect(changed).not.toHaveBeenCalled();
     await userEvent.keyboard('x');
@@ -254,6 +318,25 @@ describe('what a list is narrowed by, in one row', () => {
     expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull();
   });
 
+  it('asks for no more than the start of a key, whichever field it was pasted in', async () => {
+    render(<Bar panel={{ filters: ['q', 'tool'] }} />);
+    await userEvent.click(field('Search'));
+    await userEvent.paste(`sk-1a2b3c4d-${REST}`);
+    await press('Tool');
+    await userEvent.paste(`sk-5e6f7a8b-${REST}`);
+    await userEvent.keyboard('{Enter}');
+    expect(now()).toEqual({ q: 'sk-1a2b3c4d', tool: 'sk-5e6f7a8b' });
+  });
+
+  it('closes what is open for a filter that is taken off', async () => {
+    render(<Bar start={{ tool: 'search' }} />);
+    await press('Tool: search');
+    await press('Remove filter: Tool');
+    expect(now()).toEqual({});
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(button('Tool')).toHaveFocus();
+  });
+
   it('closes without setting anything', async () => {
     render(<Bar />);
     const typed = async () => {
@@ -263,6 +346,10 @@ describe('what a list is narrowed by, in one row', () => {
     const outer = vi.fn();
     document.addEventListener('keydown', outer);
     await typed();
+    expect(screen.getByRole('form')).toHaveAccessibleName('Filter by Tool');
+    // Escape that is for the input method takes back what it was composing, and nothing else.
+    fireEvent.keyDown(field('Tool'), { key: 'Escape', keyCode: 229 });
+    expect(field('Tool')).toHaveValue('search');
     await userEvent.keyboard('{Escape}');
     document.removeEventListener('keydown', outer);
     // What the row stands beside does not close with it.
@@ -386,12 +473,24 @@ describe('what a list is narrowed by, in one row', () => {
       expect(within(form()).getByRole('alert')).toHaveTextContent('Choose one from the list, or paste a whole ID.');
       expect(field('User')).toHaveFocus();
       expect(changed).not.toHaveBeenCalled();
+      // What is wrong is said until it is put right.
+      await userEvent.type(field('Provider'), 'o');
+      expect(within(form()).getByRole('alert')).toBeInTheDocument();
+      await userEvent.type(field('User'), 'x');
+      expect(within(form()).queryByRole('alert')).toBeNull();
       await userEvent.click(within(form()).getByRole('button', { name: 'Cancel' }));
       expect(screen.queryByRole('form')).toBeNull();
       expect(button('More filters (1)')).toHaveFocus();
       expect(changed).not.toHaveBeenCalled();
       await press('More filters (1)');
       expect(field('Provider')).toHaveValue('openai');
+    });
+
+    it('leaves alone what the address had, though it is no whole id', async () => {
+      render(<Bar panel={LOGS} start={{ user_id: 'me' }} />);
+      await press('More filters (1)');
+      await userEvent.type(field('Provider'), 'openai{Enter}');
+      expect(now()).toEqual({ user_id: 'me', provider: 'openai' });
     });
 
     it('has one button for all of them in a narrow window, if they are more than two', async () => {

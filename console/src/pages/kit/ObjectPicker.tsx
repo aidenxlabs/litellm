@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
-import { keySearch, keyStart } from './cells';
+import { keySearch, keyStart, withoutKeys } from './cells';
 import { useLoad } from './useLoad';
 
 /** What a field of one id stands for. A key is chosen only where a list is narrowed by it. */
@@ -65,9 +65,11 @@ interface Found {
   items: readonly Named[];
   /** The list goes on after these. */
   more: boolean;
+  /** What was searched for. */
+  search: string | undefined;
 }
 
-const NOTHING: Found = { items: [], more: false };
+const NOTHING: Found = { items: [], more: false, search: undefined };
 
 function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named {
   const text = (field: string) => (typeof row[field] === 'string' ? row[field] : '');
@@ -86,7 +88,7 @@ async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal
     `${SOURCES[kind].path}?${query.toString()}`,
     { signal },
   );
-  return { items: data.items.map((row) => named(kind, row)), more: typeof data.next_cursor === 'string' };
+  return { items: data.items.map((row) => named(kind, row)), more: typeof data.next_cursor === 'string', search };
 }
 
 /** The names of the objects of `kinds` by their ids, which no two objects share, as far as the first page
@@ -165,7 +167,10 @@ export function ObjectPicker({
   // The list is read when it is first opened, not with the form.
   const [opened, setOpened] = useState(open);
   const [failed, setFailed] = useState(false);
-  const [at, setAt] = useState(-1);
+  // The entry the arrow keys are at, by its id: an answer can have others before it.
+  const [marked, setMarked] = useState<string | undefined>(undefined);
+  // Whether Enter waits for the answer to what was typed.
+  const [entered, setEntered] = useState(false);
   const [chosen, setChosen] = useState<Named | undefined>(undefined);
   const list = useRef<HTMLUListElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -174,7 +179,7 @@ export function ObjectPicker({
   const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
   const name = chosen?.id === value ? chosen.name : names.get(value);
   // Of a secret that is pasted no more is searched for, here or by the gateway, than its start.
-  const typed = whole ? '' : kind === 'key' ? keySearch(value) : value.trim();
+  const typed = whole ? '' : kind === 'key' ? keySearch(value) : withoutKeys(value.trim());
   const search = usePaused(searched ? typed : '', open);
   const listed = can(needs) && !failed;
   const { state } = useLoad(
@@ -196,6 +201,7 @@ export function ObjectPicker({
   const items = found.items.filter((item) =>
     `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
   );
+  const at = items.findIndex((item) => item.id === marked);
   const shown = listed && open;
 
   // The name of what is chosen comes after the field is there: it gives way to what is typed as its id did.
@@ -220,7 +226,7 @@ export function ObjectPicker({
     setChosen(item);
     onChange(item.id);
     setOpen(false);
-    setAt(-1);
+    setMarked(undefined);
   }
 
   /** The one entry whose name is what was typed. */
@@ -229,11 +235,16 @@ export function ObjectPicker({
     return same.length === 1 ? same[0] : undefined;
   }
 
-  /** The one entry that what was typed leaves, once the gateway has searched for all of it. */
-  function left(): Named | undefined {
-    const settled = state.status === 'ready' && search === (searched ? typed : '');
-    return alone && settled && typed !== '' && items.length === 1 ? items[0] : undefined;
-  }
+  // Where choosing is all there is to it, Enter takes the entry by that name or the only one that is left: once
+  // the gateway has searched for all of what was typed, and only if it has listed every one there is.
+  const settled = found.search === (searched ? typed : '');
+  useEffect(() => {
+    if (!entered || (listed && !settled)) return;
+    setEntered(false);
+    const item = listed && !found.more ? (meant() ?? (items.length === 1 ? items[0] : undefined)) : undefined;
+    if (item !== undefined) choose(item);
+    onChoose?.(item?.id ?? value);
+  });
 
   function onKeyDown(event: KeyboardEvent) {
     if (!listed || isComposing(event)) return;
@@ -241,12 +252,12 @@ export function ObjectPicker({
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
       if (!shown) show();
-      else if (items.length > 0) setAt((from) => (Math.max(from, step === 1 ? -1 : 0) + step + items.length) % items.length);
+      else if (items.length > 0) setMarked(items[(Math.max(at, step === 1 ? -1 : 0) + step + items.length) % items.length]?.id);
     } else if (event.key === 'Enter' && shown) {
-      const item = items[at] ?? meant() ?? left();
-      if (item === undefined) return;
+      const item = items[at] ?? (alone ? undefined : meant());
       // The key chooses; it does not send the form.
-      event.preventDefault();
+      if (item !== undefined || (alone && typed !== '')) event.preventDefault();
+      if (item === undefined) return setEntered(alone && typed !== '');
       choose(item);
       onChoose?.(item.id);
     } else if (event.key === 'Escape' && shown && !alone) {
@@ -269,7 +280,8 @@ export function ObjectPicker({
           const text = event.target.value;
           const pasted = WHOLE_ID.test(text.trim());
           onChange(pasted ? text.trim() : text);
-          setAt(-1);
+          setMarked(undefined);
+          setEntered(false);
           if (!pasted) return show();
           setOpen(false);
           onChoose?.(text.trim());

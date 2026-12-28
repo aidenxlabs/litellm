@@ -9,10 +9,10 @@ import { useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import { Text } from '../../components/Text';
-import { keySearch } from './cells';
+import { keySearch, withoutKeys } from './cells';
 import { filterName } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, WHOLE_ID, listNeeds, objectKindOf, useObjectNames } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, isComposing, listNeeds, objectKindOf, useObjectNames } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import type { Filter, ListPanel } from './types';
 import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
@@ -59,7 +59,7 @@ function useHanging() {
     // A click between its fields is one in it.
     tabIndex: -1,
     onKeyDown: (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !open || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || !open || event.defaultPrevented || isComposing(event)) return;
       // It closes this, not the panel beside the list.
       event.preventDefault();
       close();
@@ -127,16 +127,18 @@ function FilterField({
 }
 
 /** What hangs below a button of the row and asks for values. It stays within the row, whose end may be near.
- * Its one field takes the focus, and what is in it gives way to what is typed; with a `label` there are
- * several, and the form takes the focus itself. */
+ * Its one field takes the focus, and what is in it gives way to what is typed; where there are `several`, the
+ * form takes the focus itself. */
 function HangingForm({
   id,
   label,
+  several = false,
   onSubmit,
   children,
 }: {
   id: string;
-  label?: string;
+  label: string;
+  several?: boolean;
   onSubmit: () => void;
   children: ReactNode;
 }) {
@@ -146,9 +148,9 @@ function HangingForm({
     const row = own?.closest('.list-bar');
     if (own === null || row === null || row === undefined) return;
     const over = own.getBoundingClientRect().right - row.getBoundingClientRect().right;
-    if (over > 0) own.style.left = `${String(-over)}px`;
+    if (over > 0) own.style.setProperty('--over', `${String(over)}px`);
     // It can be higher than a phone: it opens in place, and the reader goes down in it.
-    if (label !== undefined) return own.focus({ preventScroll: true });
+    if (several) return own.focus({ preventScroll: true });
     const field = own.querySelector('input');
     field?.focus();
     field?.select();
@@ -231,6 +233,7 @@ function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; on
           onClick={({ currentTarget }) => {
             // This button goes with the value.
             currentTarget.closest('.filter')?.querySelector('button')?.focus();
+            setOpen(false);
             onSet('');
           }}
         >
@@ -238,7 +241,7 @@ function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; on
         </button>
       )}
       {open ? (
-        <HangingForm id={id} onSubmit={() => set(draft.trim())}>
+        <HangingForm id={id} label={t('kit.filterBy', { name: label })} onSubmit={() => set(draft.trim())}>
           <FilterField
             filter={filter}
             value={draft}
@@ -274,17 +277,20 @@ function MoreFilters({
   const { open, setOpen, close, button, around } = useHanging();
   const [draft, setDraft] = useState<Values>({});
   const [wrong, setWrong] = useState<readonly string[]>([]);
+  // How often it was refused: each time the first field that is wrong takes the focus.
+  const [refused, setRefused] = useState(0);
   useEffect(() => {
-    if (wrong.length > 0) document.getElementById(id)?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [id, wrong]);
+    if (refused > 0) document.getElementById(id)?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [id, refused]);
   const names = groups.flatMap(({ filters }) => filters.map(filterName));
   const n = names.filter((name) => (values[name] ?? '') !== '').length;
 
   function apply() {
     const next = Object.fromEntries(names.map((name) => [name, (draft[name] ?? '').trim()]));
-    const unknown = names.filter((name) => !isWhole(name, next[name] ?? ''));
+    // What the list is narrowed by already came with the address: it is not for the others to wait for.
+    const unknown = names.filter((name) => next[name] !== values[name] && !isWhole(name, next[name] ?? ''));
     setWrong(unknown);
-    if (unknown.length > 0) return;
+    if (unknown.length > 0) return setRefused((times) => times + 1);
     close();
     onSet(next);
   }
@@ -306,7 +312,7 @@ function MoreFilters({
         <Icon name="chevron" />
       </button>
       {open ? (
-        <HangingForm id={id} label={label} onSubmit={apply}>
+        <HangingForm id={id} label={label} several onSubmit={apply}>
           {groups.map(({ key, filters }) => {
             const fields = filters.map((filter) => {
               const name = filterName(filter);
@@ -315,7 +321,10 @@ function MoreFilters({
                   key={name}
                   filter={filter}
                   value={draft[name] ?? ''}
-                  onChange={(value) => setDraft((held) => ({ ...held, [name]: value }))}
+                  onChange={(value) => {
+                    setDraft((held) => ({ ...held, [name]: value }));
+                    setWrong((held) => held.filter((other) => other !== name));
+                  }}
                   wrong={wrong.includes(name)}
                 />
               );
@@ -570,12 +579,14 @@ export function ListBar({
   }
   if (declared.length === 0 && spec === undefined && columns.length === 0) return null;
 
-  /** Asks for the list with what is `set` anew, and with the text as it stands. */
+  /** Asks for the list with what is `set` anew, and with the text as it stands: never with a whole key, which
+   * would be in the address too. */
   function commit(set: Values, window: Values = chosen) {
-    const search = panel.search === 'key' ? keySearch(text) : text.trim();
+    const search = panel.search === 'key' ? keySearch(text) : withoutKeys(text.trim());
     setText(search);
     setFault(undefined);
-    onChange({ filters: { ...filters, q: search, ...set }, window });
+    const safe = Object.fromEntries(Object.entries(set).map(([name, value]) => [name, withoutKeys(value)]));
+    onChange({ filters: { ...filters, q: search, ...safe }, window });
   }
 
   function applyDates(event: FormEvent) {
