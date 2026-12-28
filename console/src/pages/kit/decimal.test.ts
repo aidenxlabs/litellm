@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { add, compare, money, share, subtract } from './decimal';
+import { add, compare, divide, money, share, subtract } from './decimal';
 
 describe('decimal', () => {
   it('adds and subtracts without a rounding error', () => {
@@ -28,6 +28,14 @@ describe('decimal', () => {
     expect(money('0')).toBe('$0.00');
     expect(money('999.995')).toBe('$1,000.00');
     expect(money('1e3')).toBe('$1,000.00');
+  });
+
+  it('divides to six digits, a half away from zero', () => {
+    expect(divide('10', '4')).toBe('2.5');
+    expect(divide('2', '3')).toBe('0.666667');
+    expect(divide('-2', '3')).toBe('-0.666667');
+    expect(divide('3', '1500e-3')).toBe('2');
+    expect(divide('0', '7')).toBe('0');
   });
 
   it('writes a share of a whole as a percentage', () => {

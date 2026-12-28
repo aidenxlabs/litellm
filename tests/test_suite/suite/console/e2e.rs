@@ -288,7 +288,11 @@ async fn usage() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "usage.spec.ts",
-        &[&batch_case("usage")],
+        &[
+            &batch_case("usage"),
+            "the_spend_overview_fits_its_place",
+            "a_day_of_the_chart_is_read_by_touch",
+        ],
     )
     .await;
 }

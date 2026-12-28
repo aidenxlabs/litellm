@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import { useMe } from '../../auth/AuthProvider';
+import { SpendOverview } from '../custom/SpendOverview';
 import type { WidgetPanel } from '../kit/types';
 import { ApiReference } from './ApiReference';
 import { ClientConfig } from './ClientConfig';
@@ -15,6 +16,8 @@ import { TransformRequest } from './TransformRequest';
 
 function Body({ name, owner }: { name: WidgetPanel['name']; owner: string | undefined }) {
   switch (name) {
+    case 'spend_overview':
+      return <SpendOverview />;
     case 'spend_export':
       return <SpendExport />;
     case 'api_reference':

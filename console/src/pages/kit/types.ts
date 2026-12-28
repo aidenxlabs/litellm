@@ -276,6 +276,7 @@ export interface ReportPanel {
 }
 
 export type WidgetName =
+  | 'spend_overview'
   | 'spend_export'
   | 'api_reference'
   | 'transform_request'

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -60,6 +60,114 @@ interface LogRow {
   request_id: string;
   body_stored: boolean;
 }
+
+const SPEND_TAB = 'cost_models_keys_users_mcp_endpoints_errors_tabs';
+
+/** An id as the gateway makes them, that tells what it is of. */
+const idOf = (name: string) => name.toUpperCase().replace(/[^0-9A-HJKMNP-TV-Z]/g, '0').padEnd(26, '0');
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+type Spent = { cost: string; requests?: number } & Record<string, unknown>;
+
+/** A gateway that lists these organizations and teams and has this spend, which no management route can
+ * make. `spent` answers for a scope (`team:<id>`) and a grouping with rows of today; a number is the status
+ * of a refusal. `asked` holds what was read of them, `busiest` how many reads were under way at most. */
+function stubSpending({
+  orgs = ['Acme'],
+  teams = {},
+  spent,
+  budgets = {},
+  me = {},
+  users = [],
+  models = {},
+}: {
+  orgs?: readonly string[];
+  teams?: Readonly<Record<string, readonly string[]>>;
+  spent: (scope: string, group: string, cursor: string | null) => readonly Spent[] | { items: readonly Spent[]; next: string } | number;
+  budgets?: Readonly<Record<string, readonly Record<string, unknown>[]>>;
+  me?: Record<string, unknown>;
+  users?: readonly string[];
+  models?: Readonly<Record<string, string>>;
+}): { asked: URL[]; busiest: () => number } {
+  const asked: URL[] = [];
+  let [open, most] = [0, 0];
+  const live = runtime.fetch;
+  const named = (names: readonly string[]) => names.map((name) => ({ id: idOf(name), name }));
+  runtime.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const answer = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const items = (list: readonly unknown[], next: string | null = null) => answer({ items: list, next_cursor: next });
+    const query = (name: string) => url.searchParams.get(name);
+    const scope = `${String(query('scope_type'))}:${String(query('scope_id'))}`;
+    switch (url.pathname) {
+      case '/admin/v1/me': {
+        const resp = await live(input, init);
+        return resp.ok ? answer({ ...((await resp.json()) as object), ...me }) : resp;
+      }
+      case '/admin/v1/organizations':
+        return items(named(orgs));
+      case '/admin/v1/teams':
+        return items(orgs.filter((org) => query('org_id') === null || query('org_id') === idOf(org)).flatMap((org) => named(teams[org] ?? [])));
+      case '/admin/v1/users':
+        return items(users.map((email) => ({ id: idOf(email), email })));
+      case '/admin/v1/model-groups':
+        return items(Object.entries(models).map(([id, name]) => ({ id, name })));
+      case '/admin/v1/budget-balances':
+      case '/admin/v1/spend': {
+        asked.push(url);
+        most = Math.max(most, (open += 1));
+        await new Promise((passed) => setTimeout(passed, 2));
+        open -= 1;
+        if (url.pathname.endsWith('balances')) return items(budgets[scope] ?? []);
+        const rows = spent(scope, query('group_by') ?? 'resource', query('cursor'));
+        if (typeof rows === 'number') return answer({ error: { code: 'persistence_unavailable', message: 'not now' } }, rows);
+        const [list, next] = 'next' in rows ? [rows.items, rows.next] : [rows, null];
+        const whole = { scope_id: query('scope_id'), period_start: today(), requests: 1, resource_kind: null, resource_id: null, provider: null, user_id: null };
+        return items(list.map((row) => ({ ...whole, ...row })), next);
+      }
+      default:
+        return live(input, init);
+    }
+  };
+  return { asked, busiest: () => most };
+}
+
+const budget = (hard_limit: string, settled: string, period = 'month') => ({
+  resource_kind: null,
+  period,
+  hard_limit,
+  settled,
+  reserved: '0',
+  adjustments: '0',
+});
+
+/** The overview at the top of the usage page. */
+async function openSpending(stub: Parameters<typeof stubSpending>[0], who: 'admin' | 'member' = 'admin') {
+  let watched = { asked: [] as URL[], busiest: () => 0 };
+  await openAs(who, 'usage', undefined, async () => {
+    watched = stubSpending(stub);
+  });
+  const section = await sectionOf('usage', SPEND_TAB);
+  const scope = await within(section).findByRole('group', { name: say('widgets.spend_overview') });
+  return { ...watched, section, scope };
+}
+
+/** The rows of a table, cell by cell. */
+const cellsOf = (table: HTMLElement): string[][] =>
+  within(table)
+    .getAllByRole('row')
+    .map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent.trim()));
+
+/** The three figures, by their names. */
+const figuresOf = (scope: HTMLElement): Record<string, string> =>
+  Object.fromEntries(
+    [...scope.querySelectorAll('dl > div')].map((one) => [one.querySelector('dt')?.textContent ?? '', one.querySelector('dd')?.textContent ?? '']),
+  );
+
+const optionsOf = (scope: HTMLElement, name: string): (string | null)[] =>
+  [...within(scope).getByLabelText<HTMLSelectElement>(name).options].map((option) => option.textContent);
 
 /** Records every call the console makes from now on, in order. */
 function spy(): string[] {
@@ -478,6 +586,251 @@ describe('usage', () => {
     // Another section has its own: nothing of the first one is left there.
     await sectionOf('teams', 'deleted_teams_view');
     expect(within(bar).queryByRole('button', { name: say('actions.create') })).toBeNull();
+  });
+
+  it('pages_usage::the_spend_of_teams_adds_up_to_the_total', async () => {
+    const names = ['ant', 'bee', 'cat', 'dog', 'eel', 'fox'];
+    const { asked, busiest, scope } = await openSpending({
+      teams: { Acme: names },
+      spent: (of) => {
+        const spending: Record<string, Spent[]> = {
+          [`team:${idOf('ant')}`]: [{ provider: 'a', cost: '10.10', requests: 3 }],
+          [`team:${idOf('bee')}`]: [{ provider: 'a', cost: '20.2', requests: 4 }, { provider: 'b', cost: '0.1' }],
+          [`team:${idOf('cat')}`]: [{ provider: 'a', cost: '5', requests: 2 }],
+          [`org:${idOf('Acme')}`]: [{ provider: 'a', cost: '40.3', requests: 11 }, { provider: 'b', cost: '0.1' }],
+        };
+        return spending[of] ?? [];
+      },
+      budgets: { [`team:${idOf('bee')}`]: [budget('500', '460')] },
+    });
+    const table = await within(scope).findByRole('table', { name: 'Spend by team' });
+    expect(cellsOf(table)).toEqual([
+      ['Team', 'Spend', 'Share', 'Requests', 'Budget used'],
+      ['bee', '$20.30', '50%', '5', '92% of $500 this month'],
+      ['ant', '$10.10', '25%', '3', '—'],
+      ['cat', '$5.00', '12%', '2', '—'],
+      ...['dog', 'eel', 'fox'].map((name) => [name, '$0.00', '0%', '0', '—']),
+      ['Teams not listed', '$5.00', '12%', '2', '—'],
+      ['All teams', '$40.40', '100%', '12', '—'],
+    ]);
+    expect(figuresOf(scope)).toMatchObject({ Requests: expect.stringMatching(/^12/) as unknown, 'Cost of 1,000 requests': '$3,366.67' });
+    expect(figuresOf(scope)['Spend']).toBe('$40.40');
+    // The total is read once the parts are there, and the gateway is never asked for more than a few at once.
+    expect(asked.at(-1)?.searchParams.get('scope_type')).toBe('org');
+    expect(busiest()).toBeLessThanOrEqual(4);
+    const month = `${today().slice(0, 8)}01`;
+    expect(asked.filter((url) => url.pathname.endsWith('/spend')).map((url) => url.searchParams.get('from'))).toEqual(
+      Array.from({ length: 7 }, () => month),
+    );
+  });
+
+  it('pages_usage::other_resources_are_not_called_models', async () => {
+    // The gateway writes the id of a resource as a UUID here, and as a ULID in every list.
+    const model = '01a2bac7-bf48-8082-e120-83e361b02157';
+    const { scope } = await openSpending({
+      models: { '01MAXCFFT8G21E2843WDGV08AQ': 'gpt-mini' },
+      spent: (_of, group) =>
+        group === 'resource'
+          ? [
+              { resource_kind: 'model_group', resource_id: model, cost: '6' },
+              { resource_kind: 'model_group', resource_id: idOf('m2'), cost: '0.5' },
+              { resource_kind: 'agent', resource_id: idOf('a1'), cost: '2' },
+              { resource_kind: 'tool', resource_id: idOf('t1'), cost: '1' },
+            ]
+          : [{ provider: 'a', cost: '9.5', requests: 4 }],
+    });
+    await userEvent.selectOptions(within(scope).getByLabelText('Split by'), 'Model');
+    const legend = await within(scope).findByRole('list', { name: 'Spend by day' });
+    await waitFor(() =>
+      expect(within(legend).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['gpt-mini', 'Other services', 'Everything else']),
+    );
+    await userEvent.click(within(scope).getByRole('button', { name: 'Table' }));
+    expect(cellsOf(within(scope).getByRole('table', { name: 'Spend by day' })).at(-1)?.slice(1)).toEqual(['$6.00', '$3.00', '$0.50', '$9.50']);
+  });
+
+  it('pages_usage::more_than_twenty_teams_are_not_read_one_by_one', async () => {
+    const { asked, scope } = await openSpending({
+      teams: { Acme: Array.from({ length: 21 }, (_, at) => `team ${String(at)}`) },
+      spent: () => [{ provider: 'a', cost: '1' }],
+    });
+    await within(scope).findByText('This organization has 21 teams. Choose one to see what it spends.');
+    expect(asked.filter((url) => url.searchParams.get('scope_type') === 'team')).toEqual([]);
+    expect(within(scope).queryByRole('table', { name: 'Spend by team' })).toBeNull();
+    expect(optionsOf(scope, 'Split by')).toEqual(['Model', 'Provider']);
+    expect(figuresOf(scope)['Spend']).toBe('$1.00');
+  });
+
+  it('pages_usage::a_page_that_fails_shows_no_total', async () => {
+    let refuse = true;
+    const { scope } = await openSpending({
+      spent: (_of, _group, cursor) => {
+        if (cursor === null) return { items: [{ provider: 'a', cost: '7' }], next: 'more' };
+        return refuse ? 503 : [{ provider: 'b', cost: '1' }];
+      },
+    });
+    await within(scope).findByRole('alert');
+    expect(scope).not.toHaveTextContent('$');
+    refuse = false;
+    await userEvent.click(within(scope).getByRole('button', { name: say('actions.retry') }));
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$8.00'));
+  });
+
+  it('pages_usage::a_month_shows_its_own_budget_only', async () => {
+    const org = `org:${idOf('Acme')}`;
+    const spent = () => [{ provider: 'a', cost: '7' }];
+    const { scope } = await openSpending({ spent, budgets: { [org]: [budget('500', '7')] } });
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$7.00 of $500 budgeted'));
+    await userEvent.selectOptions(within(scope).getByLabelText('Period'), 'Last 7 days');
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$7.00'));
+    cleanup();
+    const daily = await openSpending({ spent, budgets: { [org]: [budget('500', '7', 'day')] } });
+    await waitFor(() => expect(figuresOf(daily.scope)['Spend']).toBe('$7.00'));
+  });
+
+  it('pages_usage::several_organizations_are_told_apart', async () => {
+    const spent = (of: string) => [{ provider: 'a', cost: of === `org:${idOf('Acme')}` ? '1' : '2' }];
+    const { asked, scope } = await openSpending({ orgs: ['Zed', 'Acme'], teams: { Zed: ['zebra'], Acme: ['ant'] }, spent });
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$1.00'));
+    expect(optionsOf(scope, 'Organization')).toEqual(['Acme', 'Zed']);
+    expect(optionsOf(scope, 'Team')).toEqual(['All teams', 'ant']);
+    await userEvent.selectOptions(within(scope).getByLabelText('Organization'), 'Zed');
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$2.00'));
+    await waitFor(() => expect(optionsOf(scope, 'Team')).toEqual(['All teams', 'zebra']));
+    // Every scope is read once: the teams of one organization are never looked for in the other.
+    const read = asked.filter((url) => url.pathname.endsWith('/spend')).map((url) => url.searchParams.get('scope_id'));
+    expect(read).toEqual([idOf('ant'), idOf('Acme'), idOf('zebra'), idOf('Zed')]);
+    cleanup();
+    const one = await openSpending({ spent });
+    await waitFor(() => expect(figuresOf(one.scope)['Spend']).toBe('$1.00'));
+    expect(within(one.scope).queryByLabelText('Organization')).toBeNull();
+  });
+
+  it('pages_usage::the_chart_can_be_read_as_a_table', async () => {
+    const { scope } = await openSpending({
+      teams: { Acme: ['ant', 'bee'] },
+      spent: (of) => [{ provider: 'a', cost: { [`team:${idOf('ant')}`]: '3', [`team:${idOf('bee')}`]: '2' }[of] ?? '6' }],
+    });
+    // The last day is today; the arrows go from day to day, and each is read out.
+    const chart = await within(scope).findByRole('group', { name: 'Spend by day' });
+    act(() => chart.focus());
+    const said = within(chart).getByRole('status');
+    expect(said).toHaveTextContent('ant $3.00, bee $2.00, Everyone else $1.00, Total $6.00');
+    const last = said.textContent;
+    await userEvent.keyboard('{Home}');
+    expect(said.textContent).toMatch(/ 1[, ]/);
+    await userEvent.keyboard('{End}');
+    expect(said.textContent).toBe(last);
+    await userEvent.click(within(scope).getByRole('button', { name: 'Table' }));
+    const rows = cellsOf(within(scope).getByRole('table', { name: 'Spend by day' }));
+    expect(rows[0]).toEqual(['Day', 'ant', 'bee', 'Everyone else', 'Total']);
+    expect(rows).toHaveLength(Number(today().slice(8)) + 1);
+    expect(rows.at(-1)?.slice(1)).toEqual(['$3.00', '$2.00', '$1.00', '$6.00']);
+    expect(scope.querySelector('svg.bar-grid')).toBeNull();
+  });
+
+  it('pages_usage::a_billing_admin_names_the_scope', async () => {
+    const { asked, scope } = await openSpending({
+      me: { grants: [{ role: 'billing_admin', scope: { type: 'platform' } }], permissions: ['spend:read'] },
+      spent: () => [{ provider: 'a', cost: '4' }],
+    });
+    const org = await within(scope).findByLabelText('Organization ID');
+    expect(within(scope).getByText('Fill in the ID of an organization or a team to see what it spends.')).toBeInTheDocument();
+    await userEvent.type(org, idOf('Acme').slice(0, 25));
+    expect(asked).toEqual([]);
+    await userEvent.type(org, idOf('Acme').slice(25));
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$4.00'));
+    expect(within(scope).queryByRole('table')).toBeNull();
+    expect(optionsOf(scope, 'Split by')).toEqual(['Model', 'Provider']);
+    await userEvent.type(within(scope).getByLabelText('Team ID'), idOf('ant'));
+    await waitFor(() => expect(asked.at(-1)?.searchParams.get('scope_id')).toBe(idOf('ant')));
+    expect(optionsOf(scope, 'Split by')).toEqual(['Model', 'Provider', 'Member']);
+  });
+
+  it('pages_usage::a_team_administrator_sees_the_teams_of_its_roles', async () => {
+    const mine = (name: string, role: string) => ({ role, scope: { type: 'team', id: idOf(name) } });
+    const { asked, scope } = await openSpending({
+      teams: { Acme: ['cat', 'bee', 'ant'] },
+      me: { grants: [mine('cat', 'team_admin'), mine('bee', 'viewer'), mine('ant', 'member')], permissions: ['spend:read', 'teams:read'] },
+      spent: () => [{ provider: 'a', cost: '4' }],
+    });
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$4.00'));
+    expect(optionsOf(scope, 'Team')).toEqual(['bee', 'cat']);
+    expect(asked.every((url) => url.searchParams.get('scope_id') === idOf('bee'))).toBe(true);
+  });
+
+  it('pages_usage::a_member_sees_their_own_use', async () => {
+    const { asked, scope } = await openSpending({ spent: () => [{ provider: 'a', cost: '4' }] }, 'member');
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$4.00'));
+    expect(within(scope).getByRole('heading', { name: 'Your use' })).toBeInTheDocument();
+    expect(within(scope).queryByLabelText('Team')).toBeNull();
+    expect(optionsOf(scope, 'Split by')).toEqual(['Model', 'Provider']);
+    expect(asked.map((url) => `${String(url.searchParams.get('scope_type'))}:${String(url.searchParams.get('scope_id'))}`)).toEqual(
+      asked.map(() => 'user:me'),
+    );
+  });
+
+  it('pages_usage::the_members_of_a_team_add_up_to_its_total', async () => {
+    const { scope } = await openSpending({
+      teams: { Acme: ['ant'] },
+      users: ['ada@example.com'],
+      spent: (of, group) => {
+        if (group === 'user') return [{ user_id: idOf('ada@example.com'), cost: '3', requests: 2 }];
+        return of.startsWith('team:') ? [{ provider: 'a', cost: '4', requests: 5 }] : [];
+      },
+    });
+    await userEvent.selectOptions(await within(scope).findByLabelText('Team'), 'ant');
+    await userEvent.selectOptions(within(scope).getByLabelText('Split by'), 'Member');
+    const table = await within(scope).findByRole('table', { name: 'Spend by member' });
+    await waitFor(() =>
+      expect(cellsOf(table)).toEqual([
+        ['Member', 'Spend', 'Share', 'Requests'],
+        ['ada@example.com', '$3.00', '75%', '2'],
+        ['Not tied to a current member', '$1.00', '25%', '3'],
+        ['ant', '$4.00', '100%', '5'],
+      ]),
+    );
+  });
+
+  it('pages_usage::chosen_dates_are_read_when_they_can_be', async () => {
+    const { asked, scope } = await openSpending({ spent: () => [{ provider: 'a', cost: '4' }] });
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$4.00'));
+    await userEvent.selectOptions(within(scope).getByLabelText('Period'), 'Choose dates');
+    const [from, to] = [within(scope).getByLabelText('From'), within(scope).getByLabelText('To')];
+    fireEvent.change(from, { target: { value: '2026-11-01' } });
+    fireEvent.change(to, { target: { value: '2026-12-02' } });
+    // Thirty-two days: one more than are shown.
+    expect(await within(scope).findByRole('alert')).toBeInTheDocument();
+    const before = asked.length;
+    fireEvent.change(to, { target: { value: '2026-12-01' } });
+    await waitFor(() => expect(asked.length).toBeGreaterThan(before));
+    const read = asked.slice(before).find((url) => url.pathname.endsWith('/spend'));
+    // The last day chosen is part of it; the gateway takes the day after the last.
+    expect([read?.searchParams.get('from'), read?.searchParams.get('to')]).toEqual(['2026-11-01', '2026-12-02']);
+  });
+
+  it('pages_usage::the_reports_below_keep_their_own_dates', async () => {
+    await openAs('admin', 'usage');
+    const section = await sectionOf('usage', SPEND_TAB);
+    const scope = await within(section).findByRole('group', { name: say('widgets.spend_overview') });
+    // Of the gateway as it is: the test makes none of the spend.
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toMatch(/^\$[\d,]+\.\d\d/));
+    await settled(section);
+    const dates = () => [...section.querySelectorAll<HTMLInputElement>('input, select')].filter((field) => !scope.contains(field)).map((field) => field.value);
+    const before = dates();
+    const urls = spy();
+    await userEvent.selectOptions(within(scope).getByLabelText('Period'), 'Last 7 days');
+    await settled(section);
+    await waitFor(() => expect(urls.some((url) => new URL(url).pathname === '/admin/v1/spend')).toBe(true));
+    expect(urls.filter((url) => new URL(url).pathname.startsWith('/admin/v1/analytics'))).toEqual([]);
+    expect(dates()).toEqual(before);
+    // The page's title offers the export, which is a tab of its own, and to read the overview again.
+    const title = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
+    const read = urls.length;
+    await userEvent.click(within(title).getByRole('button', { name: say('actions.reload') }));
+    await waitFor(() => expect(urls.length).toBeGreaterThan(read));
+    expect(urls.slice(read).filter((url) => new URL(url).pathname.startsWith('/admin/v1/analytics'))).toEqual([]);
+    await userEvent.click(within(title).getByRole('link', { name: say('actions.export') }));
+    expect(await screen.findByRole('heading', { level: 2, name: say('pages.usage.export_with_progress') })).toBeVisible();
   });
 
   it('lists::create_opens_in_a_panel_and_its_secret_outlives_escape_and_other_rows', async () => {

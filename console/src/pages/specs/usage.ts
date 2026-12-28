@@ -133,6 +133,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   },
   usage: {
     cost_models_keys_users_mcp_endpoints_errors_tabs: [
+      widget('spend_overview', 'spend:read'),
       spend(),
       report('/admin/v1/analytics/requests', {
         filters: [{ name: 'group_by', options: ['route_family', 'status'] }],

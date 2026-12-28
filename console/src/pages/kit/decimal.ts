@@ -57,6 +57,15 @@ export function subtract(a: string, b: string): string {
   return write(left - right, scale);
 }
 
+/** How many digits behind the point a quotient has at most. */
+const QUOTIENT_DIGITS = 6;
+
+/** `value / by`, rounded to six digits behind the point; `by` is not zero. */
+export function divide(value: string, by: string): string {
+  const { left, right } = aligned(value, by);
+  return write(divided(left * 10n ** BigInt(QUOTIENT_DIGITS), right), QUOTIENT_DIGITS);
+}
+
 export function compare(a: string, b: string): -1 | 0 | 1 {
   const { left, right } = aligned(a, b);
   if (left === right) return 0;
