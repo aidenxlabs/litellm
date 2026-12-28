@@ -5,10 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
-import { keyStart } from './cells';
+import { keySearch, keyStart } from './cells';
 import { useLoad } from './useLoad';
 
-/** What a field of one id stands for. A key is only named, never chosen. */
+/** What a field of one id stands for. A key is chosen only where a list is narrowed by it. */
 export type ObjectKind = 'team' | 'user' | 'org' | 'project' | 'credential' | 'model_group' | 'key';
 
 interface Source {
@@ -42,6 +42,9 @@ const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
 /** What the field `name` holds the id of, when it can be chosen by its name. */
 export const objectKindOf = (name: string): ObjectKind | undefined => FIELDS.get(name);
 
+/** The permission that the list of the objects of `kind` needs. */
+export const listNeeds = (kind: ObjectKind): string => SOURCES[kind].needs;
+
 /** The most one read of a list returns. */
 const LISTED = 200;
 /** How long the reader has to stop typing before the gateway is asked. */
@@ -54,6 +57,8 @@ interface Named {
   name: string;
   /** What tells two of the same name apart. */
   detail: string;
+  /** How the secret of a key starts, by which it is found too. */
+  start: string;
 }
 
 interface Found {
@@ -70,7 +75,7 @@ function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named 
   const email = text('email');
   const start = kind === 'key' && text('prefix') !== '' ? keyStart(text('prefix')) : '';
   const name = text('display_name') || text('name') || email || start || id;
-  return { id, name, detail: email === '' || email === name ? id : email };
+  return { id, name, detail: email === '' || email === name ? id : email, start };
 }
 
 async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
@@ -130,12 +135,16 @@ export function keepInView(box: HTMLElement, entry: HTMLElement): void {
 
 /** The control of a field that holds one id: the reader finds the object by its name, or pastes the id.
  * What is typed is the value until an entry is chosen, so nothing typed is dropped unsaid. For a caller
- * who may not read the list, and when it cannot be read, it is a plain text field. */
+ * who may not read the list, and when it cannot be read, it is a plain text field.
+ *
+ * With `onChoose` it is there to choose one and be done: the list is open from the start, and `onChoose` is
+ * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind. */
 export function ObjectPicker({
   kind,
   id,
   value,
   onChange,
+  onChoose,
   required,
   invalid,
   describedBy,
@@ -144,6 +153,7 @@ export function ObjectPicker({
   id: string;
   value: string;
   onChange: (value: string) => void;
+  onChoose?: ((id: string) => void) | undefined;
   required: boolean;
   invalid: boolean;
   describedBy?: string | undefined;
@@ -151,9 +161,9 @@ export function ObjectPicker({
   const { t } = useTranslation();
   const { can } = useMe();
   const { needs, searched } = SOURCES[kind];
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(onChoose !== undefined);
   // The list is read when it is first opened, not with the form.
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(open);
   const [failed, setFailed] = useState(false);
   const [at, setAt] = useState(-1);
   const [chosen, setChosen] = useState<Named | undefined>(undefined);
@@ -162,7 +172,8 @@ export function ObjectPicker({
   const whole = WHOLE_ID.test(value);
   const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
   const name = chosen?.id === value ? chosen.name : names.get(value);
-  const typed = whole ? '' : value.trim();
+  // Of a secret that is pasted no more is searched for, here or by the gateway, than its start.
+  const typed = whole ? '' : kind === 'key' ? keySearch(value) : value.trim();
   const search = usePaused(searched ? typed : '', open);
   const listed = can(needs) && !failed;
   const { state } = useLoad(
@@ -181,7 +192,9 @@ export function ObjectPicker({
   const [found, setFound] = useState(NOTHING);
   if (state.status === 'ready' && state.data !== found) setFound(state.data);
   const wanted = typed.toLowerCase();
-  const items = found.items.filter((item) => `${item.name}\n${item.detail}\n${item.id}`.toLowerCase().includes(wanted));
+  const items = found.items.filter((item) =>
+    `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
+  );
   const shown = listed && open;
 
   // The entry the arrow keys are at stays in view.
@@ -209,6 +222,12 @@ export function ObjectPicker({
     return same.length === 1 ? same[0] : undefined;
   }
 
+  /** The one entry that what was typed leaves, once the gateway has searched for all of it. */
+  function left(): Named | undefined {
+    const settled = state.status === 'ready' && search === (searched ? typed : '');
+    return onChoose !== undefined && settled && typed !== '' && items.length === 1 ? items[0] : undefined;
+  }
+
   function onKeyDown(event: KeyboardEvent) {
     if (!listed || isComposing(event)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -217,11 +236,12 @@ export function ObjectPicker({
       if (!shown) show();
       else if (items.length > 0) setAt((from) => (Math.max(from, step === 1 ? -1 : 0) + step + items.length) % items.length);
     } else if (event.key === 'Enter' && shown) {
-      const item = items[at] ?? meant();
+      const item = items[at] ?? meant() ?? left();
       if (item === undefined) return;
       // The key chooses; it does not send the form.
       event.preventDefault();
       choose(item);
+      onChoose?.(item.id);
     } else if (event.key === 'Escape' && shown) {
       // Only the list closes, not what it stands on.
       event.preventDefault();
@@ -242,8 +262,9 @@ export function ObjectPicker({
           const pasted = WHOLE_ID.test(text.trim());
           onChange(pasted ? text.trim() : text);
           setAt(-1);
-          if (pasted) setOpen(false);
-          else show();
+          if (!pasted) return show();
+          setOpen(false);
+          onChoose?.(text.trim());
         }}
         onClick={show}
         onKeyDown={onKeyDown}
@@ -276,7 +297,10 @@ export function ObjectPicker({
                 role="option"
                 aria-selected={item.id === value}
                 data-at={index === at ? true : undefined}
-                onClick={() => choose(item)}
+                onClick={() => {
+                  choose(item);
+                  onChoose?.(item.id);
+                }}
               >
                 <Text>{item.name}</Text> <span className="hint"><Text>{item.detail}</Text></span>
               </li>

@@ -1369,6 +1369,7 @@
   "pickers.project": "Projects",
   "pickers.credential": "Credentials",
   "pickers.model_group": "Model groups",
+  "pickers.key": "Keys",
   "pickers.first": "Only the first {{n}} are listed",
   "pickers.none": "Nothing matches. An ID can be pasted here.",
   "kit.loadLatest": "Load the latest version",
