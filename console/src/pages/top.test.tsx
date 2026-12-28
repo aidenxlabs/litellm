@@ -12,9 +12,11 @@ import { clearBrowserCookies } from '../test/gateway';
 import { FakeModel, wireModel } from '../test/fakeModel';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  createKey,
   dataCalls,
   definePageCases,
   entryOf,
+  headings,
   openAs,
   openRow,
   say,
@@ -168,6 +170,19 @@ describe('top', () => {
       expect(screen.queryByText(say('shell.failed'))).toBeNull();
       cleanup();
     }
+  });
+
+  it('pages_top::my_keys_show_no_owner', async () => {
+    const name = `mine-${crypto.randomUUID()}`;
+    await openAs('member', 'chat-api-keys', undefined, async ({ member }) => {
+      await createKey(member.team_id, name);
+    });
+    const section = await sectionOf('chat-api-keys', 'list');
+    await within(section).findByText(name);
+    expect(headings(section)).toEqual(
+      ['Name', 'Key', 'Team', 'Last used', 'Spend this month', 'Expires', 'Status', say('kit.actions')],
+    );
+    expect((await within(section).findAllByText('$0.00')).length).toBeGreaterThan(0);
   });
 
   it('chat_usage::a_budget_says_whose_it_is_and_what_is_used_of_it', async () => {

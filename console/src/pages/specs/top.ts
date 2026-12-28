@@ -29,7 +29,10 @@ const modelHub: PageSpec = {
  * components, see `registry`. */
 export const topSpecs: Readonly<Record<string, PageSpec>> = {
   'chat-api-keys': {
-    list: list(`${KEYS}?owner=me`, { detail: { path: `${KEYS}/{id}` }, columns: ['name', 'state', 'prefix', 'expires_at', 'id'], secondary: ['prefix', 'expires_at'] }),
+    list: list(`${KEYS}?owner=me`, {
+      detail: { path: `${KEYS}/{id}` },
+      columns: ['name', 'key', 'team_id', 'last_used_at', 'spend_this_month', 'expires_at', 'status'],
+    }),
     create: form('create', {
       method: 'POST',
       path: KEYS,

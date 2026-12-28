@@ -9,10 +9,12 @@ import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
   addFilter,
+  changeUsage,
   closePanel,
   createKey,
   definePageCases,
   entryOf,
+  headings,
   holds,
   openAs,
   openCreate,
@@ -657,7 +659,6 @@ describe('tenancy', () => {
       await settled(section);
       return section;
     };
-    const heads = (section: HTMLElement) => within(section).getAllByRole('columnheader').map((head) => head.textContent);
     const choose = async (section: HTMLElement, column: string) => {
       await userEvent.click(within(section).getByRole('button', { name: say('kit.columns') }));
       const box = within(section).getByRole('checkbox', { name: column });
@@ -665,20 +666,20 @@ describe('tenancy', () => {
       return box;
     };
     const section = await show('org_admin');
-    const all = heads(section);
+    const all = headings(section);
     expect(all).toContain('Team');
     expect(await choose(section, 'Team')).not.toBeChecked();
     // The name stays: it is what opens the row.
     expect(within(section).queryByRole('checkbox', { name: 'Name' })).toBeNull();
     const left = all.filter((name) => name !== 'Team');
-    expect(heads(section)).toEqual(left);
+    expect(headings(section)).toEqual(left);
     await userEvent.keyboard('{Escape}');
     expect(within(section).queryByRole('checkbox')).toBeNull();
     expect(within(section).getByRole('button', { name: say('kit.columns') })).toHaveFocus();
 
     // It lasts in this browser, for this caller.
-    expect(heads(await show('org_admin'))).toEqual(left);
-    expect(heads(await show('admin'))).toEqual(all);
+    expect(headings(await show('org_admin'))).toEqual(left);
+    expect(headings(await show('admin'))).toEqual(all);
 
     // Without a storage it lasts as long as the page.
     const refused = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -686,9 +687,112 @@ describe('tenancy', () => {
     });
     const other = await show('admin');
     await choose(other, 'Team');
-    expect(heads(other)).toEqual(left);
+    expect(headings(other)).toEqual(left);
     refused.mockRestore();
-    expect(heads(await show('admin'))).toEqual(all);
+    expect(headings(await show('admin'))).toEqual(all);
+  });
+
+  const USE = ['Last used', 'Spend this month'];
+  /** The words of the row of the key `id`, by the heading of their column. */
+  const cellsOf = (section: HTMLElement, id: string): Record<string, string | null> => {
+    const row = within(section).getByRole('button', { name: new RegExp(`^${say('actions.details')} .*${id}$`) }).closest('tr');
+    const cells = within(row as HTMLElement).getAllByRole('cell').map((cell) => cell.textContent);
+    return Object.fromEntries(headings(section).map((name, at) => [name, cells[at] ?? null]));
+  };
+
+  it('pages_tenancy::keys_show_when_they_were_used_and_what_they_cost', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const { team_id: team, user_id: owner } = gateway.member;
+    const word = `used-${crypto.randomUUID()}`;
+    const [now, day, idle, unknown] = [
+      await createKey(team, `${word}-now`, owner),
+      await createKey(team, `${word}-day`, owner),
+      await createKey(team, `${word}-idle`, owner),
+      await createKey(team, `${word}-unknown`, owner),
+    ];
+    const at = new Date(Date.now() - 125_000).toISOString();
+    const { asked } = changeUsage((entry) => {
+      if (entry['key_id'] === unknown) return [];
+      if (entry['key_id'] === now) return [{ ...entry, spend_month: '1301.125', last_used_on: at.slice(0, 10), last_used_at: at }];
+      return [entry['key_id'] === day ? { ...entry, spend_month: '0.004', last_used_on: '2026-12-02' } : entry];
+    });
+    renderApp(`/api-keys?q=${word}`);
+    const section = await keyList();
+    await within(section).findByText('$1,301.13');
+    expect(headings(section)).toEqual(['Name', 'Key', 'Team', 'Owner', ...USE, 'Expires', 'Status', say('kit.actions')]);
+    const { data: key } = await request<{ prefix: string }>('GET', `/admin/v1/keys/${now}`);
+    const { data: member } = await request<{ email: string; display_name: string | null }>('GET', `/admin/v1/users/${owner}`);
+    expect(cellsOf(section, now)).toMatchObject({
+      Name: `${word}-now`,
+      Key: `sk-${key.prefix}…`,
+      Team: 'console-team',
+      Owner: member.display_name ?? member.email,
+      'Last used': '2 min. ago',
+      'Spend this month': '$1,301.13',
+      Status: 'Active',
+    });
+    // Without a log of that day there is only the day.
+    expect(cellsOf(section, day)).toMatchObject({ 'Last used': '2026-12-02', 'Spend this month': '$0.00' });
+    expect(cellsOf(section, idle)).toMatchObject({ 'Last used': 'No use recorded', 'Spend this month': '$0.00' });
+    expect(cellsOf(section, unknown)).toMatchObject({ 'Last used': '—', 'Spend this month': '—' });
+    // One read for the page, and another when the list is read again.
+    expect(asked.map((ids) => ids.split(',').sort())).toEqual([[now, day, idle, unknown].sort()]);
+    await userEvent.click(screen.getByRole('button', { name: say('actions.reload') }));
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(cellsOf(section, now)).toMatchObject({ 'Spend this month': '$1,301.13' });
+  });
+
+  it('pages_tenancy::keys_are_listed_when_their_usage_cannot_be_read', async () => {
+    let refused = true;
+    const { id, name } = await showWithKey((key) => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) =>
+        refused && new URL(String(input)).pathname === '/admin/v1/keys/usage'
+          ? Promise.resolve(new Response('{}', { status: 503 }))
+          : live(input, init);
+      return `/api-keys?q=${key.name}`;
+    });
+    const section = await keyList();
+    const notice = await within(section).findByText(say('kit.columnsFailed').replace('{{columns}}', USE.join(', ')));
+    expect(cellsOf(section, id)).toMatchObject({ Name: name, 'Last used': '—', 'Spend this month': '—', Status: 'Active' });
+    refused = false;
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.retry') }));
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+    await waitFor(() => expect(cellsOf(section, id)).toMatchObject({ 'Last used': 'No use recorded', 'Spend this month': '$0.00' }));
+
+    // Who may not read what is spent is not shown the columns, and nothing is asked for them.
+    cleanup();
+    clearBrowserCookies();
+    const asked: string[] = [];
+    await openAs('admin', 'api-keys', undefined, async () => {
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/admin/v1/keys/usage') asked.push(String(input));
+        const resp = await live(input, init);
+        if (pathname !== '/admin/v1/me') return resp;
+        const me = (await resp.json()) as { permissions: string[] };
+        const permissions = me.permissions.filter((held) => held !== 'spend:read');
+        return new Response(JSON.stringify({ ...me, permissions }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    const without = await keyList();
+    await settled(without);
+    expect(headings(without)).toEqual(['Name', 'Key', 'Team', 'Owner', 'Expires', 'Status', say('kit.actions')]);
+    expect(asked).toEqual([]);
+  });
+
+  it('pages_tenancy::a_key_without_a_name_shows_its_start', async () => {
+    await openAs('org_admin', 'api-keys', undefined, async () => {
+      stubRows('/admin/v1/keys', [
+        { id: 'key-1', name: null, state: 'active', prefix: '1a2b3c4d', team_id: null, owner_service_account_id: 'account-1' },
+      ]);
+    });
+    const section = await keyList();
+    await userEvent.click(await within(section).findByRole('button', { name: `${say('actions.details')} sk-1a2b3c4d… key-1` }));
+    expect(cellsOf(section, 'key-1')).toMatchObject({ Name: 'sk-1a2b3c4d…', Owner: 'Service account' });
+    await within(section).findByRole('group', details('sk-1a2b3c4d…'));
   });
 
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {

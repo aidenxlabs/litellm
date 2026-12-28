@@ -192,10 +192,14 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   const keys = page.getByRole('region', { name: text('nav.api-keys'), exact: true });
   // A phone has room for the name, the state and the actions: the rest of a row stands below its name.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(keys.getByRole('columnheader')).toHaveText([/^Name$/, /^State$/, /./]);
+  await expect(keys.getByRole('columnheader')).toHaveText([/^Name$/, /^Status$/, /./]);
   await expect(keys.getByRole('row').filter({ hasText: 'e2e-phone' }).getByRole('cell').first()).toContainText('console-team');
+  const outOfView = () => keys.locator('.table-scroll').evaluate((box) => box.scrollWidth - box.clientWidth);
+  expect(await outOfView()).toBe(0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(keys.getByRole('columnheader', { name: 'Team', exact: true })).toBeVisible();
+  await expect(keys.getByText('$0.00').first()).toBeVisible();
+  expect(await outOfView()).toBe(0);
   const details = await openRow(keys, key);
   await look('a key, access');
   await details.getByRole('tab', { name: text('tabs.spend') }).click();

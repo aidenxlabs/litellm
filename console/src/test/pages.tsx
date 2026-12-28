@@ -272,6 +272,29 @@ export function stubRows(path: string, rows: readonly Row[], idField = 'id'): vo
   };
 }
 
+/** Lets the gateway answer the read of what keys were used for and changes the entries of its reply;
+ * `asked` holds the ids of every such read. */
+export function changeUsage(change: (entry: Row) => readonly Row[]): { asked: string[] } {
+  const live = runtime.fetch;
+  const asked: string[] = [];
+  runtime.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const resp = await live(input, init);
+    if (url.pathname !== '/admin/v1/keys/usage') return resp;
+    asked.push(url.searchParams.get('ids') ?? '');
+    const { items } = (await resp.json()) as { items: Row[] };
+    return new Response(JSON.stringify({ items: items.flatMap(change) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  return { asked };
+}
+
+/** The headings of the table of `section`. */
+export const headings = (section: HTMLElement): (string | null)[] =>
+  within(section).getAllByRole('columnheader').map((head) => head.textContent);
+
 const made = async (path: string, body: Row, method = 'POST'): Promise<string> =>
   (
     await request<{ id: string }>(method, path, {

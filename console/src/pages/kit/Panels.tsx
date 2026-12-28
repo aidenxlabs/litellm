@@ -17,7 +17,7 @@ import { ApiError, toApiError } from '../../api/errors';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
-import { relativeTime } from './cells';
+import { keyRow, relativeTime } from './cells';
 import { ListBar, PAGE_SIZES, PageBar, useHiddenColumns } from './ListBar';
 import type { PageSize } from './ListBar';
 import { readAddress, writeAddress } from './listAddress';
@@ -356,8 +356,8 @@ function ParamGate({
 /** The states the gateway names whose meaning the console colours, by tone. */
 const TONES = {
   ok: ['active', 'approved', 'verified', 'succeeded', 'completed', 'ready', 'healthy', 'connected'],
-  warning: ['pending', 'pending_claim', 'rotating', 'queued', 'running', 'degraded'],
-  danger: ['blocked', 'failed', 'rejected', 'error', 'unhealthy'],
+  warning: ['pending', 'pending_claim', 'expires_soon', 'rotating', 'queued', 'running', 'degraded'],
+  danger: ['blocked', 'expired', 'failed', 'rejected', 'error', 'unhealthy'],
 } as const;
 
 function statusTone(value: string): 'ok' | 'warning' | 'danger' | 'neutral' {
@@ -385,7 +385,12 @@ const AMOUNTS: ReadonlySet<string> = new Set([
   'soft_limit',
   'settled',
   'reserved',
+  'spend_this_month',
 ]);
+
+/** A day without a time of day: it is no more exact than it is written. */
+const DAY = /^\d{4}-\d\d-\d\d$/;
+
 
 /** One value of a row: a state is a sign and its words, a time is how far it is from now. */
 function Cell({ name, value }: { name: string; value: string }) {
@@ -399,7 +404,7 @@ function Cell({ name, value }: { name: string; value: string }) {
       </span>
     );
   }
-  if (/(^|_)at$/.test(name) && !Number.isNaN(Date.parse(value))) {
+  if (/(^|_)at$/.test(name) && !DAY.test(value) && !Number.isNaN(Date.parse(value))) {
     const language = i18n.language;
     const far = relativeTime(value, new Date());
     return (
@@ -489,6 +494,7 @@ function RowsTable({
   open,
   onOpen,
   menuOf,
+  shownAs = (row) => row,
   names,
   below = [],
 }: {
@@ -504,6 +510,8 @@ function RowsTable({
    * from the others when it has none. */
   onOpen?: (row: Row, at: number, opener: HTMLElement) => void;
   menuOf?: ((row: Row) => readonly MenuItem[]) | undefined;
+  /** What the cells of a row are filled from, when it is not the row as it was read. */
+  shownAs?: (row: Row) => Row;
   /** The columns that show names, and the name of each id. */
   names?: { columns: readonly string[]; of: ReadonlyMap<string, string> };
   /** The columns whose values stand below the first one instead of beside it. */
@@ -511,7 +519,7 @@ function RowsTable({
 }) {
   const { t } = useTranslation();
   const valueOf = (row: Row, name: string): string => {
-    const held = scalar(row[name]);
+    const held = scalar(shownAs(row)[name]);
     return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
   };
   const opener = (row: Row, at: number, name: string): ReactNode => {
@@ -549,7 +557,10 @@ function RowsTable({
       </>
     );
   };
-  const kindOf = (name: string) => (AMOUNTS.has(name) ? 'amount' : undefined);
+  const kindOf = (name: string) => {
+    if (AMOUNTS.has(name)) return 'amount';
+    return name === 'name' || names?.columns.includes(name) === true ? 'named' : undefined;
+  };
   return (
     <TableScroll label={caption}>
       <table>
@@ -563,7 +574,7 @@ function RowsTable({
             ))}
             {menuOf === undefined ? null : (
               <th scope="col" className="row-actions">
-                {t('kit.actions')}
+                <span className="visually-hidden">{t('kit.actions')}</span>
               </th>
             )}
           </tr>
@@ -1081,6 +1092,33 @@ type Beside =
       opener: HTMLElement | null;
     };
 
+/** What a second read says of the rows of a page, by their ids: nothing yet of an id it was not asked for,
+ * and no entry for one it does not know. When the page is read again, what was said stays until it is said
+ * anew. */
+function useJoined(joined: ListPanel['joined'], rows: readonly Row[] | undefined, idField: string) {
+  const [round, setRound] = useState(0);
+  const [said, setSaid] = useState<{ of: ReadonlyMap<string, Row | undefined>; failed: boolean }>({
+    of: new Map(),
+    failed: false,
+  });
+  useEffect(() => {
+    if (joined === undefined || rows === undefined || rows.length === 0) return undefined;
+    const controller = new AbortController();
+    const ids = rows.map((row) => scalar(row[idField]));
+    const answer = (entries: readonly Row[], failed: boolean) => {
+      if (controller.signal.aborted) return;
+      const known = new Map(entries.map((entry) => [scalar(entry[joined.key]), entry]));
+      setSaid({ of: new Map(ids.map((id) => [id, known.get(id)])), failed });
+    };
+    request<unknown>('GET', withQuery(joined.path, { ids: ids.join(',') }), { signal: controller.signal }).then(
+      ({ data }) => answer(rowsOf(data, undefined) ?? [], false),
+      () => answer([], true),
+    );
+    return () => controller.abort();
+  }, [joined, rows, idField, round]);
+  return { ...said, retry: () => setRound((n) => n + 1) };
+}
+
 function ListData({
   panel,
   lead,
@@ -1093,6 +1131,7 @@ function ListData({
   context: Readonly<Record<string, string>>;
 }) {
   const { t } = useTranslation();
+  const { can } = useMe();
   const offered = useOffered();
   const beside = useSidePanel();
   const base = fillPath(panel.path, context);
@@ -1235,7 +1274,21 @@ function ListData({
 
   const narrow = useNarrow();
   const [hidden, setHidden] = useHiddenColumns(panel.path);
-  const all = columnsOf((read === undefined ? undefined : rowsOf(read.reply, panel.items)) ?? [], panel.columns);
+  const joined = panel.joined !== undefined && can(panel.joined.needs) ? panel.joined : undefined;
+  const rows = useMemo(() => (read === undefined ? undefined : rowsOf(read.reply, panel.items)), [read, panel.items]);
+  const { of: entries, failed: unjoined, retry } = useJoined(joined, rows, idField);
+  /** A row as it is shown: with what was read beside it, or a dash where nothing is known of it. */
+  const shownAs = (row: Row): Row => {
+    const id = scalar(row[idField]);
+    const whole = { ...row, ...entries.get(id) };
+    const words = { serviceAccount: t('kit.serviceAccount'), neverUsed: t('kit.neverUsed') };
+    const told = panel.shows === 'key' ? keyRow(whole, new Date(), words) : whole;
+    if (joined === undefined || !entries.has(id) || entries.get(id) !== undefined) return told;
+    return { ...told, ...Object.fromEntries(joined.columns.map((name) => [name, '—'])) };
+  };
+  const all = columnsOf(rows ?? [], panel.columns).filter(
+    (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
+  );
   // The first column opens the row: it always stays.
   const optional = narrow || all.length < CHOOSE_FROM ? [] : all.slice(1);
   const columns =
@@ -1250,7 +1303,6 @@ function ListData({
     body = <p role="status">{t('shell.loading')}</p>;
   } else {
     const { path, reply, filters, pages: before } = read;
-    const rows = rowsOf(reply, panel.items);
     if (rows === undefined) {
       body = <ReplyDocument data={reply} />;
     } else {
@@ -1264,6 +1316,14 @@ function ListData({
           {panel.flag !== undefined && flagged ? (
             <Notice level="warning" data-notice={panel.flag.field}>
               {t(panel.flag.text)}
+            </Notice>
+          ) : null}
+          {joined !== undefined && unjoined ? (
+            <Notice level="warning" role="status">
+              {t('kit.columnsFailed', { columns: joined.columns.map((name) => headingOf(name)).join(', ') })}
+              <button type="button" className="link-button" onClick={retry}>
+                {t('actions.retry')}
+              </button>
             </Notice>
           ) : null}
           <RowsTable
@@ -1281,6 +1341,7 @@ function ListData({
               })
             }
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
+            shownAs={shownAs}
             names={{ columns: (panel.names ?? []).map(({ column }) => column), of: titles }}
             below={narrow ? panel.secondary : undefined}
           />
@@ -1362,7 +1423,8 @@ function ListData({
     </>
   );
   const items = shown?.kind === 'row' && shown.read ? itemsOf(shown.row, shown.filters) : [];
-  const stateField = shown?.kind === 'row' ? ['state', 'status'].find((name) => scalar(shown.row[name]) !== '') : undefined;
+  const told = shown?.kind === 'row' ? shownAs(shown.row) : undefined;
+  const stateField = told === undefined ? undefined : ['status', 'state'].find((name) => scalar(told[name]) !== '');
   return (
     <>
       {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
@@ -1398,8 +1460,8 @@ function ListData({
       {shown?.kind === 'row' ? (
         <SidePanel
           key={shown.id}
-          title={t('kit.detailOf', { name: scalar(shown.row['name']) || labelOf(shown.row, idFields) })}
-          mark={stateField === undefined ? null : <Cell name={stateField} value={scalar(shown.row[stateField])} />}
+          title={t('kit.detailOf', { name: scalar(told?.['name']) || labelOf(shown.row, idFields) })}
+          mark={stateField === undefined ? null : <Cell name={stateField} value={scalar(told?.[stateField])} />}
           opener={shown.opener}
           hold={secrets.length > 0}
           onClose={close}

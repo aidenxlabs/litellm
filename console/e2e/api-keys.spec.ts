@@ -30,6 +30,10 @@ test('api_key_create_shows_the_secret_once_and_never_after_reload', async ({ pag
   await panel.getByLabel('Scopes').fill('inference');
   await panel.getByRole('button', { name: 'Create key' }).click();
   const secret = await secretShown(section);
+  const made = section.getByRole('row').filter({ hasText: 'e2e-secret-once' });
+  await expect(made).toContainText(`sk-${secret.slice(3, 11)}…`);
+  await expect(made).toContainText('No use recorded');
+  await expect(made).toContainText('$0.00');
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: 'API keys' })).toBeVisible();
   expect(await page.content()).not.toContain(secret);

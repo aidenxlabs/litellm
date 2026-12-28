@@ -1,3 +1,5 @@
+import { money } from './decimal';
+
 /** What the gateway keeps of a key in the clear: this many characters after `sk-`. */
 const KEPT = 8;
 
@@ -9,6 +11,42 @@ export const keyStart = (prefix: string | null): string => (prefix === null ? ''
 export function keySearch(text: string): string {
   const typed = text.trim();
   return typed.startsWith('sk-') ? typed.slice('sk-'.length).slice(0, KEPT) : typed;
+}
+
+/** How long before its end a key is said to expire soon. */
+const SOON_MS = 7 * 86_400_000;
+
+/** What a reader has to know of a key at `now`: its state, but that an active one ends soon or has ended.
+ * The gateway writes the end of a key down only some time after it. */
+export function keyStatus(key: { state: string; expires_at: string | null }, now: Date): string {
+  if (key.state !== 'active' || key.expires_at === null) return key.state;
+  const left = Date.parse(key.expires_at) - now.getTime();
+  if (left <= 0) return 'expired';
+  return left <= SOON_MS ? 'expires_soon' : 'active';
+}
+
+type Row = Readonly<Record<string, unknown>>;
+
+/** A key of a list in the fields a reader knows it by. What it was used for is there once `row` says it. */
+export function keyRow(row: Row, now: Date, words: { serviceAccount: string; neverUsed: string }): Row {
+  const text = (name: string) => (typeof row[name] === 'string' ? row[name] : null);
+  const start = keyStart(text('prefix'));
+  const state = text('state');
+  const spent = text('spend_month');
+  return {
+    ...row,
+    name: text('name') || start,
+    key: start,
+    owner: text('owner_user_id') ?? (text('owner_service_account_id') === null ? null : words.serviceAccount),
+    status: state === null ? null : keyStatus({ state, expires_at: text('expires_at') }, now),
+    // Without a log of the last use there is only its day.
+    ...(spent === null
+      ? {}
+      : {
+          last_used_at: text('last_used_at') ?? text('last_used_on') ?? words.neverUsed,
+          spend_this_month: money(spent),
+        }),
+  };
 }
 
 const UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [

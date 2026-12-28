@@ -22,6 +22,14 @@ export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
   needs: 'keys:write',
 });
 
+/** What was made of each key of a page this month. */
+const USE = {
+  path: `${KEYS}/usage`,
+  needs: 'spend:read',
+  key: 'key_id',
+  columns: ['last_used_at', 'spend_this_month'],
+} as const;
+
 /** A page of keys as one list: a new key and the bulk update behind its buttons, the actions and the
  * forms of a key with its row, and what is spent, where the page has it, in a tab of the row. */
 export function mergedKeys(spec: PageSpec): ListPanel {
@@ -32,11 +40,17 @@ export function mergedKeys(spec: PageSpec): ListPanel {
   const [keys] = lists;
   const create = forms.find((panel) => panel.action === 'create');
   if (keys === undefined || create === undefined) throw new Error('a page of keys lists them and makes new ones');
+  const names = [
+    { column: 'team_id', kind: 'team' },
+    { column: 'owner', kind: 'user' },
+  ] as const;
+  const named = names.filter(({ column }) => keys.columns?.includes(column) === true);
   return {
     ...keys,
-    columns: ['name', 'state', 'team_id', 'prefix', 'expires_at'],
-    secondary: ['team_id', 'expires_at'],
-    names: [{ column: 'team_id', kind: 'team' }],
+    shows: 'key',
+    joined: USE,
+    names: named,
+    secondary: named.map(({ column }) => column),
     create: create.submit,
     createAs: 'create_key',
     listForms: forms.filter((panel) => panel.action === 'bulk_update'),
@@ -59,8 +73,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
   'api-keys': {
     list_filter_search: list(KEYS, {
       detail: { path: `${KEYS}/{id}` },
-      columns: ['name', 'state', 'team_id', 'prefix', 'expires_at', 'id', 'version'],
-      secondary: ['team_id', 'expires_at'],
+      columns: ['name', 'key', 'team_id', 'owner', ...USE.columns, 'expires_at', 'status'],
       filters: ['q', { name: 'state', options: ['active', 'expired', 'rotating', 'blocked', 'revoked'] }, 'team_id', 'project_id'],
       search: 'key',
     }),

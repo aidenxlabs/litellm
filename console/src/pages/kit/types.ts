@@ -116,6 +116,11 @@ export interface ListPanel {
   tabs?: readonly RowTab[];
   /** The columns that hold ids and show the names of what they stand for. */
   names?: readonly { column: string; kind: ObjectKind }[];
+  /** What another read, of the ids of the page that is shown, says of its rows: the entry with the row's id
+   * in `key` is laid over the row. Without the permission it `needs` the `columns` it fills are left out. */
+  joined?: { path: string; needs: string; key: string; columns: readonly string[] };
+  /** The rows are keys: shown by the fields a reader knows a key by. */
+  shows?: 'key';
   /** The columns that stand below the name where the window is too narrow for them. */
   secondary?: readonly string[];
 }

@@ -797,16 +797,29 @@ th,
 td {
   max-width: 24rem;
   height: 2.75rem;
-  padding: 0.6875rem 1rem;
+  padding: 0.6875rem 0.75rem;
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
   overflow-wrap: break-word;
 }
 
+:is(th, td):first-child {
+  padding-left: 1rem;
+}
+
+:is(th, td):last-child {
+  padding-right: 1rem;
+}
+
 .amount {
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/* A name: a long one wraps where the columns after it need the room. */
+.named {
+  max-width: 11rem;
 }
 
 /* What stands beside the name in a wide window. */
@@ -852,7 +865,6 @@ tbody tr:hover {
   position: sticky;
   right: 0;
   max-width: none;
-  border-left: 1px solid var(--line);
   background: var(--ground);
   text-align: right;
   white-space: nowrap;
@@ -2095,6 +2107,23 @@ button[role='menuitem'] {
 
   td > .link-button {
     margin-block: -0.6875rem;
+  }
+
+  /* A list shows no more than what fits beside each other: its words wrap, and it does not scroll. */
+  .list table {
+    width: 100%;
+  }
+
+  .list td {
+    overflow-wrap: anywhere;
+  }
+
+  .list td:first-child {
+    width: 100%;
+  }
+
+  .list .row-actions {
+    padding-left: 0;
   }
 
   .title-actions {

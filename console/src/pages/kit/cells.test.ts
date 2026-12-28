@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { keySearch, keyStart, relativeTime } from './cells';
+import { keySearch, keyStart, keyStatus, relativeTime } from './cells';
 
 describe('a key', () => {
   it('is shown by its start', () => {
@@ -13,6 +13,26 @@ describe('a key', () => {
     expect(keySearch(' sk-1a2b ')).toBe('1a2b');
     expect(keySearch('mobile')).toBe('mobile');
     expect(keySearch('mobile-production')).toBe('mobile-production');
+  });
+});
+
+describe('the status of a key', () => {
+  const now = new Date('2026-12-27T12:00:00Z');
+  const cases: [string, string | null, string][] = [
+    ['active', null, 'active'],
+    ['active', '2027-01-03T11:00:00Z', 'expires_soon'],
+    ['active', '2027-01-03T12:00:00Z', 'expires_soon'],
+    ['active', '2027-01-03T12:00:01Z', 'active'],
+    // The gateway writes that a key has expired some time after it did.
+    ['active', '2026-12-27T12:00:00Z', 'expired'],
+    ['expired', '2026-12-01T00:00:00Z', 'expired'],
+    ['blocked', '2026-12-01T00:00:00Z', 'blocked'],
+    ['rotating', '2026-12-28T00:00:00Z', 'rotating'],
+    ['revoked', '2026-12-28T00:00:00Z', 'revoked'],
+    ['pending_claim', null, 'pending_claim'],
+  ];
+  it.each(cases)('%s until %s is %s', (state, expires_at, status) => {
+    expect(keyStatus({ state, expires_at }, now)).toBe(status);
   });
 });
 
