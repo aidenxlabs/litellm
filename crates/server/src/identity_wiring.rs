@@ -27,7 +27,7 @@ use litellm_app::admin::keys::{KeyStores, Keys};
 use litellm_app::admin::limits::LimitTemplateAdmin;
 use litellm_app::admin::me::MeService;
 use litellm_app::admin::settings::SettingsAdmin;
-use litellm_app::admin::spend::SpendAdmin;
+use litellm_app::admin::spend::{KeyUsage, SpendAdmin};
 use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
 use litellm_app::admin::throttle::{AdminRateGate, AdminThrottle, AdminThrottleConfig};
 use litellm_app::admin::users::UserAdmin;
@@ -628,6 +628,14 @@ pub(crate) async fn build(
         )),
         edge.clone(),
     )
+    .merge(admin::spend::key_usage_router(
+        admin_auth.clone(),
+        Arc::new(KeyUsage::new(
+            PgSpendReadRepo::new(parts.pools),
+            SystemClock,
+        )),
+        edge.clone(),
+    ))
     .merge(admin::exports::router(
         admin_auth.clone(),
         Arc::new(ExportAdmin::new(PgSpendExports::new(parts.pools), UlidGen)),

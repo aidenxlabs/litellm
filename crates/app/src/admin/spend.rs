@@ -3,20 +3,21 @@
 //! read looks like one that does not exist (404); a caller whose roles read no spend at all is
 //! refused (403).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{Action, AdminResource, Decision, Subject, Target, authorize};
 use litellm_domain::ids::{
     AgentId, ApiKeyId, EndUserId, MembershipId, OrgId, ProjectId, RequestId, TagId, TeamId, UserId,
 };
+use litellm_ports::clock::Clock;
 use litellm_ports::spend::{
     AgentSpendQuery, Granularity, RollupGroup, SpendKey, SpendQuery, SpendReadRepo, SpendRow,
 };
 use litellm_ports::tenancy::{Actor, LimitTarget, TenancyRepo};
 use serde::{Deserialize, Serialize};
 
-pub use litellm_ports::spend::SpendEventRow;
+pub use litellm_ports::spend::{KeyUsageRow, SpendEventRow};
 
 use super::failure::{AdminFailure, FieldError};
 use super::scope::{TargetLoader, failure};
@@ -25,6 +26,8 @@ use super::scope::{TargetLoader, failure};
 pub const MAX_SPAN_DAYS: i32 = 366;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+/// The most keys one usage read names: a page of the key list.
+pub const MAX_USAGE_KEYS: usize = 200;
 
 /// `GET /spend` as the caller sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,5 +518,90 @@ where
         request_id: &str,
     ) -> Result<Vec<SpendEventRow>, AdminFailure> {
         SpendAdmin::events(self, actor, request_id).await
+    }
+}
+
+/// The usage of the keys a caller asked for and may see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyUsagePage {
+    /// The first day of the UTC month the spend is of.
+    pub month: jiff::civil::Date,
+    pub rows: Vec<KeyUsageRow>,
+}
+
+/// The keys `ids` names, each once.
+fn usage_keys(ids: Option<&str>) -> Result<Vec<ApiKeyId>, AdminFailure> {
+    let named: Vec<&str> = ids
+        .ok_or_else(|| invalid("ids", "is required"))?
+        .split(',')
+        .collect();
+    if named.len() > MAX_USAGE_KEYS {
+        return Err(invalid(
+            "ids",
+            &format!("names at most {MAX_USAGE_KEYS} keys"),
+        ));
+    }
+    let keys = named
+        .into_iter()
+        .map(str::parse)
+        .collect::<Result<BTreeSet<ApiKeyId>, _>>()
+        .map_err(|_| invalid("ids", "is a comma-separated list of key ids"))?;
+    Ok(keys.into_iter().collect())
+}
+
+/// When keys were last used and what they spent this month, for the list of keys.
+pub struct KeyUsage<S, C> {
+    reads: S,
+    clock: C,
+}
+
+impl<S: SpendReadRepo, C: Clock> KeyUsage<S, C> {
+    pub fn new(reads: S, clock: C) -> Self {
+        KeyUsage { reads, clock }
+    }
+
+    /// The usage of the keys of `ids` (comma-separated) that the caller may read the spend of; one
+    /// it may not read is left out, like one that does not exist.
+    pub async fn key_usage(
+        &self,
+        actor: &Actor,
+        ids: Option<&str>,
+    ) -> Result<KeyUsagePage, AdminFailure> {
+        let scope = visible_scope(&actor.subject, AdminResource::Spend);
+        if scope == VisibleScope::Nothing {
+            return Err(AdminFailure::Forbidden);
+        }
+        let keys = usage_keys(ids)?;
+        let today = self.clock.now().to_zoned(jiff::tz::TimeZone::UTC).date();
+        let month = today.first_of_month();
+        let rows = self
+            .reads
+            .key_usage(&scope, &keys, month)
+            .await
+            .map_err(failure)?;
+        Ok(KeyUsagePage { month, rows })
+    }
+}
+
+/// What the HTTP layer needs from the usage of keys.
+pub trait KeyUsageFlows: Send + Sync + 'static {
+    fn key_usage(
+        &self,
+        actor: &Actor,
+        ids: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<KeyUsagePage, AdminFailure>> + Send;
+}
+
+impl<S, C> KeyUsageFlows for KeyUsage<S, C>
+where
+    S: SpendReadRepo + 'static,
+    C: Clock + 'static,
+{
+    async fn key_usage(
+        &self,
+        actor: &Actor,
+        ids: Option<&str>,
+    ) -> Result<KeyUsagePage, AdminFailure> {
+        KeyUsage::key_usage(self, actor, ids).await
     }
 }

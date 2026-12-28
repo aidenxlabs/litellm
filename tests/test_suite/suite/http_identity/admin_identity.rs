@@ -642,6 +642,14 @@ impl AdminRig {
             )),
             public_edge.clone(),
         )
+        .merge(litellm_api_http::admin::spend::key_usage_router(
+            admin_auth.clone(),
+            Arc::new(litellm_app::admin::spend::KeyUsage::new(
+                litellm_infra_postgres::spend_admin::PgSpendReadRepo::new(&base.pools),
+                SystemClock,
+            )),
+            public_edge.clone(),
+        ))
         .merge(litellm_api_http::admin::exports::router(
             admin_auth.clone(),
             Arc::new(litellm_app::admin::exports::ExportAdmin::new(

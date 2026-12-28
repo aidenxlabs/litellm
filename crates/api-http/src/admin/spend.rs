@@ -1,4 +1,5 @@
-//! `GET /admin/v1/spend` and `GET /admin/v1/spend/events` (design §8.11; plan P10 Task 24).
+//! `GET /admin/v1/spend`, `GET /admin/v1/spend/events` (design §8.11; plan P10 Task 24) and
+//! `GET /admin/v1/keys/usage`.
 //! Rows come from the rollups, money is a decimal string, pages are keyset-paged by an opaque
 //! cursor, and what a caller sees is decided in the use case, never here.
 
@@ -8,7 +9,9 @@ use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use axum::routing::get;
-use litellm_app::admin::spend::{SpendEventRow, SpendFlows, SpendItem, SpendRequest};
+use litellm_app::admin::spend::{
+    KeyUsageFlows, KeyUsagePage, KeyUsageRow, SpendEventRow, SpendFlows, SpendItem, SpendRequest,
+};
 
 use serde_json::Value;
 
@@ -25,6 +28,21 @@ where
     Router::new()
         .route("/admin/v1/spend", get(query::<Au, S>))
         .route("/admin/v1/spend/events", get(events::<Au, S>))
+        .with_state(Group {
+            auth,
+            service,
+            edge,
+        })
+}
+
+/// The usage of keys: `GET /admin/v1/keys/usage?ids=<key>,<key>`.
+pub fn key_usage_router<Au, S>(auth: Au, service: Arc<S>, edge: PublicEdge) -> Router
+where
+    Au: AdminAuthority,
+    S: KeyUsageFlows,
+{
+    Router::new()
+        .route("/admin/v1/keys/usage", get(key_usage::<Au, S>))
         .with_state(Group {
             auth,
             service,
@@ -112,6 +130,32 @@ async fn events<Au: AdminAuthority, S: SpendFlows>(
     })))
 }
 
+fn key_usage_view(page: &KeyUsagePage, row: &KeyUsageRow) -> KeyUsageView {
+    KeyUsageView {
+        key_id: row.key.to_string(),
+        month: page.month.to_string(),
+        spend_month: row.spend_month.amount().to_string(),
+        last_used_on: row.last_used_on.map(|day| day.to_string()),
+        last_used_at: row.last_used_at.map(|at| at.to_string()),
+    }
+}
+
+async fn key_usage<Au: AdminAuthority, S: KeyUsageFlows>(
+    State(st): State<Group<Au, S>>,
+    caller: AdminCaller,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, AdminError> {
+    let ids: Option<String> = query_param(&raw, "ids")?;
+    let page = st.service.key_usage(&caller.actor, ids.as_deref()).await?;
+    Ok(ok(&shape(&KeyUsageReply {
+        items: page
+            .rows
+            .iter()
+            .map(|row| key_usage_view(&page, row))
+            .collect(),
+    })))
+}
+
 /// One row of the spend rollup; money is a decimal string.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct SpendItemView {
@@ -158,4 +202,21 @@ pub struct SpendEventView {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct SpendEventsReply {
     pub items: Vec<SpendEventView>,
+}
+
+/// What a key spent in the current UTC month (a decimal string) and when it was last used:
+/// `last_used_on` is the last day with a settled request, `last_used_at` the newest request log of
+/// that day, null when it has none.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct KeyUsageView {
+    pub key_id: String,
+    pub month: String,
+    pub spend_month: String,
+    pub last_used_on: Option<String>,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct KeyUsageReply {
+    pub items: Vec<KeyUsageView>,
 }

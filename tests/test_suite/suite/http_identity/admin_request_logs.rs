@@ -1701,7 +1701,13 @@ async fn other_tenant(rig: &AdminRig) -> (OrgId, TeamId) {
 
 /// An active key named `name` in `team`, owned by `owner`; its prefix is the last eight
 /// characters of its id.
-async fn key_row(rig: &AdminRig, org: OrgId, team: TeamId, owner: UserId, name: &str) -> Ulid {
+pub(super) async fn key_row(
+    rig: &AdminRig,
+    org: OrgId,
+    team: TeamId,
+    owner: UserId,
+    name: &str,
+) -> Ulid {
     let key = Ulid::new();
     sqlx::query!(
         "INSERT INTO api_keys (id, lineage_root_id, org_id, team_id, state, owner_user_id, name,

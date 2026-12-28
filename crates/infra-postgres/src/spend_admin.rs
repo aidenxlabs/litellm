@@ -3,19 +3,22 @@
 //! configured (D20). Rollup scope ids are ULID text, so the owners are resolved by the caller
 //! first and matched here by that text.
 
+use jiff::civil::Date;
+use litellm_domain::admin::VisibleScope;
 use litellm_domain::ids::{
     AgentId, ApiKeyId, MembershipId, OrgId, ProjectId, RequestId, TeamId, UserId,
 };
 use litellm_domain::money::Money;
 use litellm_ports::spend::{
-    AgentSpendQuery, MembershipRef, RollupGroup, SpendEventRow, SpendKey, SpendQuery,
+    AgentSpendQuery, KeyUsageRow, MembershipRef, RollupGroup, SpendEventRow, SpendKey, SpendQuery,
     SpendReadRepo, SpendRow,
 };
 use litellm_ports::tenancy::TenancyError;
 use sqlx::PgPool;
 
-use crate::ids::{from_uuid, to_uuid};
+use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
+use crate::request_log::query::scope_params;
 use crate::tenancy::persistence;
 
 /// Spend reads through the analytics pool.
@@ -246,6 +249,69 @@ impl SpendReadRepo for PgSpendReadRepo {
                 tags: r.tags,
             })
             .collect())
+    }
+
+    async fn key_usage(
+        &self,
+        scope: &VisibleScope,
+        keys: &[ApiKeyId],
+        month: Date,
+    ) -> Result<Vec<KeyUsageRow>, TenancyError> {
+        let Some(s) = scope_params(scope) else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<_> = keys.iter().map(|k| to_uuid(k.ulid())).collect();
+        let texts: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        let rows = sqlx::query!(
+            r#"SELECT k.id,
+                      (SELECT COALESCE(sum(r.cost), 0) FROM spend_rollups r
+                        WHERE r.scope_type = 'key' AND r.scope_id = i.text_id
+                          AND r.period_type = 'month' AND r.period_start = $9::text::date) AS "spend!",
+                      d.day::text AS last_day,
+                      (extract(epoch FROM l.started_at) * 1000000)::bigint AS last_us
+                 FROM unnest($1::uuid[], $2::text[]) AS i(id, text_id)
+                 JOIN api_keys k ON k.id = i.id
+                  AND ($3 OR k.org_id = ANY($4) OR k.team_id = ANY($5) OR k.project_id = ANY($6)
+                       OR (k.owner_user_id = $7 AND k.team_id = ANY($8)))
+                 LEFT JOIN LATERAL (SELECT max(r.period_start) AS day FROM spend_rollups r
+                        WHERE r.scope_type = 'key' AND r.scope_id = i.text_id
+                          AND r.period_type = 'day' AND r.requests > 0) d ON true
+                 LEFT JOIN LATERAL (SELECT q.started_at FROM request_logs q
+                        WHERE q.key_id = k.id AND q.started_at >= d.day::timestamp AT TIME ZONE 'UTC'
+                          AND q.started_at < (d.day + 1)::timestamp AT TIME ZONE 'UTC'
+                        ORDER BY q.started_at DESC LIMIT 1) l ON true
+                ORDER BY k.id"#,
+            &ids,
+            &texts,
+            s.platform,
+            &s.orgs,
+            &s.teams,
+            &s.projects,
+            s.own_user,
+            &s.own_teams,
+            month.to_string()
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(persistence)?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(KeyUsageRow {
+                    key: ApiKeyId::new(from_uuid(r.id)),
+                    spend_month: Money::new(r.spend),
+                    last_used_on: r
+                        .last_day
+                        .map(|day| day.parse())
+                        .transpose()
+                        .map_err(persistence)?,
+                    last_used_at: r
+                        .last_us
+                        .map(ts_from_micros)
+                        .transpose()
+                        .map_err(persistence)?,
+                })
+            })
+            .collect()
     }
 
     async fn memberships_of_user(&self, user: UserId) -> Result<Vec<MembershipRef>, TenancyError> {

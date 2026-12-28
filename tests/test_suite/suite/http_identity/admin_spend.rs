@@ -1,17 +1,25 @@
 //! `GET /admin/v1/spend` and `GET /admin/v1/spend/events` (plan P10 Task 24; design §8.11) over
 //! the real authentication chain and the rollup tables: who sees which scope, the window and
-//! group rules, and that money leaves as decimal strings read from the rollups.
+//! group rules, and that money leaves as decimal strings read from the rollups. At the end,
+//! `GET /admin/v1/keys/usage`: what keys spent this month and when they were last used.
+
+use std::collections::BTreeSet;
 
 use http::StatusCode;
+use litellm_app::admin::spend::{KeyUsage, KeyUsagePage};
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{MembershipId, TeamId, UserId};
-use litellm_ports::tenancy::{NewMembership, NewTeam};
+use litellm_infra_postgres::ids::to_uuid;
+use litellm_infra_postgres::spend_admin::PgSpendReadRepo;
+use litellm_ports::clock::Clock;
+use litellm_ports::tenancy::{NewMembership, NewProject, NewTeam};
 use serde_json::Value;
 use sqlx::PgPool;
 use sqlx::types::Uuid;
 use ulid::Ulid;
 
 use super::admin_identity::{AdminRig, Browser, code};
+use super::admin_request_logs::key_row;
 use super::body_json;
 
 pub(super) const DAY: &str = "2026-03-10";
@@ -698,4 +706,328 @@ async fn a_spend_limit_of_zero_or_above_the_cap_is_a_bad_request_not_clamped() {
         StatusCode::OK,
         "the cap itself is a valid page size"
     );
+}
+
+/// The clock of a key usage read, stopped at one instant.
+struct At(jiff::Timestamp);
+
+impl Clock for At {
+    fn now(&self) -> jiff::Timestamp {
+        self.0
+    }
+}
+
+/// What the platform reads of `keys` when it is `now`.
+async fn usage_at(rig: &AdminRig, now: &str, keys: &[&str]) -> KeyUsagePage {
+    KeyUsage::new(
+        PgSpendReadRepo::new(&rig.base.pools),
+        At(now.parse().unwrap()),
+    )
+    .key_usage(&rig.base.root, Some(&keys.join(",")))
+    .await
+    .unwrap()
+}
+
+/// A log row of `key` at `at`.
+async fn log_row(rig: &AdminRig, key: &str, at: &str) {
+    sqlx::query!(
+        "INSERT INTO request_logs (request_id, started_at, surface, route_family, outcome,
+                                   http_status, org_id, team_id, key_id)
+         VALUES ($1, $2::text::timestamptz, 'inference', 'chat', 'success', 200, $3, $4, $5)",
+        format!("req_{}", Ulid::new()),
+        at,
+        to_uuid(rig.base.org.ulid()),
+        to_uuid(rig.base.team.ulid()),
+        to_uuid(key.parse::<Ulid>().unwrap())
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
+}
+
+fn usage_uri(keys: &[&str]) -> String {
+    format!("/admin/v1/keys/usage?ids={}", keys.join(","))
+}
+
+fn keys_of(page: &Value) -> BTreeSet<String> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Every settled call is written once in its day and once in its month: only the month counts.
+#[tokio::test]
+async fn key_usage_reads_the_month_once() {
+    let rig = AdminRig::new("key_usage_month").await;
+    let base = &rig.base;
+    let (_, user, _) = member(&rig, "alice@example.test", Role::Member, Some(base.team)).await;
+    let key = key_row(&rig, base.org, base.team, user, "ci")
+        .await
+        .to_string();
+    let idle = key_row(&rig, base.org, base.team, user, "idle")
+        .await
+        .to_string();
+    let pool = &base.pool;
+    rollup(pool, "key", &key, "day", "2026-12-27", "openai", "1.50", 3).await;
+    rollup(
+        pool,
+        "key",
+        &key,
+        "month",
+        "2026-12-01",
+        "openai",
+        "1.50",
+        3,
+    )
+    .await;
+    rollup(
+        pool,
+        "key",
+        &key,
+        "month",
+        "2026-12-01",
+        "anthropic",
+        "0.25",
+        1,
+    )
+    .await;
+    // What is only metered is not money spent.
+    sqlx::query!(
+        "UPDATE spend_rollups SET metered_only_cost = 9 WHERE scope_id = $1",
+        key
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let page = usage_at(&rig, "2026-12-27T15:00:00Z", &[&key, &idle]).await;
+    assert_eq!(page.month.to_string(), "2026-12-01");
+    let spent: Vec<(String, String)> = page
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.key.to_string(),
+                row.spend_month.amount().normalize().to_string(),
+            )
+        })
+        .collect();
+    let mut expected = vec![(key, "1.75".to_owned()), (idle.clone(), "0".to_owned())];
+    expected.sort();
+    assert_eq!(spent, expected);
+    let unused = page
+        .rows
+        .iter()
+        .find(|row| row.key.to_string() == idle)
+        .unwrap();
+    assert_eq!((unused.last_used_on, unused.last_used_at), (None, None));
+}
+
+/// Months begin at midnight UTC, and a day without a settled request is not a day of use.
+#[tokio::test]
+async fn key_usage_counts_utc_days_and_months() {
+    let rig = AdminRig::new("key_usage_utc").await;
+    let base = &rig.base;
+    let (_, user, _) = member(&rig, "alice@example.test", Role::Member, Some(base.team)).await;
+    let key = key_row(&rig, base.org, base.team, user, "ci")
+        .await
+        .to_string();
+    let pool = &base.pool;
+    rollup(pool, "key", &key, "month", "2026-12-01", "openai", "2", 4).await;
+    rollup(pool, "key", &key, "month", "2027-01-01", "openai", "0.5", 1).await;
+    rollup(pool, "key", &key, "day", "2026-12-30", "openai", "2", 4).await;
+    rollup(pool, "key", &key, "day", "2026-12-31", "openai", "0", 0).await;
+    for (now, month, spend) in [
+        ("2026-12-31T23:59:59Z", "2026-12-01", "2"),
+        ("2027-01-01T00:00:00Z", "2027-01-01", "0.5"),
+    ] {
+        let page = usage_at(&rig, now, &[&key]).await;
+        assert_eq!(page.month.to_string(), month);
+        assert_eq!(
+            page.rows[0].spend_month.amount().normalize().to_string(),
+            spend
+        );
+        assert_eq!(
+            page.rows[0]
+                .last_used_on
+                .map(|day| day.to_string())
+                .as_deref(),
+            Some("2026-12-30")
+        );
+    }
+}
+
+/// The instant is the newest log row of the last day of use; without one only the day is known.
+#[tokio::test]
+async fn key_usage_names_the_time_of_the_last_day_only() {
+    let rig = AdminRig::new("key_usage_instant").await;
+    let base = &rig.base;
+    let (_, user, _) = member(&rig, "alice@example.test", Role::Member, Some(base.team)).await;
+    let used = key_row(&rig, base.org, base.team, user, "used")
+        .await
+        .to_string();
+    let unlogged = key_row(&rig, base.org, base.team, user, "unlogged")
+        .await
+        .to_string();
+    let refused = key_row(&rig, base.org, base.team, user, "refused")
+        .await
+        .to_string();
+    for key in [&used, &unlogged] {
+        rollup(
+            &base.pool,
+            "key",
+            key,
+            "day",
+            "2026-12-30",
+            "openai",
+            "1",
+            2,
+        )
+        .await;
+    }
+    for (key, at) in [
+        (&used, "2026-12-30T08:00:00Z"),
+        (&used, "2026-12-30T14:58:07Z"),
+        (&used, "2026-12-31T00:00:00Z"),
+        (&unlogged, "2026-12-29T23:59:59Z"),
+        (&refused, "2026-12-30T20:00:00Z"),
+    ] {
+        log_row(&rig, key, at).await;
+    }
+    let page = usage_at(&rig, "2026-12-31T12:00:00Z", &[&used, &unlogged, &refused]).await;
+    let of = |key: &str| {
+        let row = page
+            .rows
+            .iter()
+            .find(|row| row.key.to_string() == key)
+            .unwrap();
+        (
+            row.last_used_on.map(|day| day.to_string()),
+            row.last_used_at.map(|at| at.to_string()),
+        )
+    };
+    let day = Some("2026-12-30".to_owned());
+    assert_eq!(
+        of(&used),
+        (day.clone(), Some("2026-12-30T14:58:07Z".to_owned()))
+    );
+    assert_eq!(of(&unlogged), (day, None));
+    assert_eq!(of(&refused), (None, None));
+}
+
+#[tokio::test]
+async fn key_usage_leaves_out_keys_the_caller_cannot_see() {
+    let rig = AdminRig::new("key_usage_scopes").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (alice, me, _) = member(&rig, "alice@example.test", Role::Member, Some(base.team)).await;
+    let (_, bob, _) = member(&rig, "bob@example.test", Role::Member, Some(base.team)).await;
+    let (lead, _, _) = member(&rig, "lead@example.test", Role::TeamAdmin, Some(base.team)).await;
+    let (viewer, _, _) = member(&rig, "view@example.test", Role::Viewer, Some(base.team)).await;
+    let owner = rig.browser_with("owner@example.test", None, true).await;
+    let (elsewhere, foreign) = foreign_team(&rig).await;
+    let mine = key_row(&rig, base.org, base.team, me, "mine")
+        .await
+        .to_string();
+    let theirs = key_row(&rig, base.org, base.team, bob, "theirs")
+        .await
+        .to_string();
+    let second = second_team(&rig).await;
+    let other = key_row(&rig, base.org, second, bob, "other")
+        .await
+        .to_string();
+    let outside = key_row(&rig, elsewhere, foreign, bob, "outside")
+        .await
+        .to_string();
+    let missing = Ulid::new().to_string();
+    let uri = usage_uri(&[&mine, &theirs, &other, &outside, &missing]);
+    let admin = rig.admin_browser().await;
+    for (who, seen) in [
+        (&alice, vec![&mine]),
+        (&lead, vec![&mine, &theirs]),
+        (&viewer, vec![&mine, &theirs]),
+        (&owner, vec![&mine, &theirs, &other]),
+        (&admin, vec![&mine, &theirs, &other, &outside]),
+    ] {
+        let (status, page) = read(&rig, who, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(keys_of(&page), seen.into_iter().cloned().collect());
+    }
+    let (_, page) = read(&rig, &alice, &usage_uri(&[&mine])).await;
+    let month = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .first_of_month();
+    assert_eq!(
+        page["items"][0],
+        serde_json::json!({
+            "key_id": mine, "month": month.to_string(), "spend_month": "0",
+            "last_used_on": null, "last_used_at": null,
+        })
+    );
+}
+
+#[tokio::test]
+async fn key_usage_refuses_bad_ids_and_callers_without_spend() {
+    let rig = AdminRig::new("key_usage_refusals").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (alice, me, _) = member(&rig, "alice@example.test", Role::Member, Some(base.team)).await;
+    let mine = key_row(&rig, base.org, base.team, me, "mine")
+        .await
+        .to_string();
+    let many = vec![mine.as_str(); 201];
+    for uri in [
+        "/admin/v1/keys/usage".to_owned(),
+        usage_uri(&[]),
+        usage_uri(&["not-a-ulid"]),
+        usage_uri(&[&mine, ""]),
+        usage_uri(&many),
+    ] {
+        let (status, refused) = read(&rig, &alice, &uri).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(refused["error"]["details"]["fields"][0]["path"], "ids");
+    }
+    let (status, page) = read(&rig, &alice, &usage_uri(&many[..200])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+
+    let project = base
+        .tenancy
+        .create_project(
+            &base.root,
+            NewProject {
+                team: base.team,
+                name: "p".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let lead = rig.browser_with("project@example.test", None, false).await;
+    let user = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE email = $1",
+        "project@example.test"
+    )
+    .fetch_one(&base.pool)
+    .await
+    .unwrap();
+    base.tenancy
+        .add_membership(
+            &base.root,
+            NewMembership {
+                user: UserId::new(Ulid::from(user)),
+                org: base.org,
+                team: Some(base.team),
+                project: Some(project),
+                role: Role::ProjectAdmin,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let (status, refused) = read(&rig, &lead, &usage_uri(&[&mine])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(code(&refused), "forbidden");
 }

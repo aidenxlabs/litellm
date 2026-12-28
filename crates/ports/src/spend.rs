@@ -4,6 +4,9 @@
 
 use std::future::Future;
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use litellm_domain::admin::VisibleScope;
 use litellm_domain::ids::{
     AgentId, ApiKeyId, MembershipId, OrgId, ProjectId, RequestId, TeamId, UserId,
 };
@@ -148,6 +151,18 @@ pub struct MembershipRef {
     pub project: Option<ProjectId>,
 }
 
+/// What a key spent in one month and when it was last used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyUsageRow {
+    pub key: ApiKeyId,
+    /// The settled money of the month that was asked for.
+    pub spend_month: Money,
+    /// The last UTC day with a settled request.
+    pub last_used_on: Option<Date>,
+    /// The newest request log row of that day, when there is one.
+    pub last_used_at: Option<Timestamp>,
+}
+
 pub trait SpendReadRepo: Send + Sync {
     /// One page of rollup rows in key order, at most `query.limit` of them.
     fn rollups(
@@ -173,6 +188,16 @@ pub trait SpendReadRepo: Send + Sync {
         &self,
         request: RequestId,
     ) -> impl Future<Output = Result<Vec<SpendEventRow>, TenancyError>> + Send;
+
+    /// What the keys of `keys` that are in `scope` spent in the month that begins on `month`, and
+    /// when each was last used, in key order. A key outside the scope has no row, like one that
+    /// does not exist.
+    fn key_usage(
+        &self,
+        scope: &VisibleScope,
+        keys: &[ApiKeyId],
+        month: Date,
+    ) -> impl Future<Output = Result<Vec<KeyUsageRow>, TenancyError>> + Send;
 
     /// The memberships of a user.
     fn memberships_of_user(

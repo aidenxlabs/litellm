@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE spend_rollups SET metered_only_cost = 9 WHERE scope_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac231424ad8aaa67f8102533110e82e5f1099a941b03d2a1d064a3a5735d0a73"
+}
