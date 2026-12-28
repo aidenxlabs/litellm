@@ -168,6 +168,7 @@ export function ObjectPicker({
   const [at, setAt] = useState(-1);
   const [chosen, setChosen] = useState<Named | undefined>(undefined);
   const list = useRef<HTMLUListElement>(null);
+  const field = useRef<HTMLInputElement>(null);
 
   const whole = WHOLE_ID.test(value);
   const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
@@ -197,6 +198,12 @@ export function ObjectPicker({
   );
   const shown = listed && open;
 
+  // The name of what is chosen comes after the field is there: it gives way to what is typed as its id did.
+  const alone = onChoose !== undefined;
+  useEffect(() => {
+    if (alone && name !== undefined && document.activeElement === field.current) field.current?.select();
+  }, [alone, name]);
+
   // The entry the arrow keys are at stays in view.
   useEffect(() => {
     const box = list.current;
@@ -225,7 +232,7 @@ export function ObjectPicker({
   /** The one entry that what was typed leaves, once the gateway has searched for all of it. */
   function left(): Named | undefined {
     const settled = state.status === 'ready' && search === (searched ? typed : '');
-    return onChoose !== undefined && settled && typed !== '' && items.length === 1 ? items[0] : undefined;
+    return alone && settled && typed !== '' && items.length === 1 ? items[0] : undefined;
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -252,6 +259,7 @@ export function ObjectPicker({
   return (
     <>
       <input
+        ref={field}
         id={id}
         type="text"
         autoComplete="off"

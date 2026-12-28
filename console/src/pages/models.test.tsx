@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { addFilter, definePageCases, offeredIn, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { definePageCases, offeredIn, openAs, openCreate, openFilter, openRow, say, sectionOf, setFilter, settled, watchReplies, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -162,8 +162,9 @@ describe('models', () => {
       );
     const priceIn = (form: HTMLElement) => within(form).getByLabelText(say('fields.price'));
 
-    // An organization that is typed but not applied does not change what the rows are.
-    const { apply } = await addFilter(section, 'org_id', org);
+    // An organization that is typed but not chosen does not change what the rows are.
+    await openFilter(section, 'org_id');
+    await user.keyboard(org.slice(0, -1));
     const panel = await openRow(section, key);
     expect(offered(panel)).toEqual(['edit']);
     expect(actionsOf(panel)).toEqual(['remove']);
@@ -174,8 +175,8 @@ describe('models', () => {
     fireEvent.change(priceIn(own), { target: { value: '{"output_cost_per_token": 0.5}' } });
     expect(within(own).queryByRole('alert')).toBeNull();
 
-    // Applied, the open row is the organization's: its price, and nothing of what was typed before.
-    await apply();
+    // Chosen, the open row is the organization's: its price, and nothing of what was typed before.
+    await setFilter(section, 'org_id', org);
     const form = await within(section).findByRole('form', { name: say('actions.edit_org') });
     const beside = form.closest<HTMLElement>('[role="group"]') ?? form;
     expect(offered(beside)).toEqual(['edit_org']);

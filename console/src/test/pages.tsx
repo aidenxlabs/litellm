@@ -201,16 +201,29 @@ export async function searchList(scope: HTMLElement, text: string): Promise<void
   await userEvent.type(field, `${text}{Enter}`);
 }
 
-/** Adds the filter `name` to what the list in `scope` is narrowed by; `apply` sends it. */
-export async function addFilter(scope: HTMLElement, name: string, value: string): Promise<{ apply: () => Promise<void> }> {
+/** The name of the filter `name` in the row above a list. */
+const filterSaid = (name: string): string => messages[`filters.${name}`] ?? say(`fields.${name}`);
+
+/** Opens the filter `name` of the list in `scope`, whether it is set or not; the row it is in. */
+export async function openFilter(scope: HTMLElement, name: string): Promise<HTMLElement> {
   const bar = await within(scope).findByRole('search');
-  await userEvent.click(within(bar).getByRole('button', { name: say('kit.addFilter') }));
-  await userEvent.click(within(bar).getByRole('menuitem', { name: say(`fields.${name}`) }));
-  const field = within(bar).getByLabelText(say(`fields.${name}`));
+  const label = filterSaid(name);
+  await userEvent.click(within(bar).getByRole('button', { name: (said) => said === label || said.startsWith(`${label}: `) }));
+  return bar;
+}
+
+/** Narrows the list in `scope` to those whose `name` is `value`: one of a few values, a whole id or a text. */
+export async function setFilter(scope: HTMLElement, name: string, value: string): Promise<void> {
+  const bar = await openFilter(scope, name);
+  if (within(bar).queryByRole('menu') !== null) {
+    await userEvent.click(within(bar).getByRole('menuitemradio', { name: say(`options.${name}.${value}`) }));
+    return;
+  }
+  const field = within(bar).getByLabelText(filterSaid(name));
   expect(field).toHaveFocus();
-  if (field instanceof HTMLSelectElement) await userEvent.selectOptions(field, value);
-  else await userEvent.type(field, value);
-  return { apply: () => userEvent.click(within(bar).getByRole('button', { name: say('actions.filter') })) };
+  await userEvent.keyboard(value);
+  // A whole id is sent as it is there.
+  if (field.isConnected) await userEvent.keyboard('{Enter}');
 }
 
 /** Whether a panel named `name` shows a row: by the name of the row, or a request by its time. */

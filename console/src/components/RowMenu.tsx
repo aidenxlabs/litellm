@@ -10,6 +10,8 @@ export interface MenuItem {
   /** What a screen reader says instead, when the label alone does not tell the rows apart. */
   name?: string;
   danger?: boolean;
+  /** Whether it is what is chosen now, where the menu chooses one of its items. */
+  checked?: boolean;
   onSelect: () => void;
 }
 
@@ -32,7 +34,7 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
     // It ends where a “…” does, which stands at the end of its row, and starts where a text does.
     const left = text === undefined ? at.right - own.width : Math.min(at.left, window.innerWidth - own.width);
     menu.current.style.left = `${String(Math.max(0, left))}px`;
-    focusItem(0);
+    focusItem(Math.max(0, items.findIndex(({ checked }) => checked === true)));
   }, [open]);
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
   }, [open]);
 
   function focusItem(at: number) {
-    const all = menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [];
+    const all = menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [];
     all[(at + all.length) % all.length]?.focus({ preventScroll: true });
   }
 
@@ -91,14 +93,18 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
       <button
         ref={button}
         type="button"
-        className={text === undefined ? 'icon-button' : 'text'}
+        className={text === undefined ? 'icon-button' : undefined}
         aria-label={text === undefined ? label : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <Icon name={text === undefined ? 'more' : 'plus'} />
-        {text}
+        {text === undefined ? null : (
+          <span>
+            <Text>{text}</Text>
+          </span>
+        )}
+        <Icon name={text === undefined ? 'more' : 'chevron'} />
       </button>
       {open ? (
         <div ref={menu} role="menu" aria-label={label} onKeyDown={onKeyDown}>
@@ -106,7 +112,8 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
             <button
               key={item.key}
               type="button"
-              role="menuitem"
+              role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={item.checked}
               tabIndex={-1}
               className={item.danger === true ? 'danger' : undefined}
               aria-label={item.name}

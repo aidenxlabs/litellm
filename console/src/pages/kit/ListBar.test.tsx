@@ -1,12 +1,15 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runtime } from '../../api/request';
 import { strictI18n } from '../../test/harness';
+import { ListBar } from './ListBar';
 import { ObjectPicker } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
+import type { ListPanel } from './types';
+import type { Values } from './write';
 
 let granted: (permission: string) => boolean = () => true;
 vi.mock('../../auth/AuthProvider', () => ({ useMe: () => ({ me: undefined, can: (permission: string) => granted(permission) }) }));
@@ -115,5 +118,199 @@ describe('a field where one object is chosen and nothing else', () => {
       fireEvent.keyDown(field(), { key: 'Enter' });
       expect(chosen).toHaveBeenCalledWith(PROD);
     });
+  });
+});
+
+describe('what a list is narrowed by, in one row', () => {
+  type Panel = Pick<ListPanel, 'filters' | 'window' | 'search'>;
+  const KEYS: Panel = {
+    search: 'key',
+    filters: ['q', { name: 'state', options: ['active', 'expired', 'blocked'] }, 'team_id', 'tool'],
+    window: { days: 1, maxDays: 31, timestamps: true },
+  };
+  const changed = vi.fn();
+
+  /** The row above something else, and somebody who holds what was chosen. */
+  function Bar({ panel = KEYS, start = {} }: { panel?: Panel; start?: Values }) {
+    const [state, setState] = useState<{ filters: Values; window: Values }>({ filters: start, window: {} });
+    const [, again] = useState(0);
+    return (
+      <>
+        <ListBar
+          panel={panel}
+          state={state}
+          onChange={(next) => {
+            changed(next);
+            setState(next);
+          }}
+        />
+        <button type="button" onClick={() => again((n) => n + 1)}>Elsewhere</button>
+      </>
+    );
+  }
+
+  beforeEach(() => changed.mockClear());
+
+  const button = (name: string | RegExp) => screen.getByRole('button', { name });
+  const press = (name: string | RegExp) => userEvent.click(button(name));
+  /** What was chosen last, without the filters that are not set. */
+  const now = () => {
+    const last = changed.mock.lastCall?.[0] as { filters: Values; window: Values } | undefined;
+    return { ...Object.fromEntries(Object.entries(last?.filters ?? {}).filter(([, value]) => value !== '')), ...last?.window };
+  };
+  const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+
+  it('sets one of a few values with one choice, and another in its place', async () => {
+    render(<Bar />);
+    expect(screen.getByRole('search').tagName).toBe('DIV');
+    expect(screen.queryByRole('button', { name: /Add filter|Clear all/ })).toBeNull();
+    await press('Status');
+    const choices = () => screen.getAllByRole('menuitemradio').map((one) => [one.textContent, one.getAttribute('aria-checked')]);
+    expect(choices()).toEqual([['Active', 'false'], ['Expired', 'false'], ['Blocked', 'false']]);
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Expired' }));
+    expect(now()).toEqual({ state: 'expired' });
+    expect(button('Status: Expired')).toHaveFocus();
+    await press('Status: Expired');
+    expect(choices()).toEqual([['Active', 'false'], ['Expired', 'true'], ['Blocked', 'false']]);
+    expect(screen.getByRole('menuitemradio', { name: 'Expired' })).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    expect(now()).toEqual({ state: 'blocked' });
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets an object by its name with one choice, and shows it by its name', async () => {
+    render(<Bar />);
+    await press('Team');
+    expect(field('Team')).toHaveFocus();
+    expect(button('Team')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    await userEvent.click(await screen.findByRole('option', { name: /^support/ }));
+    expect(now()).toEqual({ team_id: SUPPORT });
+    await waitFor(() => expect(button('Team: support')).toHaveFocus());
+    expect(screen.queryByRole('listbox')).toBeNull();
+    // Typing takes the place of what is there.
+    await press('Team: support');
+    await waitFor(() => expect(field('Team')).toHaveValue('support'));
+    await userEvent.keyboard('sales');
+    expect(field('Team')).toHaveValue('sales');
+    expect(changed).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard('{Enter}');
+    expect(now()).toEqual({ team_id: SALES });
+  });
+
+  it('sends nothing for a name that is no object, and says so', async () => {
+    render(<Bar />);
+    await press('Team');
+    await userEvent.keyboard('nobody{Enter}');
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose one from the list, or paste a whole ID.');
+    expect(field('Team')).toHaveAttribute('aria-invalid', 'true');
+    expect(changed).not.toHaveBeenCalled();
+    await userEvent.keyboard('x');
+    expect(screen.queryByRole('alert')).toBeNull();
+    cleanup();
+    // Who may not read the teams has the field alone.
+    granted = (permission) => permission !== 'teams:read';
+    asked = [];
+    render(<Bar />);
+    await press('Team');
+    await userEvent.keyboard('support');
+    await press('Apply');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await userEvent.clear(field('Team'));
+    await userEvent.click(field('Team'));
+    await userEvent.paste(SUPPORT);
+    expect(now()).toEqual({ team_id: SUPPORT });
+    expect(asked).toEqual([]);
+  });
+
+  it('sets a text with Enter or its button, and none takes it off', async () => {
+    render(<Bar />);
+    await press('Tool');
+    await userEvent.keyboard(' search {Enter}');
+    expect(now()).toEqual({ tool: 'search' });
+    expect(button('Tool: search')).toHaveFocus();
+    await press('Tool: search');
+    await userEvent.keyboard('fetch');
+    await press('Apply');
+    expect(now()).toEqual({ tool: 'fetch' });
+    await press('Tool: fetch');
+    await userEvent.clear(field('Tool'));
+    await userEvent.keyboard('{Enter}');
+    expect(now()).toEqual({});
+    expect(button('Tool')).toHaveFocus();
+  });
+
+  it('takes one off, or all of them with the text, and keeps the time range', async () => {
+    render(<Bar start={{ q: 'ci', state: 'active', team_id: SUPPORT }} />);
+    await userEvent.selectOptions(field('Time range'), 'week');
+    await press('Remove filter: Team');
+    expect(now()).toEqual({ q: 'ci', state: 'active', range: 'week' });
+    expect(button('Team')).toHaveFocus();
+    await press('Clear all');
+    expect(now()).toEqual({ range: 'week' });
+    expect(field('Search')).toHaveValue('');
+    expect(button('Status')).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull();
+  });
+
+  it('closes without setting anything', async () => {
+    render(<Bar />);
+    const typed = async () => {
+      await press('Tool');
+      await userEvent.keyboard('search');
+    };
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    await typed();
+    await userEvent.keyboard('{Escape}');
+    document.removeEventListener('keydown', outer);
+    // What the row stands beside does not close with it.
+    expect((outer.mock.lastCall?.[0] as KeyboardEvent).defaultPrevented).toBe(true);
+    expect(button('Tool')).toHaveFocus();
+    expect(screen.queryByLabelText('Tool')).toBeNull();
+    await typed();
+    expect(field('Tool')).toHaveValue('search');
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByLabelText('Tool')).toBeNull();
+    await typed();
+    await userEvent.tab();
+    expect(button('Apply')).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.queryByLabelText('Tool')).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('sets what is typed in the search with whatever is set, and never a whole key', async () => {
+    render(<Bar />);
+    await userEvent.click(field('Search'));
+    await userEvent.paste(`sk-1a2b3c4d-${REST}`);
+    await press('Status');
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Active' }));
+    expect(now()).toEqual({ q: '1a2b3c4d', state: 'active' });
+    expect(field('Search')).toHaveValue('1a2b3c4d');
+    await userEvent.type(field('Search'), 'x');
+    await userEvent.selectOptions(field('Time range'), 'week');
+    expect(now()).toEqual({ q: '1a2b3c4dx', state: 'active', range: 'week' });
+  });
+
+  it('keeps what is typed while the list is read again', async () => {
+    render(<Bar />);
+    await press('Tool');
+    await userEvent.keyboard('sea');
+    act(() => screen.getByText('Elsewhere').click());
+    expect(field('Tool')).toHaveValue('sea');
+  });
+
+  it('chooses a key by its name, and a grant by whom it is to', async () => {
+    render(<Bar panel={{ filters: ['key_id', 'grantee_org_id', 'http_status'] }} />);
+    const names = within(screen.getByRole('search')).getAllByRole('button').map((one) => one.textContent);
+    expect(names).toEqual(['Key', 'Organization', 'HTTP status']);
+    await press('Key');
+    await userEvent.click(await screen.findByRole('option', { name: /^prod/ }));
+    expect(now()).toEqual({ key_id: PROD });
+    await waitFor(() => expect(button('Key: prod')).toBeInTheDocument());
+    await press('Organization');
+    await userEvent.click(await screen.findByRole('option', { name: /^acme/ }));
+    expect(now()).toEqual({ key_id: PROD, grantee_org_id: SUPPORT });
   });
 });

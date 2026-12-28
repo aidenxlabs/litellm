@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { TFunction } from 'i18next';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { FocusEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 
@@ -10,53 +11,219 @@ import { Text } from '../../components/Text';
 import { keySearch } from './cells';
 import { filterName } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, objectKindOf, useObjectNames } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, listNeeds, objectKindOf, useObjectNames } from './ObjectPicker';
+import type { ObjectKind } from './ObjectPicker';
 import type { Filter, ListPanel } from './types';
 import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
 import type { Values } from './write';
 
-/** A filter that is set, in words, with the button that takes it off. */
-function FilterTag({ filter, value, onRemove }: { filter: Filter; value: string; onRemove: () => void }) {
+/** What a filter holds the id of where a field of its name is no choice elsewhere. */
+const KINDS: ReadonlyMap<string, ObjectKind> = new Map([
+  ['key_id', 'key'],
+  ['api_key_id', 'key'],
+  ['grantee_org_id', 'org'],
+  ['grantee_team_id', 'team'],
+  ['grantee_project_id', 'project'],
+]);
+
+const kindOf = (name: string): ObjectKind | undefined => KINDS.get(name) ?? objectKindOf(name);
+
+/** Whether `value` can be asked for: an object only by its whole id. */
+const isWhole = (name: string, value: string): boolean =>
+  value === '' || kindOf(name) === undefined || WHOLE_ID.test(value);
+
+/** The name of a filter, which can be shorter than that of the field it is sent as. */
+const filterLabel = (t: TFunction, name: string): string => t([`filters.${name}`, `fields.${name}`]);
+
+/** What opens below its button, over what is there. Its button and Escape close it, which gives the button
+ * the focus, and so does going elsewhere, by a click or with the focus. */
+function useHanging() {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (event: Event) => {
+      if (!(event.target instanceof Node && box.current?.contains(event.target))) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+  const close = () => {
+    button.current?.focus();
+    setOpen(false);
+  };
+  const around = {
+    ref: box,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !open) return;
+      // It closes this, not the panel beside the list.
+      event.preventDefault();
+      close();
+    },
+    onBlur: ({ relatedTarget, currentTarget }: FocusEvent) => {
+      if (relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) setOpen(false);
+    },
+  };
+  return { open, setOpen, close, button, around };
+}
+
+/** The name and the control of a filter. With `onChoose` it is the only one that is asked for. */
+function FilterField({
+  filter,
+  value,
+  onChange,
+  onChoose,
+  wrong,
+}: {
+  filter: Filter;
+  value: string;
+  onChange: (value: string) => void;
+  onChoose?: (value: string) => void;
+  /** Whether the value was tried and is no object. */
+  wrong: boolean;
+}) {
   const { t } = useTranslation();
+  const id = useId();
   const name = filterName(filter);
-  const kind = objectKindOf(name);
-  const names = useObjectNames(kind === undefined ? [] : [kind]);
-  const label = t(`fields.${name}`);
-  const shown = typeof filter === 'string' ? (names.get(value) ?? value) : t(`options.${name}.${value}`);
+  const kind = kindOf(name);
   return (
-    <span className="chip">
-      <Text>{`${label}: ${shown}`}</Text>
-      <button type="button" className="icon-button" aria-label={t('kit.removeFilter', { name: label })} onClick={onRemove}>
-        <Icon name="close" />
-      </button>
-    </span>
+    <div>
+      <label htmlFor={id}>{filterLabel(t, name)}</label>
+      {kind === undefined ? (
+        <input id={id} type="text" autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
+      ) : (
+        <ObjectPicker
+          id={id}
+          kind={kind}
+          value={value}
+          onChange={onChange}
+          onChoose={onChoose}
+          required={false}
+          invalid={wrong}
+          describedBy={wrong ? `${id}-wrong` : undefined}
+        />
+      )}
+      {wrong ? (
+        <p id={`${id}-wrong`} role="alert">
+          {t('kit.wholeId')}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
-/** The control of the filter that is being added. It takes the focus: the reader has just asked for it. */
-function FilterField({ filter, value, onChange }: { filter: Filter; value: string; onChange: (value: string) => void }) {
-  const { t } = useTranslation();
-  const id = useId();
-  const box = useRef<HTMLDivElement>(null);
-  const name = filterName(filter);
-  const kind = objectKindOf(name);
-  useEffect(() => box.current?.querySelector<HTMLElement>('input, select')?.focus(), [name]);
+/** What hangs below the button of a filter and asks for its value. It takes the focus, and what is in the
+ * field gives way to what is typed. It stays within the row, whose end may be near. */
+function HangingForm({ id, onSubmit, children }: { id: string; onSubmit: () => void; children: ReactNode }) {
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    const own = form.current;
+    const row = own?.closest('.list-bar');
+    if (own === null || row === null || row === undefined) return;
+    const over = own.getBoundingClientRect().right - row.getBoundingClientRect().right;
+    if (over > 0) own.style.left = `${String(-over)}px`;
+    const field = own.querySelector('input');
+    field?.focus();
+    field?.select();
+  }, []);
   return (
-    <div ref={box}>
-      <label htmlFor={id}>{t(`fields.${name}`)}</label>
-      {typeof filter !== 'string' ? (
-        <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
-          {filter.options.map((option) => (
-            <option key={option} value={option}>
-              {t(`options.${name}.${option}`)}
-            </option>
-          ))}
-        </select>
-      ) : kind === undefined ? (
-        <input id={id} type="text" value={value} onChange={(event) => onChange(event.target.value)} />
+    <form
+      ref={form}
+      id={id}
+      className="filter-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      {children}
+    </form>
+  );
+}
+
+/** A filter in the row: its name or, once it is set, its value too with a button that takes it off. One of a
+ * few values is chosen from a menu, an object from its list; a text is typed. */
+function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; onSet: (value: string) => void }) {
+  const { t } = useTranslation();
+  const { can } = useMe();
+  const id = useId();
+  const { open, setOpen, close, button, around } = useHanging();
+  const [draft, setDraft] = useState(value);
+  const [wrong, setWrong] = useState(false);
+  const name = filterName(filter);
+  const kind = kindOf(name);
+  const names = useObjectNames(kind === undefined || value === '' ? [] : [kind]);
+  const label = filterLabel(t, name);
+  const shown = () => (typeof filter === 'string' ? (names.get(value) ?? value) : t(`options.${name}.${value}`));
+  const said = value === '' ? label : `${label}: ${shown()}`;
+
+  function set(next: string) {
+    if (!isWhole(name, next)) return setWrong(true);
+    close();
+    onSet(next);
+  }
+
+  return (
+    <div className="filter" data-set={value === '' ? undefined : true} title={value === '' ? undefined : said} {...around}>
+      {typeof filter === 'string' ? (
+        <button
+          ref={button}
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => {
+            setDraft(value);
+            setWrong(false);
+            setOpen(!open);
+          }}
+        >
+          <span>
+            <Text>{said}</Text>
+          </span>
+          <Icon name="chevron" />
+        </button>
       ) : (
-        <ObjectPicker id={id} kind={kind} value={value} onChange={onChange} required={false} invalid={false} />
+        <RowMenu
+          label={label}
+          text={said}
+          items={filter.options.map((option) => ({
+            key: option,
+            label: t(`options.${name}.${option}`),
+            checked: option === value,
+            onSelect: () => onSet(option),
+          }))}
+        />
       )}
+      {value === '' ? null : (
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={t('kit.removeFilter', { name: label })}
+          onClick={({ currentTarget }) => {
+            // This button goes with the value.
+            currentTarget.closest('.filter')?.querySelector('button')?.focus();
+            onSet('');
+          }}
+        >
+          <Icon name="close" />
+        </button>
+      )}
+      {open ? (
+        <HangingForm id={id} onSubmit={() => set(draft.trim())}>
+          <FilterField
+            filter={filter}
+            value={draft}
+            onChange={(next) => {
+              setDraft(next);
+              setWrong(false);
+            }}
+            onChoose={set}
+            wrong={wrong}
+          />
+          {kind !== undefined && can(listNeeds(kind)) ? null : <button type="submit">{t('actions.filter')}</button>}
+        </HangingForm>
+      ) : null}
     </div>
   );
 }
@@ -106,33 +273,13 @@ export interface ColumnChoice {
   shown: boolean;
 }
 
-/** The columns to choose from, behind a button. Escape and a click elsewhere close it. */
+/** The columns to choose from, behind a button. */
 function ColumnPicker({ columns, onToggle }: { columns: readonly ColumnChoice[]; onToggle: (name: string) => void }) {
   const { t } = useTranslation();
   const id = useId();
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const outside = (event: Event) => {
-      if (!(event.target instanceof Node && box.current?.contains(event.target))) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
+  const { open, setOpen, button, around } = useHanging();
   return (
-    <div
-      ref={box}
-      className="list-columns"
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !open) return;
-        // It closes this, not the panel beside the list.
-        event.preventDefault();
-        setOpen(false);
-        button.current?.focus();
-      }}
-    >
+    <div className="list-columns" {...around}>
       <button
         ref={button}
         type="button"
@@ -261,9 +408,9 @@ export function Shortcuts({
   );
 }
 
-/** What a list or a report is narrowed by, in one row: the text it is searched for, the filters that are
- * set, one more, the time range, and which columns it shows. Nothing is asked of the gateway before the reader applies it, nor
- * for a time range the gateway would refuse. */
+/** What a list or a report is narrowed by, in one row: the text it is searched for, its filters, the time
+ * range, and which columns it shows. What is chosen is asked for at once and what is typed once it is sent,
+ * with the text of the search as it stands then; a time range the gateway would refuse is not. */
 export function ListBar({
   panel,
   state,
@@ -271,7 +418,7 @@ export function ListBar({
   columns = [],
   onToggle = () => undefined,
 }: {
-  panel: Omit<Addressed, 'detail'> & Pick<ListPanel, 'shortcuts'>;
+  panel: Omit<Addressed, 'detail'>;
   state: Omit<ListState, 'open'>;
   onChange: (next: Omit<ListState, 'open'>) => void;
   /** The columns the reader may hide, if any. */
@@ -280,6 +427,7 @@ export function ListBar({
 }) {
   const { t, i18n } = useTranslation();
   const id = useId();
+  const row = useRef<HTMLDivElement>(null);
   const { filters, window: chosen } = state;
   const declared = panel.filters ?? [];
   const spec = panel.window?.fixed === true ? undefined : panel.window;
@@ -292,7 +440,6 @@ export function ListBar({
     setKnown(applied);
     setText(applied);
   }
-  const [adding, setAdding] = useState<{ filter: Filter; value: string } | undefined>(undefined);
   // The dates being typed; those that are applied are in `chosen`.
   const [draft, setDraft] = useState<Values | undefined>(undefined);
   const dates = draft ?? (chosen['from'] === undefined ? undefined : chosen);
@@ -307,20 +454,20 @@ export function ListBar({
   }
   if (declared.length === 0 && spec === undefined && columns.length === 0) return null;
 
-  function apply(event: FormEvent) {
-    event.preventDefault();
+  /** Asks for the list with what is `set` anew, and with the text as it stands. */
+  function commit(set: Values, window: Values = chosen) {
     const search = panel.search === 'key' ? keySearch(text) : text.trim();
-    const name = adding === undefined ? undefined : filterName(adding.filter);
-    // A whole key in the place of its id finds nothing, and does not belong in an address.
-    const value = name === 'key_id' ? keySearch(adding?.value ?? '') : (adding?.value ?? '');
-    const next = { ...filters, q: search, ...(name === undefined ? {} : { [name]: value }) };
-    const found = spec === undefined || draft === undefined ? undefined : windowFault(spec, draft, next);
-    setFault(found);
-    if (found !== undefined) return;
     setText(search);
-    setAdding(undefined);
+    setFault(undefined);
+    onChange({ filters: { ...filters, q: search, ...set }, window });
+  }
+
+  function applyDates(event: FormEvent) {
+    event.preventDefault();
+    const found = spec === undefined || draft === undefined ? undefined : windowFault(spec, draft, filters);
+    if (found !== undefined) return setFault(found);
     setDraft(undefined);
-    onChange({ filters: next, window: draft ?? chosen });
+    commit({}, draft);
   }
 
   function choose(range: string) {
@@ -331,36 +478,27 @@ export function ListBar({
       return;
     }
     setDraft(undefined);
-    onChange({ filters, window: range === presetIn(spec, {}) ? {} : { range } });
+    commit({}, range === presetIn(spec, {}) ? {} : { range });
   }
 
-  const isSet = (filter: Filter) => (filters[filterName(filter)] ?? '') !== '';
   const others = declared.filter((filter) => filterName(filter) !== 'q');
-  // What a shortcut set can be set otherwise without taking it off first.
-  const quick = namesIn(panel.shortcuts);
+  const valueOf = (filter: Filter): string => filters[filterName(filter)] ?? '';
   const wide = spec?.narrowBeyond;
   const allowing = {
     days: wide?.days,
-    names: new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format((wide?.filters ?? []).map((name) => t(`fields.${name}`))),
+    names: new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format((wide?.filters ?? []).map((name) => filterLabel(t, name))),
   };
   return (
-    <form className="list-bar" role="search" aria-label={t('kit.filter')} onSubmit={apply}>
-      {declared.length === 0 ? null : (
-        <span className="list-name">
-          <Icon name="filter" />
-          {t('kit.filter')}
-        </span>
-      )}
-      {others.filter(isSet).map((filter) => (
-        <FilterTag
-          key={filterName(filter)}
-          filter={filter}
-          value={filters[filterName(filter)] ?? ''}
-          onRemove={() => onChange({ filters: { ...filters, [filterName(filter)]: '' }, window: chosen })}
-        />
-      ))}
+    <div ref={row} className="list-bar" role="search" aria-label={t('kit.filter')}>
+      {declared.length === 0 ? null : <Icon name="filter" />}
       {others.length === declared.length ? null : (
-        <div className="list-search">
+        <form
+          className="list-search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            commit({});
+          }}
+        >
           <label htmlFor={`${id}-q`} className="visually-hidden">
             {t('fields.q')}
           </label>
@@ -373,23 +511,30 @@ export function ListBar({
             value={text}
             onChange={(event) => setText(event.target.value)}
           />
-        </div>
+        </form>
       )}
-      <RowMenu
-        label={t('kit.addFilter')}
-        text={t('kit.addFilter')}
-        items={others
-          .filter((filter) => !isSet(filter) || quick.includes(filterName(filter)))
-          .map((filter) => ({
-            key: filterName(filter),
-            label: t(`fields.${filterName(filter)}`),
-            onSelect: () =>
-              setAdding({
-                filter,
-                value: filters[filterName(filter)] || (typeof filter === 'string' ? '' : (filter.options[0] ?? '')),
-              }),
-          }))}
-      />
+      {others.map((filter) => (
+        <FilterBox
+          key={filterName(filter)}
+          filter={filter}
+          value={valueOf(filter)}
+          onSet={(value) => commit({ [filterName(filter)]: value })}
+        />
+      ))}
+      {others.every((filter) => valueOf(filter) === '') ? null : (
+        <button
+          type="button"
+          className="text"
+          onClick={() => {
+            // This button goes with the filters.
+            row.current?.querySelector<HTMLElement>('.filter button')?.focus();
+            setText('');
+            onChange({ filters: {}, window: chosen });
+          }}
+        >
+          {t('kit.clearFilters')}
+        </button>
+      )}
       {spec === undefined ? null : (
         <div className="list-range">
           <label htmlFor={`${id}-range`} className="visually-hidden">
@@ -413,21 +558,8 @@ export function ListBar({
         </div>
       )}
       {columns.length === 0 ? null : <ColumnPicker columns={columns} onToggle={onToggle} />}
-      {adding === undefined ? null : (
-        <div className="list-more">
-          <FilterField
-            filter={adding.filter}
-            value={adding.value}
-            onChange={(value) => setAdding({ filter: adding.filter, value })}
-          />
-          <button type="submit">{t('actions.filter')}</button>
-          <button type="button" className="text" onClick={() => setAdding(undefined)}>
-            {t('dialog.cancel')}
-          </button>
-        </div>
-      )}
       {spec === undefined || dates === undefined ? null : (
-        <div className="list-more">
+        <form className="list-more" onSubmit={applyDates}>
           {(['from', 'to'] as const).map((name) => (
             <div key={name}>
               <label htmlFor={`${id}-${name}`}>{t(`fields.${name}`)}</label>
@@ -452,11 +584,11 @@ export function ListBar({
                     : t('kit.windowInvalid')}
             </p>
           )}
-        </div>
+        </form>
       )}
       {wide === undefined ? null : (
         <div role="status">{shortened ? <p className="hint">{t('kit.windowShortened', allowing)}</p> : null}</div>
       )}
-    </form>
+    </div>
   );
 }

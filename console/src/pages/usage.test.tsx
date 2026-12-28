@@ -7,7 +7,6 @@ import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
-  addFilter,
   closePanel,
   definePageCases,
   entryOf,
@@ -21,6 +20,7 @@ import {
   say,
   searchList,
   sectionOf,
+  setFilter,
   settled,
   wire,
   words,
@@ -689,10 +689,10 @@ describe('usage', () => {
     expect(pressed()).toEqual(['Key refused']);
     expect(within(section).getByText('Result: Key refused')).toBeInTheDocument();
     // The same value, set the other way.
-    await (await addFilter(section, 'outcome', 'rejected_rate_limit')).apply();
+    await setFilter(section, 'outcome', 'rejected_rate_limit');
     await asked('rejected_rate_limit', null);
     expect(pressed()).toEqual(['Too many requests']);
-    await (await addFilter(section, 'outcome', 'rejected_budget')).apply();
+    await setFilter(section, 'outcome', 'rejected_budget');
     await asked('rejected_budget', null);
     expect(pressed()).toEqual([]);
 
@@ -700,7 +700,7 @@ describe('usage', () => {
     await asked(null, '10000');
     expect(pressed()).toEqual(['Slow']);
     // Slow requests that failed are neither all of the slow ones nor all that failed.
-    await (await addFilter(section, 'outcome', 'upstream_error')).apply();
+    await setFilter(section, 'outcome', 'upstream_error');
     await asked('upstream_error', '10000');
     expect(pressed()).toEqual([]);
     await userEvent.click(button('All'));

@@ -9,7 +9,6 @@ import { clearBrowserCookies } from '../test/gateway';
 import type { Seed } from '../test/gateway';
 import { openAllPages, renderApp, signIn, strictI18n } from '../test/harness';
 import {
-  addFilter,
   changeUsage,
   closePanel,
   createKey,
@@ -19,12 +18,14 @@ import {
   holds,
   openAs,
   openCreate,
+  openFilter,
   openRow,
   openTab,
   rowAction,
   say,
   searchList,
   sectionOf,
+  setFilter,
   settled,
   stubRows,
   watchWrites,
@@ -517,9 +518,11 @@ describe('tenancy', () => {
     expect(within(section).getByLabelText(say('fields.q'))).toHaveValue(name);
 
     // A filter that is typed is not one that is set. Setting it is no step to go back from.
-    const { apply } = await addFilter(section, 'team_id', team);
+    await openFilter(section, 'team_id');
+    await userEvent.keyboard(team.slice(0, -1));
     expect(address()).toEqual({ q: name, bogus: '1' });
-    await apply();
+    await userEvent.keyboard('{Escape}');
+    await setFilter(section, 'team_id', team);
     await waitFor(() => expect(address()).toEqual({ q: name, bogus: '1', team_id: team }));
     const { data } = await request<{ name: string }>('GET', `/admin/v1/teams/${team}`);
     await within(section).findByText(`${say('fields.team_id')}: ${data.name}`);
@@ -568,11 +571,15 @@ describe('tenancy', () => {
     expect(field).toHaveValue('1a2b3c4d');
     cleanup();
 
-    // Nor where the logs ask for the id of a key: it stays out of the address too.
+    // Nor where the logs ask for a key: the keys are searched by its start, and what is no id stays out of
+    // the address.
     renderApp('/logs');
     const logs = await sectionOf('logs', 'request_logs_filter_detail_session_body_permission');
-    await (await addFilter(logs, 'key_id', `sk-1a2b3c4d-${rest}`)).apply();
-    await waitFor(() => expect(address()['key_id']).toBe('1a2b3c4d'));
+    const before = asked().length;
+    await setFilter(logs, 'key_id', `sk-1a2b3c4d-${rest}`);
+    await waitFor(() => expect(asked().slice(before).map(({ searchParams }) => searchParams.get('q'))).toContain('1a2b3c4d'));
+    await within(logs).findByText(say('kit.wholeId'));
+    expect(address()['key_id']).toBeUndefined();
     expect(sent.join()).not.toContain(rest);
   });
 
