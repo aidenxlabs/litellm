@@ -2399,6 +2399,22 @@ pub struct KeyPage {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
+#[doc = "`KeyUsageReply`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct KeyUsageReply {
+    pub items: ::std::vec::Vec<KeyUsageView>,
+}
+#[doc = "What a key spent in the current UTC month (a decimal string) and when it was last used:\n`last_used_on` is the last day with a settled request, `last_used_at` the newest request log of\nthat day, null when it has none."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct KeyUsageView {
+    pub key_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_used_at: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_used_on: ::std::option::Option<::std::string::String>,
+    pub month: ::std::string::String,
+    pub spend_month: ::std::string::String,
+}
 #[doc = "A key as listed and shown: never its hash or secret."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct KeyView {

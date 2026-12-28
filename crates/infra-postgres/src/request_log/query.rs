@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
-use litellm_domain::ids::{OrgId, RequestId, TeamId};
+use litellm_domain::ids::{ApiKeyId, OrgId, RequestId, TeamId};
+use litellm_domain::keys::KeyFacts;
 use litellm_ports::request_log::{
-    ErasureSubject, LedgerLine, LogCursor, LogFilter, LogRow, RequestLogError, RequestLogQuery,
-    SealedBody,
+    ErasureSubject, LedgerLine, LogCursor, LogFilter, LogRow, PrefixedKey, RequestLogError,
+    RequestLogQuery, SealedBody,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, PgTransaction};
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
@@ -24,7 +25,7 @@ fn ulid_of(id: Option<Uuid>) -> Option<ulid::Ulid> {
     id.map(from_uuid)
 }
 use crate::pools::PgPools;
-use crate::tenancy::{Audited, write_audit_details};
+use crate::tenancy::{Audited, key_state, write_audit_details};
 use litellm_ports::tenancy::AuditEntry;
 
 /// Reads through the analytics pool (the replica when configured) and writes erasure requests
@@ -138,6 +139,19 @@ impl PgRequestLogQuery {
         format!("{}ms", self.statement_timeout.as_millis().max(1))
     }
 
+    /// A transaction on the read pool whose statements end at the timeout.
+    async fn timed_read(&self) -> Result<PgTransaction<'static>, RequestLogError> {
+        let mut tx = self.read.begin().await.map_err(storage)?;
+        sqlx::query_scalar!(
+            "SELECT set_config('statement_timeout', $1, true)",
+            self.timeout_text()
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        Ok(tx)
+    }
+
     #[allow(clippy::too_many_arguments)] // the scope, the window, the filter, an exact id, the page
     async fn select(
         &self,
@@ -157,14 +171,7 @@ impl PgRequestLogQuery {
             Some(c) => (Some(micros_of(c.started_at)), Some(c.request_id.clone())),
             None => (None, None),
         };
-        let mut tx = self.read.begin().await.map_err(storage)?;
-        sqlx::query_scalar!(
-            "SELECT set_config('statement_timeout', $1, true)",
-            self.timeout_text()
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(storage)?;
+        let mut tx = self.timed_read().await?;
         let rows = sqlx::query!(
             r#"SELECT request_id, (extract(epoch FROM started_at) * 1000000)::bigint AS "started_us!",
                       duration_ms, ttft_ms, surface, route_family, http_status, outcome, error_code,
@@ -372,6 +379,42 @@ impl RequestLogQuery for PgRequestLogQuery {
             cost: Some(e.cost),
         }));
         Ok(Some((row, lines)))
+    }
+
+    async fn keys_with_prefixes(
+        &self,
+        prefixes: &[String],
+    ) -> Result<Vec<PrefixedKey>, RequestLogError> {
+        let mut tx = self.timed_read().await?;
+        let rows = sqlx::query!(
+            r#"SELECT id, team_id, name, key_prefix AS "prefix!", state, block_reasons,
+                      (extract(epoch FROM deleted_at) * 1000000)::bigint AS deleted_us,
+                      (extract(epoch FROM expires_at) * 1000000)::bigint AS expires_us,
+                      (extract(epoch FROM grace_until) * 1000000)::bigint AS grace_us
+                 FROM api_keys
+                WHERE key_prefix = ANY($1)"#,
+            prefixes
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(query_error)?;
+        let instant = |micros: Option<i64>| micros.map(ts_from_micros).transpose().map_err(storage);
+        rows.into_iter()
+            .map(|r| {
+                Ok(PrefixedKey {
+                    prefix: r.prefix,
+                    id: ApiKeyId::new(from_uuid(r.id)),
+                    name: r.name,
+                    team: TeamId::new(from_uuid(r.team_id)),
+                    facts: KeyFacts {
+                        state: key_state(&r.state, &r.block_reasons).map_err(storage)?,
+                        deleted_at: instant(r.deleted_us)?,
+                        expires_at: instant(r.expires_us)?,
+                        grace_until: instant(r.grace_us)?,
+                    },
+                })
+            })
+            .collect()
     }
 
     async fn body(

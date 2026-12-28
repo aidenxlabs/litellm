@@ -1888,6 +1888,11 @@ async fn tool_logs_return_that_tools_calls_inside_the_visible_scope_and_the_wind
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(request_ids(&page), std::slice::from_ref(&mine));
     assert_eq!(page["items"][0]["tool_name"], "search");
+    assert_eq!(
+        page["items"][0].get("rejected_key"),
+        Some(&Value::Null),
+        "a call that was let in names no refused key"
+    );
     let (status, wide) = w
         .call(
             "GET",

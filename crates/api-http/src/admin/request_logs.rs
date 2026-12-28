@@ -13,7 +13,7 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTI
 use jiff::Timestamp;
 use litellm_app::admin::request_logs::{
     ErasureRequest, ErasureSubject, ListRequest, LogCursor, LogDetail, LogFilter, LogPage, LogRow,
-    RequestLogFlows,
+    RejectedKey, RequestLogFlows,
 };
 use litellm_domain::ids::{EndUserId, OrgId, UserId};
 use serde::Deserialize;
@@ -129,9 +129,21 @@ fn opt_id(id: Option<ulid::Ulid>) -> Value {
     id.map_or(Value::Null, |u| Value::String(ulid_text(u)))
 }
 
+/// The key a refused request seems to have used, or null.
+fn rejected_json(rejected: Option<&RejectedKey>) -> Value {
+    let Some(rejected) = rejected else {
+        return Value::Null;
+    };
+    let (id, name, team) = match &rejected.key {
+        Some((id, name, team)) => (Some(id), name.as_ref(), Some(team)),
+        None => (None, None, None),
+    };
+    json!({"id": id, "name": name, "team_id": team, "reason": rejected.reason.name()})
+}
+
 /// A row as the API shows it. The money field is only in the detail of one request: the list and
 /// every aggregate leave it out, it is not a figure to add up.
-fn row_json(r: &LogRow, with_cost: bool) -> Value {
+fn row_json(r: &LogRow, rejected: Option<&RejectedKey>, with_cost: bool) -> Value {
     let mut v = json!({
         "request_id": r.request_id,
         "started_at": r.started_at.to_string(),
@@ -170,6 +182,7 @@ fn row_json(r: &LogRow, with_cost: bool) -> Value {
         "body_stored": r.body_stored,
         "sample_weight": r.sample_weight,
         "sampled": r.sample_weight > 1,
+        "rejected_key": rejected_json(rejected),
     });
     if with_cost && let Some(fields) = v.as_object_mut() {
         fields.insert(
@@ -183,13 +196,15 @@ fn row_json(r: &LogRow, with_cost: bool) -> Value {
 
 pub(super) fn page_json(page: &LogPage) -> Value {
     json!({
-        "items": page.rows.iter().map(|r| row_json(r, false)).collect::<Vec<_>>(),
+        "items": page.rows.iter().zip(&page.rejected)
+            .map(|(row, rejected)| row_json(row, rejected.as_ref(), false))
+            .collect::<Vec<_>>(),
         "next_cursor": page.next.as_ref().map(cursor_text),
     })
 }
 
 fn detail_json(d: &LogDetail) -> Value {
-    let mut v = row_json(&d.row, true);
+    let mut v = row_json(&d.row, d.rejected.as_ref(), true);
     let ledger = Value::Array(
         d.ledger
             .iter()
@@ -212,7 +227,7 @@ fn detail_json(d: &LogDetail) -> Value {
 #[utoipa::path(get, path = "/admin/v1/request-logs", tag = "request-logs", operation_id = "request_logs_list",
     params(("from" = String, Query, description = "UTC start, RFC 3339"), ("to" = String, Query, description = "UTC end; at most 31 days after from"),
            ("limit" = Option<u32>, Query), ("cursor" = Option<String>, Query)),
-    responses((status = 200, body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope),
+    responses((status = 200, description = "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope),
               (status = 422, body = crate::admin::openapi::ErrorEnvelope), (status = 503, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn list<Au: AdminAuthority, S: RequestLogFlows>(
     State(st): State<Group<Au, S>>,
@@ -242,7 +257,7 @@ async fn list<Au: AdminAuthority, S: RequestLogFlows>(
 
 #[utoipa::path(get, path = "/admin/v1/request-logs/{request_id}", tag = "request-logs", operation_id = "request_logs_get",
     params(("request_id" = String, Path)),
-    responses((status = 200, body = Object), (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]
+    responses((status = 200, description = "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request", body = Object), (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn detail<Au: AdminAuthority, S: RequestLogFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
@@ -279,7 +294,7 @@ async fn body<Au: AdminAuthority, S: RequestLogFlows>(
 #[utoipa::path(get, path = "/admin/v1/sessions/{session_id}/request-logs", tag = "request-logs", operation_id = "session_request_logs",
     params(("session_id" = String, Path), ("from" = Option<String>, Query), ("to" = Option<String>, Query),
            ("limit" = Option<u32>, Query), ("cursor" = Option<String>, Query)),
-    responses((status = 200, body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
+    responses((status = 200, description = "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn session<Au: AdminAuthority, S: RequestLogFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,

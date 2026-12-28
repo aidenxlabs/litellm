@@ -4,8 +4,8 @@ use litellm_domain::authz::{
 };
 use litellm_domain::ids::{OrgId, ProjectId, TeamId};
 use litellm_domain::keys::{
-    KEY_NAME_MAX_CHARS, KeyFormatError, KeyHash, KeyNamePattern, KeyTimes, RotationPolicy,
-    hash_matches, lifecycle_due, parse_key, render_key,
+    KEY_NAME_MAX_CHARS, KeyFacts, KeyFormatError, KeyHash, KeyNamePattern, KeyTimes, RefusalReason,
+    RotationPolicy, hash_matches, lifecycle_due, parse_key, refusal_reason, render_key,
 };
 use litellm_domain::state::api_key::{ApiKeyEvent, ApiKeyState, BlockReason, BlockReasons};
 use rstest::rstest;
@@ -525,4 +525,38 @@ fn rotation_is_due_only_for_an_active_key_past_its_rotation_time(
         ..times()
     };
     assert_eq!(rotation_due(&state, &facts, now()), expected);
+}
+
+fn facts(state: ApiKeyState) -> KeyFacts {
+    KeyFacts {
+        state,
+        deleted_at: None,
+        expires_at: None,
+        grace_until: None,
+    }
+}
+
+/// One row of the table per case, then the order between rows and the instants on either side of
+/// the request.
+#[rstest]
+#[case::no_key_has_the_prefix(vec![], RefusalReason::Unknown, "unknown")]
+#[case::two_keys_share_it(vec![facts(ApiKeyState::Active), facts(ApiKeyState::Revoked)], RefusalReason::Ambiguous, "ambiguous")]
+#[case::deleted(vec![KeyFacts { deleted_at: ago(0), ..facts(ApiKeyState::Revoked) }], RefusalReason::Deleted, "deleted")]
+#[case::expired(vec![KeyFacts { expires_at: ago(0), ..facts(ApiKeyState::Active) }], RefusalReason::Expired, "expired")]
+#[case::rotated(vec![KeyFacts { grace_until: ago(0), ..facts(ApiKeyState::Expired) }], RefusalReason::Rotated, "rotated")]
+#[case::revoked(vec![facts(ApiKeyState::Revoked)], RefusalReason::Revoked, "revoked")]
+#[case::blocked(vec![facts(blocked())], RefusalReason::Blocked, "blocked")]
+#[case::other(vec![facts(ApiKeyState::Active)], RefusalReason::Other, "other")]
+#[case::expired_before_it_was_revoked(vec![KeyFacts { expires_at: ago(5), ..facts(ApiKeyState::Revoked) }], RefusalReason::Expired, "expired")]
+#[case::deleted_and_expired(vec![KeyFacts { deleted_at: ago(1), expires_at: ago(5), ..facts(ApiKeyState::Expired) }], RefusalReason::Deleted, "deleted")]
+#[case::deleted_after_the_request(vec![KeyFacts { deleted_at: ago(-1), ..facts(ApiKeyState::Revoked) }], RefusalReason::Revoked, "revoked")]
+#[case::expires_after_the_request(vec![KeyFacts { expires_at: ago(-1), ..facts(ApiKeyState::Active) }], RefusalReason::Other, "other")]
+#[case::still_in_grace(vec![KeyFacts { grace_until: ago(-1), ..facts(ApiKeyState::Rotating) }], RefusalReason::Other, "other")]
+fn refusal_reason_follows_the_order_of_the_table(
+    #[case] found: Vec<KeyFacts>,
+    #[case] reason: RefusalReason,
+    #[case] name: &str,
+) {
+    assert_eq!(refusal_reason(&found, now()), reason);
+    assert_eq!(reason.name(), name);
 }

@@ -201,6 +201,78 @@ pub fn rotation_due(state: &ApiKeyState, facts: &KeyTimes, now: Timestamp) -> bo
     matches!(state, ApiKeyState::Active) && facts.next_rotation_at.is_some_and(|at| at <= now)
 }
 
+/// What is known today of a key whose prefix a refused request carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFacts {
+    pub state: ApiKeyState,
+    pub deleted_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
+    pub grace_until: Option<Timestamp>,
+}
+
+/// Why a request with a key of some prefix was refused, as far as the keys of today tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// No key has the prefix.
+    Unknown,
+    /// More than one key has it.
+    Ambiguous,
+    Deleted,
+    Expired,
+    /// Its rotation grace had passed.
+    Rotated,
+    /// It is revoked now; when that was is not known.
+    Revoked,
+    /// It is blocked now; when that was is not known.
+    Blocked,
+    /// Nothing about the key says why: the rest of the token may not have been its own.
+    Other,
+}
+
+impl RefusalReason {
+    pub fn name(self) -> &'static str {
+        match self {
+            RefusalReason::Unknown => "unknown",
+            RefusalReason::Ambiguous => "ambiguous",
+            RefusalReason::Deleted => "deleted",
+            RefusalReason::Expired => "expired",
+            RefusalReason::Rotated => "rotated",
+            RefusalReason::Revoked => "revoked",
+            RefusalReason::Blocked => "blocked",
+            RefusalReason::Other => "other",
+        }
+    }
+}
+
+/// Why a request at `at` was refused, from `found`, the keys that have the prefix it carried. An
+/// instant that had passed at the time of the request comes before a state that is only known as
+/// it is today.
+pub fn refusal_reason(found: &[KeyFacts], at: Timestamp) -> RefusalReason {
+    let key = match found {
+        [] => return RefusalReason::Unknown,
+        [key] => key,
+        [_, _, ..] => return RefusalReason::Ambiguous,
+    };
+    let passed = |instant: Option<Timestamp>| instant.is_some_and(|instant| instant <= at);
+    if passed(key.deleted_at) {
+        return RefusalReason::Deleted;
+    }
+    if passed(key.expires_at) {
+        return RefusalReason::Expired;
+    }
+    if passed(key.grace_until) {
+        return RefusalReason::Rotated;
+    }
+    match key.state {
+        ApiKeyState::Revoked => RefusalReason::Revoked,
+        ApiKeyState::Blocked(_) => RefusalReason::Blocked,
+        ApiKeyState::PendingClaim
+        | ApiKeyState::Active
+        | ApiKeyState::Rotating
+        | ApiKeyState::Expired => RefusalReason::Other,
+    }
+}
+
 /// The longest key name a configured name pattern admits, in characters (the legacy
 /// `_KEY_ALIAS_MAX_LENGTH`).
 pub const KEY_NAME_MAX_CHARS: usize = 255;

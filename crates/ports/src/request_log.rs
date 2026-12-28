@@ -5,7 +5,8 @@ use std::future::Future;
 
 use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
-use litellm_domain::ids::{OrgId, TeamId};
+use litellm_domain::ids::{ApiKeyId, OrgId, TeamId};
+use litellm_domain::keys::KeyFacts;
 use litellm_domain::request_log::{RequestLogRecord, RetentionPolicy};
 use rust_decimal::Decimal;
 
@@ -183,6 +184,16 @@ pub struct SealedBody {
     pub truncated: bool,
 }
 
+/// A key with one of the prefixes that were looked up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixedKey {
+    pub prefix: String,
+    pub id: ApiKeyId,
+    pub name: Option<String>,
+    pub team: TeamId,
+    pub facts: KeyFacts,
+}
+
 /// Who an erasure is for: one user or one end user, never both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErasureSubject {
@@ -210,6 +221,13 @@ pub trait RequestLogQuery: Send + Sync {
         request_id: &str,
         around: Timestamp,
     ) -> impl Future<Output = Result<Option<(LogRow, Vec<LedgerLine>)>, RequestLogError>> + Send;
+
+    /// Every key, deleted ones too, that has one of `prefixes`. Not scoped: only a caller that
+    /// sees every row is shown the refused requests this is asked for.
+    fn keys_with_prefixes(
+        &self,
+        prefixes: &[String],
+    ) -> impl Future<Output = Result<Vec<PrefixedKey>, RequestLogError>> + Send;
 
     /// The sealed body of a request the scope may see; `None` when expired or never stored.
     fn body(

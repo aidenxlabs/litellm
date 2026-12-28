@@ -2,10 +2,15 @@
 //! (plan P10 Tasks 30 and 31; design §8.26.5) over the real authentication chain and PostgreSQL.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use http::{Method, StatusCode};
-use litellm_app::UlidGen;
 use litellm_app::admin::billing_import::{BillingImport, ImportItemStatus, ImportedOperation};
+use litellm_app::admin::request_logs::{ListRequest, RequestLogAdmin};
+use litellm_app::{SystemClock, UlidGen};
+use litellm_domain::admin::VisibleScope;
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::bound::UpperBound;
@@ -20,12 +25,17 @@ use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_postgres::billing::{BillingConfig, PgBillingRepo};
 use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
-use litellm_ports::tenancy::{Actor, NewMembership, NewOrg, NewTeam};
+use litellm_infra_postgres::request_log::PgRequestLogQuery;
+use litellm_ports::request_log::{
+    ErasureSubject, LedgerLine, LogCursor, LogFilter, LogRow, PrefixedKey, RequestLogError,
+    RequestLogQuery, SealedBody,
+};
+use litellm_ports::tenancy::{Actor, AuditEntry, NewMembership, NewOrg, NewTeam};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::admin_identity::{AdminRig, Browser, code};
+use super::admin_identity::{AdminRig, Browser, RequestLogMask, code};
 use super::{PASSWORD, body_json, header};
 use crate::app::admin::billing_import::ensure_current_partition;
 use crate::infra_postgres::billing::{activate_embedded_catalog, gpt4o};
@@ -3121,4 +3131,288 @@ async fn get_includes_the_ledger_operations_and_spend_events_of_its_request() {
             "another request's ledger line is not shown: {detail}"
         );
     }
+}
+
+/// A request the authentication refused, as the middleware logs it: the prefix of the key it
+/// carried, if it carried one, and nothing about a tenant.
+async fn refused(rig: &AdminRig, prefix: Option<&str>, session: &str) -> String {
+    let id = format!("req_{}", Ulid::new());
+    sqlx::query!(
+        r#"INSERT INTO request_logs (request_id, started_at, surface, route_family, outcome, http_status,
+                                     key_prefix, session_id)
+           VALUES ($1, now(), 'inference', 'chat', 'rejected_auth', 401, $2, $3)"#,
+        id,
+        prefix,
+        session
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// A key of the rig's team whose row `set` completes, and its prefix.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the columns a case sets are only known at run time"
+)]
+async fn unusable_key(rig: &AdminRig, owner: UserId, name: &str, set: &str) -> (String, String) {
+    let base = &rig.base;
+    let key = key_row(rig, base.org, base.team, owner, name).await;
+    let update = format!("UPDATE api_keys SET {set} WHERE id = $1");
+    sqlx::query(sqlx::AssertSqlSafe(update))
+        .bind(to_uuid(key))
+        .execute(&base.pool)
+        .await
+        .unwrap();
+    (key.to_string(), key.to_string()[18..].to_owned())
+}
+
+/// The `rejected_key` of every row of a log page, by request id; each row must have the field.
+fn rejected_keys(page: &Value) -> BTreeMap<String, Value> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let id = row["request_id"].as_str().unwrap().to_owned();
+            (id, row.get("rejected_key").unwrap().clone())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_refused_request_names_its_key_and_why() {
+    let rig = AdminRig::new("rl_http_refused_key").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let owner = base
+        .user_with_password("owner@example.test", PASSWORD)
+        .await;
+    let (expired, expired_prefix) = unusable_key(
+        &rig,
+        owner,
+        "mobile-ios",
+        "state = 'expired', expires_at = now() - interval '1 day'",
+    )
+    .await;
+    let (blocked, blocked_prefix) = unusable_key(
+        &rig,
+        owner,
+        "batch",
+        "state = 'blocked', block_reasons = '{admin}'",
+    )
+    .await;
+    let of_expired = refused(&rig, Some(&expired_prefix), "s-refused").await;
+    let again = refused(&rig, Some(&expired_prefix), "s-refused").await;
+    let of_blocked = refused(&rig, Some(&blocked_prefix), "s-refused").await;
+    let of_unknown = refused(&rig, Some("00000000"), "s-refused").await;
+    let without_key = refused(&rig, None, "s-refused").await;
+    let let_in = seed(
+        &rig,
+        Seed {
+            org: Some(base.org),
+            team: Some(base.team),
+            user: None,
+            outcome: "success",
+            status: 200,
+            body: None,
+        },
+    )
+    .await;
+    let named = |id: &str, name: &str, reason: &str| json!({"id": id, "name": name, "team_id": base.team.to_string(), "reason": reason});
+    let expected = BTreeMap::from([
+        (of_expired.clone(), named(&expired, "mobile-ios", "expired")),
+        (again, named(&expired, "mobile-ios", "expired")),
+        (of_blocked, named(&blocked, "batch", "blocked")),
+        (
+            of_unknown,
+            json!({"id": null, "name": null, "team_id": null, "reason": "unknown"}),
+        ),
+        (without_key, Value::Null),
+    ]);
+    let admin = rig.admin_browser().await;
+    let page = body_json(
+        admin
+            .get(&format!("/admin/v1/request-logs?{}", window()))
+            .send(&rig.app)
+            .await,
+    )
+    .await;
+    let mut all = expected.clone();
+    all.insert(let_in, Value::Null);
+    assert_eq!(rejected_keys(&page), all);
+    let session = body_json(
+        admin
+            .get("/admin/v1/sessions/s-refused/request-logs")
+            .send(&rig.app)
+            .await,
+    )
+    .await;
+    assert_eq!(rejected_keys(&session), expected, "the session's requests");
+    let detail = body_json(
+        admin
+            .get(&format!("/admin/v1/request-logs/{of_expired}"))
+            .send(&rig.app)
+            .await,
+    )
+    .await;
+    assert_eq!(
+        detail["rejected_key"],
+        named(&expired, "mobile-ios", "expired")
+    );
+}
+
+#[tokio::test]
+async fn refused_requests_stay_platform_only() {
+    let rig = AdminRig::new("rl_http_refused_scope").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (owner, org_admin) =
+        member_of(&rig, "oa@example.test", Role::OrgAdmin, base.org, None).await;
+    let (_, prefix) = unusable_key(&rig, owner, "own", "state = 'revoked'").await;
+    let hidden = refused(&rig, Some(&prefix), "s-hidden").await;
+    for uri in [
+        format!("/admin/v1/request-logs?{}", window()),
+        "/admin/v1/sessions/s-hidden/request-logs".to_owned(),
+    ] {
+        let page = body_json(org_admin.get(&uri).send(&rig.app).await).await;
+        assert_eq!(ids(&page), Vec::<String>::new(), "{uri}");
+    }
+    let detail = org_admin
+        .get(&format!("/admin/v1/request-logs/{hidden}"))
+        .send(&rig.app)
+        .await;
+    assert_eq!(detail.status(), StatusCode::NOT_FOUND);
+}
+
+/// The stored logs with a key lookup that fails; it counts how often it was asked.
+struct NoKeyLookup {
+    logs: PgRequestLogQuery,
+    asked: Arc<AtomicUsize>,
+}
+
+impl RequestLogQuery for NoKeyLookup {
+    async fn list(
+        &self,
+        scope: &VisibleScope,
+        from: jiff::Timestamp,
+        to: jiff::Timestamp,
+        filter: &LogFilter,
+        cursor: Option<&LogCursor>,
+        limit: u32,
+    ) -> Result<Vec<LogRow>, RequestLogError> {
+        self.logs.list(scope, from, to, filter, cursor, limit).await
+    }
+
+    async fn get(
+        &self,
+        scope: &VisibleScope,
+        request_id: &str,
+        around: jiff::Timestamp,
+    ) -> Result<Option<(LogRow, Vec<LedgerLine>)>, RequestLogError> {
+        self.logs.get(scope, request_id, around).await
+    }
+
+    async fn keys_with_prefixes(
+        &self,
+        _prefixes: &[String],
+    ) -> Result<Vec<PrefixedKey>, RequestLogError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Err(RequestLogError::Timeout)
+    }
+
+    async fn body(
+        &self,
+        scope: &VisibleScope,
+        request_id: &str,
+        around: jiff::Timestamp,
+    ) -> Result<Option<SealedBody>, RequestLogError> {
+        self.logs.body(scope, request_id, around).await
+    }
+
+    async fn create_erasure(
+        &self,
+        audit: &AuditEntry,
+        id: Ulid,
+        org: Option<OrgId>,
+        subject: ErasureSubject,
+    ) -> Result<bool, RequestLogError> {
+        self.logs.create_erasure(audit, id, org, subject).await
+    }
+
+    async fn audit_body_read(
+        &self,
+        audit: &AuditEntry,
+        request_id: &str,
+        org: Option<OrgId>,
+        team: Option<TeamId>,
+    ) -> Result<(), RequestLogError> {
+        self.logs
+            .audit_body_read(audit, request_id, org, team)
+            .await
+    }
+
+    async fn subject_in_org(
+        &self,
+        org: OrgId,
+        subject: ErasureSubject,
+    ) -> Result<bool, RequestLogError> {
+        self.logs.subject_in_org(org, subject).await
+    }
+}
+
+#[tokio::test]
+async fn logs_are_shown_when_the_key_lookup_fails() {
+    let rig = AdminRig::new("rl_http_key_lookup_fails").await;
+    let base = &rig.base;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let logs = RequestLogAdmin::new(
+        NoKeyLookup {
+            logs: PgRequestLogQuery::new(&base.pools, Duration::from_secs(10)),
+            asked: Arc::clone(&asked),
+        },
+        Arc::new(RequestLogMask),
+        UlidGen,
+        SystemClock,
+    );
+    let now = jiff::Timestamp::now();
+    let day = jiff::SignedDuration::from_hours(24);
+    let request = || ListRequest {
+        from: now.checked_sub(day).unwrap(),
+        to: now.checked_add(day).unwrap(),
+        filter: LogFilter::default(),
+        me: false,
+        cursor: None,
+        limit: 50,
+    };
+    seed(
+        &rig,
+        Seed {
+            org: Some(base.org),
+            team: Some(base.team),
+            user: None,
+            outcome: "success",
+            status: 200,
+            body: None,
+        },
+    )
+    .await;
+    let page = logs.list(&base.root, request()).await.unwrap();
+    assert_eq!((page.rows.len(), page.rejected), (1, vec![None]));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "a page without a refused request looks up no key"
+    );
+    let first = refused(&rig, Some("aaaaaaaa"), "s").await;
+    refused(&rig, Some("bbbbbbbb"), "s").await;
+    let page = logs.list(&base.root, request()).await.unwrap();
+    assert_eq!(
+        (page.rows.len(), page.rejected),
+        (3, vec![None, None, None])
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "one lookup for the page");
+    let detail = logs.get(&base.root, &first).await.unwrap();
+    assert_eq!((detail.row.request_id, detail.rejected), (first, None));
 }

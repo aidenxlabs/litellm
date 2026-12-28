@@ -6,17 +6,21 @@
 //! a recorded deviation: the stricter reading of §8.11.8), and every read is audited before the
 //! content is opened.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
-use litellm_domain::ids::{EventId, OrgId, RequestId, TeamId};
+use litellm_domain::ids::{ApiKeyId, EventId, OrgId, RequestId, TeamId};
+pub use litellm_domain::keys::RefusalReason;
+use litellm_domain::keys::{KeyFacts, refusal_reason};
+use litellm_domain::request_log::Outcome;
 use litellm_ports::blob::ChunkSealer;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::idempotency::principal_id;
 pub use litellm_ports::request_log::{ErasureSubject, LedgerLine, LogCursor, LogFilter, LogRow};
-use litellm_ports::request_log::{RequestLogError, RequestLogQuery};
+use litellm_ports::request_log::{PrefixedKey, RequestLogError, RequestLogQuery};
 use sha2::{Digest, Sha256};
 
 use super::Actor;
@@ -43,9 +47,19 @@ pub struct ListRequest {
     pub limit: u32,
 }
 
+/// The key a request the authentication refused seems to have used. Only the prefix was compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedKey {
+    /// Its id, name and team; `None` when no key, or more than one, has the prefix.
+    pub key: Option<(ApiKeyId, Option<String>, TeamId)>,
+    pub reason: RefusalReason,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogPage {
     pub rows: Vec<LogRow>,
+    /// Row by row, the key of a request that was refused with one.
+    pub rejected: Vec<Option<RejectedKey>>,
     pub next: Option<LogCursor>,
 }
 
@@ -53,6 +67,7 @@ pub struct LogPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogDetail {
     pub row: LogRow,
+    pub rejected: Option<RejectedKey>,
     pub ledger: Vec<LedgerLine>,
 }
 
@@ -121,6 +136,26 @@ fn org_of(row: &LogRow) -> Option<OrgId> {
 
 fn team_of(row: &LogRow) -> Option<TeamId> {
     row.team_id.map(TeamId::new)
+}
+
+/// The key prefix of a request the authentication refused, if it carried a key.
+fn refused_prefix(row: &LogRow) -> Option<&str> {
+    (row.outcome == Outcome::RejectedAuth.name())
+        .then_some(row.key_prefix.as_deref())
+        .flatten()
+}
+
+/// What `found` tells of the key with `prefix` that a request at `at` was refused with.
+fn rejected_key(found: &[PrefixedKey], prefix: &str, at: Timestamp) -> RejectedKey {
+    let same: Vec<&PrefixedKey> = found.iter().filter(|key| key.prefix == prefix).collect();
+    let facts: Vec<KeyFacts> = same.iter().map(|key| key.facts.clone()).collect();
+    RejectedKey {
+        key: match same.as_slice() {
+            [key] => Some((key.id, key.name.clone(), key.team)),
+            [] | [_, _, ..] => None,
+        },
+        reason: refusal_reason(&facts, at),
+    }
 }
 
 pub struct RequestLogAdmin<Q, G, C> {
@@ -201,7 +236,34 @@ impl<Q: RequestLogQuery, G: IdGen, C: Clock> RequestLogAdmin<Q, G, C> {
             started_at: r.started_at,
             request_id: r.request_id.clone(),
         });
-        Ok(LogPage { rows, next })
+        let rejected = self.rejected_keys(&rows).await;
+        Ok(LogPage {
+            rows,
+            rejected,
+            next,
+        })
+    }
+
+    /// Row by row, the key of a request that was refused with one. The keys are looked up once for
+    /// all rows, and only when one was refused; a lookup that fails leaves the logs without them.
+    async fn rejected_keys(&self, rows: &[LogRow]) -> Vec<Option<RejectedKey>> {
+        let prefixes: BTreeSet<&str> = rows.iter().filter_map(refused_prefix).collect();
+        if prefixes.is_empty() {
+            return vec![None; rows.len()];
+        }
+        let prefixes: Vec<String> = prefixes.into_iter().map(str::to_owned).collect();
+        match self.query.keys_with_prefixes(&prefixes).await {
+            Ok(found) => rows
+                .iter()
+                .map(|row| {
+                    refused_prefix(row).map(|prefix| rejected_key(&found, prefix, row.started_at))
+                })
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the keys of refused requests could not be looked up");
+                vec![None; rows.len()]
+            }
+        }
     }
 
     /// The time a request id names, or `NotFound` for an id that is not one.
@@ -214,12 +276,23 @@ impl<Q: RequestLogQuery, G: IdGen, C: Clock> RequestLogAdmin<Q, G, C> {
     pub async fn get(&self, actor: &Actor, request_id: &str) -> Result<LogDetail, AdminFailure> {
         let scope = Self::scope(actor)?;
         let around = Self::when(request_id)?;
-        self.query
+        let (row, ledger) = self
+            .query
             .get(&scope, request_id, around)
             .await
             .map_err(fail)?
-            .map(|(row, ledger)| LogDetail { row, ledger })
-            .ok_or(AdminFailure::NotFound)
+            .ok_or(AdminFailure::NotFound)?;
+        let rejected = self
+            .rejected_keys(std::slice::from_ref(&row))
+            .await
+            .into_iter()
+            .next()
+            .flatten();
+        Ok(LogDetail {
+            row,
+            rejected,
+            ledger,
+        })
     }
 
     /// The body of a request. A request the caller cannot see is `NotFound`; one it sees but may

@@ -2529,6 +2529,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/keys/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** spend: key usage */
+        get: operations["get_admin_v1_keys_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/keys/{id}": {
         parameters: {
             query?: never;
@@ -8768,6 +8785,21 @@ export interface components {
             items: components["schemas"]["KeyView"][];
             next_cursor?: string | null;
         };
+        KeyUsageReply: {
+            items: components["schemas"]["KeyUsageView"][];
+        };
+        /**
+         * @description What a key spent in the current UTC month (a decimal string) and when it was last used:
+         *     `last_used_on` is the last day with a settled request, `last_used_at` the newest request log of
+         *     that day, null when it has none.
+         */
+        KeyUsageView: {
+            key_id: string;
+            last_used_at?: string | null;
+            last_used_on?: string | null;
+            month: string;
+            spend_month: string;
+        };
         /** @description A key as listed and shown: never its hash or secret. */
         KeyView: {
             agent_id?: string | null;
@@ -9730,7 +9762,7 @@ export interface components {
             supports: Record<string, never>;
         };
         /**
-         * @description One grant family: which client a user authorized, of which kind (`mcp` or `cli`), for which
+         * @description One grant family: which client a user authorized, of which kind (`mcp`, `cli` or `proxy_api`), for which
          *     scopes, and whether it is revoked.
          */
         OauthGrantView: {
@@ -11621,6 +11653,12 @@ export interface components {
             enforced_params: string[];
             id: string;
             joinable: boolean;
+            /**
+             * Format: int64
+             * @description The longest lifetime a member's key of the team may have, in seconds; null is no team cap
+             *     (ruling 262).
+             */
+            member_key_max_duration_seconds?: number | null;
             model_aliases: Record<string, never>;
             name: string;
             opted_out_global_guardrails: string[];
@@ -11662,6 +11700,13 @@ export interface components {
             end_user_sources?: string[] | null;
             enforced_params?: string[] | null;
             joinable?: boolean | null;
+            /**
+             * Format: int64
+             * @description Absent: unchanged; null: no team cap; a positive number of seconds: the longest lifetime a
+             *     member's key of the team may have (ruling 262). Alone in a patch it needs `keys:write` at
+             *     the team, so a team admin may set it; setting or raising it needs `key_duration_policy`.
+             */
+            member_key_max_duration_seconds?: number | null;
             model_aliases?: {
                 [key: string]: string;
             } | null;
@@ -18846,7 +18891,7 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string;
-                /** @description deleted */
+                /** @description active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted */
                 state?: string;
                 /** @description me */
                 owner?: string;
@@ -18960,6 +19005,35 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_admin_v1_keys_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyUsageReply"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26496,6 +26570,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description `rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -26590,6 +26665,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description `rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -28309,6 +28385,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description `rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request */
             200: {
                 headers: {
                     [name: string]: unknown;

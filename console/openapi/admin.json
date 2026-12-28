@@ -9188,7 +9188,7 @@
           {
             "name": "state",
             "in": "query",
-            "description": "deleted",
+            "description": "active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted",
             "required": false,
             "schema": {
               "type": "string"
@@ -9377,6 +9377,37 @@
             }
           },
           "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/keys/usage": {
+      "get": {
+        "tags": [
+          "spend"
+        ],
+        "summary": "spend: key usage",
+        "operationId": "get_admin_v1_keys_usage",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyUsageReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -19334,6 +19365,7 @@
         ],
         "responses": {
           "200": {
+            "description": "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request",
             "content": {
               "application/json": {
                 "schema": {
@@ -19456,6 +19488,7 @@
         ],
         "responses": {
           "200": {
+            "description": "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request",
             "content": {
               "application/json": {
                 "schema": {
@@ -21777,6 +21810,7 @@
         ],
         "responses": {
           "200": {
+            "description": "`rejected_key` of a request refused with a key is `{id, name, team_id, reason}`: `reason` is unknown, ambiguous, deleted, expired, rotated, revoked, blocked or other; null for every other request",
             "content": {
               "application/json": {
                 "schema": {
@@ -33682,6 +33716,52 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "KeyUsageReply": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyUsageView"
+            }
+          }
+        }
+      },
+      "KeyUsageView": {
+        "type": "object",
+        "description": "What a key spent in the current UTC month (a decimal string) and when it was last used:\n`last_used_on` is the last day with a settled request, `last_used_at` the newest request log of\nthat day, null when it has none.",
+        "required": [
+          "key_id",
+          "month",
+          "spend_month"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_used_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "month": {
+            "type": "string"
+          },
+          "spend_month": {
+            "type": "string"
           }
         }
       },

@@ -214,6 +214,7 @@ pub const OPS: &[Op] = &[
     Op { id: "keys_list", method: "GET", path: "/admin/v1/keys" },
     Op { id: "create", method: "POST", path: "/admin/v1/keys" },
     Op { id: "bulk_update", method: "POST", path: "/admin/v1/keys/bulk-update" },
+    Op { id: "get_admin_v1_keys_usage", method: "GET", path: "/admin/v1/keys/usage" },
     Op { id: "keys_read", method: "GET", path: "/admin/v1/keys/{id}" },
     Op { id: "update", method: "PATCH", path: "/admin/v1/keys/{id}" },
     Op { id: "block", method: "POST", path: "/admin/v1/keys/{id}/block" },
