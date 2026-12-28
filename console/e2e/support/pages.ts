@@ -153,7 +153,9 @@ export async function openCreate(section: Locator): Promise<Locator> {
 /** Opens the details of row `id` of the list in `section`; their panel. */
 export async function openRow(section: Locator, id: string): Promise<Locator> {
   await section.getByRole('button', { name: new RegExp(`^${text('actions.details')} (.* )?${id}$`) }).click();
-  return section.getByRole('group', { name: new RegExp(`^${text('actions.details')}: `) });
+  // A request is named by its time.
+  const request = text('logs.request_at').replace('{{time}}', '');
+  return section.getByRole('group', { name: new RegExp(`^(${text('actions.details')}: |${request})`) });
 }
 
 /** The entry of action `key` in the menu of row `id`, opened. */

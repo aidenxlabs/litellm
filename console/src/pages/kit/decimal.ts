@@ -80,6 +80,13 @@ export function money(value: string): string {
   return `${cents < 0n ? '-' : ''}$${whole.replace(/\B(?=(\d{3})+$)/g, ',')}.${fraction}`;
 }
 
+/** `value` as an amount to read, to its last digit: what one request costs can be less than a cent. */
+export function wholeMoney(value: string): string {
+  const [whole = '', fraction = ''] = value.split('.');
+  const kept = fraction.replace(/0+$/, '');
+  return kept.length <= 2 ? money(value) : `${money(whole).slice(0, -2)}${kept}`;
+}
+
 /** How much of `whole` is `part`, in whole per cent; of nothing there is no share. */
 export function share(part: string, whole: string): string {
   const { left, right } = aligned(part, whole);

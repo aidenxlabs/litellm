@@ -3,6 +3,7 @@
  * shows. Nothing here names data: rows, columns' values and replies come from the gateway. */
 
 import type { ObjectKind } from './ObjectPicker';
+import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload.
  * `choice` is one of the field's `options`. */
@@ -76,6 +77,8 @@ export interface WindowSpec {
   inclusive?: boolean;
   /** No form: the window is the default one (a home page card). */
   fixed?: boolean;
+  /** The gateway takes more than this many `days` only with one of `filters` set. */
+  narrowBeyond?: { days: number; filters: readonly string[] };
 }
 
 /** A query parameter the reader may set: any text, or one of `options` (their texts are
@@ -104,10 +107,17 @@ export interface ListPanel {
   idField?: string;
   /** The row field that tells two rows of one name apart: the organization a setting is of. */
   scopeField?: string;
-  /** The first one opens the row. */
+  /** The first one opens the row, unless `opens` names another. */
   columns?: readonly string[];
+  /** The column that opens the row; the ones before it stay with it in a narrow window. */
+  opens?: string;
+  /** The columns that are only shown once the reader chooses them. */
+  extra?: readonly string[];
   /** What the reader may narrow the list by: sent only when set. */
   filters?: readonly Filter[];
+  /** Filters that are one click away, each a button named `shortcuts.<key>`; the one before them takes off
+   * all that they set. */
+  shortcuts?: readonly { key: string; filters: Values }[];
   /** What the text of `q` is looked for in (`search.*`). Of a key only its start is sent. */
   search?: 'key' | 'team' | 'user';
   /** `{name}` segments of `path` are asked for before the list is read; row actions and the
@@ -126,8 +136,8 @@ export interface ListPanel {
   /** What another read, of the ids of the page that is shown, says of its rows: the entry with the row's id
    * in `key` is laid over the row. Without the permission it `needs` the `columns` it fills are left out. */
   joined?: { path: string; needs: string; key: string; columns: readonly string[] };
-  /** The rows are keys: shown by the fields a reader knows a key by. */
-  shows?: 'key';
+  /** What the rows are, when they are shown by the fields a reader knows such a thing by. */
+  shows?: 'key' | 'request';
   /** The row actions, by their keys, that can be taken on several rows at once. Each has its words: what
    * it does (`consequences.<key>`), said before, of a single row too; which rows it is not for
    * (`unfit.<key>`); and what came of it (`done.<key>`). */

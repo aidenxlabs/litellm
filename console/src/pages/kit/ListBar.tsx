@@ -11,8 +11,8 @@ import { keySearch } from './cells';
 import { filterName } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, objectKindOf, useObjectNames } from './ObjectPicker';
-import type { Filter } from './types';
-import { presetIn, presetsOf, windowFault, windowNow } from './window';
+import type { Filter, ListPanel } from './types';
+import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
 import type { Values } from './write';
 
 /** A filter that is set, in words, with the button that takes it off. */
@@ -79,13 +79,13 @@ function readHidden(key: string): Readonly<Record<string, readonly string[]>> {
   }
 }
 
-/** The columns the caller does not want to see in the list at `path` of this page. Only a convenience: it
- * is kept in this browser and is not shared with anyone. */
-export function useHiddenColumns(path: string): [readonly string[], (hidden: readonly string[]) => void] {
+/** The columns the caller does not want to see in the list at `path` of this page: `extra` until there is a
+ * choice. Only a convenience: it is kept in this browser and is not shared with anyone. */
+export function useHiddenColumns(path: string, extra: readonly string[] = []): [readonly string[], (hidden: readonly string[]) => void] {
   const { me } = useMe();
   const { pathname } = useLocation();
   const key = `${HIDDEN}${pathname.slice(1)}.${me?.user_id ?? ''}`;
-  const [hidden, setHidden] = useState(() => readHidden(key)[path] ?? []);
+  const [hidden, setHidden] = useState(() => readHidden(key)[path] ?? extra);
   return [
     hidden,
     (next) => {
@@ -224,6 +224,43 @@ export function PageBar({
   );
 }
 
+/** The filters `shortcuts` set, each by its name. */
+const namesIn = (shortcuts: ListPanel['shortcuts'] = []): readonly string[] => [
+  ...new Set(shortcuts.flatMap((shortcut) => Object.keys(shortcut.filters))),
+];
+
+/** The filters that are one click away. One takes the place of another, and the first takes them off; what
+ * else the list is narrowed by stays. */
+export function Shortcuts({
+  shortcuts,
+  filters,
+  onChange,
+}: {
+  shortcuts: NonNullable<ListPanel['shortcuts']>;
+  filters: Values;
+  onChange: (filters: Values) => void;
+}) {
+  const { t } = useTranslation();
+  const none: Values = Object.fromEntries(namesIn(shortcuts).map((name) => [name, '']));
+  return (
+    <div role="group" className="shortcuts" aria-label={t('kit.shortcuts')}>
+      {[{ key: 'all', filters: {} }, ...shortcuts].map((shortcut) => {
+        const set: Values = { ...none, ...shortcut.filters };
+        return (
+          <button
+            key={shortcut.key}
+            type="button"
+            aria-pressed={Object.entries(set).every(([name, value]) => (filters[name] ?? '') === value)}
+            onClick={() => onChange({ ...filters, ...set })}
+          >
+            {t(`shortcuts.${shortcut.key}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** What a list or a report is narrowed by, in one row: the text it is searched for, the filters that are
  * set, one more, the time range, and which columns it shows. Nothing is asked of the gateway before the reader applies it, nor
  * for a time range the gateway would refuse. */
@@ -234,14 +271,14 @@ export function ListBar({
   columns = [],
   onToggle = () => undefined,
 }: {
-  panel: Omit<Addressed, 'detail'>;
+  panel: Omit<Addressed, 'detail'> & Pick<ListPanel, 'shortcuts'>;
   state: Omit<ListState, 'open'>;
   onChange: (next: Omit<ListState, 'open'>) => void;
   /** The columns the reader may hide, if any. */
   columns?: readonly ColumnChoice[];
   onToggle?: (name: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const id = useId();
   const { filters, window: chosen } = state;
   const declared = panel.filters ?? [];
@@ -260,21 +297,27 @@ export function ListBar({
   const [draft, setDraft] = useState<Values | undefined>(undefined);
   const dates = draft ?? (chosen['from'] === undefined ? undefined : chosen);
   const [fault, setFault] = useState<ReturnType<typeof windowFault>>(undefined);
+  // The range goes back to a shorter one when the last filter that allowed it is taken off, wherever that
+  // was done.
+  const [seen, setSeen] = useState(state);
+  const [shortened, setShortened] = useState(false);
+  if (seen !== state) {
+    setSeen(state);
+    setShortened(spec !== undefined && windowWithin(spec, seen.window, filters) !== seen.window);
+  }
   if (declared.length === 0 && spec === undefined && columns.length === 0) return null;
 
   function apply(event: FormEvent) {
     event.preventDefault();
-    const found = spec === undefined || draft === undefined ? undefined : windowFault(spec, draft);
+    const search = panel.search === 'key' ? keySearch(text) : text.trim();
+    const next = { ...filters, q: search, ...(adding === undefined ? {} : { [filterName(adding.filter)]: adding.value }) };
+    const found = spec === undefined || draft === undefined ? undefined : windowFault(spec, draft, next);
     setFault(found);
     if (found !== undefined) return;
-    const search = panel.search === 'key' ? keySearch(text) : text.trim();
     setText(search);
     setAdding(undefined);
     setDraft(undefined);
-    onChange({
-      filters: { ...filters, q: search, ...(adding === undefined ? {} : { [filterName(adding.filter)]: adding.value }) },
-      window: draft ?? chosen,
-    });
+    onChange({ filters: next, window: draft ?? chosen });
   }
 
   function choose(range: string) {
@@ -290,6 +333,13 @@ export function ListBar({
 
   const isSet = (filter: Filter) => (filters[filterName(filter)] ?? '') !== '';
   const others = declared.filter((filter) => filterName(filter) !== 'q');
+  // What a shortcut set can be set otherwise without taking it off first.
+  const quick = namesIn(panel.shortcuts);
+  const wide = spec?.narrowBeyond;
+  const allowing = {
+    days: wide?.days,
+    names: new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format((wide?.filters ?? []).map((name) => t(`fields.${name}`))),
+  };
   return (
     <form className="list-bar" role="search" aria-label={t('kit.filter')} onSubmit={apply}>
       {declared.length === 0 ? null : (
@@ -326,11 +376,15 @@ export function ListBar({
         label={t('kit.addFilter')}
         text={t('kit.addFilter')}
         items={others
-          .filter((filter) => !isSet(filter))
+          .filter((filter) => !isSet(filter) || quick.includes(filterName(filter)))
           .map((filter) => ({
             key: filterName(filter),
             label: t(`fields.${filterName(filter)}`),
-            onSelect: () => setAdding({ filter, value: typeof filter === 'string' ? '' : (filter.options[0] ?? '') }),
+            onSelect: () =>
+              setAdding({
+                filter,
+                value: filters[filterName(filter)] || (typeof filter === 'string' ? '' : (filter.options[0] ?? '')),
+              }),
           }))}
       />
       {spec === undefined ? null : (
@@ -343,11 +397,15 @@ export function ListBar({
             value={draft === undefined ? presetIn(spec, chosen) : 'dates'}
             onChange={(event) => choose(event.target.value)}
           >
-            {presetsOf(spec).map((preset) => (
-              <option key={preset} value={preset}>
-                {t(`window.${preset}`)}
-              </option>
-            ))}
+            {presetsOf(spec).map((preset) => {
+              const range = t(`window.${preset}`);
+              const fits = presetFits(spec, preset, filters);
+              return (
+                <option key={preset} value={preset} disabled={!fits}>
+                  {fits ? range : t('kit.rangeNeedsFilter', { range })}
+                </option>
+              );
+            })}
           </select>
         </div>
       )}
@@ -384,12 +442,17 @@ export function ListBar({
             <p role="alert">
               {fault === 'long'
                 ? t('kit.windowTooLong', { days: spec.maxDays })
-                : fault === 'order'
-                  ? t('kit.windowOrder')
-                  : t('kit.windowInvalid')}
+                : fault === 'wide'
+                  ? t('kit.windowTooWide', allowing)
+                  : fault === 'order'
+                    ? t('kit.windowOrder')
+                    : t('kit.windowInvalid')}
             </p>
           )}
         </div>
+      )}
+      {wide === undefined ? null : (
+        <div role="status">{shortened ? <p className="hint">{t('kit.windowShortened', allowing)}</p> : null}</div>
       )}
     </form>
   );

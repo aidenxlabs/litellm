@@ -13,15 +13,19 @@ import type { IconName } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import type { MenuItem } from '../../components/RowMenu';
 import { SidePanel, useSidePanel } from '../../components/SidePanel';
-import { Text } from '../../components/Text';
+import { Copy, Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
+import { heldPages, pageOpens } from '../../routes';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice, Reason } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
-import { keyRow, relativeTime } from './cells';
-import { ListBar, PAGE_SIZES, PageBar, useHiddenColumns } from './ListBar';
+import { outcomeText, outcomeTone } from '../custom/requestOutcome';
+import type { LogRow } from '../custom/requestOutcome';
+import { clock, keyRow, keyStart, relativeTime, spanOf } from './cells';
+import { wholeMoney } from './decimal';
+import { ListBar, PAGE_SIZES, PageBar, Shortcuts, useHiddenColumns } from './ListBar';
 import type { PageSize } from './ListBar';
-import { readAddress, writeAddress } from './listAddress';
+import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, objectKindOf, useObjectNames } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
@@ -426,10 +430,24 @@ const AMOUNTS: ReadonlySet<string> = new Set([
 const DAY = /^\d{4}-\d\d-\d\d$/;
 
 
-/** One value of a row: a state is a sign and its words, a time is how far it is from now. */
+/** What a request came to, in the column `result`. */
+const RESULTS = ['ok', 'warning', 'danger'] as const;
+
+/** One value of a row: a state is a sign and its words, a time is how far it is from now. Of a request it is
+ * the time on the clock, how long it took and the sign of what came of it; its status is a number. */
 function Cell({ name, value }: { name: string; value: string }) {
-  const { i18n } = useTranslation();
-  if (isState(name) && value !== '') {
+  const { t, i18n } = useTranslation();
+  const result = name === 'result' ? RESULTS.find((one) => one === value) : undefined;
+  if (result !== undefined) {
+    return (
+      <span className="status" data-tone={result}>
+        <Icon name={SIGNS[result]} />
+        <span className="visually-hidden">{t(`result.${result}`)}</span>
+      </span>
+    );
+  }
+  if (name === 'took' && /^\d+$/.test(value)) return <Text>{spanOf(Number(value), i18n.language)}</Text>;
+  if (isState(name) && !/^\d*$/.test(value)) {
     const tone = statusTone(value);
     return (
       <span className="status" data-tone={tone}>
@@ -438,12 +456,15 @@ function Cell({ name, value }: { name: string; value: string }) {
       </span>
     );
   }
-  if (/(^|_)at$/.test(name) && !DAY.test(value) && !Number.isNaN(Date.parse(value))) {
+  if (/(^|_)at$|^time$/.test(name) && !DAY.test(value) && !Number.isNaN(Date.parse(value))) {
     const language = i18n.language;
-    const far = relativeTime(value, new Date());
+    const now = new Date();
+    const far = relativeTime(value, now);
     return (
       <time dateTime={value} title={new Date(value).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'long' })}>
-        {new Intl.RelativeTimeFormat(language, { numeric: 'auto', style: 'short' }).format(far.value, far.unit)}
+        {name === 'time'
+          ? clock(value, now, language)
+          : new Intl.RelativeTimeFormat(language, { numeric: 'auto', style: 'short' }).format(far.value, far.unit)}
       </time>
     );
   }
@@ -523,6 +544,7 @@ function RowsTable({
   caption,
   rows,
   columns,
+  opens = columns[0],
   idFields,
   empty,
   open,
@@ -536,12 +558,14 @@ function RowsTable({
   caption: string;
   rows: readonly Row[];
   columns: readonly string[];
+  /** The column that opens the row, when it is not the first. */
+  opens?: string | undefined;
   idFields: readonly string[];
   /** Said in the place of the rows when there are none. */
   empty?: ReactNode;
   /** The row whose details are open. */
   open?: string | undefined;
-  /** Makes the first cell of a row the button that opens its details: the row's name, or what tells it
+  /** Makes the cell of a row in `opens` the button that opens its details: the row's name, or what tells it
    * from the others when it has none. */
   onOpen?: (row: Row, at: number, opener: HTMLElement) => void;
   menuOf?: ((row: Row) => readonly MenuItem[]) | undefined;
@@ -549,7 +573,7 @@ function RowsTable({
   shownAs?: (row: Row) => Row;
   /** The columns that show names, and the name of each id. */
   names?: { columns: readonly string[]; of: ReadonlyMap<string, string> };
-  /** The columns whose values stand below the first one instead of beside it. */
+  /** The columns whose values stand below the one that opens the row instead of beside it. */
   below?: readonly string[] | undefined;
   /** The rows that are selected, and what to do when that changes: a box before each row. */
   pick?: { ids: ReadonlySet<string>; onPick: (ids: ReadonlySet<string>) => void; nameOf: (row: Row) => string } | undefined;
@@ -577,7 +601,7 @@ function RowsTable({
     );
   };
   const cell = (row: Row, at: number, name: string): ReactNode => {
-    if (name !== columns[0]) return <Cell name={name} value={valueOf(row, name)} />;
+    if (name !== opens) return <Cell name={name} value={valueOf(row, name)} />;
     const more = below.filter((other) => valueOf(row, other) !== '');
     return (
       <>
@@ -597,6 +621,7 @@ function RowsTable({
   };
   const kindOf = (name: string) => {
     if (AMOUNTS.has(name)) return 'amount';
+    if (name === 'result') return 'sign';
     return name === 'name' || names?.columns.includes(name) === true ? 'named' : undefined;
   };
   return (
@@ -623,7 +648,9 @@ function RowsTable({
             )}
             {columns.map((name) => (
               <th key={name} scope="col" className={kindOf(name)}>
-                <Text>{headingOf(name, columns)}</Text>
+                <span className={name === 'result' ? 'visually-hidden' : undefined}>
+                  <Text>{headingOf(name, columns)}</Text>
+                </span>
               </th>
             ))}
             {menuOf === undefined ? null : (
@@ -923,10 +950,88 @@ function RowFormView({
   );
 }
 
+/** What a reader asks of a request: what happened to it and why, the key it came with, and what it was. All
+ * the gateway keeps of it is folded away below. `told` is the request as its list shows it. */
+function RequestFacts({ doc, told, names }: { doc: Row; told: Row; names: ReadonlyMap<string, string> }) {
+  const { t, i18n } = useTranslation();
+  const { me, can } = useMe();
+  const log = doc as LogRow;
+  const said = outcomeText(log);
+  const tone = outcomeTone(log);
+  const refused = log.rejected_key ?? undefined;
+  const team = scalar(refused?.team_id ?? doc['team_id']);
+  // A key the gateway does not show any more has no page: neither one it says is deleted nor one that no
+  // list has.
+  const used = scalar(doc['key_id']);
+  const key = refused === undefined ? (names.has(used) ? used : '') : refused.reason === 'deleted' ? '' : scalar(refused.id);
+  const page = heldPages(['api-keys'], can).find(({ id }) => pageOpens(me?.navigation, id));
+  const cost = scalar(doc['cost_display']);
+  const start = keyStart(log.key_prefix ?? null);
+  const facts: readonly (readonly [string, string])[] = [
+    ['request', scalar(doc['route_family'])],
+    ['model', scalar(told['model'])],
+    ['status', scalar(told['status'])],
+    ['key', scalar(told['key'])],
+    ['team', names.get(team) ?? team],
+    ['took', typeof told['took'] === 'number' ? spanOf(told['took'], i18n.language) : ''],
+    ['cost', cost === '' ? '' : wholeMoney(cost)],
+  ];
+  return (
+    <>
+      <Notice level={tone === 'danger' ? 'error' : tone}>
+        <strong>
+          <Text>{t(said.key, said.values)}</Text>
+        </strong>
+        {refused === undefined ? (
+          log.error_message && said.values['message'] === undefined ? (
+            <p>
+              <Text>{log.error_message}</Text>
+            </p>
+          ) : null
+        ) : (
+          <p>{t('logs.key_start_only', { key: start })}</p>
+        )}
+      </Notice>
+      {key === '' || page === undefined ? null : (
+        <Link className={refused === undefined ? 'button' : 'button primary'} to={page.path + openAddress(key)}>
+          <Text>{t('logs.open_key', { name: scalar(told['key']) })}</Text>
+        </Link>
+      )}
+      <dl className="facts">
+        {facts.map(([name, value]) => (
+          <div key={name}>
+            <dt>{t(`logs.fact.${name}`)}</dt>
+            <dd>
+              <Text>{value || '—'}</Text>
+            </dd>
+          </div>
+        ))}
+        <div>
+          <dt>{t('logs.fact.request_id')}</dt>
+          <dd>
+            <code>
+              <Text>{scalar(doc['request_id'])}</Text>
+            </code>
+            <Copy text={scalar(doc['request_id'])} label={t('logs.copy_request_id')} bare />
+          </dd>
+        </div>
+      </dl>
+      <details>
+        <summary>
+          {t('logs.all_fields')}
+          <Icon name="chevron" />
+        </summary>
+        <ReplyDocument data={doc} />
+      </details>
+    </>
+  );
+}
+
 /** A row's own document with the forms that write it, and its body for a caller who may read bodies:
  * always text, cut at a fixed length. A list without a single read shows what the row holds. */
 function RowDetailView({
   detail,
+  about = (doc) => <ReplyDocument data={doc} />,
   row,
   id,
   context,
@@ -938,6 +1043,8 @@ function RowDetailView({
   onRead,
 }: {
   detail: RowDetail | undefined;
+  /** What is shown of the document of the row. */
+  about?: ((doc: unknown) => ReactNode) | undefined;
   row: Row;
   id: unknown;
   /** The path values the list knows. */
@@ -1015,7 +1122,7 @@ function RowDetailView({
   return (
     <>
       {mine.filter((form) => !isWhole(form)).map(viewOf)}
-      <ReplyDocument data={read.doc} />
+      {about(read.doc)}
       {mine.filter(isWhole).map(viewOf)}
       {bodyRoute === undefined ? null : (
         <button type="button" onClick={() => void readBody(bodyRoute)}>
@@ -1233,7 +1340,7 @@ function ListData({
   addressed: boolean;
   context: Readonly<Record<string, string>>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { can } = useMe();
   const offered = useOffered();
   const beside = useSidePanel();
@@ -1428,16 +1535,33 @@ function ListData({
 
   const narrow = useNarrow();
   const hints = useId();
-  const [hidden, setHidden] = useHiddenColumns(panel.path);
+  const [hidden, setHidden] = useHiddenColumns(panel.path, panel.extra);
   const joined = panel.joined !== undefined && can(panel.joined.needs) ? panel.joined : undefined;
   const rows = useMemo(() => (read === undefined ? undefined : rowsOf(read.reply, panel.items)), [read, panel.items]);
   const { of: entries, failed: unjoined, retry } = useJoined(joined, rows, idField);
+  /** A request in the fields a reader knows it by. The gateway names the key it refused; the others are
+   * named by the list of keys, as far as that has them. */
+  const requestRow = (row: Row): Row => {
+    const log = row as LogRow;
+    const said = outcomeText(log);
+    return {
+      ...row,
+      result: outcomeTone(log),
+      time: row['started_at'],
+      what_happened: t(said.key, said.values),
+      key: log.rejected_key?.name || titles.get(scalar(row['key_id'])) || keyStart(log.key_prefix ?? null),
+      model: row['requested_model'],
+      status: row['http_status'],
+      took: row['duration_ms'],
+    };
+  };
   /** A row as it is shown: with what was read beside it, or a dash where nothing is known of it. */
   const shownAs = (row: Row): Row => {
     const id = scalar(row[idField]);
     const whole = { ...row, ...entries.get(id) };
     const words = { serviceAccount: t('kit.serviceAccount'), neverUsed: t('kit.neverUsed') };
-    const told = panel.shows === 'key' ? keyRow(whole, new Date(), words) : whole;
+    const told =
+      panel.shows === 'key' ? keyRow(whole, new Date(), words) : panel.shows === 'request' ? requestRow(whole) : whole;
     if (joined === undefined || !entries.has(id) || entries.get(id) !== undefined) return told;
     return { ...told, ...Object.fromEntries(joined.columns.map((name) => [name, '—'])) };
   };
@@ -1458,11 +1582,12 @@ function ListData({
   const all = columnsOf(rows ?? [], panel.columns).filter(
     (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
   );
-  // The first column opens the row: it always stays.
-  const optional = narrow || all.length < CHOOSE_FROM ? [] : all.slice(1);
+  // The column that opens the row always stays, in a narrow window with those before it.
+  const opens = panel.opens ?? all[0];
+  const optional = narrow || all.length < CHOOSE_FROM ? [] : all.filter((name) => name !== opens);
   const columns =
     narrow && all.length > 2
-      ? all.filter((name, at) => at === 0 || isState(name))
+      ? all.filter((name, at) => at <= all.indexOf(opens ?? '') || isState(name))
       : all.filter((name) => !optional.includes(name) || !hidden.includes(name));
 
   let body: ReactNode;
@@ -1499,6 +1624,7 @@ function ListData({
             caption={path}
             rows={rows}
             columns={columns}
+            opens={opens}
             idFields={idFields}
             empty={empty}
             open={shown?.kind === 'row' ? shown.id : undefined}
@@ -1551,6 +1677,11 @@ function ListData({
     <RowDetailView
       key={scopeOf(of.filters)}
       detail={panel.detail}
+      about={
+        panel.shows === 'request'
+          ? (doc) => (isRow(doc) ? <RequestFacts doc={doc} told={shownAs(doc)} names={titles} /> : null)
+          : undefined
+      }
       row={of.row}
       id={of.row[idField]}
       context={context}
@@ -1620,7 +1751,12 @@ function ListData({
   } else if (one !== undefined) {
     message = t('kit.confirmRow', { id: explained ? nameOf(one) : labelOf(one, idFields) });
   }
-  const stateField = told === undefined ? undefined : ['status', 'state'].find((name) => scalar(told[name]) !== '');
+  // The time a request came in names it; one that is only known by its id has none yet.
+  const came = panel.shows === 'request' ? scalar(told?.['time']) : '';
+  const stateField =
+    told === undefined || panel.shows === 'request'
+      ? undefined
+      : ['status', 'state'].find((name) => scalar(told[name]) !== '');
   return (
     <>
       {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
@@ -1647,6 +1783,9 @@ function ListData({
             <Icon name="close" />
           </button>
         </Notice>
+      )}
+      {panel.shortcuts === undefined ? null : (
+        <Shortcuts shortcuts={panel.shortcuts} filters={applied} onChange={(filters) => choose({ filters })} />
       )}
       <div className="list" aria-busy={turning}>
         <ListBar
@@ -1686,7 +1825,11 @@ function ListData({
       {shown?.kind === 'row' ? (
         <SidePanel
           key={shown.id}
-          title={t('kit.detailOf', { name: nameOf(shown.row) })}
+          title={
+            came === ''
+              ? t('kit.detailOf', { name: nameOf(shown.row) })
+              : t('logs.request_at', { time: clock(came, new Date(), i18n.language) })
+          }
           mark={stateField === undefined ? null : <Cell name={stateField} value={scalar(told?.[stateField])} />}
           opener={shown.opener}
           hold={secrets.length > 0}

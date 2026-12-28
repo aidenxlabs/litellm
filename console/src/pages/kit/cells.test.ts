@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { keySearch, keyStart, keyStatus, relativeTime } from './cells';
+import { clock, keySearch, keyStart, keyStatus, relativeTime, spanOf } from './cells';
 
 describe('a key', () => {
   it('is shown by its start', () => {
@@ -50,5 +50,28 @@ describe('a time beside now', () => {
   ];
   it.each(cases)('%s is told in the largest whole %s', (at, unit, value) => {
     expect(relativeTime(at, now)).toEqual({ unit, value });
+  });
+});
+
+describe('the time of an entry', () => {
+  // What a clock on the wall of the reader shows, wherever that is.
+  const now = new Date(2026, 11, 28, 15, 0, 0);
+  const at = (...parts: [number, number, number, number, number, number]) => clock(new Date(...parts).toISOString(), now, 'en');
+
+  it('is of the clock, with its day when that is not today', () => {
+    expect(at(2026, 11, 28, 14, 58, 7)).toBe('14:58:07');
+    expect(at(2026, 11, 28, 0, 0, 5)).toBe('00:00:05');
+    expect(at(2026, 11, 27, 23, 59, 59)).toBe('Dec 27, 23:59:59');
+    expect(at(2025, 11, 28, 14, 58, 7)).toBe('Dec 28, 2025, 14:58:07');
+  });
+});
+
+describe('how long something took', () => {
+  it('is told in milliseconds under a second', () => {
+    expect(spanOf(0, 'en')).toBe('0 ms');
+    expect(spanOf(999, 'en')).toBe('999 ms');
+    expect(spanOf(1000, 'en')).toBe('1 sec');
+    expect(spanOf(1240, 'en')).toBe('1.2 sec');
+    expect(spanOf(75_000, 'en')).toBe('75 sec');
   });
 });

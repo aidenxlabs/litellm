@@ -49,6 +49,21 @@ export function keyRow(row: Row, now: Date, words: { serviceAccount: string; nev
   };
 }
 
+/** The time `at` as a clock here shows it, with its day when that is not the day of `now`. */
+export function clock(at: string, now: Date, language: string): string {
+  const then = new Date(at);
+  const time = { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' } as const;
+  if (then.toDateString() === now.toDateString()) return then.toLocaleTimeString(language, time);
+  const year = then.getFullYear() === now.getFullYear() ? {} : ({ year: 'numeric' } as const);
+  return then.toLocaleString(language, { month: 'short', day: 'numeric', ...year, ...time });
+}
+
+/** How long `ms` milliseconds are: in seconds once there is a whole one. */
+export function spanOf(ms: number, language: string): string {
+  const [value, unit] = ms < 1000 ? [ms, 'millisecond'] : [ms / 1000, 'second'];
+  return new Intl.NumberFormat(language, { style: 'unit', unit, maximumFractionDigits: 1 }).format(value);
+}
+
 const UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
   ['year', 365 * 86_400_000],
   ['day', 86_400_000],

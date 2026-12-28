@@ -213,12 +213,16 @@ export async function addFilter(scope: HTMLElement, name: string, value: string)
   return { apply: () => userEvent.click(within(bar).getByRole('button', { name: say('actions.filter') })) };
 }
 
+/** Whether a panel named `name` shows a row: by the name of the row, or a request by its time. */
+const isRowPanel = (name: string): boolean =>
+  name.startsWith(`${say('actions.details')}: `) || name.startsWith(say('logs.request_at').replace('{{time}}', ''));
+
 /** Opens the details of row `id` of the list in `scope`, or of its first row; their panel. */
 export async function openRow(scope: HTMLElement, id?: string): Promise<HTMLElement> {
   const named = (name: string) => name.startsWith(`${say('actions.details')} `) && (id === undefined || name.endsWith(` ${id}`));
   const [button] = await within(scope).findAllByRole('button', { name: named });
   await userEvent.click(button as HTMLElement);
-  return within(scope).findByRole('group', { name: (name) => name.startsWith(`${say('actions.details')}: `) });
+  return within(scope).findByRole('group', { name: isRowPanel });
 }
 
 /** The entry of action `key` in the menu of row `id`, opened. */

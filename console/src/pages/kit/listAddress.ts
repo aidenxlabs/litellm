@@ -1,6 +1,6 @@
 import { keySearch } from './cells';
 import type { Filter, ListPanel } from './types';
-import { presetsOf, windowFault } from './window';
+import { presetsOf, windowFault, windowWithin } from './window';
 import type { Values } from './write';
 
 /** What a reader chose of a list: its filters, its time range (`range`, or `from` and `to`; empty is the
@@ -19,34 +19,40 @@ export const filterName = (filter: Filter): string => (typeof filter === 'string
 const WINDOW = ['range', 'from', 'to'] as const;
 const OPEN = 'open';
 
-function windowIn(params: URLSearchParams, spec: Addressed['window']): Values {
+function windowIn(params: URLSearchParams, spec: Addressed['window'], filters: Values): Values {
   if (spec === undefined || spec.fixed === true) return {};
   const range = params.get('range');
-  if (range !== null && range !== 'dates' && presetsOf(spec).some((preset) => preset === range)) return { range };
+  if (range !== null && range !== 'dates' && presetsOf(spec).some((preset) => preset === range)) {
+    return windowWithin(spec, { range }, filters);
+  }
   const dates = { from: params.get('from') ?? '', to: params.get('to') ?? '' };
-  return windowFault(spec, dates) === undefined ? dates : {};
+  const fault = windowFault(spec, dates, filters);
+  return fault === undefined || fault === 'wide' ? windowWithin(spec, dates, filters) : {};
 }
 
 /** What the address says of `panel`. What the list does not know is left out. */
 export function readAddress(params: URLSearchParams, panel: Addressed): ListState {
-  const filters = (panel.filters ?? []).flatMap((filter) => {
+  const given = (panel.filters ?? []).flatMap((filter) => {
     const name = filterName(filter);
-    const given = (params.get(name) ?? '').trim();
-    const value = name === 'q' && panel.search === 'key' ? keySearch(given) : given;
+    const text = (params.get(name) ?? '').trim();
+    const value = name === 'q' && panel.search === 'key' ? keySearch(text) : text;
     return value !== '' && (typeof filter === 'string' || filter.options.includes(value)) ? [[name, value]] : [];
   });
+  const filters = Object.fromEntries(given) as Values;
   return {
-    filters: Object.fromEntries(filters) as Values,
-    window: windowIn(params, panel.window),
+    filters,
+    window: windowIn(params, panel.window, filters),
     open: panel.detail === undefined ? undefined : (params.get(OPEN) ?? undefined),
   };
 }
 
-/** `params` with what they say of `panel` replaced by `next`. */
+/** `params` with what they say of `panel` replaced by `next`. A range its filters do not allow gives way to
+ * one they do, so that it does not come back with the next filter. */
 export function writeAddress(params: URLSearchParams, panel: Addressed, next: ListState): URLSearchParams {
   const written = new URLSearchParams(params);
   for (const name of [...(panel.filters ?? []).map(filterName), ...WINDOW, OPEN]) written.delete(name);
-  const values = { ...next.filters, ...next.window, ...(next.open === undefined ? {} : { [OPEN]: next.open }) };
+  const span = panel.window === undefined ? next.window : windowWithin(panel.window, next.window, next.filters);
+  const values = { ...next.filters, ...span, ...(next.open === undefined ? {} : { [OPEN]: next.open }) };
   for (const [name, value] of Object.entries(values)) {
     if (value.trim() !== '') written.set(name, value.trim());
   }

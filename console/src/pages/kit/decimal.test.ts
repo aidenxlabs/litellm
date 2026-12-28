@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { add, compare, divide, money, share, subtract } from './decimal';
+import { add, compare, divide, money, share, subtract, wholeMoney } from './decimal';
 
 describe('decimal', () => {
   it('adds and subtracts without a rounding error', () => {
@@ -50,5 +50,15 @@ describe('decimal', () => {
 
   it('refuses what is no decimal', () => {
     for (const text of ['', 'abc', '1,000', '1.2.3', 'NaN']) expect(() => add(text, '0')).toThrow(RangeError);
+  });
+});
+
+describe('wholeMoney', () => {
+  it('drops nothing of an amount under a cent', () => {
+    expect(wholeMoney('0.000300000000')).toBe('$0.0003');
+    expect(wholeMoney('1234.00125')).toBe('$1,234.00125');
+    expect(wholeMoney('12.5')).toBe('$12.50');
+    expect(wholeMoney('0')).toBe('$0.00');
+    expect(wholeMoney('0.010000')).toBe('$0.01');
   });
 });

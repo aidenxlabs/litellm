@@ -7,8 +7,11 @@ import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  addFilter,
+  closePanel,
   definePageCases,
   entryOf,
+  headings,
   offeredIn,
   openAs,
   openCreate,
@@ -216,6 +219,54 @@ function stubRequestLogs(pages: Readonly<Record<string, unknown>>): string[] {
   };
   return seen;
 }
+
+/** The row of a request in the list of `scope`: the button that opens it. */
+const loggedRow = (scope: HTMLElement, requestId: string): Promise<HTMLElement> =>
+  within(scope).findByRole('button', { name: (name) => name.startsWith(`${say('actions.details')} `) && name.endsWith(` ${requestId}`) });
+
+/** The request logs as their address opens them: what it narrows them by stays. */
+const logsAsOpened = () => screen.findByRole('region', { name: say(`pages.logs.${LOGS}`) });
+
+interface Refused {
+  request_id: string;
+  key_prefix: string;
+  rejected_key: { id: string; name: string; reason: string } | null;
+}
+
+/** A request the gateway refuses for its key, which `spoil` makes unfit first; the row that tells of it. */
+async function refuseKey(body: Record<string, unknown>, spoil: () => Promise<unknown>): Promise<Refused & { name: string; keyId: string }> {
+  const gateway = wire();
+  await signIn(gateway.admin);
+  const name = `refused-${crypto.randomUUID().slice(0, 8)}`;
+  const owner = { user_id: gateway.member.user_id };
+  const { data: made } = await request<{ key_id: string; secret: string }>('POST', '/admin/v1/keys', {
+    body: { team_id: gateway.member.team_id, name, scopes: ['inference'], owner, ...body },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await spoil();
+  const refusal: unknown = await dataPlaneRequest('POST', `${gateway.base_url}/v1/chat/completions`, made.secret, {
+    body: { model: 'any', messages: [{ role: 'user', content: 'hello' }] },
+  }).catch((error: unknown) => error);
+  expect(refusal).toMatchObject({ status: 401 });
+  const row = await waitFor(
+    async () => {
+      const { data } = await request<{ items: Refused[] }>('GET', `${logWindow()}&outcome=rejected_auth`);
+      const found = data.items.find(({ rejected_key }) => rejected_key?.id === made.key_id);
+      if (found === undefined) throw new Error('the refusal is not logged yet');
+      return found;
+    },
+    { timeout: 15_000, interval: 250 },
+  );
+  cleanup();
+  clearBrowserCookies();
+  return { ...row, name, keyId: made.key_id };
+}
+
+/** The facts of a request in its panel, by their names. */
+const factsOf = (panel: HTMLElement): Record<string, string> =>
+  Object.fromEntries(
+    [...(panel.querySelector('dl')?.children ?? [])].map((one) => [one.querySelector('dt')?.textContent ?? '', one.querySelector('dd')?.textContent ?? '']),
+  );
 
 const logWindow = () => {
   const now = Date.now();
@@ -426,7 +477,8 @@ describe('usage', () => {
     await openAs('admin', 'logs');
     const section = await sectionOf('logs', LOGS);
     await settled(section);
-    expect(offered(section)).toEqual(named(['hour', 'day', 'week', 'month', 'dates']));
+    const [hour, day, week, month, dates] = named(['hour', 'day', 'week', 'month', 'dates']);
+    expect(offered(section)).toEqual([hour, day, week, say('kit.rangeNeedsFilter').replace('{{range}}', month ?? ''), dates]);
     const range = within(section).getByLabelText(say('kit.window'));
     expect(range).toHaveValue('day');
     const urls = spy();
@@ -467,14 +519,14 @@ describe('usage', () => {
     stubbed([logRow('req_sampled', true)]);
     renderApp(entryOf('logs').path);
     const section = await sectionOf('logs', LOGS);
-    await within(section).findByText('req_sampled');
+    await loggedRow(section, 'req_sampled');
     expect(section.querySelector('[data-notice="sampled"]')?.textContent).toBe(say('logs.sampled_notice'));
     cleanup();
     // Rows that each stand for one request carry no notice.
     stubbed([logRow('req_whole', false)]);
     renderApp(entryOf('logs').path);
     const plain = await sectionOf('logs', LOGS);
-    await within(plain).findByText('req_whole');
+    await loggedRow(plain, 'req_whole');
     expect(plain.querySelector('[data-notice]')).toBeNull();
   });
 
@@ -510,15 +562,167 @@ describe('usage', () => {
     });
     renderApp(entryOf('logs').path);
     const section = await sectionOf('logs', LOGS);
-    await within(section).findByText('req_first');
-    expect(within(section).queryByText('req_second')).toBeNull();
+    await loggedRow(section, 'req_first');
+    expect(within(section).queryByRole('button', { name: / req_second$/ })).toBeNull();
     const user = userEvent.setup();
     await user.click(within(section).getByRole('button', { name: say('kit.nextPage') }));
-    await within(section).findByText('req_second');
-    expect(within(section).queryByText('req_first')).toBeNull();
+    await loggedRow(section, 'req_second');
+    expect(within(section).queryByRole('button', { name: / req_first$/ })).toBeNull();
     expect(seen.some((search) => search.includes('cursor=cursor-1'))).toBe(true);
     // The last page ends the paging.
     expect(within(section).getByRole('button', { name: say('kit.nextPage') })).toBeDisabled();
+  });
+
+  it('pages_usage::a_refused_request_says_why', async () => {
+    const soon = new Date(Date.now() + 2_000);
+    const passed = () => new Promise((done) => setTimeout(done, soon.getTime() + 200 - Date.now()));
+    const refused = await refuseKey({ expires_at: soon.toISOString() }, passed);
+    expect(refused.rejected_key?.reason).toBe('expired');
+
+    await openAs('admin', 'logs');
+    const section = await sectionOf('logs', LOGS);
+    const button = await loggedRow(section, refused.request_id);
+    expect(headings(within(section).getAllByRole('table')[0] as HTMLElement)).toEqual(['Result', 'Time', 'What happened', 'Key', 'Model', 'Status', 'Took']);
+    const [result, time, ...cells] = [...(button.closest('tr')?.cells ?? [])].map((cell) => cell.textContent);
+    expect(result).toBe('Failed');
+    expect(time).toMatch(/^\d\d:\d\d:\d\d$/);
+    expect(cells).toEqual(['The key has expired', refused.name, '', '401', expect.stringMatching(/^[\d.]+ (ms|sec)$/)]);
+
+    await userEvent.click(button);
+    const panel = await within(section).findByRole('group', { name: `Request at ${String(time)}` });
+    await settled(panel);
+    const why = within(panel).getByText('The key has expired').closest('.notice') as HTMLElement;
+    // Only the start of the key was compared: that is what is said, and not that it was this one.
+    expect(why).toHaveTextContent(`A key starting with sk-${refused.key_prefix}… was sent`);
+    expect(factsOf(panel)).toMatchObject({ Request: 'chat', Model: '—', Status: '401', Key: refused.name, Cost: '—' });
+    expect(Object.keys(factsOf(panel))).toEqual(['Request', 'Model', 'Status', 'Key', 'Team', 'Took', 'Cost', 'Request ID']);
+    // Everything the gateway keeps of the request is still there, folded.
+    const whole = within(panel).getByText('All recorded fields').closest('details') as HTMLDetailsElement;
+    expect(whole.open).toBe(false);
+    expect(within(whole).getByText('error_code', { selector: 'dt' })).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(within(panel).getByRole('button', { name: 'Copy the request ID' }));
+    expect(await navigator.clipboard.readText()).toBe(refused.request_id);
+    await user.click(within(panel).getByRole('link', { name: `Open ${refused.name}` }));
+    expect(await screen.findByRole('group', { name: `Details: ${refused.name}` })).toBeInTheDocument();
+  });
+
+  it('pages_usage::a_deleted_key_has_no_link', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const of = (id: string, reason: string) => ({
+      ...logRow(id, false),
+      request_id: id,
+      outcome: 'rejected_auth',
+      http_status: 401,
+      rejected_key: { id: '01MAXCFFT8G21E2843WDGV08AQ', name: 'mobile-ios', team_id: gateway.member.team_id, reason },
+    });
+    const rows = [of('req_deleted', 'deleted'), of('req_expired', 'expired')];
+    stubRequestLogs({ '': { items: rows, next_cursor: null } });
+    for (const row of rows) stub(`/admin/v1/request-logs/${row.request_id}`, () => row);
+    renderApp(entryOf('logs').path);
+    const section = await sectionOf('logs', LOGS);
+    for (const [id, text, links] of [['req_deleted', 'The key was deleted', 0], ['req_expired', 'The key has expired', 1]] as const) {
+      await userEvent.click(await loggedRow(section, id));
+      const panel = await within(section).findByRole('group', { name: /^Request at / });
+      expect(await within(panel).findByText(text)).toBeInTheDocument();
+      expect(factsOf(panel)['Key']).toBe('mobile-ios');
+      // The gateway shows a deleted key to no one.
+      expect(within(panel).queryAllByRole('link')).toHaveLength(links);
+      await closePanel(panel);
+    }
+  });
+
+  it('pages_usage::shortcuts_and_the_result_filter_are_one', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const team = gateway.member.team_id;
+    const seen = stubRequestLogs({ '': { items: [logRow('req_one', false)], next_cursor: null } });
+    renderApp(`/logs?team_id=${team}`);
+    const section = await logsAsOpened();
+    await loggedRow(section, 'req_one');
+    const quick = within(section).getByRole('group', { name: 'Show' });
+    const button = (name: string) => within(quick).getByRole('button', { name });
+    const names = ['All', 'Key refused', 'Too many requests', 'Provider error', 'Blocked by a guardrail', 'Slow'];
+    expect(within(quick).getAllByRole('button').map((one) => one.textContent)).toEqual(names);
+    const pressed = () => within(quick).queryAllByRole('button', { pressed: true }).map((one) => one.textContent);
+    const asked = async (outcome: string | null, slow: string | null) => {
+      await waitFor(() => {
+        const query = new URLSearchParams(seen.at(-1));
+        expect([query.get('outcome'), query.get('min_duration_ms'), query.get('team_id')]).toEqual([outcome, slow, team]);
+      });
+    };
+    await asked(null, null);
+    expect(pressed()).toEqual(['All']);
+
+    await userEvent.click(button('Key refused'));
+    await asked('rejected_auth', null);
+    expect(pressed()).toEqual(['Key refused']);
+    expect(within(section).getByText('Result: Key refused')).toBeInTheDocument();
+    // The same value, set the other way.
+    await (await addFilter(section, 'outcome', 'rejected_rate_limit')).apply();
+    await asked('rejected_rate_limit', null);
+    expect(pressed()).toEqual(['Too many requests']);
+    await (await addFilter(section, 'outcome', 'rejected_budget')).apply();
+    await asked('rejected_budget', null);
+    expect(pressed()).toEqual([]);
+
+    await userEvent.click(button('Slow'));
+    await asked(null, '10000');
+    expect(pressed()).toEqual(['Slow']);
+    // Slow requests that failed are neither all of the slow ones nor all that failed.
+    await (await addFilter(section, 'outcome', 'upstream_error')).apply();
+    await asked('upstream_error', '10000');
+    expect(pressed()).toEqual([]);
+    await userEvent.click(button('All'));
+    await asked(null, null);
+    expect(pressed()).toEqual(['All']);
+  });
+
+  it('pages_usage::a_long_range_needs_a_filter', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const seen = stubRequestLogs({ '': { items: [logRow('req_one', false)], next_cursor: null } });
+    const days = () => {
+      const query = new URLSearchParams(seen.at(-1));
+      return (Date.parse(query.get('to') ?? '') - Date.parse(query.get('from') ?? '')) / 86_400_000;
+    };
+    const rangeOf = (section: HTMLElement) => within(section).getByLabelText<HTMLSelectElement>(say('kit.window'));
+    const month = (section: HTMLElement) => within(rangeOf(section)).getByRole<HTMLOptionElement>('option', { name: /^Last 30 days/ });
+    renderApp('/logs?outcome=success');
+    const section = await logsAsOpened();
+    await loggedRow(section, 'req_one');
+    expect(month(section)).toBeDisabled();
+    expect(month(section)).toHaveTextContent('Last 30 days (needs a team, key or user)');
+    // Two dates are told before they are sent.
+    const user = userEvent.setup();
+    await user.selectOptions(rangeOf(section), 'dates');
+    const from = within(section).getByLabelText(say('fields.from'));
+    await user.clear(from);
+    await user.type(from, new Date(Date.now() - 10 * 86_400_000).toISOString());
+    const before = seen.length;
+    await user.click(within(section).getByRole('button', { name: say('actions.apply_window') }));
+    expect(within(section).getByRole('alert')).toHaveTextContent(/^More than 7 days need a filter by /);
+    expect(seen).toHaveLength(before);
+    cleanup();
+
+    renderApp(`/logs?team_id=${gateway.member.team_id}&range=month`);
+    const ofTeam = await logsAsOpened();
+    await loggedRow(ofTeam, 'req_one');
+    expect(month(ofTeam)).toBeEnabled();
+    expect(rangeOf(ofTeam)).toHaveValue('month');
+    expect(days()).toBe(30);
+    expect(within(ofTeam).queryByText(/^Now the last 7 days/)).toBeNull();
+    await userEvent.click(within(ofTeam).getByRole('button', { name: say('kit.removeFilter').replace('{{name}}', say('fields.team_id')) }));
+    await waitFor(() => expect(days()).toBe(7));
+    expect(rangeOf(ofTeam)).toHaveValue('week');
+    expect(month(ofTeam)).toBeDisabled();
+    expect(within(ofTeam).getByText(/^Now the last 7 days/).closest('[role="status"]')).not.toBeNull();
+    // It does not come back with the next filter, and what was said of it goes.
+    await userEvent.click(within(ofTeam).getByRole('button', { name: 'Slow' }));
+    await waitFor(() => expect(within(ofTeam).queryByText(/^Now the last 7 days/)).toBeNull());
+    expect(days()).toBe(7);
   });
 
   /** Answers `path` with what `reply` makes of the method and the query. */
@@ -556,7 +760,7 @@ describe('usage', () => {
     const section = await show();
     expect(await within(section).findByRole('alert')).toHaveTextContent('not now');
     await userEvent.click(within(section).getByRole('button', { name: say('actions.retry') }));
-    await within(section).findByText('req_back');
+    await loggedRow(section, 'req_back');
     expect(within(section).queryByRole('alert')).toBeNull();
     // Whoever may not read it is not asked to try again.
     cleanup();

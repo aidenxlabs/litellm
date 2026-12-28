@@ -8,6 +8,7 @@ import { filterName } from './kit/listAddress';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
+import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds, sectionsOf } from '../routes';
@@ -243,6 +244,24 @@ describe('page registry', () => {
   it('every section that can write the sign-in allowlist asks before it locks the caller out', () => {
     const auth = settingPanels().filter(({ panel }) => panel.path === '/admin/v1/platform-settings/auth');
     expect(auth.map(({ panel }) => panel.confirmLockout)).toEqual([true, true, true]);
+  });
+
+  it('no list of requests offers a range the gateway refuses', () => {
+    // More than a week is read only of what one of these narrows (`check_window` of the gateway).
+    const narrowing = /[?&](org_id|team_id|key_id|user_id|session_id|trace_id|request_id_prefix|tool)=/;
+    const offered = Object.entries(specs).flatMap(([id, spec]) =>
+      Object.entries(spec).flatMap(([fn, entry]) =>
+        panelsOf(entry).flatMap((panel) => {
+          if (panel.kind !== 'list' || !panel.path.startsWith('/admin/v1/request-logs')) return [];
+          const { window } = panel;
+          if (window === undefined || window.fixed === true) return [];
+          const month = presetsOf(window).some((preset) => preset === 'month' && presetFits(window, preset, {}));
+          return [{ at: `${id}.${fn}`, month, narrowed: narrowing.test(panel.path) }];
+        }),
+      ),
+    );
+    expect(offered.length).toBeGreaterThan(0);
+    expect(offered.filter(({ month, narrowed }) => month !== narrowed)).toEqual([]);
   });
 
   it('a page that opens without a session requires no permission and names no license feature', () => {

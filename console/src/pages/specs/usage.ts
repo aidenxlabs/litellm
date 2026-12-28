@@ -35,21 +35,8 @@ const OUTCOMES = [
   'aborted_by_plugin',
 ];
 
-const LOG_COLUMNS = [
-  'request_id',
-  'started_at',
-  'outcome',
-  'http_status',
-  'requested_model',
-  'provider',
-  'route_family',
-  'duration_ms',
-  'key_prefix',
-  'session_id',
-  'trace_id',
-  'sample_weight',
-  'sampled',
-];
+/** What else a request is known by, for who chooses to see it. */
+const LOG_EXTRA = ['request_id', 'outcome', 'provider', 'route_family', 'session_id', 'trace_id', 'sample_weight', 'sampled'];
 
 const LOG_FILTERS = [
   'org_id',
@@ -77,13 +64,45 @@ const DETAIL = {
 
 const SAMPLED = { field: 'sampled', text: 'logs.sampled_notice' };
 
+/** How a list of requests shows them. */
+const REQUESTS: Omit<ListPanel, 'kind' | 'path'> = {
+  idField: 'request_id',
+  shows: 'request',
+  columns: ['result', 'time', 'what_happened', 'key', 'model', 'status', 'took', ...LOG_EXTRA],
+  opens: 'what_happened',
+  extra: LOG_EXTRA,
+  secondary: ['key'],
+  names: [
+    { column: 'key_id', kind: 'key' },
+    { column: 'team_id', kind: 'team' },
+  ],
+  detail: DETAIL,
+  flag: SAMPLED,
+};
+
+/** The gateway reads more than a week of requests only of one organization, team and so on. */
+const NARROWED = {
+  ...INSTANTS,
+  narrowBeyond: {
+    days: 7,
+    filters: ['org_id', 'team_id', 'key_id', 'user_id', 'session_id', 'trace_id', 'request_id_prefix', 'tool'],
+  },
+};
+
+const LOG_SHORTCUTS = [
+  { key: 'key_refused', filters: { outcome: 'rejected_auth' } },
+  { key: 'too_many', filters: { outcome: 'rejected_rate_limit' } },
+  { key: 'provider_error', filters: { outcome: 'upstream_error' } },
+  { key: 'blocked', filters: { outcome: 'blocked_by_guardrail' } },
+  { key: 'slow', filters: { min_duration_ms: '10000' } },
+];
+
 /** The request logs of one session: the route takes no window, a session is read whole. */
-const sessionLogs = (): ListPanel =>
-  list('/admin/v1/sessions/{session_id}/request-logs', { idField: 'request_id', columns: LOG_COLUMNS, detail: DETAIL, flag: SAMPLED });
+const sessionLogs = (): ListPanel => list('/admin/v1/sessions/{session_id}/request-logs', REQUESTS);
 
 /** Request logs of one narrowing, with each row's detail and, for who may read bodies, its body. */
 export const logs = (path: string, rest: Omit<ListPanel, 'kind' | 'path'> = {}): ListPanel =>
-  list(path, { idField: 'request_id', columns: LOG_COLUMNS, window: INSTANTS, detail: DETAIL, flag: SAMPLED, ...rest });
+  list(path, { ...REQUESTS, window: INSTANTS, ...rest });
 
 /** Whose spend the gateway adds up. */
 export const SPEND_SCOPES = ['user', 'team', 'org', 'key', 'project', 'end_user', 'agent', 'tag', 'membership'];
@@ -207,7 +226,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   logs: {
     request_logs_filter_detail_session_body_permission: [
       note('logs.cost_display_note'),
-      logs(REQUEST_LOGS, { filters: LOG_FILTERS }),
+      logs(REQUEST_LOGS, { filters: LOG_FILTERS, shortcuts: LOG_SHORTCUTS, window: NARROWED }),
       sessionLogs(),
     ],
     audit_logs: list('/admin/v1/audit-logs', {
@@ -286,7 +305,8 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   'guardrails-monitor': {
     overview: report('/admin/v1/analytics/guardrails', { window: DAYS }),
     detail_and_distribution: report('/admin/v1/analytics/guardrails/{id}', { window: DAYS }),
-    log_drilldown: logs(`${REQUEST_LOGS}?guardrail_id={guardrail_id}`),
+    // One guardrail does not narrow the read enough for more than a week.
+    log_drilldown: logs(`${REQUEST_LOGS}?guardrail_id={guardrail_id}`, { window: { ...INSTANTS, maxDays: NARROWED.narrowBeyond.days } }),
     // Frontend only, kept in this browser (user ruling 2026-12-04).
     evaluation_settings: widget('evaluation_settings'),
     compliance_checks: report('/admin/v1/compliance/{regulation}?request_id={request_id}'),

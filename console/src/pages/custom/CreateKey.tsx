@@ -11,7 +11,7 @@ import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Icon } from '../../components/Icon';
 import { Meter } from '../../components/Meter';
-import { Text } from '../../components/Text';
+import { Copy, Text } from '../../components/Text';
 import { money } from '../kit/decimal';
 import { Failure, Notice } from '../kit/Failure';
 import { ObjectPicker, WHOLE_ID, useObjectNames } from '../kit/ObjectPicker';
@@ -86,25 +86,6 @@ function useLeaveGuard(active: boolean) {
       released.current = true;
     },
   };
-}
-
-function Copy({ text, label }: { text: string; label: string }) {
-  const { t } = useTranslation();
-  const [copied, setCopied] = useState<'copied' | 'copy_refused' | undefined>(undefined);
-  const copy = () =>
-    navigator.clipboard.writeText(text).then(
-      () => setCopied('copied'),
-      () => setCopied('copy_refused'),
-    );
-  return (
-    <p>
-      <button type="button" onClick={() => void copy()}>
-        <Icon name="copy" />
-        {label}
-      </button>{' '}
-      <span role="status">{copied === undefined ? null : t(`widgets.client_config_${copied}`)}</span>
-    </p>
-  );
 }
 
 /** A key that was made: its secret, this once, and a first request to try it with. The request has a

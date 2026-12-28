@@ -84,8 +84,35 @@ test('request_log_body_view_is_for_the_platform_admin_only', async ({ page, requ
   await page.goto(consoleUrl('/logs'));
   const orgSection = await openSection(page, 'logs', SECTION);
   const orgPanel = await openRow(orgSection, requestId);
+  await orgPanel.getByText('All recorded fields').click();
   await expect(orgPanel.getByText('request_id', { exact: true })).toBeVisible();
   await expect(orgPanel.getByRole('button', { name: 'View body' })).toHaveCount(0);
   const denied = await page.request.get(`${seed().base_url}/admin/v1/request-logs/${requestId}/body`);
   expect(denied.status()).toBe(403);
+});
+
+test('a_request_is_read_on_a_phone', async ({ page, request }) => {
+  await signIn(page, seed().admin);
+  const requestId = await plantRequest(page, request);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(consoleUrl('/logs'));
+  const section = page.getByRole('region', { name: 'Request logs' });
+  const opener = section.getByRole('button', { name: new RegExp(` ${requestId}$`) });
+  await expect(opener).toHaveText('No such model: no-such-model');
+  await expect(section.getByRole('columnheader')).toHaveText(['Result', 'Time', 'What happened', 'Status']);
+  // The key stands below what happened, and the row is as wide as the phone.
+  await expect(opener.locator('..')).toContainText('playground');
+  const frame = section.locator('.table-scroll');
+  expect(await frame.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
+  const lines = await section.locator('td time').first().evaluate((one) => one.getClientRects().length);
+  expect(lines).toBe(1);
+
+  await opener.click();
+  const panel = page.getByRole('group', { name: /^Request at / });
+  await expect(panel.getByText('404', { exact: true }).first()).toBeVisible();
+  for (const name of ['Copy the request ID', 'Close', 'View body']) {
+    const box = await panel.getByRole('button', { name }).boundingBox();
+    expect(Math.min(box?.height ?? 0, name === 'View body' ? 44 : (box?.width ?? 0)), name).toBeGreaterThanOrEqual(44);
+  }
+  expect(await panel.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
 });

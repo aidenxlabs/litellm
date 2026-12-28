@@ -192,7 +192,10 @@ async fn logs_page() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "logs.spec.ts",
-        &["request_log_body_view_is_for_the_platform_admin_only"],
+        &[
+            "request_log_body_view_is_for_the_platform_admin_only",
+            "a_request_is_read_on_a_phone",
+        ],
     )
     .await;
 }

@@ -55,7 +55,7 @@ export function windowNow(spec: WindowSpec | undefined, chosen: Values, now: Dat
   return chosen['from'] === undefined ? windowOf(presetIn(spec, chosen), spec, now) : chosen;
 }
 
-export type WindowFault = 'invalid' | 'order' | 'long';
+export type WindowFault = 'invalid' | 'order' | 'long' | 'wide';
 
 const DAY_FORM = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -65,14 +65,34 @@ function instant(spec: WindowSpec, raw: string | undefined): number {
   return Date.parse(text);
 }
 
+/** Whether `days` are more than `spec` has without a filter that narrows the read, and `filters` has none. */
+const needsFilter = (spec: WindowSpec, days: number, filters: Values): boolean =>
+  spec.narrowBeyond !== undefined &&
+  days > spec.narrowBeyond.days &&
+  !spec.narrowBeyond.filters.some((name) => (filters[name] ?? '').trim() !== '');
+
 /** Why a window would be refused by the gateway, or undefined when it would not: the same rules
- * as the server (a day or an instant, `to` after `from`, at most `maxDays`). */
-export function windowFault(spec: WindowSpec, values: Values): WindowFault | undefined {
+ * as the server (a day or an instant, `to` after `from`, at most `maxDays`, and no more than `narrowBeyond`
+ * has when `filters` does not narrow the read). */
+export function windowFault(spec: WindowSpec, values: Values, filters: Values = {}): WindowFault | undefined {
   const from = instant(spec, values['from']);
   const to = instant(spec, values['to']);
   if (Number.isNaN(from) || Number.isNaN(to)) return 'invalid';
   const inclusive = spec.inclusive === true && spec.timestamps !== true;
   if (inclusive ? to < from : to <= from) return 'order';
   const days = (to - from) / DAY_MS + (inclusive ? 1 : 0);
-  return days > spec.maxDays ? 'long' : undefined;
+  if (days > spec.maxDays) return 'long';
+  return needsFilter(spec, days, filters) ? 'wide' : undefined;
+}
+
+/** Whether the range `preset` can be read with `filters`. */
+export const presetFits = (spec: WindowSpec, preset: WindowPreset, filters: Values): boolean =>
+  preset === 'dates' || !needsFilter(spec, RANGES[preset], filters);
+
+/** What was `chosen`, or the longest range there is without a filter when `filters` does not allow it. */
+export function windowWithin(spec: WindowSpec, chosen: Values, filters: Values): Values {
+  const now = new Date();
+  if (windowFault(spec, windowNow(spec, chosen, now), filters) !== 'wide') return chosen;
+  const range = presetsOf(spec).findLast((preset) => preset !== 'dates' && presetFits(spec, preset, filters));
+  return range === undefined ? {} : { range };
 }

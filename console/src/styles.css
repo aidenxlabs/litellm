@@ -788,7 +788,7 @@ textarea.document {
   border: 0;
 }
 
-.new-key summary {
+:is(.new-key, .side-panel) summary {
   position: relative;
   display: grid;
   padding: 0.75rem 2.5rem 0.75rem 0;
@@ -797,7 +797,7 @@ textarea.document {
   cursor: pointer;
 }
 
-.new-key summary::-webkit-details-marker {
+:is(.new-key, .side-panel) summary::-webkit-details-marker {
   display: none;
 }
 
@@ -805,7 +805,7 @@ textarea.document {
   font-weight: 400;
 }
 
-.new-key summary > .icon {
+:is(.new-key, .side-panel) summary > .icon {
   position: absolute;
   top: calc(50% - 0.625rem);
   right: 0.25rem;
@@ -813,7 +813,7 @@ textarea.document {
   transform: rotate(90deg);
 }
 
-.new-key details[open] > summary > .icon {
+:is(.new-key, .side-panel) details[open] > summary > .icon {
   transform: rotate(-90deg);
 }
 
@@ -1316,6 +1316,11 @@ td {
   text-align: right;
 }
 
+/* A sign alone, as wide as it is. */
+.sign {
+  width: 0;
+}
+
 /* A name: a long one wraps where the columns after it need the room. */
 .named {
   max-width: 11rem;
@@ -1448,7 +1453,7 @@ main:not(.auth) section > button {
   justify-self: start;
 }
 
-main div[role='group']:not(.table-scroll, .segments, .chat, .transcript, .side-panel > *) {
+main div[role='group']:not(.table-scroll, .segments, .shortcuts, .chat, .transcript, .side-panel > *) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -2374,6 +2379,27 @@ main.auth {
   gap: 0.25rem 1rem;
 }
 
+/* The filters that are one click away, above the list they narrow. */
+.shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.shortcuts > button {
+  min-height: 2rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+  color: var(--text);
+}
+
+.shortcuts > button[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--link);
+}
+
 /* A list in one frame: what it is narrowed by, its rows and how many there are. */
 .list {
   border: 1px solid var(--line);
@@ -2453,8 +2479,10 @@ main.auth {
   margin-left: auto;
 }
 
+/* As wide as the ranges are named, not as what is said of one that cannot be chosen. */
 .list-range > select {
   width: auto;
+  max-width: 11rem;
 }
 
 /* The columns to choose from hang below their button, at the end of the row. */
@@ -2523,6 +2551,15 @@ main.auth {
 
 .list-more > [role='alert'] {
   flex: 1 0 100%;
+}
+
+/* Takes no room until something is said in it. */
+.list-bar > [role='status'] {
+  flex: 1 0 100%;
+}
+
+.list-bar > [role='status']:empty {
+  position: absolute;
 }
 
 .chip {
@@ -2718,6 +2755,36 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   font-size: 0.875rem;
 }
 
+/* What is read of a thing at a glance: close together, with nothing between the lines. */
+.facts > div {
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  padding: 0.375rem 0;
+  border-bottom: 0;
+}
+
+.facts .icon-button {
+  width: 2rem;
+  min-height: 2rem;
+  margin-block: -0.375rem;
+}
+
+.facts dd:has(> code) {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.facts dd > code {
+  min-width: 0;
+}
+
+.side-panel .button {
+  justify-self: start;
+}
+
+.side-panel details {
+  border-block: 1px solid var(--line);
+}
+
 /* However long the form, the button that sends it stays in view. */
 .side-panel .form-foot {
   position: sticky;
@@ -2867,8 +2934,14 @@ button[role='menuitem'] {
     overflow-wrap: anywhere;
   }
 
-  .list td:first-child {
+  .list td:first-child:not(.sign),
+  .list td:has(> .link-button) {
     width: 100%;
+  }
+
+  /* A day may stand above its time; neither is broken. */
+  .list td > time {
+    overflow-wrap: normal;
   }
 
   .list .row-actions {
@@ -3041,6 +3114,7 @@ button[role='menuitem'] {
   .link-button,
   [role='tab'],
   .segments > button,
+  .shortcuts > button,
   .check,
   input:not([type='checkbox'], [type='radio']),
   select {
@@ -3062,6 +3136,12 @@ button[role='menuitem'] {
   select,
   textarea {
     font-size: 1rem;
+  }
+
+  .facts .icon-button {
+    width: 2.75rem;
+    min-height: 2.75rem;
+    margin-block: -0.75rem;
   }
 
   .spend-choices > div {
